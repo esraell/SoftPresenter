@@ -1090,6 +1090,7 @@ fn every_field_added_since_1_0_2_is_on_the_list() {
                 Holder::Object => "Object".to_owned(),
                 Holder::Timer => "Timer".to_owned(),
                 Holder::ObjectOf(kind) => kind_named(kind),
+                Holder::MediaPlaylist => "Playlist".to_owned(),
             };
             format!("{name} {}", added.field)
         })
@@ -1143,6 +1144,9 @@ fn all_filled() -> Vec<(&'static str, Value)> {
         "days": ["sun", "wed"], "clear_after_zero": true,
     }))
     .unwrap();
+    let mut playlist = crate::media::Playlist::new("Before church".to_owned());
+    (playlist.files, playlist.seconds, playlist.announce) = (vec!["/m/a.png".into()], Some(5), true);
+    let media = crate::media::List { playlists: vec![playlist], ..Default::default() };
     let read = |text: String| serde_json::from_str(&text).unwrap();
     vec![
         (SONG, read(sp_model::to_library_json(&song))),
@@ -1152,6 +1156,7 @@ fn all_filled() -> Vec<(&'static str, Value)> {
         (SCREENS, read(crate::screens::to_json(&[screen]))),
         (PREFERENCES, read(serde_json::to_string(&prefs).unwrap())),
         (TIMERS, read(serde_json::to_string(&[timer]).unwrap())),
+        (MEDIA, read(serde_json::to_string(&media).unwrap())),
     ]
 }
 
@@ -1164,6 +1169,10 @@ fn saved_by_1_0_2(file: &str, list: &str, value: &mut Value, lost: &mut BTreeSet
                 (PREFERENCES, "") => Some(known("Prefs")),
                 (SCREENS, "screens") => Some(known("Screen")),
                 (TIMERS, "") => Some(known("Timer")),
+                // (A track list of the audio's has the same name: this is the media bin's.)
+                (MEDIA, "playlists") => shape()
+                    .find(|(from, of, _)| from.ends_with("media.rs") && *of == "Playlist")
+                    .map(|(.., fields)| fields),
                 (_, "objects") => {
                     let kind = known(&kind_named(fields["kind"].as_str().unwrap()));
                     Some(known("Object").into_iter().chain(kind).collect())
@@ -1197,19 +1206,19 @@ fn value(library: &Path, name: &str) -> Value {
 /// A slide of the song, and an object of it by its place.
 const SLIDE: &str = "/groups/0/slides/0";
 
-/// 1.0.2 saves songs, themes, props, stage layouts, screens and settings without what it doesn't
-/// know: exactly the fields of [`ADDED`]. The newer version, put in again, finds every one of them
-/// back, with what was changed meanwhile.
+/// 1.0.2 saves songs, themes, props, stage layouts, screens, settings and media playlists without
+/// what it doesn't know: exactly the fields of [`ADDED`]. The newer version, put in again, finds
+/// every one of them back, with what was changed meanwhile.
 #[test]
 fn what_1_0_2_drops_comes_back_with_the_newer_version() {
     let library = library("dropped");
-    at_start(&library, "1.1.0", Some("1.0.2"), NOW, &free);
+    at_start(&library, "1.2.0", Some("1.0.2"), NOW, &free);
     let filled = all_filled();
     for (name, file) in &filled {
         put(&library, name, &file.to_string());
     }
-    went(&library, "1.1.0", "1.0.2", NOW + DAY);
-    let (said, _) = at_start(&library, "1.0.2", Some("1.1.0"), NOW + DAY, &free);
+    went(&library, "1.2.0", "1.0.2", NOW + DAY);
+    let (said, _) = at_start(&library, "1.0.2", Some("1.2.0"), NOW + DAY, &free);
     assert_eq!(said, [], "the older one brings nothing back");
 
     // Everything is changed there, and one screen's name.
@@ -1232,13 +1241,14 @@ fn what_1_0_2_drops_comes_back_with_the_newer_version() {
                 Holder::Preferences | Holder::Timer => "",
                 Holder::Screen => "screens",
                 Holder::Object | Holder::ObjectOf(_) => "objects",
+                Holder::MediaPlaylist => "playlists",
             };
             (list.to_owned(), added.field.to_owned())
         })
         .collect();
     assert_eq!(lost, listed, "what 1.0.2 drops is what the list names");
 
-    let (said, log) = at_start(&library, "1.1.0", Some("1.0.2"), NOW + 5 * DAY, &free);
+    let (said, log) = at_start(&library, "1.2.0", Some("1.0.2"), NOW + 5 * DAY, &free);
     assert_eq!(said, [Said::BroughtBack], "{log:?}");
     for (name, mut file) in filled {
         match name {
@@ -1250,7 +1260,7 @@ fn what_1_0_2_drops_comes_back_with_the_newer_version() {
         assert_eq!(value(&library, name), file, "{name}");
     }
     // Once.
-    assert_eq!(at_start(&library, "1.1.0", Some("1.1.0"), NOW + 6 * DAY, &free).0, []);
+    assert_eq!(at_start(&library, "1.2.0", Some("1.2.0"), NOW + 6 * DAY, &free).0, []);
 }
 
 /// A label, a note, a corner and a box's sound cleared in the version gone back to, which knows
@@ -1323,6 +1333,26 @@ fn a_version_gone_back_to_knows_its_own_fields() {
     };
     let all = ADDED.iter().filter(|added| added.version == "1.1.0-0").count();
     assert_eq!(["1.0.1", "1.0.2", "1.1.0-dev.1", "1.1.0", "1.2.0"].map(new_to), [all, all, 0, 0, 0]);
+}
+
+/// Gone back from 1.2 to 1.1, which doesn't know that a media playlist's clicks go to the
+/// Announcements layer and saves the list without it: 1.2 finds it again, with what was changed
+/// there.
+#[test]
+fn a_media_playlists_clicks_come_back_after_a_time_in_1_1() {
+    let library = library("clicks");
+    let full = all_filled();
+    let (_, media) = full.iter().find(|(name, _)| *name == MEDIA).expect("the media list");
+    put(&library, MEDIA, &media.to_string());
+    went(&library, "1.2.0", "1.1.0", NOW);
+    let mut there = media.clone();
+    let playlist = there["playlists"][0].as_object_mut().unwrap();
+    assert_eq!(playlist.remove("announce"), Some(json!(true)));
+    playlist["name"] = json!("Before the service");
+    put(&library, MEDIA, &there.to_string());
+    assert_eq!(at_start(&library, "1.2.0", Some("1.1.0"), NOW + DAY, &free).0, [Said::BroughtBack]);
+    there["playlists"][0]["announce"] = json!(true);
+    assert_eq!(value(&library, MEDIA), there);
 }
 
 /// What a screen's part and format were for is the display it was on, and a round corner is a

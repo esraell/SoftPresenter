@@ -443,9 +443,16 @@ pub struct HomeState {
     /// What last played on the Announcements layer this run, kept after it stops, so that a
     /// click on it plays it there again (see `announcements::for_media`).
     pub announced_last: Option<crate::announcements::Announce>,
+    /// The media playlist that stopped being set to always play there while it did: once it has
+    /// left the layer, its clicks don't go there any more (see `announcements::last_announced`).
+    pub announced_let_go: Option<sp_model::Uuid>,
+    /// A slide took what plays on the layer off every screen that shows slides, and a lobby screen
+    /// alone shows it still (`announcement_live`).
+    pub announced_in_lobby_only: bool,
     /// A picture, video or media playlist clicked (or started by the keys) that belongs to the
     /// announcements: it plays there, a media playlist from the item clicked when one was, unless
-    /// the layer shows it already.
+    /// the layer shows it already. Or a song asked to play there from one of its slides (by the
+    /// slide's id), from the slide's menu.
     pub announcement_click: Option<(crate::announcements::Announce, Option<sp_model::Uuid>)>,
     /// The picture or video the Announcements layer shows, as the window shows it (its ring in
     /// the media strip, its video's keys under the preview), and what the operator asked of that
@@ -3238,6 +3245,8 @@ impl Default for HomeState {
             announcement_request: None,
             announcement_live: None,
             announced_last: None,
+            announced_let_go: None,
+            announced_in_lobby_only: false,
             announcement_click: None,
             announcement_media: None,
             announcement_slide: None,

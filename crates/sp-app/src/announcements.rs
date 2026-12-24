@@ -365,13 +365,92 @@ fn of_media(
 /// What a click on a picture or video of the media bin (in the media strip or a playlist) plays
 /// on the Announcements layer, when it belongs to the announcements; `None` for the media layer.
 pub fn for_media(state: &crate::home::HomeState, item: &sp_model::MediaItem) -> Option<(Announce, Option<Uuid>)> {
-    of_media(item, state.announced_last, &state.macros, &state.media_playlists, &canva_folder())
+    of_media(item, last_announced(state), &state.macros, &state.media_playlists, &canva_folder())
+}
+
+/// The same for one clicked in the media strip. With a media playlist shown there that always
+/// plays on the Announcements layer ([`crate::media::Playlist::announce`]), it is that playlist,
+/// from the item clicked. The mark counts there only, where the strip says it in words: the same
+/// picture clicked in All Media, or by itself in a playlist, goes where it always went.
+pub fn in_the_strip(state: &crate::home::HomeState, item: &sp_model::MediaItem) -> Option<(Announce, Option<Uuid>)> {
+    let shown = state.media_playlist_shown.and_then(|id| state.media_playlists.iter().find(|list| list.id == id));
+    shown
+        .filter(|list| list.announce && item.ndi.is_none() && list.has(&item.path))
+        .map(|list| (Announce::MediaPlaylist(list.id), Some(item.id)))
+        .or_else(|| for_media(state, item))
+}
+
+/// Whether a media playlist is set to always play on the Announcements layer
+/// ([`crate::media::Playlist::announce`]): however it is started, it plays there.
+pub fn always_announced(playlists: &[crate::media::Playlist], id: Uuid) -> bool {
+    playlists.iter().any(|list| list.id == id && list.announce)
 }
 
 /// The same for a media playlist clicked in a playlist, or started by the keys: it plays round on
-/// the Announcements layer when it belongs to the announcements; `None` for the media layer.
+/// the Announcements layer when it is set to, or it belongs to the announcements;
+/// `None` for the media layer.
 pub fn for_media_playlist(state: &crate::home::HomeState, id: Uuid) -> Option<(Announce, Option<Uuid>)> {
-    of_playlist(id, state.announced_last, &state.macros, &state.media_playlists, &canva_folder())
+    if always_announced(&state.media_playlists, id) {
+        return Some((Announce::MediaPlaylist(id), None));
+    }
+    of_playlist(id, last_announced(state), &state.macros, &state.media_playlists, &canva_folder())
+}
+
+/// A media playlist no longer always plays on the Announcements layer. That it played there this
+/// run would keep sending its clicks there (see [`chosen`]), so it is forgotten: at once, or, while
+/// it plays there now, once it has left the layer, or a slide has taken it off all but a lobby
+/// screen (until then a click goes on in what the audience sees).
+pub fn clicks_let_go(state: &mut crate::home::HomeState, id: Uuid) {
+    if state.announced_last != Some(Announce::MediaPlaylist(id)) {
+        return;
+    }
+    if plays_playlist(state, id) {
+        state.announced_let_go = Some(id);
+    } else {
+        state.announced_last = None;
+    }
+}
+
+/// Whether a media playlist let go of ([`clicks_let_go`]) plays on the layer still, over the slides:
+/// not one that a slide took off all but a lobby screen, which would go over that slide again.
+fn let_go_and_up(state: &crate::home::HomeState, id: Uuid) -> bool {
+    state.announced_let_go == Some(id) && plays_playlist(state, id) && !state.announced_in_lobby_only
+}
+
+/// What last played on the layer this run, less a media playlist let go of since
+/// ([`clicks_let_go`]) that isn't over the slides any more.
+pub fn last_announced(state: &crate::home::HomeState) -> Option<Announce> {
+    state.announced_last.filter(|last| match last {
+        Announce::MediaPlaylist(id) => state.announced_let_go != Some(*id) || let_go_and_up(state, *id),
+        Announce::Song(_) | Announce::Media(_) => true,
+    })
+}
+
+/// Whether the media playlist on the layer went there because it is set to always play there, so
+/// that `media-playlist stop` ends it, as `media-playlist play` started it: one set to it now, or
+/// until it was let go of while it played.
+pub fn stops_as_a_playlist(state: &crate::home::HomeState) -> bool {
+    match &state.announcement_live {
+        Some((Announce::MediaPlaylist(id), _)) => {
+            always_announced(&state.media_playlists, *id) || state.announced_let_go == Some(*id)
+        }
+        _ => false,
+    }
+}
+
+/// Whether a media playlist started now (Play This Playlist, `media-playlist play`) plays on the
+/// Announcements layer: one set to always play there, or one let go of that plays there still
+/// ([`let_go_and_up`]), which would else go round behind the words too.
+pub fn starts_announced(state: &crate::home::HomeState, id: Uuid) -> bool {
+    always_announced(&state.media_playlists, id) || let_go_and_up(state, id)
+}
+
+/// The media playlist on the layer now, by name, and whether `media-playlist stop` ends it there
+/// ([`stops_as_a_playlist`]).
+pub fn playlist_up(state: &crate::home::HomeState) -> Option<(&str, bool)> {
+    let Some((Announce::MediaPlaylist(id), _)) = &state.announcement_live else { return None };
+    let list = state.media_playlists.iter().find(|list| list.id == *id)?;
+    Some((list.name.as_str(), stops_as_a_playlist(state)))
 }
 
 /// What a click on a media playlist plays on the Announcements layer, when it belongs to the
@@ -479,6 +558,29 @@ pub fn nothing_to_play() -> &'static str {
     t("tools.announce.playlist_empty", "That media playlist has nothing in it to play.")
 }
 
+/// The slide of a song that follows `after` on the layer: the next one that is on, round to the
+/// first after the last.
+fn next_slide_round(song: &sp_model::Presentation, after: Option<usize>) -> Option<usize> {
+    let enabled: Vec<usize> =
+        song.slides().enumerate().filter(|(_, (_, slide))| slide.enabled).map(|(at, _)| at).collect();
+    let start = after.map_or(0, |after| after + 1);
+    enabled.iter().copied().find(|at| *at >= start).or_else(|| enabled.first().copied())
+}
+
+fn slide_gone() -> String {
+    t("tools.announce.slide_gone", "That slide isn\u{2019}t in the presentation any more.").to_owned()
+}
+
+/// Where a song asked to play on the layer from its slide `from` starts, by the slide's place in
+/// it. Else why it can't, in words.
+fn slide_to_start(song: &sp_model::Presentation, from: Uuid) -> Result<usize, String> {
+    match song.slides().enumerate().find(|(_, (_, slide))| slide.id == from) {
+        Some((at, (_, slide))) if slide.enabled => Ok(at),
+        Some(_) => Err(t("tools.announce.slide_off", "That slide is disabled. Enable it first.").to_owned()),
+        None => Err(slide_gone()),
+    }
+}
+
 /// The name a file's box shows it under on the layer: its path, so a file not read yet is read
 /// for the screens as any picture on a slide is.
 fn shown_name(path: &std::path::Path) -> String {
@@ -546,14 +648,15 @@ impl crate::App {
                 .shown_on(OnLayer::Announcements)
                 .is_some_and(|item| from == Some(item.id) && self.failed_to_play(&item.path));
         if !failed && shows_already(on, what, from) {
+            self.only_on_the_layer(what);
             return Ok(());
         }
         self.start_announcement(what, from)
     }
 
     /// Puts something on the Announcements layer in place of what was there: a media playlist from
-    /// its item `from`, when there is one. Refused, it changes nothing (what plays there goes on),
-    /// says why, and returns it.
+    /// its item `from`, or a song from its slide `from`, when there is one. Refused, it
+    /// changes nothing (what plays there goes on), says why, and returns it.
     fn start_announcement(&mut self, what: Announce, from: Option<Uuid>) -> Result<(), String> {
         match self.place_to_announce(what, from) {
             Ok((at, first)) => {
@@ -571,6 +674,7 @@ impl crate::App {
                     Announce::Song(song) => self.show_announcement_slide(song, first),
                     Announce::Media(_) | Announce::MediaPlaylist(_) => self.show_media_announcement(what, at, first),
                 }
+                self.only_on_the_layer(what);
                 Ok(())
             }
             Err(said) => {
@@ -591,9 +695,28 @@ impl crate::App {
         }
     }
 
-    /// Where `what` starts (a media playlist from its item `from`): its place in the media
-    /// playlist, and what [`Self::first_to_announce`] gives. Else why it can't play, in words.
+    /// A media playlist set to always play on the layer, which has just taken it, no longer goes round
+    /// behind the words, as it did when it was set to so meanwhile: one round, on one layer. What it
+    /// shows there stays up, as at Stop.
+    fn only_on_the_layer(&mut self, what: Announce) {
+        let Announce::MediaPlaylist(id) = what else { return };
+        let set =
+            self.running.as_ref().is_some_and(|running| always_announced(&running.home_state.media_playlists, id));
+        if set && self.media_cycle.as_ref().is_some_and(|cycle| cycle.playlist == id) {
+            self.stop_media_playlist_as_asked();
+        }
+    }
+
+    /// Where `what` starts (a media playlist from its item `from`, a song from its slide `from`):
+    /// its place in the media playlist, and what [`Self::first_to_announce`] gives. Else why it
+    /// can't play, in words.
     pub(crate) fn place_to_announce(&self, what: Announce, from: Option<Uuid>) -> Result<(usize, usize), String> {
+        if let (Announce::Song(song), Some(from)) = (what, from) {
+            // One switched off is refused, as the round passes over it: another is not what was
+            // asked for.
+            let song = self.show.presentations().get(song);
+            return song.map_or(Err(slide_gone()), |song| slide_to_start(song, from)).map(|at| (0, at));
+        }
         if let (Announce::MediaPlaylist(id), Some(from)) = (what, from)
             && let Some(index) = self.show.media().iter().position(|have| have.id == from)
         {
@@ -652,11 +775,7 @@ impl crate::App {
     /// The slide that follows `after` on the Announcements layer: the next one that is on, round
     /// to the first after the last. `None` when the song has no slide that is on.
     fn next_announcement_slide(&self, song: usize, after: Option<usize>) -> Option<usize> {
-        let song = self.show.presentations().get(song)?;
-        let enabled: Vec<usize> =
-            song.slides().enumerate().filter(|(_, (_, slide))| slide.enabled).map(|(at, _)| at).collect();
-        let start = after.map_or(0, |after| after + 1);
-        enabled.iter().copied().find(|at| *at >= start).or_else(|| enabled.first().copied())
+        next_slide_round(self.show.presentations().get(song)?, after)
     }
 
     /// Puts one slide of a song on the Announcements layer.
@@ -830,6 +949,9 @@ impl crate::App {
             on.on_slide_screens = false;
             on.shown.on_slide_screens = false;
             let shown = on.shown.clone();
+            if let Some(running) = self.running.as_mut() {
+                running.home_state.announced_in_lobby_only = true;
+            }
             if let Some(output) = self.running.as_ref().and_then(|running| running.output.as_ref()) {
                 output.send(OutputMsg::Announcement(Some(shown)));
             }
@@ -897,12 +1019,14 @@ impl crate::App {
                 crate::showstate::emit_by("announcements.step", data, &crate::showstate::Who::Clock);
             } else {
                 crate::showstate::emit("announcements.step", data);
+                running.home_state.announced_let_go = None; // a new start, not the one let go of
             }
             if let Some(output) = &running.output {
                 output.send(OutputMsg::Announcement(Some(shown.clone())));
             }
             running.home_state.announcement_live = Some((what, title));
             running.home_state.announced_last = Some(what);
+            running.home_state.announced_in_lobby_only = !shown.on_slide_screens;
             running.home_window.request_redraw();
         }
     }
@@ -1814,6 +1938,126 @@ mod tests {
         let whole = refitted(&filling, Fit).expect("another scaling");
         assert!(matches!(&whole.objects[0].kind, sp_model::ObjectKind::Image { fit: Fit, .. }));
         assert_eq!(refitted(&whole, Fill), Some(filling), "nothing else of it changed");
+    }
+
+    /// A song asked to play on the layer from one of its slides starts there, goes on to the next
+    /// and round to the first; from one that is disabled, or gone, it is refused.
+    #[test]
+    fn a_song_starts_on_the_layer_from_the_slide_asked_for() {
+        let mut song = sp_model::parse_song_text("Notices", "One\n\nTwo\n\nThree\n");
+        let ids: Vec<Uuid> = song.slides().map(|(_, slide)| slide.id).collect();
+        assert_eq!(ids.len(), 3);
+        assert_eq!(slide_to_start(&song, ids[1]), Ok(1));
+        song.groups[0].slides[1].enabled = false;
+        let refused = slide_to_start(&song, ids[1]).expect_err("disabled");
+        assert_ne!(slide_to_start(&song, Uuid::new_v4()).expect_err("gone"), refused);
+        assert_eq!(slide_to_start(&song, ids[2]), Ok(2), "the others keep their places");
+        song.groups[0].slides[1].enabled = true;
+        song.groups[0].slides[0].enabled = false;
+        let mut round = vec![slide_to_start(&song, ids[1]).expect("on")];
+        for _ in 0..3 {
+            round.extend(next_slide_round(&song, round.last().copied()));
+        }
+        assert_eq!(round, [1, 2, 1, 2], "round, past the one that is off");
+        song.groups[0].slides[0].enabled = true;
+        assert_eq!(next_slide_round(&song, Some(2)), Some(0), "to the first after the last");
+    }
+
+    /// A media playlist whose clicks are set to the Announcements layer: a click on it, or in the
+    /// strip on a picture of it while it is shown there, plays it there from that picture, the
+    /// first time too. The same picture in All Media, or by itself in a playlist, goes behind the
+    /// words as before, and so does a video input. Switched off, it all goes behind the words
+    /// again, though it has played there.
+    #[test]
+    fn the_clicks_of_a_media_playlist_go_where_it_says() {
+        let picture = sp_model::MediaItem::new("Welcome.png".to_owned(), "/pictures/Welcome.png".into());
+        let settings = sp_model::NdiMedia { source: Some("PC (Camera)".to_owned()), muted: false };
+        let mut camera = sp_model::MediaItem::ndi(Uuid::new_v4(), "Camera".to_owned(), settings);
+        camera.path = "/pictures/Camera".into();
+        let mut list = crate::media::Playlist::new("Before church".to_owned());
+        list.files = vec![picture.path.clone(), camera.path.clone()];
+        let what = Announce::MediaPlaylist(list.id);
+        let id = list.id;
+        let mut state = crate::home::HomeState {
+            media_playlist_shown: Some(id),
+            media_playlists: vec![list],
+            ..crate::home::HomeState::default()
+        };
+        assert_eq!((in_the_strip(&state, &picture), for_media_playlist(&state, id)), (None, None), "as before");
+        state.media_playlists[0].announce = true;
+        assert_eq!(in_the_strip(&state, &picture), Some((what, Some(picture.id))));
+        assert_eq!(for_media_playlist(&state, id), Some((what, None)));
+        assert_eq!(in_the_strip(&state, &camera), None, "a video input can't play there");
+        assert_eq!(for_media(&state, &picture), None, "by itself in a playlist");
+        state.media_playlist_shown = None;
+        assert_eq!(in_the_strip(&state, &picture), None, "in All Media");
+        // Off again, after it has played there; and while it still does.
+        state.media_playlist_shown = Some(id);
+        state.media_playlists[0].announce = false;
+        state.announced_last = Some(what);
+        state.announcement_live = Some((what, "Before church".to_owned()));
+        clicks_let_go(&mut state, id);
+        assert_eq!(in_the_strip(&state, &picture), Some((what, Some(picture.id))), "it plays there now");
+        // Once it has left the layer, however it did, it is forgotten without being switched again.
+        state.announcement_live = None;
+        assert_eq!(last_announced(&state), None);
+        assert_eq!((in_the_strip(&state, &picture), for_media_playlist(&state, id)), (None, None));
+    }
+
+    /// `media-playlist stop` ends what `media-playlist play` put on the layer: a playlist set to
+    /// always play there, also one let go of while it plays; nothing else announced.
+    #[test]
+    fn stop_ends_a_media_playlist_only_where_its_tick_put_it() {
+        let list = crate::media::Playlist::new("Loop".to_owned());
+        let id = list.id;
+        let mut state = crate::home::HomeState { media_playlists: vec![list], ..crate::home::HomeState::default() };
+        state.media_playlists[0].announce = true;
+        assert!(!stops_as_a_playlist(&state), "nothing plays there");
+        let on = |state: &mut crate::home::HomeState, what| {
+            state.announced_last = Some(what);
+            state.announcement_live = Some((what, "Loop".to_owned()));
+        };
+        on(&mut state, Announce::Song(0));
+        assert!(!stops_as_a_playlist(&state), "a song");
+        on(&mut state, Announce::MediaPlaylist(id));
+        assert!(stops_as_a_playlist(&state));
+        state.media_playlists[0].announce = false;
+        assert!(!stops_as_a_playlist(&state), "announced by hand or by a macro");
+        clicks_let_go(&mut state, id);
+        assert!(stops_as_a_playlist(&state), "it went there by the tick");
+        assert_eq!(playlist_up(&state), Some(("Loop", true)));
+    }
+
+    /// Started again, a media playlist goes to the layer while its tick is on, and once it is off
+    /// for as long as it plays there still: never behind the words too.
+    #[test]
+    fn a_playlist_let_go_of_starts_on_the_layer_until_it_has_left_it() {
+        let list = crate::media::Playlist::new("Loop".to_owned());
+        let id = list.id;
+        let what = Announce::MediaPlaylist(id);
+        let mut state = crate::home::HomeState { media_playlists: vec![list], ..crate::home::HomeState::default() };
+        assert!(!starts_announced(&state, id));
+        (state.announced_last, state.announcement_live) = (Some(what), Some((what, "Loop".to_owned())));
+        assert!(!starts_announced(&state, id), "announced by hand: its own Play is for behind the words");
+        assert_eq!(playlist_up(&state), Some(("Loop", false)));
+        state.media_playlists[0].announce = true;
+        assert!(starts_announced(&state, id));
+        state.media_playlists[0].announce = false;
+        clicks_let_go(&mut state, id);
+        assert!(starts_announced(&state, id), "it plays there still");
+        assert!(!starts_announced(&state, Uuid::new_v4()), "another");
+        // A slide took it off all but a lobby screen: started or clicked, it doesn't go over the slide.
+        assert_eq!(for_media_playlist(&state, id), Some((what, None)));
+        state.announced_in_lobby_only = true;
+        assert_eq!((starts_announced(&state, id), for_media_playlist(&state, id)), (false, None));
+        assert!(stops_as_a_playlist(&state), "Stop still ends it there");
+        state.media_playlists[0].announce = true;
+        assert!(starts_announced(&state, id), "with the tick it goes there all the same");
+        state.media_playlists[0].announce = false;
+        state.announced_in_lobby_only = false;
+        state.announcement_live = None;
+        assert!(!starts_announced(&state, id));
+        assert_eq!(playlist_up(&state), None);
     }
 
     #[test]

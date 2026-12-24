@@ -2431,6 +2431,9 @@ textarea.ed-notes { width: 100%; min-height: 140px; resize: vertical; font: inhe
 /* Media in rows: tiles keep their size and wrap; the section shows whole rows and scrolls up and down; its top edge drags */
 .bin.rows { flex-wrap: wrap; align-content: flex-start; overflow-x: hidden; overflow-y: auto; height: calc(var(--rows, 1) * 104px + 44px); scrollbar-width: none; overscroll-behavior: contain; } .bin.rows::-webkit-scrollbar { display: none; }
 .bin.rows > .clip { flex: none; }
+/* Where a media playlist's clicks go, over its tiles; its room comes from what shows of the row after the last whole one, so the section is as tall with it */
+.mh-ann { margin: 0 0 6px; padding: 0 3px; font: 600 12px/16px var(--font); color: var(--ink); } .mh-ann + .bin.rows { height: calc(var(--rows, 1) * 104px + 22px); }
+@media (--phone) { .mh-ann { margin-bottom: 10px; font-size: 14px; line-height: 1.3; } }
 .media-grip { height: 9px; margin: -6px 0 -3px; cursor: ns-resize; position: relative; touch-action: none; } .media-grip::after { content: ""; position: absolute; left: 50%; top: 3px; width: 36px; height: 3px; margin-left: -18px; border-radius: 2px; background: var(--key-hi); opacity: 0; transition: opacity .12s; }
 .media-grip:hover::after, .media-grip.on::after { opacity: 1; }
 /* Report a Problem or Ask for Something: the kinds across the top; what is sent shows in the fields' place at the same height */

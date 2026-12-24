@@ -305,6 +305,8 @@
   "control.plan.media.playlist_on": "Снова включить в медиасписке {list}: {items}.",
   "control.plan.media.playlist_remove": "Убрать из медиасписка {list}: {items}.",
   "control.plan.media.playlist_seconds": "Показывать каждую картинку медиасписка {list} {seconds} с.",
+  "control.plan.media.playlist_announce": "Всегда показывать медиасписок {list} на слое «Объявления».",
+  "control.plan.media.playlist_announce_off": "Больше не показывать медиасписок {list} всегда на слое «Объявления».",
   "control.plan.media.playlist_stop": "Остановить медиасписок.",
   "control.plan.media.seek": "Перейти в {track} к {at}.",
   "control.plan.media.show": "Показать {item} за текстом.",

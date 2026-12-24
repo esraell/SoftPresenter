@@ -1196,6 +1196,11 @@ function showMedia(id, quiet) {
 // it is replaced directly by an item with When it ends steps of its own, so two tagged videos back to back don't flash the
 // lights, and cleared or replaced by anything else they run, so the lights never stay down (spec 9ed371d, as amended)
 function mediaActsLeave(was, next) { const w = was && mediaById(was); if (!w || (next && next.id === w.id) || (next && (next.ends || []).length)) return; (w.ends || []).forEach(runStep); }
+// A tap in the strip while it shows a media playlist whose clicks play on the Announcements layer (its tick at the computer):
+// that playlist plays there from the one tapped, as a click at the computer does. False: it goes behind the words.
+function announceFrom(list, id) { playAnnMedia(id); }
+const tapAnnounces = id => { const mp = state.mediaView && byId(DOC.mediaPlaylists, state.mediaView), m = mediaById(id);
+  if (!mp || !mp.announce || !m || m.input || !mp.items.includes(id)) return false; announceFrom(mp.id, id); return true; };
 function playMediaPlaylist(id) { const mp = byId(DOC.mediaPlaylists, id); if (!mp || !mp.items.length) return refuse('That playlist is empty'); state.mediaPl = { id, n: 0, left: 8 }; showMedia(mp.items[0], true); render(); }
 
 // What a macro step or a slide's action does.
@@ -1850,7 +1855,7 @@ function deckHTML(d) {
   if (d.kind === 'media') return html`${at}<div class="grp-h" ${open} ${m}><b>${d.title}</b><span class="pill">${d.media && d.media.video ? 'Video' : 'Picture'}</span><span class="sp"></span></div>
     <div class="grid"><button class="slide ${d.media && state.mediaOn === d.media.id ? 'live' : ''} ${d.media ? '' : 'off'}" ${d.media ? { 'data-a': `media:${d.media.id}` } : null}><div class="thumb"><div class="bg" style="background:${d.media ? d.media.bg : '#111'}"></div>${d.media && d.media.poster ? html`<img class="sl-img" src="${d.media.poster}" alt="" draggable="false">` : ''}${d.media && d.media.video ? html`<span class="vlen">${lenText(d.media.length || 0)}</span>` : ''}</div><div class="strip"><span class="lbl say">${touchSay('Click to show it', 'Tap to show it')}</span></div></button></div>`;
   if (d.kind === 'mediaPlaylist') return html`${at}<div class="grp-h" ${open} ${m}><b>${d.title}</b><span class="pill">Media playlist</span><span class="sp"></span></div>
-    <div class="grid"><button class="slide ${d.mp && state.mediaPl && state.mediaPl.id === d.mp.id ? 'live' : ''}" ${d.mp ? { 'data-a': `playMp:${d.mp.id}` } : null}><div class="thumb sh-stack">${d.mp ? d.mp.items.slice(0, 3).map((id, n) => html`<div class="bg" style="background:${(mediaById(id) || {}).bg};inset:${n * 7}% ${(2 - n) * 7}% ${(2 - n) * 7}% ${n * 7}%"></div>`) : ''}</div><div class="strip"><span class="lbl say">${d.mp ? `${d.mp.items.length} items · ${touchSay('click to play them round', 'tap to play them round')}` : 'Gone'}</span></div></button></div>`;
+    <div class="grid"><button class="slide ${d.mp && state.mediaPl && state.mediaPl.id === d.mp.id ? 'live' : ''}" ${d.mp ? { 'data-a': `playMp:${d.mp.id}` } : null}><div class="thumb sh-stack">${d.mp ? d.mp.items.slice(0, 3).map((id, n) => html`<div class="bg" style="background:${(mediaById(id) || {}).bg};inset:${n * 7}% ${(2 - n) * 7}% ${(2 - n) * 7}% ${n * 7}%"></div>`) : ''}</div><div class="strip"><span class="lbl say">${d.mp ? d.mp.announce && d.mp.items.length ? 'Plays on Announcements · over the slides' : `${d.mp.items.length} items · ${touchSay('click to play them round', 'tap to play them round')}` : 'Gone'}</span></div></button></div>`;
   if (d.kind === 'placeholder') return html`${at}<div class="grp-h" ${open} ${m}><b>${d.title}</b><span class="pill">Placeholder</span><span class="sp"></span></div>
     <div class="grid"><button class="sh-slottile" data-a="fillSlot:${d.key}"><span>${I.plus} Choose a song…</span></button></div>`;
   const s = d.song, a = s && arrOf(s), showArr = s && (a || state.arrOpen[s.id]);
@@ -1948,7 +1953,7 @@ function renderMediaStrip() {
   put('media', html`${mediaRowsOn() && !mediaHid() ? html`<div class="media-grip" data-grip="media" title="Drag to give the media more rows, or fewer" aria-label="Drag to give the media more rows, or fewer"></div>` : ''}${state.mediaLook ? mediaHead(mv, mt) : html`<div class="media-h"><span class="cap">Media</span><kbd class="kh">${keyText('⇧⌘M')} then 1–9</kbd><button class="pill" data-a="menu:mediaSrc">${keepWidthOf(mv ? mv.name : 'All Media', ['All Media', ...DOC.mediaPlaylists.map(p => p.name)], 'capped')} ▾</button>
       ${mv ? html`<button class="btn sm" data-a="playMp:${mv.id}">${I.play} Play this playlist</button>${mv.follow ? html`<span class="pill">Follows ${mv.follow}</span>` : ''}` : ''}
       <span class="sp"></span><button class="pill" data-a="menu:mediaTr">${keepWidthOf(mt.kind === 'Cut' ? 'Cut' : `${mt.kind} ${mt.time}s`, M.mediaTr().map(x => x.t))} ▾</button><button class="iconbtn" data-a="addMedia" title="Add pictures or videos">${I.plus}</button><button class="iconbtn sh-mhide ${mediaHid() ? 'up' : ''}" data-a="mediaHide" title="${mediaHid() ? 'Show the media strip' : 'Hide the media strip'}" aria-label="${mediaHid() ? 'Show the media strip' : 'Hide the media strip'}">${I.chev}</button></div>`}
-    <div class="bin ${mediaRowsOn() ? 'rows' : ''}" ${{ hidden: !!mediaHid(), style: mediaRowsOn() ? `--rows:${mediaRows()}` : null }}>${brokenFile('bin') ? brokenCard('The media bin couldn’t be read', 'Its file', 'Until SoftPresenter starts again, pictures and videos can’t be added to it, removed or changed.') : list.length || ups.length ? list.map(m => { const mi = inputOf(m); return html`<button class="clip ${state.mediaOn === m.id ? 'on' : ''} ${state.mediaPick.includes(m.id) ? 'pickd' : ''} ${mi && (onApp() ? mi.off || mi.wait || mi.gone || mi.up === 'waiting' || mi.up === 'none' : !mi.live) ? 'ndi-off' : ''}" ${mi ? { title: mi.kind === 'airplay' ? (mi.live ? `AirPlay: ${mi.device}` : mi.off ? 'AirPlay is switched off' : mi.how) : onApp() && inputSays(mi) ? inputSays(mi) : mi.live || (onApp() && !mi.gone) ? `${mi.plug}: ${mi.from || mi.name}` : mi.gone ? `${mi.name}: ${mi.gone}. It shows as soon as it is back` : `${mi.from} has no signal now. It shows as soon as it has one` } : m.refused ? { title: m.refused } : null} data-a="media:${m.id}" data-m="media:${m.id}" draggable="true" data-drag="media:${m.id}">
+    ${mv && mv.announce && !mediaHid() ? html`<p class="mh-ann">${list.some(m => m.input) ? 'Clicks here play on Announcements; video inputs go behind the words' : 'Clicks here play on the Announcements layer'}</p>` : ''}<div class="bin ${mediaRowsOn() ? 'rows' : ''}" ${{ hidden: !!mediaHid(), style: mediaRowsOn() ? `--rows:${mediaRows()}` : null }}>${brokenFile('bin') ? brokenCard('The media bin couldn’t be read', 'Its file', 'Until SoftPresenter starts again, pictures and videos can’t be added to it, removed or changed.') : list.length || ups.length ? list.map(m => { const mi = inputOf(m); return html`<button class="clip ${state.mediaOn === m.id ? 'on' : ''} ${state.mediaPick.includes(m.id) ? 'pickd' : ''} ${mi && (onApp() ? mi.off || mi.wait || mi.gone || mi.up === 'waiting' || mi.up === 'none' : !mi.live) ? 'ndi-off' : ''}" ${mi ? { title: mi.kind === 'airplay' ? (mi.live ? `AirPlay: ${mi.device}` : mi.off ? 'AirPlay is switched off' : mi.how) : onApp() && inputSays(mi) ? inputSays(mi) : mi.live || (onApp() && !mi.gone) ? `${mi.plug}: ${mi.from || mi.name}` : mi.gone ? `${mi.name}: ${mi.gone}. It shows as soon as it is back` : `${mi.from} has no signal now. It shows as soon as it has one` } : m.refused ? { title: m.refused } : null} data-a="media:${m.id}" data-m="media:${m.id}" draggable="true" data-drag="media:${m.id}">
       <div class="pic ${mi && mi.live && !onApp() ? 'ndi-mov ndi-mov' + mi.look % 3 : ''}" style="background:${m.bg}">${mi && mi.live && !onApp() ? html`<i class="ndi-fig"></i>` : ''}${m.poster ? html`<img class="sl-img" src="${m.poster}" alt="" draggable="false">` : ''}${bdIs(m) ? html`<span class="vlen bd-tag" title="The screens show this picture where they would be black">Backdrop</span>` : ''}${m.video ? state.mediaLook ? html`<span class="vlen mh-v" title="A video${(m.end || (m.loop ? 'loop' : '')) === 'loop' ? ' that plays again from its start' : ''}"><svg width="7" height="8" viewBox="0 0 7 8"><path d="M0 0v8l7-4z" fill="currentColor"/></svg>${m.length ? lenText(m.length) : ''}${(m.end || (m.loop ? 'loop' : '')) === 'loop' ? I.loop : ''}</span>` : html`<span class="vlen">${m.length ? lenText(m.length) : ''}</span>` : ''}${(m.starts || []).length + (m.ends || []).length ? html`<span class="sh-clipacts" aria-label="Does things when it starts or ends">${(m.starts || []).length + (m.ends || []).length}</span>` : ''}${mi && mi.wait ? html`<span class="ap-how">${mi.how}</span>` : ''}${mi ? html`<span class="vlen ndi-b">${mi.live ? html`<i></i>${mi.kind === 'airplay' ? html`<span class="rm-content">${mi.device}</span>` : mi.plug}${m.mute ? ' · muted' : ''}` : mi.kind === 'airplay' ? (mi.off ? 'AirPlay is off' : 'Waiting for a device') : onApp() && mi.up ? (mi.up === 'waiting' ? 'Waiting for a picture' : 'No picture') : onApp() && !mi.gone ? mi.plug : mi.gone ? (mi.kind === 'card' ? 'Not connected' : ndiState() === 'none' ? 'NDI not installed' : 'Not sending') : 'No signal'}</span>` : ''}<span class="sh-clipmore" data-a="menu:media,${m.id}" title="More">${I.more}</span></div><div class="nm" title="${m.name}">${mediaLabel(m)}</div></button>`; }).concat(ups, !mv || state.mediaLook === 3 ? binAddTiles() : [])
            /* the Add tile, as the app has it: after the last item of All Media, a picture's size; drawn quietly here, a thin plus in an empty frame with Add where a name goes */ : typeof phApp === 'function' && phApp() ? (mv && state.mediaLook !== 3 ? html`<p class="ph-empty">This media playlist is empty</p>` : binAddTiles())      /* a phone on the real page: the two Add tiles, as the desktop page draws them */
       : html`<button class="sh-binempty" data-a="addMedia">${I.plus} ${mv ? 'This media playlist is empty. Add pictures or videos' : 'Add pictures or videos to show behind the words'}</button>${!mv && samplesMissing().length ? html`<button class="sh-binempty sh-binsample" data-a="sampleBackgrounds">Or use the sample backgrounds</button>` : ''}`}</div>`);
@@ -1962,6 +1967,7 @@ A.view = ([v]) => { DOC.settings.view = v; render(); };
 
 /* ───────── media bin ───────── */
 A.media = ([id], el, ev) => { if (ev && (ev.metaKey || ev.ctrlKey || ev.shiftKey)) { state.mediaPick.includes(id) ? state.mediaPick.splice(state.mediaPick.indexOf(id), 1) : state.mediaPick.push(id); return render(); } state.mediaPick = [];
+  if (tapAnnounces(id)) return;      // in a media playlist that always plays there: from this one on
   if (onApp()) return showMedia(id);      // what a tap does with one that plays on the announcements layer is the app's to say
   if (state.ann && state.ann.media === id && !state.annOffSlides) return;      // already showing over the slides: nothing changes
   if (state.annLast === id) return playAnnMedia(id);      // what played on the announcements layer plays there again, every time
@@ -2066,7 +2072,7 @@ function mediaMove(id, toId, after) { const L = mediaOrder();
   const m = mediaById(id), at = mediaById(toId); if (!m || !at || m === at) return; DOC.media.splice(DOC.media.indexOf(m), 1); DOC.media.splice(DOC.media.indexOf(at) + (after ? 1 : 0), 0, m); }
 const mediaShown = () => { const L = mediaOrder(); return (L ? L.map(mediaById).filter(Boolean) : DOC.media).filter(m => !m.deck).map(m => m.id); };
 M.media = ([id]) => { const m = mediaById(id), d = decks().find(x => x.key === state.openItem && x.song) || decks().find(x => x.song); return [
-  { t: 'Show', app: 'show', f: () => showMedia(id) },
+  { t: 'Show', app: 'show', f: () => tapAnnounces(id) || showMedia(id) },
   { t: 'Play on Announcements Layer', app: 'show', f: () => playAnnMedia(id) },
   m.input && { t: 'Change Input…', f: () => inputSheet(m.id) },
   m.input && { t: 'Sound', on: !m.mute, f: () => mutate(() => { m.mute = !m.mute; }) },
@@ -6386,6 +6392,9 @@ const REMOTE_WORDS = {
    "New notices": "Neue Meldungen",
    "Notices: New notices": "Meldungen: neue Meldungen",
    "This media playlist is empty": "Diese Medienliste ist leer",
+   "Clicks here play on the Announcements layer": "Klicks hier gehen auf die Ankündigungsebene",
+   "Clicks here play on Announcements; video inputs go behind the words": "Klicks gehen auf die Ankündigungen, Videoeingänge hinter den Text",
+   "Plays on Announcements · over the slides": "Auf Ankündigungen · über den Folien",
    "1 step": "1 Schritt",
    "when SoftPresenter opens": "beim Öffnen von SoftPresenter",
    "Run": "Ausführen",
@@ -7426,6 +7435,9 @@ const REMOTE_WORDS = {
    "New notices": "Avisos nuevos",
    "Notices: New notices": "Avisos: avisos nuevos",
    "This media playlist is empty": "Esta lista multimedia está vacía",
+   "Clicks here play on the Announcements layer": "Los clics aquí se reproducen en la capa de anuncios",
+   "Clicks here play on Announcements; video inputs go behind the words": "Los clics van a los anuncios; las entradas de vídeo, detrás de la letra",
+   "Plays on Announcements · over the slides": "Va a los anuncios · sobre las diapositivas",
    "1 step": "1 paso",
    "when SoftPresenter opens": "al abrir SoftPresenter",
    "Run": "Ejecutar",
@@ -8466,6 +8478,9 @@ const REMOTE_WORDS = {
    "New notices": "Новые уведомления",
    "Notices: New notices": "Уведомления: новые уведомления",
    "This media playlist is empty": "Этот медиасписок пуст",
+   "Clicks here play on the Announcements layer": "Нажатия здесь — на слой объявлений",
+   "Clicks here play on Announcements; video inputs go behind the words": "Нажатия — на слой объявлений; видеовходы — за словами",
+   "Plays on Announcements · over the slides": "На слой объявлений · поверх слайдов",
    "1 step": "1 шаг",
    "when SoftPresenter opens": "при запуске SoftPresenter",
    "Run": "Запустить",
@@ -9506,6 +9521,9 @@ const REMOTE_WORDS = {
    "New notices": "Нові сповіщення",
    "Notices: New notices": "Сповіщення: нові сповіщення",
    "This media playlist is empty": "Цей медіасписок порожній",
+   "Clicks here play on the Announcements layer": "Натискання тут — у шар оголошень",
+   "Clicks here play on Announcements; video inputs go behind the words": "Натискання — у шар оголошень; відеовходи — за словами",
+   "Plays on Announcements · over the slides": "У шар оголошень · поверх слайдів",
    "1 step": "1 крок",
    "when SoftPresenter opens": "під час запуску SoftPresenter",
    "Run": "Запустити",
@@ -10367,7 +10385,7 @@ function remoteApply(all, changed = []) {
       refused: typeof b.refused === 'string' ? b.refused : '',      /* why it can't be shown now, in the app's words */
       sent: b.sent === true,      /* sent from a page: its file goes with it when it is deleted (16 December) */
       ...(b.input && okId(b.input.id) ? { input: b.input.id, inputName: String(b.input.name || b.name || ''), inputFrom: String(b.input.computer || ''), inputKind: ['network', 'device', 'airplay'].includes(b.input.kind) ? b.input.kind : b.input.computer ? 'network' : '', bg: '#262626' } : {}) }));      /* a video input: the app's page id for its source (16 December) */
-    DOC.mediaPlaylists = ((P.bin || {}).playlists || []).filter(p => okId(p.id)).map(p => ({ id: p.id, name: p.name, items: (Array.isArray(p.items) ? p.items : []).map(x => x && typeof x === 'object' ? x.id : x).filter(okId), follow: null }));      // the app sends each playlist's items (15 December)
+    DOC.mediaPlaylists = ((P.bin || {}).playlists || []).filter(p => okId(p.id)).map(p => ({ id: p.id, name: p.name, items: (Array.isArray(p.items) ? p.items : []).map(x => x && typeof x === 'object' ? x.id : x).filter(okId), follow: null, announce: p.announce === true }));      // the app sends each playlist's items (15 December)
   }
   if (has('inputs') || has('bin')) remoteInputs();
   if (has('timers')) DOC.timers = (P.timers || []).filter(t => okId(t.id)).map(t => { const k = t.kind || {};
@@ -10723,10 +10741,11 @@ remoteWrap('runKeyAction', (orig, does, e) => { const word = WORDS_KEYS[does]; i
 // bin: with tiles dragged to new places a number can be a second stale, and a tap would show a different picture (the app's
 // media-updates review, 28 November). An older app, which knows only numbers and names, gets those.
 remoteWrap('showMedia', (orig, id) => { const m = mediaById(id); if (m) remoteSend(['media', 'show', REMOTE.mediaById ? m.id : m.num || m.name]); });
-remoteWrap('playMediaPlaylist', (orig, id) => { const mp = byId(DOC.mediaPlaylists, id); if (mp) remoteSend(['media-playlist', 'play', mp.name]); });
+remoteWrap('playMediaPlaylist', (orig, id) => { const mp = byId(DOC.mediaPlaylists, id); if (mp) remoteSend(mp.announce ? ['announce', 'media-playlist', mp.id] : ['media-playlist', 'play', mp.name]); });
 // The announcements layer: a presentation, or a picture or video, by its own id
 remoteWrap('playAnnSong', (orig, id) => { const s = songById(id), n = s && (s.appId || s.num); if (n) remoteSend(['announce', n]); });
 remoteWrap('playAnnMedia', (orig, id) => { const m = mediaById(id); if (m) remoteSend(['announce', 'media', REMOTE.mediaById ? m.id : m.num || m.name]); });
+remoteWrap('announceFrom', (orig, list, id) => remoteSend(['announce', 'media-playlist', list, '--from', id]));      // only an app that sends the tick (`announce`) is asked this: it knows --from
 remoteWrap('versionKeep', (orig, keep) => remoteSend(['version', 'keep', keep ? 'on' : 'off']));
 remoteWrap('versionUse', (orig, id, keep) => remoteSend(id ? ['version', 'use', versionName(id), ...(keep ? ['--keep'] : [])] : ['version', 'off']));
 // A change is refused, and what the page would have said after it ("Added 2 songs…") is not said: in the same turn a

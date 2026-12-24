@@ -433,6 +433,7 @@ mod tests {
             sample: false,
             seconds: None,
             own: Vec::new(),
+            announce: false,
         };
         let turn = MediaTurn { playlist: playlist.id, place: 2, of: 5, next: Some("Olive".to_owned()) };
         let mut state = HomeState {

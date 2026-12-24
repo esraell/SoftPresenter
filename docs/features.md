@@ -1561,8 +1561,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   “<playlist>”** keeps an item in the playlist and has the playlist pass over it when it plays
   (on the media layer and on the Announcements layer alike), and Turn On brings it back: its
   tile is dimmed and says OFF meanwhile. **Show For** gives a
-  picture a time of its own in that playlist (3 to 60 seconds, shown on its tile, or the
-  playlist's time), and a video one too: **To Its End** (as it comes), or a time from the same
+  picture a time of its own in that playlist (3 to 60 seconds, or any up to an hour typed on the
+  tile with **Another Time…**: Return keeps it, Escape leaves it, and 0 is the
+  playlist's time; its tile says it), and a video one too: **To Its End** (as it comes), or a time from the same
   list, after which the playlist goes on, or at the video's end if that comes first, on the
   media layer and the Announcements layer alike (its tile then says the time before its
   length, "30 s · 1:12"; one video alone in a playlist still loops, and when another item is
@@ -1578,10 +1579,12 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   file and plays the video to its end. The
   playlist's own jobs are in the first key's menu while it is shown, under its name: **Play
   This Playlist**, which plays it round and round on the media layer, behind the words, even
-  for a playlist that last played on the Announcements layer (**Stop This Playlist** while it
-  does; greyed, with the reason, while nothing in it is on), Play on Announcements Layer, Add
+  for a playlist that last played on the Announcements layer (one set to always play there plays
+  there; **Stop This Playlist** while it
+  does; greyed, with the reason, while nothing in it is on), Play on Announcements Layer,
+  **Always Play on Announcements Layer** (see the Announcements layer), Add
   to Playlist, **Each Picture** (the playlist's time for all its pictures, 8 seconds until one
-  is chosen), **Rename** (typed in the key itself: Return keeps it, Escape leaves it), Follow
+  is chosen; Another Time… types any number of seconds in the key), **Rename** (typed in the key itself: Return keeps it, Escape leaves it), Follow
   a Folder… or Stop Following the Folder, and Delete. The key says under the pointer which
   folder a playlist follows. While the playlist plays, on either layer, every picture's tile says the time it
   gets. A picture clicked on its own stays up, whatever its time: only a playlist playing goes
@@ -1783,7 +1786,11 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   right-click (and ⋯) menu of a song, a picture or video in the media bin, a picture, video or
   media playlist in a playlist, and in the menu of the first key over the media (All Media) for the media playlist shown. A
   song's slides go round by themselves (each for its Go to Next time, or 8 seconds), dissolving
-  from one to the next; a picture stays; a video loops (such as the church's one announcements
+  from one to the next, from the first; **Play on Announcements Layer from This Slide**, last in a
+  slide's menu (`sp announce SONG --slide N`), starts at that slide, goes on by itself and comes
+  round to the first. Next, the slide on screen and the song itself are as they were: it is
+  stopped as any announcement is, by the Announce key, Clear Announcements, Clear All or a slide
+  going on screen; a picture stays; a video loops (such as the church's one announcements
   video); a media playlist shows its pictures (each for its time: its own in the playlist, the
   playlist's, or 8 seconds) and videos (to their end, or for a time of their own) in turn, round and round, past the items
   switched off in it, and one video alone loops. To leave a song's slide out of the round
@@ -1810,9 +1817,22 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   loop), or when it is in the media playlist that follows the Canva Sync folder. One in a media
   playlist plays that playlist round, from it. A click on what the layer shows already changes
   nothing (a video isn't started again); one that a slide took off goes back over the slides.
+  **Always Play on Announcements Layer**, a tick in a media playlist's own menu, has it play there
+  however it is started: Play This Playlist, `sp media-playlist play`, a click on the playlist or
+  the keys; a click on a picture or video in it while the strip shows it plays it there from that
+  one. It is kept with the playlist (an older version
+  passes over it), and the playlist says so in words before anybody clicks: over its tiles
+  ("Clicks here play on the Announcements layer") and on its tile in the middle ("Plays on
+  Announcements"). The same picture in All Media goes where it always went. A pack doesn't carry
+  the tick. Switched off, clicks go behind the words again (while it still plays there they go on
+  there, and so does its Play, until it has left the layer or a
+  slide has taken it off all but a lobby screen). Switched on while it goes round behind
+  the words, its next start takes the round to the Announcements layer; the picture behind stays. A video input in it always goes behind the words, and the
+  line then says so. `sp media-playlist stop` ends its round there when none goes round behind the
+  words. A phone's or browser's media strip says the same line and does the same, and so does its tile in the middle.
   While a picture or video plays there, it is ringed in orange in the media strip and its
-  playlist item is lit, as on the media layer. A media playlist's Play, `sp media show` and a macro's
-  Show a Picture or Video step still put it behind the words.
+  playlist item is lit, as on the media layer. The Play of a media playlist without the tick, `sp
+  media show` and a macro's Show a Picture or Video step still put it behind the words.
 - **Media slides**: drag pictures or videos from Media into a song's slides. Near a slide's
   edge (the outer 30% of its width among the tiles, of its height in the words and table
   views) and anywhere in the room between two slides, one ink bar in the gap (a line between
@@ -5112,7 +5132,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   `macro move NAME N to M`, `macro remove`, `macro delete`), audio (`audio add FILE…
   [to PLAYLIST]`, `audio playlist new|delete|use|rename`, `audio track move|rename|remove`, `audio next|previous`, `audio shuffle|through|loop
   on|off`, `audio crossfade SECONDS`, `audio seek TIME`) and media playlists (`media-playlist new`, `add ITEM… to`,
-  `remove ITEM… from`, `items NAME`, `off|on ITEM… in NAME`, `seconds NAME N|usual`,
+  `remove ITEM… from`, `items NAME`, `off|on ITEM… in NAME`, `announce NAME on|off`, `seconds NAME N|usual`,
   `item-seconds ITEM… in NAME N|usual`, `follow NAME FOLDER|off`, `delete`). `stage layouts` lists the stage
   layouts and the screens showing each.
 - Audio play, next and previous wait up to five seconds for the track to open. If another track

@@ -5,6 +5,8 @@
   "slides.media.show": "Haz clic para mostrarlo",
   "slides.media.show_hint": "Mostrarlo en las pantallas",
   "slides.playlist.gone": "Ya no existe",
+  "slides.playlist.announces": "Va a los anuncios · sobre las diapositivas",
+  "slides.playlist.announces.hint": "Reproducirla en la capa de anuncios, sobre las diapositivas, en bucle",
   "slides.playlist.empty": "Aún no tiene nada",
   "slides.playlist.playing": "Reproduciéndose en bucle",
   "slides.playlist.click": [
@@ -121,6 +123,9 @@
   "slides.menu.go_next.none": "Nunca",
   "slides.menu.go_next.after": "A los {n} segundos",
   "slides.menu.hot_key": "Tecla rápida",
+  "slides.menu.announce": "Reproducir en la capa de anuncios desde esta diapositiva",
+  "slides.menu.announce.hint": "Desde aquí pasa sola en bucle sobre las diapositivas, cada una durante su tiempo o 8 segundos. Se para al borrar los anuncios o al poner una diapositiva en pantalla",
+  "slides.menu.announce.off": "Esta diapositiva está desactivada. Actívala primero",
   "slides.menu.hot_key.none": "Ninguna",
   "slides.menu.checked": "Marcar como revisada",
   "slides.menu.copy_style": "Copiar estilo",

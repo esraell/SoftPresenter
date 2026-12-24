@@ -95,6 +95,7 @@
   "mcp.confirm.pick": "Вибрати слайд {slide} із {song}, щоб показати його наступним.",
   "mcp.confirm.start": "Запустити {item} на екранах для залу.",
   "mcp.confirm.announce": "Відтворити {item} на шарі «Оголошення».",
+  "mcp.confirm.announce_slide": "Відтворити {song} на шарі «Оголошення», починаючи зі слайда {slide}: {words}",
   "mcp.confirm.hide_words": "Прибрати слова зі слайда {slide} із {song}.",
   "mcp.confirm.open": "Відкрити {item} у вікні.",
   "mcp.confirm.media": "Показати {item} за текстом.",

@@ -61,17 +61,30 @@ fn slides_picker_id() -> egui::Id {
     egui::Id::unique("media row slides transition")
 }
 
-/// Which media playlist's name is being typed in the first key, and whether the field has
-/// been given the keyboard yet.
+/// What of a media playlist is typed in the first key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Typed {
+    Name,
+    /// How long it shows each picture (Each Picture > Another Time…).
+    Seconds,
+}
+
+/// Which media playlist's name, or time, is being typed in the first key, and whether the field
+/// has been given the keyboard yet.
 #[derive(Clone, Copy)]
 struct Renaming {
     playlist: sp_model::Uuid,
+    what: Typed,
     begun: bool,
 }
 
 /// Starts typing the media playlist's name in the first key, all of it picked.
 pub(crate) fn rename(ctx: &egui::Context, playlist: sp_model::Uuid) {
-    ctx.data_mut(|data| data.insert_temp(rename_id(), Renaming { playlist, begun: false }));
+    type_in_key(ctx, playlist, Typed::Name);
+}
+
+fn type_in_key(ctx: &egui::Context, playlist: sp_model::Uuid, what: Typed) {
+    ctx.data_mut(|data| data.insert_temp(rename_id(), Renaming { playlist, what, begun: false }));
 }
 
 /// Where the row's keys are, for a row `wide`: the name key is as wide as the longest name it
@@ -288,28 +301,48 @@ fn undo_key(ui: &egui::Ui, rect: Rect, id: egui::Id, icon: Icon, enabled: bool) 
 }
 
 /// The first key: the name of what the strip shows, and its menu. While a playlist's name is
-/// being typed (Rename, or a playlist just made), the key is the field it is typed in.
+/// being typed (Rename, or a playlist just made), or its time for each picture (Another Time…),
+/// the key is the field it is typed in.
 fn picker(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, rect: Rect, shown: Option<usize>) {
     let renaming = ui.data(|data| data.get_temp::<Renaming>(rename_id()));
     if let Some(renaming) = renaming
         && let Some(at) = shown.filter(|at| state.media_playlists[*at].id == renaming.playlist)
     {
-        let id = rename_id().with(renaming.playlist);
-        let current = state.media_playlists[at].name.clone();
+        let id = rename_id().with((renaming.playlist, renaming.what));
+        let current = match renaming.what {
+            Typed::Name => state.media_playlists[at].name.clone(),
+            Typed::Seconds => state.media_playlists[at].seconds.map(|seconds| seconds.to_string()).unwrap_or_default(),
+        };
         if !renaming.begun {
             kit::select_all(ui, id, &current);
             ui.data_mut(|data| data.insert_temp(rename_id(), Renaming { begun: true, ..renaming }));
         }
-        let field = kit::edit_field(ui, rect, id, &current, t("media.name", "Name"));
+        let field = match renaming.what {
+            Typed::Name => kit::edit_field(ui, rect, id, &current, t("media.name", "Name")),
+            Typed::Seconds => seconds_field(id, &current, &crate::media::PICTURE_SECONDS.to_string()).show(ui, rect),
+        };
         crate::studio::name_typed(&field.response);
-        if let Some(name) = field.kept {
-            state.media_playlists[at].name = name;
-            state.media_playlists_changed = true;
+        match (field.kept, renaming.what) {
+            (Some(name), Typed::Name) => {
+                state.media_playlists[at].name = name;
+                state.media_playlists_changed = true;
+            }
+            (Some(typed), Typed::Seconds) => match typed_seconds(&typed) {
+                Ok(seconds) => set_picture_seconds(state, at, seconds),
+                Err(why) => state.notices.refuse(why),
+            },
+            (None, _) => {}
         }
-        let response = field.response.hint(t(
-            "mediarow.rename.hint",
-            "Type the playlist\u{2019}s name; Return keeps it, Escape leaves it as it was",
-        ));
+        let response = field.response.hint(match renaming.what {
+            Typed::Name => t(
+                "mediarow.rename.hint",
+                "Type the playlist\u{2019}s name; Return keeps it, Escape leaves it as it was",
+            ),
+            Typed::Seconds => t(
+                "mediarow.each_picture.field.hint",
+                "Type how many seconds this playlist shows each picture; 0 for the usual time. Return keeps it, Escape leaves it as it was",
+            ),
+        });
         if renaming.begun && !response.has_focus() {
             ui.data_mut(|data| data.remove::<Renaming>(rename_id()));
         }
@@ -413,10 +446,15 @@ fn playlist_jobs(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, at: usiz
     } else if empty {
         kit::menu_row_greyed(ui, true, play_words()).greyed(crate::studio::nothing_to_play());
     } else {
-        let row = kit::menu_row(ui, Some(false), None, play_words()).hint(t(
-            "media.play_playlist.hint",
-            "Plays it behind the words, on the media layer: its pictures (each for its time) and videos (to their end, or for a time of their own) in turn, round and round",
-        ));
+        let hint = if state.media_playlists[at].announce {
+            t("slides.playlist.announces.hint", "Play it on the Announcements layer, over the slides, round and round")
+        } else {
+            t(
+                "media.play_playlist.hint",
+                "Plays it behind the words, on the media layer: its pictures (each for its time) and videos (to their end, or for a time of their own) in turn, round and round",
+            )
+        };
+        let row = kit::menu_row(ui, Some(false), None, play_words()).hint(hint);
         if clicked_by_pointer(&row) {
             state.media_request = Some(MediaRequest::PlayPlaylist(Some(id)));
         }
@@ -431,6 +469,21 @@ fn playlist_jobs(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, at: usiz
         ),
         empty.then_some(crate::studio::nothing_to_play()),
     );
+    // Where it plays from now on, however it is started: kept with the playlist, and said over its tiles.
+    let announce = state.media_playlists[at].announce;
+    if kit::menu_row(ui, Some(announce), None, t("mediarow.clicks_announce", "Always Play on Announcements Layer"))
+        .hint(t(
+            "mediarow.clicks_announce.hint",
+            "However you start it (a click on it, on a picture or video in it here, or Play This Playlist), it plays over the slides, not behind the words. It stays so until you switch it off",
+        ))
+        .clicked()
+    {
+        state.media_playlists[at].announce = !announce;
+        state.media_playlists_changed = true;
+        if announce {
+            crate::announcements::clicks_let_go(state, id);
+        }
+    }
     let front = state.services.front().name.clone();
     if kit::menu_row(ui, Some(false), None, &add_to_playlist_words(&front))
         .hint(t(
@@ -448,11 +501,14 @@ fn playlist_jobs(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, at: usiz
         for seconds in crate::media::PICTURE_TIMES {
             if kit::menu_row(ui, Some(seconds == now), None, &crate::studio::seconds_words(seconds)).no_hint().clicked()
             {
-                // The usual time is kept as no time at all, as a playlist never given one.
-                let chosen = (seconds != crate::media::PICTURE_SECONDS).then_some(seconds);
-                state.media_playlists_changed |= state.media_playlists[at].seconds != chosen;
-                state.media_playlists[at].seconds = chosen;
+                set_picture_seconds(state, at, Some(seconds));
             }
+        }
+        if another_time_row(ui, Some(now))
+            .hint(t("mediarow.each_picture.another.hint", "Type any number of seconds, in the key"))
+            .clicked()
+        {
+            type_in_key(ui.ctx(), id, Typed::Seconds);
         }
     });
     each.hint(t(
@@ -486,6 +542,134 @@ fn playlist_jobs(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, at: usiz
         state.media_playlists.remove(at);
         state.media_playlist_shown = None;
         state.media_playlists_changed = true;
+    }
+}
+
+/// Sets how long the media playlist at `at` shows each picture. The usual time is kept as no time
+/// at all, as a playlist never given one.
+fn set_picture_seconds(state: &mut HomeState, at: usize, seconds: Option<u32>) {
+    let chosen = seconds.filter(|seconds| *seconds != crate::media::PICTURE_SECONDS);
+    state.media_playlists_changed |= state.media_playlists[at].seconds != chosen;
+    state.media_playlists[at].seconds = chosen;
+}
+
+/// The last row of a menu of times: any other, typed. With one in use that the menu has no row
+/// for, it says it and is the row ticked.
+fn another_time_row(ui: &mut egui::Ui, now: Option<u32>) -> egui::Response {
+    let typed = now.filter(|seconds| !crate::media::PICTURE_TIMES.contains(seconds));
+    let words = match typed {
+        Some(seconds) => tf(
+            "media.another_time.now",
+            "{time}, or Another\u{2026}",
+            &[("time", &crate::studio::seconds_words(seconds))],
+        ),
+        None => t("media.another_time", "Another Time\u{2026}").to_owned(),
+    };
+    kit::menu_row(ui, Some(typed.is_some()), None, &words)
+}
+
+/// The field a time is typed in, in whole seconds; `faint` while it is empty.
+fn seconds_field<'a>(id: egui::Id, current: &'a str, faint: &'a str) -> kit::EditField<'a> {
+    kit::EditField::new(id, current).faint(faint).takes_empty().fixed_width()
+}
+
+/// A time typed by hand, in seconds: nothing, or 0, is no time of its own. Refused, it says why.
+fn typed_seconds(typed: &str) -> Result<Option<u32>, String> {
+    let longest = crate::media::LONGEST_PICTURE;
+    match typed.trim() {
+        "" => Ok(None),
+        typed => match typed.parse::<u32>() {
+            Ok(0) => Ok(None),
+            Ok(seconds) if seconds <= longest => Ok(Some(seconds)),
+            _ => Err(tf(
+                "media.another_time.refused",
+                "A time is a whole number of seconds, up to {longest}.",
+                &[("longest", &longest.to_string())],
+            )),
+        },
+    }
+}
+
+/// The tile a time is being typed on (Show For > Another Time…): in which media playlist, for
+/// which of its files (every item picked out of the clicked one's kind), in which pass it was
+/// asked for, and whether the field has been given the keyboard yet.
+#[derive(Clone)]
+struct TypingTime {
+    playlist: sp_model::Uuid,
+    item: sp_model::Uuid,
+    files: Vec<std::path::PathBuf>,
+    asked: u64,
+    begun: bool,
+}
+
+fn typing_time_id() -> egui::Id {
+    egui::Id::unique("media tile time")
+}
+
+/// Starts typing the time `files` have of their own in a media playlist, on the tile of `item`.
+pub(crate) fn type_time(
+    ctx: &egui::Context,
+    playlist: sp_model::Uuid,
+    item: sp_model::Uuid,
+    files: Vec<std::path::PathBuf>,
+) {
+    let typing = TypingTime { playlist, item, files, asked: ctx.cumulative_pass_nr(), begun: false };
+    ctx.data_mut(|data| data.insert_temp(typing_time_id(), typing));
+}
+
+/// The field a tile's own time is typed in, in the corner of its picture that says it, in the
+/// view of the media playlist it was asked for in: Return keeps it, Escape leaves it. Emptied, or
+/// 0, a picture has the playlist's time again, and a video plays to its end. A tile that wasn't
+/// drawn just after it was asked for (another view was opened) never has it: come upon later, the
+/// field would take the keyboard unasked.
+pub(crate) fn time_field(ui: &mut egui::Ui, state: &mut HomeState, item: &sp_model::MediaItem, picture: Rect) {
+    let typing = ui.data(|data| data.get_temp::<TypingTime>(typing_time_id()));
+    let Some(typing) = typing.filter(|now| now.item == item.id && state.media_playlist_shown == Some(now.playlist))
+    else {
+        return;
+    };
+    if !typing.begun && ui.ctx().cumulative_pass_nr() > typing.asked + 3 {
+        ui.data_mut(|data| data.remove::<TypingTime>(typing_time_id()));
+        return;
+    }
+    let Some(at) = state.media_playlists.iter().position(|playlist| playlist.id == typing.playlist) else { return };
+    let playlist = &state.media_playlists[at];
+    // What it says at first: the time they all have, or nothing when they differ.
+    let mut times = typing.files.iter().map(|file| playlist.own_seconds(file));
+    let first = times.next().flatten().filter(|first| times.all(|time| time == Some(*first)));
+    let current = first.map(|seconds| seconds.to_string()).unwrap_or_default();
+    let video = crate::media::is_video(&item.path);
+    let usual = playlist.seconds.unwrap_or(crate::media::PICTURE_SECONDS).to_string();
+    let id = typing_time_id().with((typing.playlist, item.id));
+    if !typing.begun {
+        kit::select_all(ui, id, &current);
+        ui.data_mut(|data| data.insert_temp(typing_time_id(), TypingTime { begun: true, ..typing.clone() }));
+    }
+    let field = Rect::from_min_max(picture.max - vec2(84.0, 26.0), picture.max - vec2(4.0, 4.0));
+    let edited = seconds_field(id, &current, if video { "" } else { &usual }).show(ui, field);
+    crate::studio::name_typed(&edited.response);
+    match edited.kept.as_deref().map(typed_seconds) {
+        Some(Ok(seconds)) => {
+            for file in &typing.files {
+                state.media_playlists_changed |= state.media_playlists[at].set_own_seconds(file, seconds);
+            }
+        }
+        Some(Err(why)) => state.notices.refuse(why),
+        None => {}
+    }
+    let response = edited.response.hint(if video {
+        t(
+            "media.show_for.video.field.hint",
+            "Type how many seconds to show it; 0 plays it to its end. Return keeps it, Escape leaves it as it was",
+        )
+    } else {
+        t(
+            "media.show_for.field.hint",
+            "Type how many seconds to show it; 0 for the playlist\u{2019}s time. Return keeps it, Escape leaves it as it was",
+        )
+    });
+    if typing.begun && !response.has_focus() {
+        ui.data_mut(|data| data.remove::<TypingTime>(typing_time_id()));
     }
 }
 
@@ -1077,6 +1261,13 @@ fn in_playlist_rows(
                 });
             }
         }
+        if another_time_row(ui, own)
+            .hint(t("media.show_for.another.hint", "Type any number of seconds, on its picture"))
+            .clicked()
+        {
+            let files = paths.iter().filter(|path| crate::media::is_video(path) == video).cloned().collect();
+            type_time(ui.ctx(), playlist.id, item.id, files);
+        }
     });
     show_for.hint(if video {
         t(
@@ -1294,6 +1485,46 @@ mod tests {
         assert!(show.fit_media_by_shape(id, (1080, 1920)).is_none(), "the choice stays");
         click_row(&ctx, &show, &mut state, 0, "Scaling", &mut time);
         assert_eq!(rows(&show, &mut state), [true, false, false], "filling the screen");
+    }
+
+    /// A time typed by hand is whole seconds up to an hour; nothing and 0 are no time of its own.
+    #[test]
+    fn a_time_typed_is_whole_seconds_and_nothing_or_0_is_the_usual() {
+        for (typed, seconds) in [("7", Some(7)), (" 12 ", Some(12)), ("3600", Some(3600)), ("", None), ("0", None)] {
+            assert_eq!(typed_seconds(typed), Ok(seconds), "{typed:?}");
+        }
+        for typed in ["3601", "-5", "2.5", "soon"] {
+            assert!(typed_seconds(typed).is_err(), "{typed:?}");
+        }
+    }
+
+    /// Show For ends with Another Time…, which asks for a field on the tile, for the picked out
+    /// items of the clicked one's kind.
+    #[test]
+    fn another_time_is_typed_for_the_picked_items_of_the_same_kind() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let mut show = Show::new(Vec::new());
+            let mut playlist = crate::media::Playlist::new("Loop".to_owned());
+            for name in ["One.png", "Two.png", "Film.mp4"] {
+                show.add_media(sp_model::MediaItem::new(name.into(), name.into()));
+                playlist.files.push(name.into());
+            }
+            let id = playlist.id;
+            let mut state = HomeState {
+                media_playlist_shown: Some(id),
+                media_playlists: vec![playlist],
+                picked_media: vec![0, 1, 2],
+                ..HomeState::default()
+            };
+            let ctx = egui::Context::default();
+            crate::studio::apply_style(&ctx);
+            let mut time = 0.0;
+            click_row(&ctx, &show, &mut state, 0, "Show For", &mut time);
+            click_row(&ctx, &show, &mut state, 0, "Another Time\u{2026}", &mut time);
+            let asked = ctx.data(|data| data.get_temp::<TypingTime>(typing_time_id())).expect("asked for");
+            assert_eq!((asked.playlist, asked.item), (id, show.media()[0].id));
+            assert_eq!(asked.files, ["One.png", "Two.png"].map(std::path::PathBuf::from));
+        });
     }
 
     #[test]

@@ -246,7 +246,7 @@ fn bin_part<'a>(
             .filter_map(|own| Some((id_of(&own.file)?.to_string(), json!(p.own_seconds(&own.file)?))))
             .collect();
         json!({"id": p.id, "name": p.name, "seconds": p.seconds.unwrap_or(crate::media::PICTURE_SECONDS),
-               "items": items, "off": off, "times": times})
+               "items": items, "off": off, "times": times, "announce": p.announce})
     };
     let playlists: Vec<Value> = playlists.iter().map(playlist).collect();
     json!({"items": items, "playlists": playlists, "by_id": true})
@@ -1658,6 +1658,7 @@ mod tests {
         let items: Vec<MediaItem> =
             (0..5_000).map(|n| MediaItem::new(format!("Picture {n}"), format!("/bin/{n}.png").into())).collect();
         let mut round = crate::media::Playlist::new("Round".to_owned());
+        round.announce = true;
         round.files = items.iter().rev().map(|item| item.path.clone()).chain(["/gone.png".into()]).collect();
         let counted = || std::cell::Cell::new(0);
         let (seen, read, refused) = (counted(), counted(), counted());
@@ -1679,6 +1680,7 @@ mod tests {
         assert_eq!(part["items"][7]["number"], 8);
         assert_eq!(part["items"][7]["id"], json!(items[7].id));
         assert_eq!(part["items"][7]["sent"], true);
+        assert_eq!(part["playlists"][0]["announce"], true, "a page says where its clicks go");
         assert_eq!((&part["items"][8]["refused"], &part["items"][9]["refused"]), (&Value::Null, &json!("Missing")));
         // The address a page asks for is the one `remote_draw` takes for the look now.
         let poster =

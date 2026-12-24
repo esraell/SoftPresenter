@@ -5,6 +5,8 @@
   "slides.media.show": "Нажмите, чтобы показать",
   "slides.media.show_hint": "Показать на экранах",
   "slides.playlist.gone": "Удалён",
+  "slides.playlist.announces": "На слой объявлений · поверх слайдов",
+  "slides.playlist.announces.hint": "Показывать его по кругу на слое объявлений, поверх слайдов",
   "slides.playlist.empty": "Пока пусто",
   "slides.playlist.playing": "Воспроизводится по кругу",
   "slides.playlist.click": [
@@ -123,6 +125,9 @@
   "slides.menu.go_next.none": "Нет",
   "slides.menu.go_next.after": "Через {n} с",
   "slides.menu.hot_key": "Горячая клавиша",
+  "slides.menu.announce": "Показать на слое объявлений с этого слайда",
+  "slides.menu.announce.hint": "Отсюда слайды идут сами по кругу поверх остальных, каждый своё время или 8 секунд. Остановить: убрать объявления или вывести слайд на экран",
+  "slides.menu.announce.off": "Этот слайд отключён. Сначала включите его",
   "slides.menu.hot_key.none": "Нет",
   "slides.menu.checked": "Отметить как проверенный",
   "slides.menu.copy_style": "Копировать стиль",

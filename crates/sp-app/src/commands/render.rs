@@ -507,9 +507,14 @@ pub const SECTIONS: &[Section] = &[
             line("macro startup NAME on|off", &["macro.startup"], &["run it when SoftPresenter opens, or not"]),
             line("macro run NAME", &["macro.run"], &[]),
             line(
-                "announce SONG | announce media ITEM | announce media-playlist NAME | announce stop",
-                &["announce", "announce.media", "announce.media-playlist", "announce.stop"],
-                &[],
+                "announce SONG [--slide N] | announce media ITEM | announce stop",
+                &["announce", "announce.media", "announce.stop"],
+                &["goes round by itself until announce stop, or a slide goes on screen"],
+            ),
+            line(
+                "announce media-playlist NAME [--from ITEM]",
+                &["announce.media-playlist"],
+                &["the same of a media playlist, from its first item or the one named"],
             ),
             line(
                 "audio play TRACK | audio pause [on|off] | audio stop | audio volume 0-100 | audio mute on|off",
@@ -573,6 +578,11 @@ pub const SECTIONS: &[Section] = &[
                 &["a picture's or video's own time in it"],
             )
             .at(54),
+            line(
+                "media-playlist announce NAME on|off",
+                &["media-playlist.announce"],
+                &["whether it always plays on the Announcements layer"],
+            ),
             line(
                 "media-playlist follow NAME FOLDER|off | media-playlist delete NAME --yes",
                 &["media-playlist.follow", "media-playlist.follow-off", "media-playlist.delete"],
@@ -1611,7 +1621,10 @@ pub const SECTIONS: &[Section] = &[
             line(
                 "keys set KEY ACTION",
                 &["keys.set"],
-                &["what a key does: keys set esc clear_slide (keys lists the keys", "and the actions)"],
+                &[
+                    "what a key does: keys set esc clear_slide, stage_layout NAME",
+                    "or run_macro NAME (keys lists the keys and the actions)",
+                ],
             ),
             line(
                 "keys add KEY | keys remove KEY",
@@ -2376,9 +2389,10 @@ mod tests {
         // for a passage shown only as it was looked up (`bible … --expect`), and 1 for a step that
         // only goes on in what is on screen (`next --going-on`), and 1 for a file copied into the
         // library (`media copy`), and 1 for a countdown that clears after zero (`timer set …
-        // clear`), less the one that
-        // gives the general names (`presentation …`), which names words, not a shape of its own.
-        assert_eq!(commands, 364, "the help's command lines");
+        // clear`), and 2 for a media playlist on the Announcements layer (from one of its items, and
+        // whether it always plays there), less the one that gives the general names
+        // (`presentation …`), which names words, not a shape of its own.
+        assert_eq!(commands, 366, "the help's command lines");
         let rows: Vec<_> = CATALOG.iter().map(|spec| spec.id).collect();
         assert_eq!(order, rows, "the rows, in the order the help first names them");
     }

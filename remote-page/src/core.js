@@ -755,6 +755,11 @@ function showMedia(id, quiet) {
 // it is replaced directly by an item with When it ends steps of its own, so two tagged videos back to back don't flash the
 // lights, and cleared or replaced by anything else they run, so the lights never stay down (spec 9ed371d, as amended)
 function mediaActsLeave(was, next) { const w = was && mediaById(was); if (!w || (next && next.id === w.id) || (next && (next.ends || []).length)) return; (w.ends || []).forEach(runStep); }
+// A tap in the strip while it shows a media playlist whose clicks play on the Announcements layer (its tick at the computer):
+// that playlist plays there from the one tapped, as a click at the computer does. False: it goes behind the words.
+function announceFrom(list, id) { playAnnMedia(id); }
+const tapAnnounces = id => { const mp = state.mediaView && byId(DOC.mediaPlaylists, state.mediaView), m = mediaById(id);
+  if (!mp || !mp.announce || !m || m.input || !mp.items.includes(id)) return false; announceFrom(mp.id, id); return true; };
 function playMediaPlaylist(id) { const mp = byId(DOC.mediaPlaylists, id); if (!mp || !mp.items.length) return refuse('That playlist is empty'); state.mediaPl = { id, n: 0, left: 8 }; showMedia(mp.items[0], true); render(); }
 
 // What a macro step or a slide's action does.

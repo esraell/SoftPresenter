@@ -96,6 +96,7 @@
   "mcp.confirm.pick": "Elegir la diapositiva {slide} de {song} para que salga después.",
   "mcp.confirm.start": "Empezar {item} en las pantallas del público.",
   "mcp.confirm.announce": "Reproducir {item} en la capa Anuncios.",
+  "mcp.confirm.announce_slide": "Reproducir {song} en la capa Anuncios, desde la diapositiva {slide}: {words}",
   "mcp.confirm.hide_words": "Quitar la letra de la diapositiva {slide} de {song}.",
   "mcp.confirm.open": "Abrir {item} en la ventana.",
   "mcp.confirm.media": "Mostrar {item} detrás de la letra.",

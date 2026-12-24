@@ -1713,13 +1713,19 @@ With editing allowed, `["playlist", "move", "2", "1", "--rev", REV]` moves the w
 
 **`bin`** — the media bin: `{"items": [{"number", "id", "name", "kind": "picture|video", "fit",
 "loop", "poster": "/thumb/<id>/usual/<look>.jpg", "input": null, "sent": false, "refused": null}], "playlists": [{"id", "name", "items":
-["<item id>"], "seconds", "off": ["<item id>"], "times": {"<item id>": 5}}], "by_id": true}`.
+["<item id>"], "seconds", "off": ["<item id>"], "times": {"<item id>": 5}, "announce": false}], "by_id": true}`.
 A media playlist's `items` array contains its bin item IDs in playlist order, including
 switched-off items. An empty playlist has `items: []`. Its `seconds` is how
 long it shows each picture when it plays, `off` the items switched off in it (passed over when
 it plays, and still in it), and `times` the pictures and videos with a time of their own (a video's is the most it is shown:
 the playlist goes on at the video's end if that comes first; a video not in `times` plays to its
 end) (`sp media-playlist items|off|on|seconds|item-seconds` read and change them).
+`announce` is true when it always plays on the Announcements layer. While a page shows that
+playlist, a tap on a picture or video in it is then `["announce", "media-playlist", "<playlist id>",
+"--from", "<item id>"]` (it starts there; what plays there already is left as it is), and its Play
+the same without `--from`. A video input goes behind the words as ever, and so does anything tapped
+outside that playlist. An app without `announce` (an older one) doesn't know `--from` and refuses
+it; it takes `media show` and `media-playlist play`.
 `by_id` says that the commands which name a bin item (`media show`, `media delete`, `media move`,
 `media set` and the others) take the item's `id` in place of its number or name. A page should
 send the `id` when `by_id` is there: an item's `number` changes whenever the bin is put in

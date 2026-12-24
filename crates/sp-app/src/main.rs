@@ -4911,7 +4911,7 @@ impl NextLineAt {
             asked_picture: state.asked_picture.as_ref().map(|asked| asked.id),
             words_cleared_over: state.words_cleared_over,
             gone_on_from: state.gone_on_from,
-            announced_last: state.announced_last,
+            announced_last: announcements::last_announced(state),
             files: state.files.changes(),
             inputs_out: show
                 .media()
@@ -6424,8 +6424,22 @@ impl App {
         self.show.live().map(|at| (at, self.show.build_step(), self.show.position()))
     }
 
+    /// Plays a media playlist item after item, starting with its first: over the slides on the
+    /// Announcements layer when it is set to always play there (or plays there still, let go of
+    /// since: `announcements::starts_announced`), else behind the words. Which of the two it was
+    /// comes back.
+    fn play_media_playlist(&mut self, id: Uuid) -> Result<followed::OnLayer, String> {
+        let state = self.running.as_ref().map(|running| &running.home_state);
+        if state.is_some_and(|state| announcements::starts_announced(state, id)) {
+            self.announce_clicked(announcements::Announce::MediaPlaylist(id), None)?;
+            return Ok(followed::OnLayer::Announcements);
+        }
+        self.play_behind_the_words(id)?;
+        Ok(followed::OnLayer::Media)
+    }
+
     /// Plays a media playlist item after item on the media layer, starting with its first.
-    fn play_media_playlist(&mut self, id: Uuid) -> Result<(), String> {
+    fn play_behind_the_words(&mut self, id: Uuid) -> Result<(), String> {
         self.check_folders(true);
         let Some(first) = self.playlist_media(id).first().copied() else {
             let why =
@@ -6449,7 +6463,7 @@ impl App {
     /// Starts a playing media playlist again, the item it was to show having turned out not to be
     /// one it can. With no other it stops, and isn't said to play any more.
     fn play_again_without_it(&mut self, id: Uuid) {
-        if self.play_media_playlist(id).is_err() {
+        if self.play_behind_the_words(id).is_err() {
             self.stop_media_playlist();
         }
     }
@@ -6529,6 +6543,26 @@ impl App {
         let shown = self.shown_on(layer).is_some_and(|shown| shown.id == item.id);
         state.files.unavailable(&item.path).is_some() && !self.layer_shows_video(layer, item.id)
             || state.files.failed_to_play(&item.path) && !shown
+    }
+
+    /// Whether a media playlist goes round behind the words: it shows what is there, or its next
+    /// picture is still being read.
+    fn playlist_goes_behind(&self) -> bool {
+        self.playlist_shows_live_media() || self.asked_picture().is_some_and(|asked| asked.playlist.is_some())
+    }
+
+    /// `media-playlist stop`: Stop (`stop_media_playlist_as_asked`), wherever `media-playlist play` put it.
+    /// With none going round behind the words, the one on the Announcements layer that is set to
+    /// always play there is what was asked about: its round is over, and the layer is cleared, since
+    /// nothing stays there that doesn't go round. True when it was that one.
+    fn stop_media_playlist_or_announced(&mut self) -> bool {
+        let announced = !self.playlist_goes_behind()
+            && self.running.as_ref().is_some_and(|running| announcements::stops_as_a_playlist(&running.home_state));
+        match announced {
+            true => self.stop_announcements(),
+            false => self.stop_media_playlist_as_asked(),
+        }
+        announced
     }
 
     /// Stop, from the operator: what is on the screens stays up, and what the playlist was still to put
@@ -10543,7 +10577,7 @@ impl App {
             {
                 running.home_state.services.chosen = Some(item);
             }
-            return id.map_or(Ok(()), |id| self.play_media_playlist(id));
+            return id.map_or(Ok(()), |id| self.play_media_playlist(id).map(drop));
         }
         let refused = match (stops.get(item), self.running.as_ref()) {
             (Some(running::Stop::Media(Some(at))), Some(running)) => {

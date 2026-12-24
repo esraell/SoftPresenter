@@ -638,6 +638,8 @@ const ITEM_NUMBER: Param = Param::Number { key: "item", min: 1.0, max: f64::MAX,
 const PLACE: Param = Param::Number { key: "to", min: 1.0, max: f64::MAX, unit: Unit::Place };
 const SLIDE: Param = Param::Number { key: "slide", min: 1.0, max: f64::MAX, unit: Unit::Place };
 const OPT_SLIDE: Param = Param::Optional(&SLIDE);
+const FROM_SLIDE: Param =
+    Param::Optional(&Param::Number { key: "--slide", min: 1.0, max: f64::MAX, unit: Unit::Place });
 /// Which layer's video, after what it is to do: the media layer's unless it names the
 /// Announcements layer's.
 const VIDEO_LAYER: Param = Param::Optional(&Param::Choice { key: "--layer", values: &["media", "announcements"] });
@@ -665,6 +667,7 @@ const TIMER: Param = Param::Name { key: "timer", of: Kind::Timer };
 const MACRO: Param = Param::Name { key: "macro", of: Kind::Macro };
 const STEP: Param = Param::Words { key: "step", most: usize::MAX };
 const MEDIA: Param = Param::Name { key: "item", of: Kind::Media };
+const FROM_ITEM: Param = Param::Optional(&Param::Name { key: "--from", of: Kind::Media });
 const MEDIA_PLAYLIST: Param = Param::Name { key: "playlist", of: Kind::MediaPlaylist };
 const IN_MEDIA_PLAYLIST: Param = Param::Name { key: "in", of: Kind::MediaPlaylist };
 const AUDIO_PLAYLIST: Param = Param::Name { key: "playlist", of: Kind::AudioPlaylist };
@@ -1515,7 +1518,7 @@ pub const CATALOG: &[Spec] = &[
     row("media-playlist.play", Media, &["media-playlist", "play"], Live, Everyone).shows()
         .room()
         .params(&[MEDIA_PLAYLIST])
-        .says("Play a media playlist behind the words.")
+        .says("Play a media playlist behind the words, or on the Announcements layer when it is set to always play there.")
         .ex(&["media-playlist play Loop"]),
     row("media-playlist.stop", Media, &["media-playlist", "stop"], Live, Everyone).shows().runs(&MEDIA_ROWS)
         .room()
@@ -1983,24 +1986,24 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["macro run Start"]),
     row("announce", Show, &["announce"], Live, Everyone).shows()
         .room()
-        .params(&[SONG])
-        .says("Play a song on the Announcements layer.")
-        .ex(&["announce Notices"]),
+        .params(&[SONG, FROM_SLIDE])
+        .says("Play a song on the Announcements layer, round and round, from its first slide or the one given.")
+        .ex(&["announce Notices", "announce Notices --slide 2"]),
     row("announce.media", Show, &["announce", "media"], Live, Everyone).shows()
         .room()
         .params(&[MEDIA])
         .says("Play a picture or video on the Announcements layer.")
         .ex(&["announce media 2"]),
-    row("announce.media-playlist", Show, &["announce", "media-playlist"], Live, Everyone).shows()
-        .room()
-        .params(&[MEDIA_PLAYLIST])
-        .says("Play a media playlist on the Announcements layer.")
-        .ex(&["announce media-playlist Loop"]),
     row("announce.stop", Show, &["announce", "stop"], Live, Everyone).shows()
         .runs(&SHOW)
         .room()
         .says("Stop what plays on the Announcements layer.")
         .ex(&["announce stop"]),
+    row("announce.media-playlist", Show, &["announce", "media-playlist"], Live, Everyone).shows()
+        .room()
+        .params(&[MEDIA_PLAYLIST, FROM_ITEM])
+        .says("Play a media playlist on the Announcements layer, from its first item or the one given.")
+        .ex(&["announce media-playlist Loop", "announce media-playlist Loop --from 2"]),
     row("audio.play", Media, &["audio", "play"], Live, Everyone).beside()
         .room()
         .params(&[Param::Name { key: "track", of: Kind::Track }])
@@ -2157,6 +2160,12 @@ pub const CATALOG: &[Spec] = &[
         .params(&[ITEMS, IN_MEDIA_PLAYLIST, Param::Words { key: "seconds", most: 1 }])
         .says("A picture's or video's own time in a media playlist.")
         .ex(&["media-playlist item-seconds 2 in Loop 5"]).seen(Seen::WhenUp(Kind::MediaPlaylist)),
+    row("media-playlist.announce", Media, &["media-playlist", "announce"], Edit, NotButtons).runs(&MEDIA_ROWS)
+        .room()
+        .params(&[MEDIA_PLAYLIST, ON_OFF])
+        .since(UNRELEASED)
+        .says("Whether a media playlist always plays on the Announcements layer.")
+        .ex(&["media-playlist announce Loop on"]).seen(Seen::WhenUp(Kind::MediaPlaylist)),
     row("media-playlist.follow", Media, &["media-playlist", "follow"], Configure, Computer).runs(&MEDIA_ROWS)
         .params(&[MEDIA_PLAYLIST, Param::File { key: "folder", exists: true }])
         .says("A media playlist follows a folder: what is put in it plays.")

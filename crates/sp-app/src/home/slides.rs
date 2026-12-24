@@ -1367,6 +1367,8 @@ pub fn slide_scroll(
                 Deck::MediaPlaylist { item, id, shown, count, gone, .. } => {
                     let tile = sheet.tile(place, 0);
                     let live = state.media_playing == Some(*id) || crate::announcements::plays_playlist(state, *id);
+                    // Its clicks go to the Announcements layer: said on it, before anybody clicks.
+                    let announces = state.media_playlists.iter().any(|list| list.id == *id && list.announce);
                     let words = if *gone {
                         t("slides.playlist.gone", "Gone").to_owned()
                     } else if *count == 0 {
@@ -1374,6 +1376,8 @@ pub fn slide_scroll(
                     } else if live {
                         let (key, english) = tk("slides.playlist.playing", "Playing round and round");
                         crate::studio::within(ui, key, english, fixed_semibold(12.0), 0.5, tile.width() - 6.0, true)
+                    } else if announces {
+                        t("slides.playlist.announces", "Plays on Announcements \u{b7} over the slides").to_owned()
                     } else {
                         tn(
                             "slides.playlist.click",
@@ -1389,10 +1393,17 @@ pub fn slide_scroll(
                     if !*gone
                         && *count > 0
                         && response
-                            .hint(t(
-                                "slides.playlist.hint",
-                                "Play its pictures (each for its time) and videos in turn, round and round",
-                            ))
+                            .hint(if announces {
+                                t(
+                                    "slides.playlist.announces.hint",
+                                    "Play it on the Announcements layer, over the slides, round and round",
+                                )
+                            } else {
+                                t(
+                                    "slides.playlist.hint",
+                                    "Play its pictures (each for its time) and videos in turn, round and round",
+                                )
+                            })
                             .clicked()
                     {
                         state.services.chosen = Some(*item);
@@ -3972,6 +3983,24 @@ fn slide_menu(
             }
         });
     }
+    ui.separator();
+    announce_from(ui, state, here, slide);
+}
+
+/// Play on Announcements Layer from This Slide, last in a slide's menu, away from what edits it:
+/// the song goes round there by itself from this slide, over the slides. Next and the slide on
+/// screen are as ever. Only the pointer's click starts it, never Return or Space on it.
+fn announce_from(ui: &mut egui::Ui, state: &mut HomeState, here: SlideRef, slide: &Slide) {
+    let words = t("slides.menu.announce", "Play on Announcements Layer from This Slide");
+    let button = ui.add_enabled(slide.enabled, egui::Button::new(words)).hint(t(
+        "slides.menu.announce.hint",
+        "From here it goes round by itself over the slides, each for its Go to Next time or 8 seconds. Clear Announcements stops it, and so does putting a slide on screen",
+    ));
+    let off = t("slides.menu.announce.off", "This slide is disabled. Enable it first");
+    if crate::studio::clicked_by_pointer(&button.reason(off)) {
+        state.announcement_click = Some((crate::announcements::Announce::Song(here.presentation), Some(slide.id)));
+        ui.close();
+    }
 }
 
 /// Whether a slide's label is this one of the Label menu's, given in any language: a slide
@@ -4130,6 +4159,27 @@ mod tests {
             drawn(&ctx, events, |ui| slide_menu(ui, show, state, &song, here, &slide)).drop_without_applying_deltas();
         }
         state.slide_request.take().map(|(_, request)| request)
+    }
+
+    /// A slide's menu plays its song on the Announcements layer from that slide, and changes nothing
+    /// of the song; on a disabled slide the line takes no click.
+    #[test]
+    fn a_slides_menu_plays_its_song_as_announcements_from_that_slide() {
+        const LINE: &str = "Play on Announcements Layer from This Slide";
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let mut second = parse_song_text("Notices", "One\n\nTwo\n");
+            let id = second.slide(1).expect("a slide").1.id;
+            let here = SlideRef { presentation: 1, slide: 1 };
+            let show = Show::new(vec![song("First", 2), Arc::new(second.clone())]);
+            let mut state = HomeState::default();
+            assert_eq!(slide_menu_click(&show, &mut state, here, LINE), None);
+            let asked = state.announcement_click.take();
+            assert_eq!(asked, Some((crate::announcements::Announce::Song(1), Some(id))));
+            second.groups[0].slides[1].enabled = false;
+            let show = Show::new(vec![song("First", 2), Arc::new(second)]);
+            assert_eq!(slide_menu_click(&show, &mut state, here, LINE), None);
+            assert_eq!(state.announcement_click, None, "greyed");
+        });
     }
 
     #[test]

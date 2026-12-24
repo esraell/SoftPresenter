@@ -398,7 +398,7 @@ pub(crate) fn plan_words(seen: &Seen, args: &[String]) -> Option<Result<Planned,
         }
         (
             "media-playlist",
-            "new" | "add" | "remove" | "off" | "on" | "seconds" | "item-seconds" | "follow" | "delete",
+            "new" | "add" | "remove" | "off" | "on" | "seconds" | "item-seconds" | "announce" | "follow" | "delete",
         ) => media_playlist_plan(seen, &second, &args[2..]),
         ("media-playlist", "stop") => Ok(planned(
             Change::StopMediaPlaylist,
@@ -817,7 +817,7 @@ fn picked(seen: &Seen, items: &[String]) -> Result<Vec<(PathBuf, String)>, Strin
         .collect()
 }
 
-/// `media-playlist new|add|remove|off|on|seconds|item-seconds|follow|delete …`.
+/// `media-playlist new|add|remove|off|on|seconds|item-seconds|announce|follow|delete …`.
 fn media_playlist_plan(seen: &Seen, word: &str, words: &[String]) -> Result<Planned, String> {
     let split = crate::service_cli::split_at_word;
     match word {
@@ -867,6 +867,12 @@ fn media_playlist_plan(seen: &Seen, word: &str, words: &[String]) -> Result<Plan
                 _ => Err("media-playlist item-seconds ITEM… in PLAYLIST N|usual".to_owned()),
             },
             [] => Err("media-playlist item-seconds ITEM… in PLAYLIST N|usual".to_owned()),
+        },
+        "announce" => match words {
+            [name @ .., to] if !name.is_empty() && matches!(to.to_lowercase().as_str(), "on" | "off") => {
+                announce_plan(seen, &name.join(" "), to.eq_ignore_ascii_case("on"))
+            }
+            _ => Err("media-playlist announce PLAYLIST on|off".to_owned()),
         },
         "follow" => match words {
             [name @ .., folder] if !name.is_empty() => follow_plan(seen, &name.join(" "), folder),
@@ -1082,6 +1088,37 @@ fn seconds_plan(seen: &Seen, list: &str, items: &[String], typed: &str) -> Resul
     };
     let data = json!({ "does": "item_seconds", "seconds": seconds, "items": all });
     Ok(playlist_planned(state, at, playlist, said.join(" "), (plan_words, data)))
+}
+
+/// `media-playlist announce NAME on|off`: whether it always plays on the Announcements layer,
+/// however it is started.
+fn announce_plan(seen: &Seen, name: &str, on: bool) -> Result<Planned, String> {
+    let at = media_playlist_named(seen, name)?;
+    let state = seen.ready()?;
+    let mut playlist = state.media_playlists[at].clone();
+    let list = playlist.name.clone();
+    playlist.announce = on;
+    let (said, plan_words) = if on {
+        (
+            format!("{list} always plays on the Announcements layer."),
+            tf(
+                "control.plan.media.playlist_announce",
+                "Have the media playlist {list} always play on the Announcements layer.",
+                &[("list", &list)],
+            ),
+        )
+    } else {
+        (
+            format!("{list} no longer always plays on the Announcements layer."),
+            tf(
+                "control.plan.media.playlist_announce_off",
+                "Have the media playlist {list} no longer always play on the Announcements layer.",
+                &[("list", &list)],
+            ),
+        )
+    };
+    let data = json!({ "does": "announce", "on": on });
+    Ok(playlist_planned(state, at, playlist, said, (plan_words, data)))
 }
 
 /// `media-playlist follow NAME FOLDER|off`.
@@ -1611,8 +1648,12 @@ impl crate::App {
             }
             Change::MediaPlaylist { at, playlist, said, follows } => {
                 let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
+                let let_go = (state.media_playlists[at].announce && !playlist.announce).then_some(playlist.id);
                 state.media_playlists[at] = *playlist;
                 state.media_playlists_changed = true;
+                if let Some(id) = let_go {
+                    crate::announcements::clicks_let_go(state, id);
+                }
                 if follows {
                     self.check_folders(true);
                 }
@@ -1630,8 +1671,14 @@ impl crate::App {
                 Ok(Reply::done(format!("Deleted the media playlist {name}.")))
             }
             Change::StopMediaPlaylist => {
-                self.stop_media_playlist_as_asked();
-                Ok(Reply::done("Stopped the media playlist."))
+                let behind = self.playlist_goes_behind();
+                if self.stop_media_playlist_or_announced() {
+                    return Ok(Reply::done(
+                        "Stopped the media playlist on the Announcements layer; the layer is clear.",
+                    ));
+                }
+                let state = self.running.as_ref().map(|running| &running.home_state);
+                Ok(Reply::done(stopped_words(behind, state.and_then(crate::announcements::playlist_up))))
             }
             Change::StepBin { to, said } => {
                 // As `media show`: an NDI source asked for while NDI is being made ready is kept,
@@ -1826,12 +1873,43 @@ fn apply(app: &mut crate::App, plan: Plan, _by: &crate::By) -> Outcome {
     app.media_carry_out(planned.change).map_err(|text| Refusal::of(text, word))
 }
 
+/// The reply of `media-playlist stop` when it ended nothing on the Announcements layer: whether one
+/// went round `behind` the words, and the media playlist still `up` on the layer, by name, with
+/// whether another stop ends it there.
+fn stopped_words(behind: bool, up: Option<(&str, bool)>) -> String {
+    let Some((name, stops)) = up else {
+        return if behind { "Stopped the media playlist." } else { "No media playlist was playing." }.to_owned();
+    };
+    let done = match behind {
+        true => "Stopped the media playlist behind the words.",
+        false => "No media playlist was playing behind the words.",
+    };
+    let ends = if stops { "media-playlist stop" } else { "announce stop" };
+    format!("{done} {name} still plays on the Announcements layer: {ends} ends it.")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn words(typed: &[&str]) -> Vec<String> {
         typed.iter().map(|word| (*word).to_owned()).collect()
+    }
+
+    /// `media-playlist stop` never says it stopped what wasn't playing, nor that all is quiet while
+    /// one goes on over the slides.
+    #[test]
+    fn stop_says_what_it_stopped_and_what_plays_on() {
+        assert_eq!(stopped_words(true, None), "Stopped the media playlist.");
+        assert_eq!(stopped_words(false, None), "No media playlist was playing.");
+        assert_eq!(
+            stopped_words(true, Some(("Loop", true))),
+            "Stopped the media playlist behind the words. Loop still plays on the Announcements layer: media-playlist stop ends it."
+        );
+        assert_eq!(
+            stopped_words(false, Some(("Loop", false))),
+            "No media playlist was playing behind the words. Loop still plays on the Announcements layer: announce stop ends it."
+        );
     }
 
     /// Next goes on from a picture still being read, not from the one that still shows.
@@ -2070,6 +2148,11 @@ mod tests {
                 &["media-playlist", "item-seconds", "Olive.png", "in", "Loop", "5"],
                 "In the media playlist Loop, show for 5 seconds: Olive.png.",
                 "In Loop, shown for 5 seconds: Olive.png.",
+            ),
+            (
+                &["media-playlist", "announce", "Loop", "on"],
+                "Have the media playlist Loop always play on the Announcements layer.",
+                "Loop always plays on the Announcements layer.",
             ),
             (
                 &["media-playlist", "follow", "Loop", "off"],
@@ -2419,6 +2502,12 @@ mod tests {
                 &["media-playlist", "item-seconds", "Olive.png", "in", "Loop", "usual"],
                 None,
                 "In the media playlist Loop, give back their usual time: Olive.png.",
+            ),
+            (
+                "media-playlist.announce",
+                &["media-playlist", "announce", "Loop", "off"],
+                None,
+                "Have the media playlist Loop no longer always play on the Announcements layer.",
             ),
             (
                 "media-playlist.follow",

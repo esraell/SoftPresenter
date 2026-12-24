@@ -33,6 +33,7 @@ use crate::commands::show;
 use crate::control::Reply;
 use crate::control::revs::{Reader, rev_of, song_rev};
 use crate::i18n::{t, tf, tn};
+use crate::versions::split_at;
 
 /// The most letters the steps of a macro, or of a slide, may take in a question: about a hundred
 /// lines of the window's list, which scrolls. More than that isn't asked about, but refused.
@@ -141,7 +142,8 @@ pub(super) fn leans_on(id: &str) -> Option<&'static [Part]> {
         // A macro may step, clear or show anything.
         "macro.run" => ALL,
         "media.next" | "media.previous" => &[Part::Media, Part::Cycle],
-        "media-playlist.stop" => &[Part::Cycle],
+        // One that always plays on the Announcements layer is stopped there.
+        "media-playlist.stop" => &[Part::Cycle, Part::Announced],
         "video.play" | "video.pause" | "video.restart" | "video.seek" | "video.mute" => &[Part::Media, Part::Announced],
         "announce.stop" => &[Part::Announced],
         "audio.pause" | "audio.pause-set" | "audio.stop" | "audio.next" | "audio.previous" | "audio.seek" => {
@@ -242,6 +244,7 @@ pub(super) fn leans_on(id: &str) -> Option<&'static [Part]> {
         | "media-playlist.off"
         | "media-playlist.seconds"
         | "media-playlist.item-seconds"
+        | "media-playlist.announce"
         | "voxlive.look-set"
         | "voxlive.disconnect"
         | "canva.presentation"
@@ -417,6 +420,13 @@ impl crate::App {
         {
             (said, then) = (Some(asked), tie);
         }
+        // A song on the Announcements layer: the slide it starts on, and the yes is for the song as it
+        // is now. A slide moved, changed or put before it since is asked about again.
+        if let Some(at) = self.announced_from(&parsed)
+            && let Some((asked, tie)) = song_asked(&self.show, at)
+        {
+            (said, then) = (Some(asked), tie);
+        }
         crate::control::forget_noted();
         let said = said.unwrap_or_else(|| spelt_out(Some(spec), args, &self.names_of(&parsed)));
         Outlook::Ask { said, tie: json!({"up": up, "then": then}).to_string() }
@@ -449,6 +459,25 @@ impl crate::App {
     fn step_slide(&self, step: &ShowAction) -> Option<sp_engine::SlideRef> {
         let ShowAction::Song { .. } = step else { return None };
         self.first_slide(crate::macros::step_song(&self.show, &self.running.as_ref()?.home_state, step)?)
+    }
+
+    /// The song `announce SONG [--slide N]` names, by its place among the songs.
+    fn announced_song(&self, parsed: &Parsed) -> Option<usize> {
+        let (song, _) = split_at(parsed.rest(), "--slide");
+        (parsed.spec.id == "announce").then(|| self.find_song_as_is(&song.join(" ")).ok()).flatten()
+    }
+
+    /// The slide it would start on, found as it finds it.
+    fn announced_from(&self, parsed: &Parsed) -> Option<sp_engine::SlideRef> {
+        let presentation = self.announced_song(parsed)?;
+        match split_at(parsed.rest(), "--slide").1 {
+            Some([slide]) => {
+                let slide = self.go_slide(presentation, Some(slide)).ok()?;
+                Some(sp_engine::SlideRef { presentation, slide })
+            }
+            Some(_) => None,
+            None => self.first_slide(presentation),
+        }
     }
 
     /// The first slide of a song that is shown.
@@ -530,10 +559,12 @@ impl crate::App {
             slides.extend(next.into_iter().filter(|next| !slides.contains(next)).collect::<Vec<_>>());
             at += 1;
         }
+        let announced = self.announced_song(&parsed);
+        crate::control::forget_noted();
         // The song on screen isn't opened again: its file is asked about where it is used.
         let live = self.show.live().map(|at| at.presentation);
         let mut songs: Vec<usize> =
-            slides.iter().map(|slide| slide.presentation).filter(|at| Some(*at) != live).collect();
+            slides.iter().map(|slide| slide.presentation).chain(announced).filter(|at| Some(*at) != live).collect();
         songs.sort_unstable();
         songs.dedup();
         songs
@@ -563,17 +594,24 @@ impl crate::App {
                 Some(tf("mcp.confirm.media", "Show {item} behind the words.", &[("item", &quoted(&item.name))]))
             }
             "media-playlist.play" | "announce.media-playlist" => {
-                let lists = &self.running.as_ref()?.home_state.media_playlists;
+                let state = &self.running.as_ref()?.home_state;
+                let lists = &state.media_playlists;
                 let names: Vec<String> = lists.iter().map(|list| list.name.clone()).collect();
                 let ids: Vec<sp_model::Uuid> = lists.iter().map(|list| list.id).collect();
-                let typed = parsed.rest().join(" ");
+                let (typed, from) = split_at(parsed.rest(), "--from");
+                let typed = typed.join(" ");
                 let list = lists.get(crate::commands::ids::find("media playlist", &names, &ids, &typed).ok()?)?;
-                let layer = parsed.spec.id == "announce.media-playlist";
+                let layer = parsed.spec.id == "announce.media-playlist"
+                    || crate::announcements::starts_announced(state, list.id);
                 let items = match layer {
                     true => self.announcement_playlist_media(list.id, false),
                     false => self.playlist_media(list.id),
                 };
-                let first = self.show.media().get(*items.first()?)?;
+                let first = match from {
+                    Some(item) => crate::control::find_media(self.show.media(), &item.join(" ")).ok()?,
+                    None => *items.first()?,
+                };
+                let first = self.show.media().get(first)?;
                 let (list, first, n) = (quoted(&list.name), quoted(&first.name), items.len() as u64);
                 let named: &[(&str, &str)] = &[("playlist", &list), ("first", &first)];
                 Some(match layer {
@@ -701,6 +739,24 @@ impl crate::App {
     }
 }
 
+/// A song played on the Announcements layer from this slide, for the question: its title, the slide
+/// and its first words; and what the yes is tied to, the song as it is.
+fn song_asked(show: &sp_engine::Show, at: sp_engine::SlideRef) -> Option<(String, Value)> {
+    let song = show.presentations().get(at.presentation)?;
+    song.slide(at.slide)?;
+    let words = show::slide_line(show, at);
+    let words = match words.is_empty() {
+        true => t("mcp.confirm.no_words", "(no words)").to_owned(),
+        false => quoted_in_window(&words),
+    };
+    let said = tf(
+        "mcp.confirm.announce_slide",
+        "Play {song} on the Announcements layer, from slide {slide}: {words}",
+        &[("song", &quoted_in_window(&song.title)), ("slide", &(at.slide + 1).to_string()), ("words", &words)],
+    );
+    Some((said, json!([song.id.to_string(), song_rev(song), at.slide])))
+}
+
 /// What `audio next` (`forward`) or `audio previous` would play with `playing` on, for the question,
 /// and what a yes to it is tied to: that track; or, for Next with Shuffle on, whose pick isn't made
 /// before, the audio playlists as they are. Previous starts the track playing again once it is
@@ -770,6 +826,8 @@ pub(super) fn asked_about(spec: &Spec) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use crate::commands::catalog::CATALOG;
 
@@ -802,6 +860,10 @@ mod tests {
         {
             assert!(leans_on(id).is_some_and(|parts| !parts.is_empty()), "{id} takes off what is up");
         }
+        // Stop ends a round on either layer, so the yes is for what plays on both.
+        assert!(leans_on("media-playlist.stop").is_some_and(|parts| {
+            [Part::Cycle, Part::Announced].iter().all(|part| parts.iter().any(|have| have == part))
+        }));
         assert!(plan_stands("value.next") && plan_stands("media.next"));
     }
 
@@ -839,6 +901,34 @@ mod tests {
         assert!(said.contains("Shuffle is on") && shuffled != tie, "{said}");
         audio.playlists[0].tracks.swap(2, 3);
         assert_ne!(track_asked(&audio, playing, true).expect("asked").1, shuffled);
+    }
+
+    /// `announce SONG --slide N` says the song, the slide and its first words, and the yes is for the
+    /// song as it was then: a slide put before it, which another would go up for, is asked again.
+    #[test]
+    fn a_yes_to_a_songs_slide_on_the_announcements_is_for_the_song_as_it_is() {
+        let song = sp_model::parse_song_text("Notices", "Tea after church\n\nCar park closed\n");
+        let at = sp_engine::SlideRef { presentation: 0, slide: 1 };
+        let asked = |song: &sp_model::Presentation| {
+            song_asked(&sp_engine::Show::new(vec![Arc::new(song.clone())]), at).expect("asked")
+        };
+        let (said, tie) = asked(&song);
+        assert_eq!(
+            said,
+            "Play \u{201c}Notices\u{201d} on the Announcements layer, from slide 2: \u{201c}Car park closed\u{201d}"
+        );
+        assert_eq!(asked(&song), (said.clone(), tie.clone()));
+        let mut moved = song.clone();
+        moved.groups[0].slides.swap(0, 1);
+        let (other, other_tie) = asked(&moved);
+        assert!(other.contains("Tea after church") && other_tie != tie, "{other}");
+        // A slide it goes on to changed: the question reads the same, the tie doesn't.
+        let mut edited = song.clone();
+        edited.groups[0].slides[0].enabled = false;
+        let (again, again_tie) = asked(&edited);
+        assert!(again == said && again_tie != tie);
+        let none = sp_engine::SlideRef { presentation: 0, slide: 9 };
+        assert!(song_asked(&sp_engine::Show::new(vec![Arc::new(song)]), none).is_none());
     }
 
     /// What a yes is tied to by name is read without the playlists' order sent with the words, which

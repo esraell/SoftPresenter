@@ -2870,7 +2870,10 @@ Layers and controls
   macro move NAME N to M       step N becomes step M
   macro startup NAME on|off    run it when SoftPresenter opens, or not
   macro run NAME
-  announce SONG | announce media ITEM | announce media-playlist NAME | announce stop
+  announce SONG [--slide N] | announce media ITEM | announce stop
+                               goes round by itself until announce stop, or a slide goes on screen
+  announce media-playlist NAME [--from ITEM]
+                               the same of a media playlist, from its first item or the one named
   audio play TRACK | audio pause [on|off] | audio stop | audio volume 0-100 | audio mute on|off
   audio next|previous | audio shuffle on|off | audio through on|off | audio crossfade SECONDS
   audio loop on|off            after the last track, the first again (Play through off: the same one)
@@ -2886,6 +2889,8 @@ Layers and controls
                                an item switched off is passed over when the playlist plays
   media-playlist seconds NAME N|usual           how long it shows each picture (usual: 8)
   media-playlist item-seconds ITEM… in NAME N|usual   a picture's or video's own time in it
+  media-playlist announce NAME on|off
+                               whether it always plays on the Announcements layer
   media-playlist follow NAME FOLDER|off | media-playlist delete NAME --yes
   voxlive                      whether VoxLive is connected, and how many screens it has
   voxlive screens              the church's VoxLive screens
@@ -3257,8 +3262,8 @@ Screens and settings
                                start_at_login=on|off (the computer opens SoftPresenter when
                                someone signs in; at the computer only)
   keys                         every show key and what it does, the key layout and the click
-  keys set KEY ACTION          what a key does: keys set esc clear_slide (keys lists the keys
-                               and the actions)
+  keys set KEY ACTION          what a key does: keys set esc clear_slide, stage_layout NAME
+                               or run_macro NAME (keys lists the keys and the actions)
   keys add KEY | keys remove KEY    a key into the list, doing nothing until set | a key added,
                                out of it
   keys reset                   every key back to the layout's, and the keys added out
@@ -6286,8 +6291,11 @@ impl crate::App {
                 if self.playlist_media(lists[at].0).is_empty() {
                     return Err(format!("The media playlist {} has nothing in it to play.", names[at]));
                 }
-                self.play_media_playlist(lists[at].0)?;
-                Ok(Reply::done(format!("Playing the media playlist {}.", names[at])))
+                let on = match self.play_media_playlist(lists[at].0)? {
+                    crate::followed::OnLayer::Media => "",
+                    crate::followed::OnLayer::Announcements => " on the Announcements layer",
+                };
+                Ok(Reply::done(format!("Playing the media playlist {}{on}.", names[at])))
             }
             // `media-playlist --ids`: each with its id too; the names as they were beside.
             Some("--ids") => {
@@ -6479,10 +6487,18 @@ impl crate::App {
         if self.run_actions() { Ok(()) } else { Err(format!("Not done. {CHAIN_STOPPED}")) }
     }
 
-    /// `announce SONG | announce media ITEM | announce media-playlist NAME | announce stop`:
-    /// something going round on the Announcements layer, or nothing.
+    /// `announce SONG [--slide N] | announce media ITEM | announce media-playlist NAME [--from ITEM] |
+    /// announce stop`: something going round on the Announcements layer, or nothing.
     fn ctl_announce(&mut self, args: &[String]) -> Result<Reply, String> {
         use crate::announcements::Announce;
+        // A song from one of its slides (`--slide N`).
+        if let Some(at) = args.iter().position(|word| word.eq_ignore_ascii_case("--slide")) {
+            return self.announce_from_slide(&args[1..at], &args[at + 1..]);
+        }
+        // A media playlist from one of its items (`--from ITEM`), as a click on that item plays it.
+        if let Some(at) = args.iter().position(|word| word.eq_ignore_ascii_case("--from")) {
+            return self.announce_from_item(&args[1..at], &args[at + 1..]);
+        }
         let typed = rest(args, 1);
         if typed.eq_ignore_ascii_case("stop") || typed.trim().is_empty() {
             return Ok(self.announce_stop());
@@ -6494,17 +6510,11 @@ impl crate::App {
                 (Announce::Media(item.id), item.name.clone())
             }
             Some("media-playlist") if args.len() > 2 => {
-                let lists: Vec<(sp_model::Uuid, String)> = self
-                    .running
-                    .as_ref()
-                    .map(|r| r.home_state.media_playlists.iter().map(|p| (p.id, p.name.clone())).collect())
-                    .unwrap_or_default();
-                let (ids, names): (Vec<sp_model::Uuid>, Vec<String>) = lists.iter().cloned().unzip();
-                let at = find_by_id("media playlist", &names, &ids, &rest(args, 2))?;
-                if self.announcement_playlist_media(lists[at].0, false).is_empty() {
-                    return Err(format!("The media playlist {} has nothing in it to play.", names[at]));
+                let (id, name) = self.media_playlist_named(&rest(args, 2))?;
+                if self.announcement_playlist_media(id, false).is_empty() {
+                    return Err(format!("The media playlist {name} has nothing in it to play."));
                 }
-                (Announce::MediaPlaylist(lists[at].0), format!("the media playlist {}", names[at]))
+                (Announce::MediaPlaylist(id), format!("the media playlist {name}"))
             }
             _ => {
                 let at = self.find_song(&typed)?;
@@ -6521,6 +6531,48 @@ impl crate::App {
             return Err(why.unwrap_or_else(|| format!("{name} could not be played on the Announcements layer.")));
         }
         Ok(Reply::done(format!("Playing {name} on the Announcements layer.")))
+    }
+
+    /// The media playlist named, by its name, number or id: its id and name.
+    fn media_playlist_named(&self, typed: &str) -> Result<(sp_model::Uuid, String), String> {
+        let lists = self.running.as_ref().map(|r| r.home_state.media_playlists.as_slice()).unwrap_or_default();
+        let (ids, names): (Vec<sp_model::Uuid>, Vec<String>) = lists.iter().map(|p| (p.id, p.name.clone())).unzip();
+        let at = find_by_id("media playlist", &names, &ids, typed)?;
+        Ok((ids[at], names[at].clone()))
+    }
+
+    /// `announce media-playlist NAME --from ITEM`: the media playlist on the Announcements layer from
+    /// that item, as a click on it in the media strip plays it: one that is up already is left as it is.
+    fn announce_from_item(&mut self, list: &[String], item: &[String]) -> Result<Reply, String> {
+        let ([kind, typed @ ..], [item]) = (list, item) else {
+            return Err("announce media-playlist NAME --from ITEM".to_owned());
+        };
+        if typed.is_empty() || !kind.eq_ignore_ascii_case("media-playlist") {
+            return Err("announce media-playlist NAME --from ITEM".to_owned());
+        }
+        let (id, name) = self.media_playlist_named(&typed.join(" "))?;
+        let at = crate::control::find_media(self.show.media(), item)?;
+        let (from, title) = (self.show.media()[at].id, self.show.media()[at].name.clone());
+        if !self.announcement_playlist_media(id, true).contains(&at) {
+            return Err(format!("The media playlist {name} has no {title} to play on the Announcements layer."));
+        }
+        self.announce_clicked(crate::announcements::Announce::MediaPlaylist(id), Some(from))?;
+        Ok(Reply::done(format!("Playing the media playlist {name} on the Announcements layer, from {title}.")))
+    }
+
+    /// `announce SONG --slide N`: the song on the Announcements layer from that slide, by its number
+    /// or its id, going round from there.
+    fn announce_from_slide(&mut self, song: &[String], slide: &[String]) -> Result<Reply, String> {
+        let ([_, ..], [number]) = (song, slide) else {
+            return Err("announce SONG --slide N".to_owned());
+        };
+        let at = self.find_song(&song.join(" "))?;
+        let place = self.go_slide(at, Some(number))?;
+        let presentation = &self.show.presentations()[at];
+        let title = presentation.title.clone();
+        let from = presentation.slide(place).map(|(_, slide)| slide.id);
+        self.announce_clicked(crate::announcements::Announce::Song(at), from)?;
+        Ok(Reply::done(format!("Playing {title} on the Announcements layer, from slide {}.", place + 1)))
     }
 
     fn ctl_audio(&mut self, args: &[String]) -> Result<Reply, String> {

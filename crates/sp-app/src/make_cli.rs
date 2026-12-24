@@ -575,6 +575,10 @@ impl crate::App {
                 let at = named("version", state.versions.iter().map(|v| (v.name.clone(), v.id)).unzip(), name)?;
                 Ok(ShowAction::Version { id: Some(state.versions[at].id), keep })
             }
+            // A step names the song alone.
+            ("announce", _) if words.iter().any(|word| word.eq_ignore_ascii_case("--slide")) => {
+                Err("A macro's step plays a song from its first slide: announce SONG.".to_owned())
+            }
             ("announce", _) => {
                 let at = self.find_song_as_is(&rest(1))?;
                 let key = state.song_keys.get(at).cloned().ok_or("That song can't be played as announcements.")?;
@@ -735,8 +739,12 @@ impl crate::App {
             }));
         }
         let seconds = playlist.seconds.unwrap_or(crate::media::PICTURE_SECONDS);
-        let text = format!("{}: each picture {seconds} s\n{}", playlist.name, crate::control::numbered(&lines));
-        Ok(Reply::with(text, serde_json::json!({"playlist": playlist.name, "seconds": seconds, "items": items})))
+        let layer = if playlist.announce { "; always plays on the Announcements layer" } else { "" };
+        let text = format!("{}: each picture {seconds} s{layer}\n{}", playlist.name, crate::control::numbered(&lines));
+        let data = serde_json::json!({
+            "playlist": playlist.name, "seconds": seconds, "announce": playlist.announce, "items": items,
+        });
+        Ok(Reply::with(text, data))
     }
 }
 
