@@ -233,7 +233,7 @@ fn tells(before: &[sp_streamdeck::Found], found: &[sp_streamdeck::Found], again:
 fn watch(proxy: LoopWaker, again: Arc<AtomicBool>, waits: Arc<Mutex<Held>>) {
     let mut before = Vec::new();
     loop {
-        let found = sp_streamdeck::find();
+        let found = crate::main_pool::pass(sp_streamdeck::find);
         let tell = tells(&before, &found, again.swap(false, Ordering::AcqRel));
         let waiting = waits.lock().map(|waits| waits.clone()).unwrap_or_default();
         if tell || !waiting.is_empty() {
@@ -320,7 +320,8 @@ fn paint(
     let mut pictures: HashMap<u64, Vec<u8>> = HashMap::new();
     let mut failed: HashMap<u64, u8> = HashMap::new();
     for paint in asked {
-        let written = match paint {
+        // (A picture is read back from the graphics card: `main_pool`.)
+        let written = crate::main_pool::pass(|| match paint {
             Paint::Brightness(percent) => link.set_brightness(percent),
             Paint::Key { key, face, drawn } => {
                 if let Some(Drawn { texture, device, queue }) = drawn {
@@ -350,7 +351,7 @@ fn paint(
                     }
                 }
             }
-        };
+        });
         if written.is_err() {
             gone();
             return;

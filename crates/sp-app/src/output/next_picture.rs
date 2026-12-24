@@ -348,8 +348,10 @@ impl<T: Send + 'static> Asker<T> {
         let told = tell.clone();
         let started = std::thread::Builder::new().name(name.to_owned()).spawn(move || {
             for () in asked {
+                // (What the system leaves in this thread's pool meanwhile goes with each: `main_pool`.)
+                let came_now = crate::main_pool::pass(|| theirs());
                 // Given back, when the asker has gone, and let go of here, at once.
-                if give.send(theirs()).is_err() {
+                if give.send(came_now).is_err() {
                     break;
                 }
                 // Looked at after it is given: an asker that stops waiting at this very moment
@@ -605,6 +607,16 @@ mod tests {
         assert_eq!(wait_for(false, Some(now), now + ms(30)), LEAST_WAIT);
         assert_eq!(wait_for(true, Some(now), now + ms(30)), Duration::ZERO);
         assert!(FED_WAIT >= STILL_WAIT, "a pass with a window to look for always pauses, so a fade never spins");
+    }
+
+    /// A window's thread lives as long as its window: what the system hands it with one picture, to be
+    /// let go of later, goes before the next is asked for.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn what_asking_for_a_picture_autoreleases_goes_before_the_next() {
+        let mut asker = Asker::new("test pictures", crate::main_pool::the_last_was_let_go, || {});
+        assert_eq!(asker.take(Duration::from_secs(5)), Some(true), "the first has none before it");
+        assert_eq!(asker.take(Duration::from_secs(5)), Some(true), "still in memory at the next picture");
     }
 
     #[test]

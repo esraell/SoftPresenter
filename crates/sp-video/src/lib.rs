@@ -107,6 +107,20 @@ pub fn say_err(words: impl std::fmt::Display) {
 
 pub mod sound;
 
+/// Does one pass's work of a thread, with what the system autoreleases meanwhile let go of at its
+/// end. For a thread that lives long and has no loop of the system's: macOS empties its pool only as
+/// the thread ends. What outlasts the pass is held by a count of its own. A pass ends before the
+/// thread waits for its next work. Windows and Linux have no such pools.
+#[cfg(target_os = "macos")]
+pub fn pass<R>(work: impl FnOnce() -> R) -> R {
+    objc2::rc::autoreleasepool(|_| work())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn pass<R>(work: impl FnOnce() -> R) -> R {
+    work()
+}
+
 #[cfg(target_os = "macos")]
 pub use mac::{
     DisplayWatch, DragOffer, GpuImport, GpuNext, cover_display, display_names, drag_offer, home_folder, memory_in_all,

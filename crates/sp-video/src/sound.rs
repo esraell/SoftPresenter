@@ -1277,7 +1277,8 @@ impl<C: Computer> Keeper<C> {
         let _ = self.kept.turn.keeper.set(std::thread::current());
         let mut looked = now();
         loop {
-            std::thread::park_timeout(self.round(&mut looked));
+            let rest = crate::pass(|| self.round(&mut looked));
+            std::thread::park_timeout(rest);
             if let_go(held) {
                 return;
             }
