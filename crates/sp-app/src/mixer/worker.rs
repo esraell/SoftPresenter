@@ -1040,29 +1040,34 @@ impl Session<'_> {
                                 // An answer to a get sent before a step on it: maybe from before.
                                 Some(Ask { stale: true, .. }) => continue,
                                 Some(_) => {
+                                    // Not known to answer for it: an answer, or a hand on it.
+                                    let silent = self.silent.contains(&param);
                                     if let Some(step) = pending.get_mut(&param) {
                                         if close(param, raw, step.wanted) {
                                             pending.remove(&param);
                                         } else if step.answer_by.is_some() {
                                             // The read-back differs: the desk may not have taken
                                             // the step yet. Asked again, later; what was sent is
-                                            // still what is shown, until the last read-back.
+                                            // still what is shown, until the last read-back. (Not
+                                            // where it may be a hand: that is passed on.)
                                             step.answer_by = None;
                                             if step.round + 1 < confirm.len() {
                                                 step.round += 1;
                                                 step.ask_at = Some(now + confirm[step.round]);
-                                                continue;
+                                                if !silent {
+                                                    continue;
+                                                }
+                                            } else {
+                                                pending.remove(&param);
+                                                not_taken = true;
                                             }
-                                            pending.remove(&param);
-                                            not_taken = true;
-                                        } else {
+                                        } else if !silent {
                                             // A read-back's answer that differs and came after its
                                             // round ended: the next round is asked already.
                                             continue;
                                         }
                                     }
-                                    // Not known to answer for it: an answer, or a hand on it.
-                                    if self.silent.contains(&param) { By::LateOrDesk } else { By::Answer }
+                                    if silent { By::LateOrDesk } else { By::Answer }
                                 }
                                 None if sent
                                     .iter()

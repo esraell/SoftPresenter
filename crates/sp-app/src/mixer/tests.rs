@@ -1081,6 +1081,32 @@ fn a_hand_on_a_mic_just_being_asked_for_wins() {
     assert_eq!(fake.changes(), vec![], "nothing is sent");
 }
 
+/// A rule shuts a mic the desk never answers for, and the engineer opens it again at once, while the
+/// mute is being read back: that isn't the desk being slow to take the mute, and he wins.
+#[test]
+fn a_mic_opened_again_while_its_mute_is_read_back_stays_open() {
+    let fake = Fake::start(Mode::Answer);
+    let mic = (0x00, 0x01); // ch2's mute
+    fake.desk().never_answers = vec![mic];
+    // Nothing asked for again after connecting: the only get open is the read-back's.
+    let mut mixer = Connection::with(None, Timing { scene: &[], ..quick() });
+    mixer.settings.allow.mutes = true;
+    let mut seen = Vec::new();
+    mixer.connect(Some(&fake.typed())).expect("connect");
+    assert!(until(&mut mixer, &mut seen, Connection::holds), "{:?}", mixer.status);
+    mixer.arm(true);
+    let shut = |mixer: &mut Connection| {
+        mixer.act(Action::Mute { strip: ch(2), on: true }, Origin::Automation { because: None }).map(|_| ())
+    };
+    assert_eq!(shut(&mut mixer), Ok(()), "nobody touched it");
+    let get = fake::Heard::Get { msb: mic.0, lsb: mic.1 };
+    assert!(soon(|| fake.desk().heard.iter().filter(|heard| **heard == get).count() >= 2), "read back");
+    fake.change(mic.0, mic.1, 0x00, 0x00);
+    assert!(until(&mut mixer, &mut seen, |mixer| mixer.muted(ch(2)) == Some(false)), "opened by hand");
+    assert!(matches!(shut(&mut mixer), Err(Refused::DeskWins { .. })), "the engineer's");
+    assert_eq!(fake.changes(), vec![set(mic.0, mic.1, true)], "the rule's first mute only");
+}
+
 /// A connection opened just after a scene, whichever way: the line dropped, the desk was let go and
 /// taken again by hand, or the app was started again (which knows of no scene, as when one was
 /// recalled at the desk while nobody was connected). What is read may still be from before it, so
