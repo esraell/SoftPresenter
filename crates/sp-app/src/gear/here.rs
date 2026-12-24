@@ -412,7 +412,7 @@ impl To {
                 ),
                 Err(error) => {
                     all = false;
-                    crate::applog::last_run::not_saved(&self.name());
+                    crate::applog::last_run::not_saved_always(&self.name());
                     format!("{name}: changes not saved ({error})")
                 }
             };
@@ -626,7 +626,7 @@ impl Saver {
         if pending.writing && slow && !std::mem::replace(&mut pending.said_slow, true) {
             let name = self.to.name();
             // (Under the lock: the thread takes the name back as it is done.)
-            crate::applog::last_run::not_saved(&name);
+            crate::applog::last_run::not_saved_always(&name);
             crate::applog::problem("saving", &format!("quitting still waits for {name}: the disk doesn't answer"));
         }
         pending.writing
@@ -664,7 +664,7 @@ impl Saver {
             _ = pending.said.as_deref().is_some_and(whole_file::unsay);
             let name = self.to.name();
             // (Under the lock, as in `holds_quit`.)
-            crate::applog::last_run::not_saved(&name);
+            crate::applog::last_run::not_saved_always(&name);
             drop(pending);
             crate::applog::problem("saving", &format!("{name}: changes not saved (the disk doesn't answer)"));
         }

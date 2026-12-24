@@ -480,9 +480,11 @@ impl App {
                     let song = Arc::new(song);
                     let (id, written) = (song.id, song.clone());
                     let save = |guard| {
-                        writer::Save::new(file.clone(), writer::Kind::Song, guard, move || {
+                        let mut save = writer::Save::new(file.clone(), writer::Kind::Song, guard, move || {
                             sp_model::to_library_json(&written).into_bytes()
-                        })
+                        });
+                        save.import = true;
+                        save
                     };
                     if self.song_in_use(index, true) || self.holds_changes(index, &file) {
                         // Not the app's own save: once written, the file reads as changed. The
