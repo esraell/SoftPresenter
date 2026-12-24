@@ -259,6 +259,8 @@ pub(crate) struct Look {
     pub(crate) main_theme: bool,
     /// The sites its slides open.
     pub(crate) sites: Vec<String>,
+    /// The songs (and the playlist) that show AirPlay at home: it isn't brought.
+    pub(crate) airplay: Vec<String>,
     /// How many slides clear the screens or switch the Audience screens by themselves.
     pub(crate) acts: usize,
     /// What of it couldn't be read, or isn't known.
@@ -494,6 +496,7 @@ impl Look {
                 &[("names", &listed(&self.sites))],
             ));
         }
+        said.extend(self.airplay_told());
         if self.acts > 0 {
             said.push(tn(
                 "pack.look.acts",
@@ -507,6 +510,17 @@ impl Look {
             said.push(tf("pack.look.damaged", "Left out: {names}.", &[("names", &listed(&self.damaged))]));
         }
         said
+    }
+
+    /// What shows AirPlay at home, and doesn't here until it is added.
+    fn airplay_told(&self) -> Option<String> {
+        (!self.airplay.is_empty()).then(|| {
+            tf(
+                "pack.look.airplay",
+                "AirPlay was left out of {names}: it shows whatever device mirrors to a computer. Add it again here.",
+                &[("names", &titles(&self.airplay))],
+            )
+        })
     }
 
     /// The videos here that play otherwise at home.
@@ -561,7 +575,9 @@ impl Look {
             ));
         }
         match how {
-            How::All(_) => said.extend(self.videos_told().into_iter().chain(self.lacking_told())),
+            How::All(_) => {
+                said.extend(self.videos_told().into_iter().chain(self.lacking_told()).chain(self.airplay_told()));
+            }
             How::Each(_) => said.extend(self.rest_told()),
         }
         said
@@ -597,6 +613,7 @@ fn plain_objects(objects: &mut Vec<Object>, of: Option<&Opened>) {
     objects.retain(|object| match &object.kind {
         ObjectKind::Web { url } => !crate::voxlive_web_address(url) && sp_video::web::allowed(url),
         ObjectKind::Image { file, .. } => of.is_none_or(|opened| pack::would_bring(file, opened)),
+        ObjectKind::Mirror { .. } => false,
         _ => true,
     });
 }
@@ -764,8 +781,11 @@ impl Comparing<'_> {
     fn same_list(&mut self, home: Uuid, here: &media::Playlist) -> bool {
         let (opened, church) = (self.opened, self.here);
         let Some(entry) = opened.media_playlists.iter().find(|entry| entry.id == home) else { return false };
-        let same = entry.items.len() == here.files.len() && entry.same_time(here);
-        same && entry.items.iter().zip(&here.files).all(|(item, file)| {
+        // (AirPlay stayed at home, so one added here again is no difference.)
+        let airplay = |file: &PathBuf| church.media.iter().any(|item| item.path == *file && pack::airplay_tile(item));
+        let files: Vec<&PathBuf> = here.files.iter().filter(|file| !airplay(file)).collect();
+        let same = entry.items.len() == files.len() && entry.same_time(here);
+        same && entry.items.iter().zip(files).all(|(item, file)| {
             let known = church.media.iter().any(|have| have.id == *item && have.path == *file);
             entry.same_own(*item, here, file) && (known || self.same_media(*item, file))
         })
@@ -944,6 +964,7 @@ impl Here {
             pictures: opened.pictures.len(),
             video_files: opened.videos.len(),
             videos,
+            airplay: once(opened.airplay_left_out.iter().map(|name| shown(name))),
             damaged: opened.ignored.iter().map(|name| clean(name)).collect(),
             stood: self.stood,
             ..Look::default()
@@ -1673,6 +1694,63 @@ mod tests {
         assert!(look.main_theme);
         here.things = HashSet::from([welcome, gone]);
         assert!(in_english(|| here.look(&opened)).missing.is_empty());
+    }
+
+    #[test]
+    fn airplay_stays_at_home_and_is_named() {
+        let dir = TestDir::new("look-airplay");
+        let live = sp_model::NdiMedia { source: Some(sp_model::AIRPLAY_SOURCE.to_owned()), ..Default::default() };
+        let tile = MediaItem::ndi(Uuid::new_v4(), "AirPlay".to_owned(), live);
+        let bin = |id: Uuid| (id == tile.id).then(|| tile.clone());
+        let plain = song("River Song");
+        let mut home = plain.clone();
+        home.groups[0].slides[0].objects.push(Object::mirror());
+        let mut behind = song("Hill Song");
+        behind.groups[0].slides[0].actions = vec![ShowAction::Media { id: tile.id }];
+        let mut themed = song("Bay Song");
+        let mut theme = Theme::builtin();
+        theme.id = Uuid::new_v4();
+        theme.all_templates_mut().next().unwrap().objects.push(Object::mirror());
+        themed.theme = Some(theme.id);
+        let list = PlaylistFile {
+            name: "Sunday".to_owned(),
+            items: vec![Item::Media { id: tile.id, name: "AirPlay".to_owned() }],
+        };
+        let songs = vec![home.clone(), behind, themed, song("Dawn")];
+        let export = Export::plan(songs, &[theme], Some(list), |_| None, &bin, |_| None);
+        let named = "\u{201c}River Song\u{201d}, \u{201c}Hill Song\u{201d}, \u{201c}Bay Song\u{201d} and 1 more";
+        assert_eq!(in_english(|| titles(&export.airplay_left_out)), named);
+        // In the window before it is made, and not as a picture that is missing.
+        let holds = in_english(|| export.holds());
+        assert!(holds.contains(&format!("AirPlay was left out of {named}: ")), "{holds}");
+        assert_eq!(export.missing, 0, "{holds}");
+        let opened = reopened(&dir.0, &export);
+        let boxed = |opened: &Opened| {
+            let on_slides = opened.songs.iter().flat_map(Presentation::slides).flat_map(|(_, slide)| &slide.objects);
+            let on_themes = opened.themes.values().flat_map(Theme::all_templates).flat_map(|one| &one.objects);
+            on_slides.chain(on_themes).any(pack::is_airplay_box)
+        };
+        assert!(!boxed(&opened));
+        // At the church: before it comes in, in the window's words and the command's, and after.
+        let said = format!(
+            "AirPlay was left out of {named}: it shows whatever device mirrors to a computer. Add it again here."
+        );
+        let look = |here: &Presentation| in_english(|| church(vec![here.clone()], Vec::new()).look(&opened));
+        let church_has = look(&plain);
+        assert!(in_english(|| church_has.told()).contains(&said));
+        assert!(in_english(|| church_has.told_after(&How::All(Same::Skip))).contains(&said));
+        assert!(in_english(|| church_has.told_after(&How::Each(Choices::default()))).contains(&said));
+        // The song is the same with the box here and without it.
+        for here in [&plain, &home] {
+            assert_eq!(look(here).songs[0].found, Found::Same(plain.id));
+        }
+
+        // A pack from before had the box in it, and said nothing of it.
+        let mut before = Export::plan(vec![plain.clone()], &[], None, |_| None, &|_| None, |_| None);
+        before.songs = vec![home];
+        let opened = reopened(&dir.0, &before);
+        assert_eq!(opened.airplay_left_out, ["River Song"]);
+        assert!(!boxed(&opened));
     }
 
     #[test]

@@ -219,6 +219,24 @@ impl MediaPlaylistEntry {
 /// The media bin item of an id, for a pack. `None` for an id the bin doesn't have.
 pub type MediaOf<'a> = dyn Fn(Uuid) -> Option<MediaItem> + 'a;
 
+/// Whether an object shows the device that mirrors to this computer.
+pub(crate) fn is_airplay_box(object: &Object) -> bool {
+    matches!(object.kind, ObjectKind::Mirror { .. })
+}
+
+/// Whether a song has an AirPlay box, on a slide or in the theme it sets for itself.
+fn has_airplay_box(song: &Presentation, theme: Option<&Theme>) -> bool {
+    let on_slides = song.slides().flat_map(|(_, slide)| &slide.objects);
+    let on_theme = theme.into_iter().flat_map(Theme::all_templates).flat_map(|template| &template.objects);
+    on_slides.chain(on_theme).any(is_airplay_box)
+}
+
+/// Whether a media bin item is the AirPlay tile.
+pub(crate) fn airplay_tile(item: &MediaItem) -> bool {
+    let source = item.ndi.as_ref().and_then(|live| live.source.as_deref());
+    source.is_some_and(crate::ndi_in::is_airplay)
+}
+
 /// A pack ready to write: copies of the songs and themes, pointing at the pictures and videos by
 /// the names the pack gives them.
 pub struct Export {
@@ -231,6 +249,9 @@ pub struct Export {
     pub videos_left_out: Vec<(String, PathBuf)>,
     /// VoxLive web boxes omitted because they carry a live display address.
     voxlive_left_out: u64,
+    /// The songs (and the playlist) that show AirPlay, by name. It stays at home: what it shows is
+    /// whatever device mirrors to that computer.
+    pub(crate) airplay_left_out: Vec<String>,
     pub playlist: Option<PlaylistFile>,
     /// Media bin items the songs' slides show behind their words, and the playlist's pictures,
     /// videos and media playlists hold.
@@ -265,6 +286,7 @@ impl Export {
             videos: Vec::new(),
             videos_left_out: Vec::new(),
             voxlive_left_out: 0,
+            airplay_left_out: Vec::new(),
             playlist: None,
             media_items: Vec::new(),
             media_playlists: Vec::new(),
@@ -279,7 +301,20 @@ impl Export {
                 id_for(key).map_or_else(|| "missing".to_owned(), |id| id.to_string())
             }
         };
+        let tile = |id: Uuid| media_of(id).is_some_and(|item| airplay_tile(&item));
+        let list_has_tile = |id: Uuid| media_playlist_of(id).is_some_and(|list| list.items.iter().any(|id| tile(*id)));
         for mut song in songs {
+            let theme = song.theme.and_then(|id| themes.iter().find(|theme| theme.id == id));
+            let by_itself = |action: &ShowAction| match action {
+                ShowAction::Media { id } | ShowAction::Announce { what: sp_model::Announced::Media { id } } => {
+                    tile(*id)
+                }
+                ShowAction::Announce { what: sp_model::Announced::MediaPlaylist { id } } => list_has_tile(*id),
+                _ => false,
+            };
+            if has_airplay_box(&song, theme) || song.slides().any(|(_, slide)| slide.actions.iter().any(by_itself)) {
+                export.airplay_left_out.push(song.title.clone());
+            }
             // A song made from TimelyChurch leaves its mark at home: the mark names the church's
             // TimelyChurch, whose songs are for that church only. So does a song from a free
             // songbook: the mark says the songbook is installed here, and Remove takes such songs
@@ -330,6 +365,14 @@ impl Export {
             export.songs.push(song);
         }
         export.playlist = playlist.map(|mut playlist| {
+            let has_tile = |item: &Item| match item {
+                Item::Media { id, .. } => tile(*id),
+                Item::MediaPlaylist { id, .. } => list_has_tile(*id),
+                _ => false,
+            };
+            if playlist.items.iter().any(has_tile) {
+                export.airplay_left_out.push(playlist.name.clone());
+            }
             for item in &mut playlist.items {
                 match item {
                     Item::Song { key, .. } => *key = key_out(key),
@@ -377,11 +420,13 @@ impl Export {
 
     /// Puts a media bin item in the pack, once: its file (with the pictures, or the videos) and
     /// its entry in the manifest. False, and counted as missing, if it isn't on this computer.
+    /// (AirPlay isn't counted: it is told by itself, `airplay_left_out`.)
     fn carry_media(&mut self, id: Uuid, media_of: &MediaOf) -> bool {
         if self.media_items.iter().any(|have| have.id == id) {
             return true;
         }
         match media_of(id) {
+            Some(item) if airplay_tile(&item) => false,
             Some(MediaItem { name, path, fit, looping, video, .. })
                 if path.is_file() && crate::media::is_media(&path) =>
             {
@@ -412,6 +457,7 @@ impl Export {
                 self.voxlive_left_out += 1;
                 false
             }
+            ObjectKind::Mirror { .. } => false,
             ObjectKind::Image { file, .. } => {
                 *file = self.name_file(file, named);
                 true
@@ -519,8 +565,8 @@ impl Export {
         let words = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
         // Pictures and videos are compressed already.
         let stored = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
-        // The videos left out, by the names the slides have for them, with their sizes; and the names
-        // of what isn't in it. (An older SoftPresenter passes over both.)
+        // The videos left out, by the names the slides have for them, with their sizes; what
+        // shows AirPlay; and the names of what isn't in it. (An older SoftPresenter passes over them.)
         let left_out: HashMap<&String, u64> = (self.videos_left_out.iter())
             .filter_map(|(name, path)| Some((name, std::fs::metadata(path).ok()?.len())))
             .collect();
@@ -537,6 +583,7 @@ impl Export {
             "media_items": self.media_items,
             "media_playlists": self.media_playlists,
             "videos_left_out": left_out,
+            "airplay_left_out": self.airplay_left_out,
             "names": names,
         });
         let mut put = |name: String, text: String| -> Result<(), String> {
@@ -639,6 +686,15 @@ impl Export {
                 "{n} VoxLive live display left out: connect VoxLive on the other computer.",
                 "{n} VoxLive live displays left out: connect VoxLive on the other computer.",
                 &[],
+            ));
+        }
+        if !self.airplay_left_out.is_empty() {
+            let names: Vec<String> = self.airplay_left_out.iter().map(|name| shown(name)).collect();
+            text.push(' ');
+            text.push_str(&tf(
+                "notices.pack.airplay_left_out",
+                "AirPlay was left out of {names}: it shows whatever device mirrors to this computer. Add it again on the other computer.",
+                &[("names", &crate::pack_look::titles(&names))],
             ));
         }
         if self.missing > 0 {
@@ -914,6 +970,8 @@ pub struct Opened {
     pub ignored: Vec<String>,
     /// The videos its makers left out, by the names its slides have for them, with their sizes.
     pub left_out: HashMap<String, u64>,
+    /// The songs (and the playlist) that show AirPlay at home, by name: it isn't brought.
+    pub airplay_left_out: Vec<String>,
     /// The names of what its slides and playlist ask for that a pack doesn't hold.
     pub names: HashMap<Uuid, String>,
     /// The folder the pictures and videos were put in, removed once the pack is in.
@@ -1032,6 +1090,7 @@ pub fn open(path: &Path, staging: &Path) -> Result<Opened, String> {
         media_playlists: Vec::new(),
         ignored: Vec::new(),
         left_out: HashMap::new(),
+        airplay_left_out: Vec::new(),
         names: HashMap::new(),
         staging: staging.to_path_buf(),
         name: name.clone(),
@@ -1126,9 +1185,28 @@ pub fn open(path: &Path, staging: &Path) -> Result<Opened, String> {
         .unwrap_or_default();
     opened.left_out =
         manifest.get("videos_left_out").and_then(|sizes| HashMap::deserialize(sizes).ok()).unwrap_or_default();
+    opened.airplay_left_out =
+        manifest.get("airplay_left_out").and_then(|names| Vec::deserialize(names).ok()).unwrap_or_default();
+    leave_airplay(&mut opened);
     opened.names = manifest.get("names").and_then(|names| HashMap::deserialize(names).ok()).unwrap_or_default();
     opened.ignored = refused.iter().map(|entry| entry.said(&opened)).collect();
     Ok(opened)
+}
+
+/// Takes the AirPlay boxes out of a pack made before they stayed at home, and notes whose they were.
+fn leave_airplay(opened: &mut Opened) {
+    for song in &opened.songs {
+        if has_airplay_box(song, song.theme.and_then(|id| opened.themes.get(&id)))
+            && !opened.airplay_left_out.contains(&song.title)
+        {
+            opened.airplay_left_out.push(song.title.clone());
+        }
+    }
+    let slides = opened.songs.iter_mut().flat_map(|song| &mut song.groups).flat_map(|group| &mut group.slides);
+    let on_themes = opened.themes.values_mut().flat_map(Theme::all_templates_mut);
+    for objects in slides.map(|slide| &mut slide.objects).chain(on_themes.map(|template| &mut template.objects)) {
+        objects.retain(|object| !is_airplay_box(object));
+    }
 }
 
 /// Reads a song, theme, manifest or playlist: at most `LARGEST_TEXT`, whatever the entry says.
@@ -1897,6 +1975,7 @@ mod tests {
             media_playlists: Vec::new(),
             ignored: Vec::new(),
             left_out: HashMap::new(),
+            airplay_left_out: Vec::new(),
             names: HashMap::new(),
             staging: staging.clone(),
         };
@@ -1943,6 +2022,7 @@ mod tests {
             media_playlists: Vec::new(),
             ignored: Vec::new(),
             left_out: HashMap::new(),
+            airplay_left_out: Vec::new(),
             names: HashMap::new(),
             staging,
         };
@@ -1987,6 +2067,7 @@ mod tests {
             videos: vec![("b.mp4".to_owned(), dir.join("clip.mp4"))],
             videos_left_out: Vec::new(),
             voxlive_left_out: 0,
+            airplay_left_out: Vec::new(),
             playlist: Some(PlaylistFile {
                 name: "Sunday".to_owned(),
                 items: vec![Item::song(song.id.to_string(), song.title.clone())],
@@ -2185,6 +2266,7 @@ mod tests {
             videos: Vec::new(),
             videos_left_out: Vec::new(),
             voxlive_left_out: 0,
+            airplay_left_out: Vec::new(),
             playlist: None,
             media_items: Vec::new(),
             media_playlists: Vec::new(),

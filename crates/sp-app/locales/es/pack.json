@@ -25,6 +25,7 @@
   "pack.look.missing": "No está en este ordenador: {names}.",
   "pack.look.main_theme": "El tema principal sigue siendo el de este ordenador: con él se muestran los pasajes bíblicos y las canciones sin tema propio.",
   "pack.look.sites": "Sus diapositivas abren páginas web de {names}.",
+  "pack.look.airplay": "Se dejó fuera AirPlay de {names}: muestra el dispositivo que duplica su pantalla en un ordenador. Vuelve a añadirlo aquí.",
   "pack.look.acts": ["{n} diapositiva limpia las pantallas o cambia las pantallas del público por sí sola.", "{n} diapositivas limpian las pantallas o cambian las pantallas del público por sí solas."],
   "pack.look.damaged": "Se dejó fuera: {names}.",
   "pack.look.fonts": ["La fuente {names} no está en este ordenador, así que su texto se muestra con otra.", "Las fuentes {names} no están en este ordenador, así que su texto se muestra con otra."],

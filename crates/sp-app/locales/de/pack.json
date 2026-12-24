@@ -25,6 +25,7 @@
   "pack.look.missing": "Nicht auf diesem Computer: {names}.",
   "pack.look.main_theme": "Das Hauptdesign bleibt das dieses Computers: Bibelstellen und Lieder ohne eigenes Design werden darin gezeigt.",
   "pack.look.sites": "Die Folien öffnen Webseiten von {names}.",
+  "pack.look.airplay": "AirPlay wurde weggelassen bei {names}: Es zeigt das Gerät, das seinen Bildschirm gerade auf einen Computer überträgt. Füge es hier wieder hinzu.",
   "pack.look.acts": ["{n} Folie leert von selbst den Bildschirm oder schaltet die Bildschirme im Saal um.", "{n} Folien leeren von selbst den Bildschirm oder schalten die Bildschirme im Saal um."],
   "pack.look.damaged": "Weggelassen: {names}.",
   "pack.look.fonts": ["Die Schriftart {names} ist nicht auf diesem Computer, deshalb wird der Text in einer anderen gezeigt.", "Die Schriftarten {names} sind nicht auf diesem Computer, deshalb wird der Text in einer anderen gezeigt."],

@@ -331,6 +331,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   is asked for room first, and a file over 4 GB is refused where it is known not to fit (told once
   the file comes to that on Windows); the file is read back before it takes its place, and a stick
   is to be ejected. The export leaves out VoxLive live display boxes and says how many were left out.
+  AirPlay stays behind too, a box or the media bin's tile, as it shows whatever device mirrors to that
+  computer: the songs and the playlist that have it are named when the file is made and where it is opened.
   No path or user name from the computer goes in. Opening one (drop it on the
   window, the Import files button or File › Import…, or `sp song import FILE.sppack`) brings the
   songs into the library (into the library listed or aimed at, if any, never into a playlist),
