@@ -680,6 +680,38 @@ mod tests {
         assert!(!playing.ended.load(Ordering::Relaxed));
     }
 
+    /// A Room box's sound card asks, before a video's sound starts, whether a display has its
+    /// picture. A thread that hands the displays a picture meanwhile doesn't hold up the track that
+    /// plays beside it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_track_plays_on_while_the_displays_of_a_video_beside_it_are_busy() {
+        let mut rig = rig();
+        rig.orders.send(Order::Play { stream: track(48_000, 0.5), fade: Duration::ZERO }).unwrap();
+        let _ = take(&mut rig.deck, 1000);
+        let displays = std::sync::Mutex::new(Vec::new());
+        let (has_them, taken) = std::sync::mpsc::channel();
+        let (let_go, may_go) = std::sync::mpsc::channel::<()>();
+        let (displays, over) = (&displays, &AtomicBool::new(false));
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                let screens = displays.lock().unwrap();
+                has_them.send(()).unwrap();
+                // (Not for ever, so that one that waits for them fails and doesn't hang.)
+                let _ = may_go.recv_timeout(Duration::from_secs(2));
+                over.store(true, Ordering::SeqCst);
+                drop(screens);
+            });
+            taken.recv().unwrap();
+            for block in 0..20 {
+                assert_eq!(crate::planes::shown_by(displays, 7), None, "not yet");
+                assert!(!over.load(Ordering::SeqCst), "block {block} waited until the displays were free");
+                assert!(take(&mut rig.deck, 480).iter().all(|frame| (frame[0] - 0.5).abs() < 1e-6));
+            }
+            drop(let_go);
+        });
+    }
+
     #[test]
     fn the_volume_moves_smoothly() {
         let mut rig = rig();
