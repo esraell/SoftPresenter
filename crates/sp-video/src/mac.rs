@@ -44,7 +44,7 @@ use objc2_image_io::{
 };
 
 use crate::gate::Gate;
-use crate::{Frame, Lent, PixelOrder};
+use crate::{Frame, Lent, PixelOrder, Turn};
 
 /// Video pictures wider than this are copied at half size.
 const MAX_VIDEO_WIDTH: usize = 2048;
@@ -98,9 +98,11 @@ fn smaller_size(asset: &AVAsset) -> Option<(u32, u32)> {
     crate::smaller_than_wide(size.width, size.height, MAX_VIDEO_WIDTH as f64)
 }
 
-/// The size a file's pictures are shown in, turned as the file says (its natural size has their pixels
-/// square already). Reads the file's header, as [`smaller_size`] does, and only on that thread.
-fn shown_size(asset: &AVAsset) -> Option<(u32, u32)> {
+/// How a file's pictures are to be turned, and the size they are shown in, so turned (its natural size
+/// has their pixels square already). The one place the file's turn is read: what is shown, and what is
+/// said of its size, come from here. Reads the file's header, as [`smaller_size`] does, and only on
+/// that thread.
+fn turn_and_size(asset: &AVAsset) -> Option<(Option<Turn>, (u32, u32))> {
     // SAFETY: reads a static the framework defines.
     let video = unsafe { AVMediaTypeVideo }?;
     #[allow(deprecated)]
@@ -108,9 +110,9 @@ fn shown_size(asset: &AVAsset) -> Option<(u32, u32)> {
     let track = unsafe { asset.tracksWithMediaType(video).firstObject() }?;
     // SAFETY: plain getters on a live object.
     let (size, turn) = unsafe { (track.naturalSize(), track.preferredTransform()) };
-    let width = (turn.a * size.width + turn.c * size.height).abs();
-    let height = (turn.b * size.width + turn.d * size.height).abs();
-    Some((width.round() as u32, height.round() as u32))
+    let turn = Turn::of(turn.a, turn.b, turn.c, turn.d);
+    let size = (size.width.abs().round() as u32, size.height.abs().round() as u32);
+    Some((turn, turn.map_or(size, |turn| turn.size(size))))
 }
 
 /// The width and height of a file's pictures, and whether they are H.264. Reads the file's header,
@@ -365,7 +367,8 @@ pub struct Loaded {
     fps: f64,
     /// Its pictures' size, and whether they are H.264 (see [`coded`]).
     coded: Option<(u32, u32, bool)>,
-    /// See [`shown_size`].
+    /// How its pictures are turned as they are taken, and their size then (see [`turn_and_size`]).
+    turn: Option<Turn>,
     pub shown_size: Option<(u32, u32)>,
     /// Its length, once read from the file here, so the main thread never asks the player.
     length: Option<f64>,
@@ -402,7 +405,7 @@ impl Loaded {
         let length = seconds(unsafe { asset.duration() }).filter(|seconds| *seconds > 0.0);
         let name = shown_name(Path::new(text));
         let coded = coded(&asset);
-        let shown_size = shown_size(&asset);
+        let (turn, shown_size) = turn_and_size(&asset).map_or((None, None), |(turn, size)| (turn, Some(size)));
         let took = began.elapsed();
         Loaded {
             asset,
@@ -410,6 +413,7 @@ impl Loaded {
             zero_copy,
             fps,
             coded,
+            turn,
             shown_size,
             length,
             has_sound,
@@ -537,6 +541,9 @@ pub struct Player {
     item: Retained<AVPlayerItem>,
     output: Retained<AVPlayerItemVideoOutput>,
     halved: Arc<Mutex<Vec<u8>>>,
+    /// See [`turn_and_size`]; and room for a turned copy, used again for each.
+    turn: Option<Turn>,
+    turned: Arc<Mutex<Vec<u8>>>,
     /// Whether pictures may go to the GPU as they are (see [`Frames::next_texture`]): not for a
     /// video whose format may carry clear parts.
     zero_copy: Arc<AtomicBool>,
@@ -554,7 +561,7 @@ pub struct Player {
     pace: Arc<crate::pace::Pace>,
     /// Its pictures' size, and whether they are H.264.
     coded: Option<(u32, u32, bool)>,
-    /// See [`shown_size`].
+    /// See [`turn_and_size`].
     shown_size: Option<(u32, u32)>,
     looping: bool,
     range: Arc<Mutex<crate::PlaybackRange>>,
@@ -700,8 +707,9 @@ impl Player {
     /// The error is a sentence for the operator.
     pub fn finish(loaded: Loaded, pace: Arc<crate::pace::Pace>) -> Result<Player, String> {
         let mtm = MainThreadMarker::new().ok_or("Videos can only be opened on the main thread.")?;
-        let Loaded { asset, smaller, zero_copy, fps, coded, shown_size, length, has_sound, pictures, name, .. } =
-            loaded;
+        let Loaded {
+            asset, smaller, zero_copy, fps, coded, turn, shown_size, length, has_sound, pictures, name, ..
+        } = loaded;
         // SAFETY: a live asset, its tracks loaded; the item is made on the main thread, as it
         // must be. Made from this asset (not the file's address, which would make another), so
         // what is read of its tracks below and by the sound's tap is there already.
@@ -751,6 +759,8 @@ impl Player {
             item,
             output,
             halved: Arc::default(),
+            turn,
+            turned: Arc::default(),
             zero_copy,
             parked: Arc::default(),
             given: Arc::default(),
@@ -777,6 +787,8 @@ impl Player {
         Frames {
             output: self.output.clone(),
             halved: self.halved.clone(),
+            turn: self.turn,
+            turned: self.turned.clone(),
             zero_copy: self.zero_copy.clone(),
             parked: self.parked.clone(),
             pace: self.pace.clone(),
@@ -1044,6 +1056,10 @@ pub struct Frames {
     output: Retained<AVPlayerItemVideoOutput>,
     /// Room for the half-size copy of a picture too wide, used again for each.
     halved: Arc<Mutex<Vec<u8>>>,
+    /// How its pictures are turned as they are taken: the player hands them over as they are filed.
+    turn: Option<Turn>,
+    /// Room for a turned copy, used again for each.
+    turned: Arc<Mutex<Vec<u8>>>,
     /// True while pictures may go to the GPU without a copy: from the video's format (see
     /// [`track_may_carry_alpha`]), and until one fails to.
     zero_copy: Arc<AtomicBool>,
@@ -1059,6 +1075,11 @@ pub struct Frames {
 }
 
 impl Frames {
+    /// Whether its pictures are turned as they are taken.
+    pub fn turned(&self) -> bool {
+        self.turn.is_some()
+    }
+
     /// The picture the video shows now is given once more by the next call that takes one,
     /// though it was taken before (see [`crate::Frames::lend_again`]).
     pub fn lend_again(&self) {
@@ -1072,7 +1093,7 @@ impl Frames {
     /// or a picture could not be made a texture: that one is kept, and the copy that follows
     /// takes it). The texture holds the picture's pixels
     /// in BGRA order, and keeps the decoder's memory from being used again until the GPU is
-    /// done with it.
+    /// done with it. They lie as they are filed: whoever shows them turns them as it says.
     pub fn next_texture(&self, import: &GpuImport, device: &wgpu::Device) -> GpuNext {
         if !self.zero_copy.load(Ordering::Relaxed) {
             return GpuNext::Unavailable;
@@ -1080,7 +1101,7 @@ impl Frames {
         let Some((buffer, when)) = self.newest() else { return GpuNext::Nothing };
         if let Some(texture) = import.texture(device, &buffer) {
             self.taken(when);
-            return GpuNext::Picture(texture);
+            return GpuNext::Picture(texture, self.turn);
         }
         // From now on this video's pictures are copied, this one first: kept for the next
         // `next_with`, so that a video that is paused shows its picture all the same.
@@ -1102,32 +1123,44 @@ impl Frames {
         self.taken(when);
         let locked = Locked::read(&buffer)?;
         let (bytes, width, height, bytes_per_row) = locked.rows()?;
-        Some(crate::bgra_rows_to_rgba(bytes, width, height, bytes_per_row, MAX_VIDEO_WIDTH))
+        let filed = crate::bgra_rows_to_rgba(bytes, width, height, bytes_per_row, MAX_VIDEO_WIDTH);
+        let Some(turn) = self.turn else { return Some(filed) };
+        let mut rgba = Vec::new();
+        let size = (filed.width as usize, filed.height as usize);
+        let (width, height) = crate::turned_rows(&filed.rgba, size, size.0 * 4, turn, &mut rgba);
+        Some(Frame { width: width as u32, height: height as u32, rgba })
     }
 
     /// Lends the picture to show now, as [`crate::Frames::next_with`] says: the decoder's own
-    /// rows of BGRA pixels while they are held, or a half-size copy of a picture too wide.
+    /// rows of BGRA pixels while they are held, or a half-size copy of a picture too wide, or a
+    /// copy turned as the file says.
     pub fn next_with<R>(&self, show: impl FnOnce(&Lent<'_>) -> R) -> Option<R> {
         let (buffer, when) = self.newest()?;
         self.taken(when);
         let locked = Locked::read(&buffer)?;
         let (bytes, width, height, bytes_per_row) = locked.rows()?;
-        let lend = |bytes, width: usize, height: usize, bytes_per_row| Lent {
-            width: width as u32,
-            height: height as u32,
-            bytes_per_row,
-            bytes,
-            order: PixelOrder::Bgra,
-            opaque: true,
+        let show = |bytes: &[u8], width: usize, height: usize, bytes_per_row: usize| {
+            let lend = |bytes, width: usize, height: usize, bytes_per_row| Lent {
+                width: width as u32,
+                height: height as u32,
+                bytes_per_row,
+                bytes,
+                order: PixelOrder::Bgra,
+                opaque: true,
+            };
+            let Some(turn) = self.turn else { return show(&lend(bytes, width, height, bytes_per_row)) };
+            let mut turned = self.turned.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let (width, height) = crate::turned_rows(bytes, (width, height), bytes_per_row, turn, &mut turned);
+            show(&lend(&turned, width, height, width * 4))
         };
         if width <= MAX_VIDEO_WIDTH {
-            return Some(show(&lend(bytes, width, height, bytes_per_row)));
+            return Some(show(bytes, width, height, bytes_per_row));
         }
         // The copy is made into the same room each time; a thread that died holding it left
         // nothing a new copy doesn't replace.
         let mut halved = self.halved.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let (width, height) = crate::halved_rows(bytes, width, height, bytes_per_row, &mut halved);
-        (width > 0 && height > 0).then(|| show(&lend(&halved, width, height, width * 4)))
+        (width > 0 && height > 0).then(|| show(&halved, width, height, width * 4))
     }
 
     /// The screens have taken a picture that was due on screen at that time in the video, at

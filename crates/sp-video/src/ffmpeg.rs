@@ -4044,6 +4044,10 @@ mod tests {
             let still = still(&path, 320, 0.2).expect("a still");
             assert_eq!((still.width, still.height), shown, "{path:?}: the still");
             assert_eq!(ends(&still.rgba, shown, shown.1 > shown.0), colours, "{path:?}: the still");
+            // A Mac's own still, which the screens' pictures there are held to.
+            let still = crate::still(&path, 320).expect("a still");
+            let size = (still.width, still.height);
+            assert_eq!(ends(&still.rgba, size, size.1 > size.0), colours, "{path:?}: the bin's still");
             #[cfg(target_os = "macos")]
             assert_eq!(crate::mac::Loaded::read_now(&path).shown_size, Some(shown), "{path:?}: as the system says");
             let info = probe(&path).expect("a video");

@@ -347,6 +347,12 @@ impl Frames {
         }
     }
 
+    /// Whether the system's player plays it and its file says to turn its pictures (see [`Turn`]).
+    #[cfg(target_os = "macos")]
+    pub fn turned(&self) -> bool {
+        matches!(self, Frames::Video(video) if matches!(video.now(), Source::System(frames) if frames.turned()))
+    }
+
     /// From now on this video's pictures are copied, as [`Frames::next_with`] does, and none goes
     /// to the GPU as the decoder's own memory: for when one taken that way couldn't be shown.
     #[cfg(target_os = "macos")]
@@ -1721,6 +1727,77 @@ fn halved_rows(bytes: &[u8], width: usize, height: usize, bytes_per_row: usize, 
     (out_w, out_h)
 }
 
+/// How a video's file says that its pictures are to be turned or mirrored to be shown (a phone's film
+/// held upright is filed lying down): a quarter turn at a time, either side out. The system's player
+/// hands its pictures over as they are filed; FFmpeg turns its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Turn {
+    /// The shown picture's rows are the filed one's columns: its width and height change places.
+    pub swapped: bool,
+    /// The filed picture's columns are taken from its right.
+    pub from_right: bool,
+    /// The filed picture's rows are taken from its bottom.
+    pub from_bottom: bool,
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+impl Turn {
+    /// The turn a file's transform stands for: x goes to `a`x + `c`y, and y to `b`x + `d`y, downwards.
+    /// Only its directions count: some files carry the shift that brings the picture back into view,
+    /// some don't. `None` for a picture shown as it is filed, or a slant, which nothing here can draw.
+    fn of(a: f64, b: f64, c: f64, d: f64) -> Option<Turn> {
+        let (along, across) = (a.abs().min(d.abs()), b.abs().min(c.abs()));
+        let (most_along, most_across) = (a.abs().max(d.abs()), b.abs().max(c.abs()));
+        let turn = if along > 100.0 * most_across {
+            Turn { swapped: false, from_right: a < 0.0, from_bottom: d < 0.0 }
+        } else if across > 100.0 * most_along {
+            Turn { swapped: true, from_right: b < 0.0, from_bottom: c < 0.0 }
+        } else {
+            return None;
+        };
+        (turn.swapped || turn.from_right || turn.from_bottom).then_some(turn)
+    }
+
+    /// A filed picture's size as it is shown.
+    pub fn size<T>(self, (width, height): (T, T)) -> (T, T) {
+        if self.swapped { (height, width) } else { (width, height) }
+    }
+}
+
+/// Copies rows of four-byte pixels into `out` turned, tightly packed. Returns the size of the copy.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn turned_rows(
+    bytes: &[u8],
+    (width, height): (usize, usize),
+    bytes_per_row: usize,
+    turn: Turn,
+    out: &mut Vec<u8>,
+) -> (usize, usize) {
+    // A block at a time: read down a column, every pixel would come from another part of the memory.
+    const BLOCK: usize = 32;
+    let (out_w, out_h) = turn.size((width, height));
+    out.resize(out_w * out_h * 4, 0);
+    if out.is_empty() {
+        return (out_w, out_h);
+    }
+    let pixels = out.as_chunks_mut::<4>().0;
+    for top in (0..out_h).step_by(BLOCK) {
+        for left in (0..out_w).step_by(BLOCK) {
+            for y in top..(top + BLOCK).min(out_h) {
+                let right = (left + BLOCK).min(out_w);
+                for (x, pixel) in (left..right).zip(&mut pixels[y * out_w + left..y * out_w + right]) {
+                    let (column, row) = turn.size((x, y));
+                    let column = if turn.from_right { width - 1 - column } else { column };
+                    let row = if turn.from_bottom { height - 1 - row } else { row };
+                    let from = row * bytes_per_row + column * 4;
+                    pixel.copy_from_slice(&bytes[from..from + 4]);
+                }
+            }
+        }
+    }
+    (out_w, out_h)
+}
+
 /// A size divided by the smallest whole number that makes it no wider than `most`; `None` when
 /// it is no wider already, or isn't a size.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -2444,6 +2521,56 @@ mod tests {
         assert_eq!(out, [0, 1, 2, 3]);
         assert_eq!(halved_rows(&rows, 1, 1, 19, &mut out), (0, 0));
         assert!(out.is_empty());
+    }
+
+    /// Each turn and mirroring a file can ask for, by its transform as the system reads it, with the
+    /// four corners the system's own still of such a file shows (looked at on a Mac).
+    #[test]
+    fn a_turned_files_corners_are_where_the_system_shows_them() {
+        let corners = |turn: Option<Turn>| {
+            // Red and green over blue and yellow, wider than high and wider than a block, with padding.
+            let (width, height, row) = (80, 42, 80 * 4 + 12);
+            let mut filed = vec![b'x'; row * height];
+            for (y, line) in filed.chunks_exact_mut(row).enumerate() {
+                for (x, pixel) in line.as_chunks_mut::<4>().0[..width].iter_mut().enumerate() {
+                    let corner = usize::from(y >= height / 2) * 2 + usize::from(x >= width / 2);
+                    *pixel = [b"RGBY"[corner], x as u8, y as u8, 0];
+                }
+            }
+            let Some(turn) = turn else { return "RGBY".to_owned() };
+            let mut out = vec![7; 5];
+            let (w, h) = turned_rows(&filed, (width, height), row, turn, &mut out);
+            assert_eq!((w, h), if turn.swapped { (42, 80) } else { (80, 42) });
+            assert_eq!(out.len(), w * h * 4);
+            // Every pixel of the file is there once.
+            let mut all: Vec<[u8; 2]> = out.as_chunks::<4>().0.iter().map(|pixel| [pixel[2], pixel[1]]).collect();
+            all.sort_unstable();
+            all.dedup();
+            assert_eq!(all.len(), w * h);
+            [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)].map(|(x, y)| out[(y * w + x) * 4] as char).iter().collect()
+        };
+        for (what, [a, b, c, d], shown) in [
+            ("as filed", [1.0, 0.0, 0.0, 1.0], "RGBY"),
+            ("90", [0.0, -1.0, 1.0, 0.0], "GYRB"),
+            ("-90", [0.0, 1.0, -1.0, 0.0], "BRYG"),
+            ("180", [-1.0, 0.0, 0.0, -1.0], "YBGR"),
+            ("mirrored", [-1.0, 0.0, 0.0, 1.0], "GRYB"),
+            ("upside down, mirrored", [1.0, 0.0, 0.0, -1.0], "BYRG"),
+            ("90, mirrored", [0.0, -1.0, -1.0, 0.0], "YGBR"),
+            ("-90, mirrored", [0.0, 1.0, 1.0, 0.0], "RBGY"),
+        ] {
+            assert_eq!(corners(Turn::of(a, b, c, d)), shown, "{what}");
+            // The same to twice the size, and a hair off the angle, as a file rounds it.
+            assert_eq!(Turn::of(a * 2.0, b * 2.0, c * 2.0, d * 2.0), Turn::of(a, b, c, d), "{what}");
+            assert_eq!(Turn::of(a + 1e-5, b + 1e-5, c - 1e-5, d - 1e-5), Turn::of(a, b, c, d), "{what}");
+        }
+        // A slant, and a transform of nothing or of no numbers, are left as they are.
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        assert_eq!(Turn::of(half, half, -half, half), None);
+        assert_eq!(Turn::of(0.0, 0.0, 0.0, 0.0), None);
+        assert_eq!(Turn::of(f64::NAN, 0.0, 0.0, f64::NAN), None);
+        let on_its_side = Turn::of(0.0, 1.0, -1.0, 0.0).expect("a turn");
+        assert_eq!(turned_rows(&[], (0, 0), 0, on_its_side, &mut vec![1, 2]), (0, 0));
     }
 
     #[test]

@@ -1582,7 +1582,7 @@ fn a_texture_sent_on_the_gpu_draws_the_same_pixels_as_rows_sent_from_the_cpu() {
     let from_cpu = cpu_painter.moving_picture(device, sw, sh, PixelOrder::Bgra).expect("moving picture");
     assert!(cpu_painter.show_rows(queue, &from_cpu, &bgra, sw as usize * 4));
     let from_gpu = painter.moving_picture(device, sw, sh, PixelOrder::Bgra).expect("moving picture");
-    assert!(painter.show_texture(device, queue, &from_gpu, source.clone()));
+    assert!(painter.show_texture(device, queue, &from_gpu, source.clone(), None));
     let texture = target_texture(device, w, h);
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     let drawn = |painter: &mut Painter, moving: &sp_render::MovingPicture| {
@@ -1600,10 +1600,81 @@ fn a_texture_sent_on_the_gpu_draws_the_same_pixels_as_rows_sent_from_the_cpu() {
     assert!(cpu.chunks(4).any(|pixel| pixel[0] != pixel[2]), "and it is not one flat colour");
     // A texture of another size or kind is refused, and nothing changes.
     let wrong = bgra_texture(sw + 1, wgpu::TextureUsages::TEXTURE_BINDING);
-    assert!(!painter.show_texture(device, queue, &from_gpu, wrong));
+    assert!(!painter.show_texture(device, queue, &from_gpu, wrong, None));
     let rgba = painter.moving_picture(device, sw, sh, PixelOrder::Rgba).expect("moving picture");
-    assert!(!painter.show_texture(device, queue, &rgba, source), "a picture made for RGBA bytes isn't sent BGRA");
+    assert!(!painter.show_texture(device, queue, &rgba, source, None), "a picture made for RGBA bytes isn't sent BGRA");
     assert!(drawn(&mut painter, &from_gpu) == cpu);
+}
+
+/// A texture sent with a turn is drawn as the same pixels turned on the processor and sent as rows: each
+/// of the eight ways, into a moving picture kept from one to the next and as a picture of its own.
+#[test]
+fn a_texture_turned_on_the_gpu_draws_the_same_pixels_as_turned_rows() {
+    use sp_render::{PixelOrder, Turn};
+    let (w, h) = (64, 64);
+    // Wider than a workgroup, and no whole number of them.
+    let (sw, sh) = (21u32, 10u32);
+    let mut cx = RenderContext::new();
+    let id = pollster::block_on(cx.device(None)).expect("these tests need a GPU");
+    let (device, queue) = (&cx.devices[id].device, &cx.devices[id].queue);
+    let pixel = |x: u32, y: u32| [(x * 12) as u8, (y * 25) as u8, ((x * 7 + y * 31) % 256) as u8, 255];
+    let bgra: Vec<u8> = (0..sh).flat_map(|y| (0..sw).flat_map(move |x| pixel(x, y))).collect();
+    let source = device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d { width: sw, height: sh, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Bgra8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    queue.write_texture(
+        source.as_image_copy(),
+        &bgra,
+        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(sw * 4), rows_per_image: None },
+        wgpu::Extent3d { width: sw, height: sh, depth_or_array_layers: 1 },
+    );
+    let texture = target_texture(device, w, h);
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let drawn = |painter: &mut Painter, picture: &sp_render::Picture| {
+        painter.paint(device, queue, &media_scene(picture, w, h), &view, w, h).expect("paint");
+        read_pixels(device, queue, &texture).expect("read back")
+    };
+    for swapped in [false, true] {
+        let (tw, th) = if swapped { (sh, sw) } else { (sw, sh) };
+        // One painter and one moving picture for all four, as a player's next file finds them. Each road
+        // has a painter of its own, so that the moving pictures sit in the same place in each.
+        let [mut painter, mut single, mut by_rows] = [(); 3].map(|()| Painter::new(device).expect("painter"));
+        let moving = painter.moving_picture(device, tw, th, PixelOrder::Bgra).expect("moving picture");
+        let rows = by_rows.moving_picture(device, tw, th, PixelOrder::Bgra).expect("moving picture");
+        let mut seen = Vec::new();
+        for (from_right, from_bottom) in [(false, false), (true, false), (false, true), (true, true)] {
+            let turn = Turn { swapped, from_right, from_bottom };
+            let turned: Vec<u8> = (0..th)
+                .flat_map(|y| (0..tw).map(move |x| if swapped { (y, x) } else { (x, y) }))
+                .flat_map(|(x, y)| {
+                    pixel(if from_right { sw - 1 - x } else { x }, if from_bottom { sh - 1 - y } else { y })
+                })
+                .collect();
+            assert!(by_rows.show_rows(queue, &rows, &turned, tw as usize * 4));
+            let right = drawn(&mut by_rows, &rows.picture());
+            assert!(painter.show_texture(device, queue, &moving, source.clone(), Some(turn)));
+            assert!(drawn(&mut painter, &moving.picture()) == right, "{turn:?}: a moving picture");
+            let own = single.picture_from_texture(device, queue, source.clone(), turn).expect("a picture");
+            assert_eq!((own.width(), own.height()), (tw, th));
+            // Each picture of its own gets a new place in vello's store of pictures, and the place goes into
+            // the sum its pixels are mixed by: a hair's rounding, one level at most, as for any still.
+            let most = drawn(&mut single, &own).iter().zip(&right).map(|(a, b)| a.abs_diff(*b)).max();
+            assert!(most <= Some(1), "{turn:?}: a picture of its own is {most:?} levels off");
+            assert!(!seen.contains(&right), "{turn:?}: not another turn's picture");
+            seen.push(right);
+        }
+        // The turned size is the one that counts.
+        let filed = painter.moving_picture(device, th, tw, PixelOrder::Bgra).expect("moving picture");
+        let turn = Turn { swapped, from_right: true, from_bottom: false };
+        assert!(!painter.show_texture(device, queue, &filed, source.clone(), Some(turn)));
+    }
 }
 
 /// A video's planes, sent to the GPU to be turned into colours there, are drawn in the
@@ -1744,15 +1815,15 @@ fn textures_sent_to_the_gpu_are_held_until_it_is_done_with_them() {
         })
     };
     assert_eq!(painter.textures_in_flight(), 0);
-    assert!(painter.show_texture(device, queue, &moving, make()));
+    assert!(painter.show_texture(device, queue, &moving, make(), None));
     assert_eq!(painter.textures_in_flight(), 1, "held at once, the GPU not yet known to be done");
     device.poll(wgpu::PollType::wait_indefinitely()).expect("the GPU finishes");
     // The next one's arrival lets the finished one go.
-    assert!(painter.show_texture(device, queue, &moving, make()));
+    assert!(painter.show_texture(device, queue, &moving, make(), None));
     assert_eq!(painter.textures_in_flight(), 1, "the first was let go once the GPU was done with it");
     // Far behind: never more than a few.
     for _ in 0..40 {
-        assert!(painter.show_texture(device, queue, &moving, make()));
+        assert!(painter.show_texture(device, queue, &moving, make(), None));
     }
     assert!(painter.textures_in_flight() <= 8, "{} held", painter.textures_in_flight());
     device.poll(wgpu::PollType::wait_indefinitely()).expect("the GPU finishes");

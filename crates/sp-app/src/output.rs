@@ -2501,22 +2501,35 @@ pub(crate) fn yuv_colours(colours: sp_video::Colours) -> sp_render::YuvColours {
 
 /// The picture a playing video's decoder made, as a GPU texture over the decoder's own memory,
 /// drawn as the media: the GPU turns it into the moving picture's texture (made, or made again
-/// for another size) without the CPU touching a pixel. `None` when the texture could not be
+/// for another size) without the CPU touching a pixel, turned on the way as the video's file says
+/// (`turn`): from there on it is a picture like any other. `None` when the texture could not be
 /// shown.
 #[cfg(target_os = "macos")]
 fn decoded_into_texture(
     texture: wgpu::Texture,
+    turn: Option<sp_video::Turn>,
     painter: &mut Painter,
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     video_texture: &mut Option<MovingPicture>,
 ) -> Option<Picture> {
-    let (width, height) = (texture.width(), texture.height());
+    let filed = (texture.width(), texture.height());
+    let (width, height) = turn.map_or(filed, |turn| turn.size(filed));
+    let turn = turn.map(render_turn);
     let order = sp_render::PixelOrder::Bgra;
     if !video_texture.as_ref().is_some_and(|kept| kept.fits(width, height, order)) {
         *video_texture = painter.moving_picture(device, width, height, order);
     }
-    video_texture.as_ref().filter(|kept| painter.show_texture(device, queue, kept, texture)).map(MovingPicture::picture)
+    video_texture
+        .as_ref()
+        .filter(|kept| painter.show_texture(device, queue, kept, texture, turn))
+        .map(MovingPicture::picture)
+}
+
+#[cfg(target_os = "macos")]
+fn render_turn(turn: sp_video::Turn) -> sp_render::Turn {
+    let sp_video::Turn { swapped, from_right, from_bottom } = turn;
+    sp_render::Turn { swapped, from_right, from_bottom }
 }
 
 /// The capture texture used by this painter, with the last frame it tried to upload.
@@ -2568,7 +2581,11 @@ fn pages_to_lend_again<'a>(
 
 /// A box's newest picture, shared by all painters. Planes go straight to the GPU, and rows
 /// from a video or web page are copied as they came. Fetching and copying are timed apart.
+///
+/// On a Mac, one whose file says to turn it goes to the GPU as the decoder's own memory and is turned
+/// there: on the processor, a turn costs more than the copy.
 fn box_picture(
+    #[cfg(target_os = "macos")] import: Option<&sp_video::GpuImport>,
     frames: &sp_video::Frames,
     painter: &mut Painter,
     device: &wgpu::Device,
@@ -2577,6 +2594,27 @@ fn box_picture(
 ) -> Option<Picture> {
     let fetching = Instant::now();
     let mut copying = Duration::ZERO;
+    #[cfg(target_os = "macos")]
+    if let Some(import) = import.filter(|_| frames.turned()) {
+        match frames.next_texture(import, device) {
+            sp_video::GpuNext::Picture(texture, Some(turn)) => {
+                let began = Instant::now();
+                let picture = painter.picture_from_texture(device, queue, texture, render_turn(turn));
+                if picture.is_none() {
+                    // As for the media: the ones after it are copied.
+                    frames.copy_from_now();
+                }
+                held.add(Part::VideoFetch, For::Nothing, began.saturating_duration_since(fetching));
+                held.since(Part::VideoCopy, For::Nothing, began);
+                return picture;
+            }
+            sp_video::GpuNext::Picture(_, None) | sp_video::GpuNext::Nothing => {
+                held.add(Part::VideoFetch, For::Nothing, fetching.elapsed());
+                return None;
+            }
+            sp_video::GpuNext::Unavailable => {}
+        }
+    }
     let picture = frames.next_with(|lending| {
         let began = Instant::now();
         let picture = match lending {
@@ -3587,11 +3625,11 @@ fn screens_painter(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Painter
     // gives are turned into colours by another: compiled now, not when the first video's first
     // picture comes. So is all else a video's first picture would be the first to need, up to
     // the size FFmpeg gives the screens' videos (1080p).
+    let preparing = Instant::now();
     #[cfg(target_os = "macos")]
     if let Err(e) = painter.prepare_texture_copy(device) {
         crate::applog::problem("output", &format!("Videos the system plays can't be drawn on this computer: {e}"));
     }
-    let preparing = Instant::now();
     match painter.prepare_video(device, queue, 1920, 1080) {
         Ok(()) => crate::applog::event(
             "output",
@@ -6714,9 +6752,9 @@ impl Output {
             let by_texture =
                 video_import.get_or_insert_with(|| sp_video::GpuImport::new(device)).as_ref().and_then(|import| {
                     match frames.next_texture(import, device) {
-                        sp_video::GpuNext::Picture(texture) => {
+                        sp_video::GpuNext::Picture(texture, turn) => {
                             let began = Instant::now();
-                            let shown = decoded_into_texture(texture, painter, device, queue, video_texture);
+                            let shown = decoded_into_texture(texture, turn, painter, device, queue, video_texture);
                             copying = began.elapsed();
                             if shown.is_none() {
                                 // The GPU side couldn't take it: this picture is lost, and the
@@ -6765,7 +6803,18 @@ impl Output {
         // Announcements uses the same cache, so the operator's painter can draw either too.
         let announcement = self.announcement.as_ref().and_then(|shown| shown.video.as_ref());
         for (file, frames) in self.frame.slide_video.iter().chain(announcement) {
-            if let Some(picture) = box_picture(frames, &mut self.painter, &self.device, &self.queue, &mut self.held) {
+            #[cfg(target_os = "macos")]
+            let import = self.video_import.get_or_insert_with(|| sp_video::GpuImport::new(&self.device)).as_ref();
+            let picture = box_picture(
+                #[cfg(target_os = "macos")]
+                import,
+                frames,
+                &mut self.painter,
+                &self.device,
+                &self.queue,
+                &mut self.held,
+            );
+            if let Some(picture) = picture {
                 let showing = Instant::now();
                 sp_render::show_picture(file, picture);
                 self.held.since(Part::VideoCopy, For::Nothing, showing);
@@ -6834,6 +6883,7 @@ impl Output {
                             Some(texture) => (
                                 decoded_into_texture(
                                     texture,
+                                    None,
                                     &mut self.painter,
                                     &self.device,
                                     &self.queue,
