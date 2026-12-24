@@ -2953,10 +2953,8 @@ const VALUE_STEPS: &[(&[&str], &str)] = &[
         &["slide", "link", "Fundraiser", "1", "1", "fields"],
         r##"ok | Fundraiser, slide 1: Main follows fields. | {"changed":[{"id":"ID","kind":"song","rev":"REV","title":"Fundraiser"}]}"##,
     ),
-    (
-        &["slide", "link", "Fundraiser", "1", "1", "fields"],
-        r##"ok | Fundraiser, slide 1: Main follows fields. | {"changed":[{"id":"ID","kind":"song","rev":"REV","title":"Fundraiser"}]}"##,
-    ),
+    // Again: the song is as it was, so nothing is named as changed (as `theme link` below).
+    (&["slide", "link", "Fundraiser", "1", "1", "fields"], r##"ok | Fundraiser, slide 1: Main follows fields."##),
     (
         &["slide", "link", "Fundraiser", "1", "Bar", "fill", "fundraiser.raised", "/", "fundraiser.goal"],
         r##"ok | Fundraiser, slide 1: Bar follows fill fundraiser.raised / fundraiser.goal. | {"changed":[{"id":"ID","kind":"song","rev":"REV","title":"Fundraiser"}]}"##,
