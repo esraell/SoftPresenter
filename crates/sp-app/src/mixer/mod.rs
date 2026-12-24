@@ -221,12 +221,8 @@ impl Fader {
         }
     }
 
-    /// The level named by a strip and, for a channel, where it goes (`main`, `out2`, `fx1`).
-    pub fn parse(strip: &str, to: Option<&str>) -> Option<Fader> {
-        if let Some(n) = strip.trim().to_ascii_lowercase().strip_prefix("fxin") {
-            return n.parse::<u8>().ok().filter(|n| *n >= 1 && to.is_none()).map(Fader::FxUnit);
-        }
-        let strip = Strip::parse(strip)?;
+    /// The level of a strip and, for a channel, where it goes (`main`, `out2`, `fx1`).
+    pub fn to(strip: Strip, to: Option<&str>) -> Option<Fader> {
         match to {
             None => Some(Fader::of(strip)),
             Some(to) if strip.is_channel() => {

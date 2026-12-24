@@ -71,9 +71,7 @@ pub fn command_from(mixer: &mut Connection, args: &[String], outside: bool) -> R
                 [strip, to, amount] => (strip, Some(to.as_str()), amount),
                 _ => return Err(USAGE.to_owned()),
             };
-            let fader = Fader::parse(strip, to).ok_or_else(|| {
-                format!("No such level: {strip}{}", to.map(|to| format!(" {to}")).unwrap_or_default())
-            })?;
+            let fader = fader_of(mixer, strip, to)?;
             // A channel's level is its send to a mix; a master's own is the computer's.
             if outside && !matches!(fader, Fader::Send { .. }) {
                 return Err(only_channels(&fader.key()));
@@ -94,9 +92,10 @@ pub fn command_from(mixer: &mut Connection, args: &[String], outside: bool) -> R
                 [strip, to, amount] => (strip, Some(to.as_str()), amount),
                 _ => return Err(USAGE.to_owned()),
             };
-            let fader = Fader::parse(strip, to)
-                .filter(|fader| matches!(fader, Fader::Send { .. }))
-                .ok_or_else(|| USAGE.to_owned())?;
+            let fader = fader_of(mixer, strip, to)?;
+            if !matches!(fader, Fader::Send { .. }) {
+                return Err(if outside { only_channels(&fader.key()) } else { USAGE.to_owned() });
+            }
             let to = match amount.to_lowercase().as_str() {
                 "left" => PanTo::Left,
                 "right" => PanTo::Right,
@@ -476,6 +475,17 @@ fn strip_of(mixer: &Connection, word: &str) -> Result<Strip, String> {
                 "No such channel: {word}. Use 1–16 or ch1–ch16, st1, usb, bt, fx1–fx4, main, out1–out6, mg1–mg4 or dca1–dca4."
             )
         })
+}
+
+/// A level by its strip, named as for a mute ([`strip_of`]), and where a channel's goes; an effect
+/// unit's input is `fxin1`.
+fn fader_of(mixer: &Connection, strip: &str, to: Option<&str>) -> Result<Fader, String> {
+    let unit = strip.trim().to_ascii_lowercase().strip_prefix("fxin").and_then(|n| n.parse::<u8>().ok());
+    let fader = match unit.filter(|n| *n >= 1) {
+        Some(n) => to.is_none().then_some(Fader::FxUnit(n)),
+        None => Fader::to(strip_of(mixer, strip)?, to),
+    };
+    fader.ok_or_else(|| format!("No such level: {strip}{}", to.map(|to| format!(" {to}")).unwrap_or_default()))
 }
 
 fn on_off(word: &str) -> Result<bool, String> {

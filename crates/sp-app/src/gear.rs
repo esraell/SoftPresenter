@@ -866,6 +866,8 @@ mod tests {
             "mixer level out1 0",
             "mixer level dca1 down",
             "mixer level fxin1 -5",
+            "mixer level House -10",
+            "mixer pan House left",
         ] {
             let refused = gear.mixer_command(&words(line), true).expect_err(line);
             assert!(refused.contains("Only a channel"), "{line}: {refused}");
