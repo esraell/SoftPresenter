@@ -6719,6 +6719,12 @@ fn preview_block(
     let light = pos2(inner.min.x + 6.5, head);
     let lamp_id = egui::Id::unique("preview lamp");
     let lit = kit::lamp(ui, light, 7.0, lamp_id, on_screen.then_some(TALLY), pace);
+    // The switch's words are as large on the screen in a window drawn smaller as at 100%
+    // (`small_window::key_text`), as ON SCREEN across from it is.
+    let switch_look = SwitchLook {
+        font: fixed_semibold(crate::small_window::key_text(ui.ctx(), 10.0)),
+        ..SwitchLook::small_capitals()
+    };
     let (switch, picked) = pill_switch(
         ui,
         "preview of",
@@ -6729,7 +6735,7 @@ fn preview_block(
             t("right.preview.stage.hint", "Show what the stage screens show"),
         ],
         Some(usize::from(state.preview_stage)),
-        &SwitchLook::small_capitals(),
+        &switch_look,
     );
     // Audience or Stage goes back to what all of them see.
     if let Some(picked) = picked {
@@ -6759,7 +6765,8 @@ fn preview_block(
         (true, false) => (t("right.preview.clear", "Clear"), SCREEN_DIM),
     };
     let words = words.to_uppercase();
-    paint_spaced(ui, pos2(inner.max.x - 3.0, head), Align2::RIGHT_CENTER, &words, fixed_semibold(11.0), ink, 0.9);
+    let size = crate::small_window::key_text(ui.ctx(), 11.0);
+    paint_spaced(ui, pos2(inner.max.x - 3.0, head), Align2::RIGHT_CENTER, &words, fixed_semibold(size), ink, 0.9);
 
     // The picture: as wide as the block allows, 16 to 9, in the middle of its room.
     let room = Rect::from_min_max(
