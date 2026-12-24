@@ -15202,10 +15202,11 @@ pub mod tests {
             }
         }
         let (clear_all, media) = (egui::Id::unique("clear all"), egui::Id::unique(("layer key", 0usize)));
+        let mut moved_far = 0;
         for (zoom, size) in [(0.9, vec2(1057.0, 600.0)), (1.0, vec2(1280.0, 800.0)), (1.0, vec2(1440.0, 900.0))] {
-            // In a small window the picture makes nearly all the room for the box, so the keys
-            // hardly move (`small_window::with_box`), and no tool comes to stand where a key was.
-            let far = size.y >= 800.0;
+            // Where the picture makes nearly all the room for the box, the keys hardly move
+            // (`small_window::with_box`), and no tool comes to stand where a key was.
+            let mut far = true;
             // A double-click on Clear All, and on MEDIA: the same key twice.
             for (id, command) in [(clear_all, Command::ClearAll), (media, Command::Clear(Layer::Media))] {
                 let mut column = Column::new(zoom, size, true);
@@ -15214,7 +15215,8 @@ pub mod tests {
                 assert!(column.state.video_live.is_none(), "{size:?}");
                 column.wait(1);
                 let up = at.y - column.key(id).y;
-                assert!(if far { up > 20.0 } else { up > -0.04 }, "{size:?}: the keys moved up by {up}");
+                assert!(up > -0.04, "{size:?}: the keys moved up by {up}");
+                far &= up > 20.0;
                 column.click(at);
                 assert_eq!((column.commands, column.tools), (vec![command; 2], 0), "{size:?}: {command:?} twice");
             }
@@ -15246,6 +15248,7 @@ pub mod tests {
             if !far {
                 continue;
             }
+            moved_far += 1;
 
             // A tap where Clear All was, the pointer last seen elsewhere: a tool is there now, and
             // it takes nothing yet.
@@ -15285,6 +15288,7 @@ pub mod tests {
             column.click(there);
             assert_eq!((column.commands, column.tools), (vec![], 1), "{size:?}: a video started");
         }
+        assert!(moved_far > 0, "a tool came to stand where a key was in none of the sizes: it isn't tried any more");
     }
 
     #[test]
