@@ -137,6 +137,8 @@ the changes add none.
   still hasn't come, leaves the swapchain, what belongs to it, the surface and the device
   undestroyed until the program ends, and says so (`patience::tell_left_behind`, which
   SoftPresenter writes in its log). A lost device has nothing in use, so all of it goes then.
+  What a wait for the picture came to is judged by two small functions, `taken` and `let_go`, which
+  have tests.
 - Otherwise a thread that says nothing waits as with the published crate, but that DirectX 12 and
   Vulkan look at one thread-local value. OpenGL doesn't wait here, but as a picture is shown, and
   is left as it was.
