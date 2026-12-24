@@ -3707,6 +3707,9 @@ struct Output {
     /// shut down, and then drops the sources and this with them.)
     from_ndi: Sender<OutputMsg>,
     ndi_target: Option<wgpu::Texture>,
+    /// The black picture, and the clear one, sent for every screen that is switched off, while one
+    /// is (`Output::send_black`): made once.
+    ndi_black: [Option<Arc<Vec<u8>>>; 2],
     /// NDI pictures on their way back from the GPU, buffers kept to copy the next ones into,
     /// and whether a newer picture is waiting for the round under way to finish: if one is,
     /// how it may differ from the last (see `send_ndi`).
@@ -4058,6 +4061,24 @@ impl ScreenMotion<'_> {
             || self.themes.iter().any(|(have, _)| *have == id)
     }
 
+    /// Whether the screen is switched off with nothing to see but black (clear, where it is
+    /// see-through): all but one with a colour of its own, which it shows then.
+    fn is_plain_black(&self, id: Uuid) -> bool {
+        let look = screen_look(self.looks, id);
+        let stage = self.stage.iter().any(|(have, _)| *have == id);
+        let plain = look.see_through.is_some() || look.key_of.is_some() || look.color == sp_model::Rgba::BLACK;
+        self.dark.contains(&id) && (stage || plain)
+    }
+
+    /// Whether a new picture is sent out by the screen at once, never fading in.
+    fn changes_at_once(&self, id: Uuid) -> bool {
+        // The people on stage need the words now; a key with no fill to follow is black, and so
+        // is a screen switched off.
+        self.dark.contains(&id)
+            || self.stage.iter().any(|(have, _)| *have == id)
+            || screen_look(self.looks, id).key_of.is_some()
+    }
+
     /// Whether a stage screen's layout shows a picture of a screen whose window is fading.
     fn follows_fade(&self, id: Uuid) -> bool {
         let fading = |screen: &Uuid| self.targets.iter().any(|target| target.id == *screen && target.fade.is_some());
@@ -4140,7 +4161,7 @@ fn run(
             Ok(Served::Closing) => return,
             // The graphics device is lost, and whatever a drawing met as it went is no fault of
             // the screens': they wait for another device, and go on with it.
-            served if matches!(served, Ok(Served::DeviceLost)) || sp_render::device_lost() => {
+            served if ended_by_the_loss(&served, &rx) => {
                 match wait_for_device(output, &rx) {
                     Some(again) => output = again,
                     None => return,
@@ -4184,8 +4205,18 @@ fn run(
         let cuts_only = restarts.fade_panics >= 2;
         let switched_to_cuts = cuts_only && !output.cuts_only;
         let began = Instant::now();
-        let again = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| output.start_again(take_off, cuts_only)));
+        let again = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            sp_render::drawing(|| output.start_again(take_off, cuts_only))
+        }));
         if !matches!(again, Ok(true)) {
+            // The device was lost meanwhile: they start over with the next one, with all they had.
+            if device_went(&rx) {
+                match wait_for_device(output, &rx) {
+                    Some(again) => output = again,
+                    None => return,
+                }
+                continue;
+            }
             crate::applog::problem(
                 "output",
                 "The screens stopped on an error and could not be started again. They keep what they show; \
@@ -4217,6 +4248,21 @@ fn run(
     }
 }
 
+/// Whether the screens' work ended because its graphics device is lost, and not by a fault of the
+/// drawing.
+fn ended_by_the_loss(served: &std::thread::Result<Served>, rx: &Inbox) -> bool {
+    matches!(served, Ok(Served::DeviceLost)) || (served.is_err() && device_went(rx))
+}
+
+/// Whether the graphics device the screens have is lost. A driver can hold the thread for so long
+/// that the window has made another meanwhile, and says no more that one is lost. What the thread
+/// then does with the device it has can panic all the same: the window's word of the loss is still
+/// waiting for it.
+fn device_went(rx: &Inbox) -> bool {
+    // (In this order: the window sends its word before it says that none is lost.)
+    sp_render::device_lost() || rx.holds_another_device()
+}
+
 /// What the window sent, in order, with what was kept while there was nothing to draw with.
 struct Inbox {
     kept: std::cell::RefCell<std::collections::VecDeque<OutputMsg>>,
@@ -4242,6 +4288,21 @@ impl Inbox {
 
     fn recv(&self) -> Result<OutputMsg, std::sync::mpsc::RecvError> {
         self.kept().map_or_else(|| self.rx.recv(), Ok)
+    }
+
+    /// Whether word that the device is lost, or the one that takes its place, is still to be read.
+    /// All that has come is kept to be read, in its order.
+    fn holds_another_device(&self) -> bool {
+        let mut kept = self.kept.borrow_mut();
+        kept.extend(self.rx.try_iter());
+        kept.iter().any(|msg| matches!(msg, OutputMsg::DeviceLost(_) | OutputMsg::NewDevice(_)))
+    }
+
+    /// Has these read next, before anything else that is kept.
+    fn first(&self, mut msgs: std::collections::VecDeque<OutputMsg>) {
+        let mut kept = self.kept.borrow_mut();
+        msgs.append(&mut kept);
+        *kept = msgs;
     }
 }
 
@@ -4318,7 +4379,7 @@ fn wait_for_device(mut output: Output, rx: &Inbox) -> Option<Output> {
                 if take_off {
                     output.say_taken_off();
                 }
-                *rx.kept.borrow_mut() = owed;
+                rx.first(owed);
                 let _ = output.from_ndi.send(OutputMsg::Redraw);
                 let _ = new.draws.send(true);
                 return Some(output);
@@ -4542,8 +4603,7 @@ impl Kept {
     /// were given one.
     fn send_black(&self) -> (usize, usize) {
         let (w, h) = NDI_SIZE;
-        let filled = |pixel: [u8; 4]| Arc::new(pixel.repeat(w as usize * h as usize));
-        let (black, clear) = (filled([0, 0, 0, 255]), filled([0; 4]));
+        let (black, clear) = (black_pixels(false), black_pixels(true));
         let shown_as = |id: Uuid| {
             let sent = self.black_for(id)?;
             Some((if sent == sp_ndi::Sent::Opaque { &black } else { &clear }, sent))
@@ -5259,6 +5319,7 @@ impl Output {
             ndi_sound: Vec::new(),
             from_ndi,
             ndi_target: None,
+            ndi_black: [None, None],
             ndi_pending: Vec::new(),
             ndi_buffers: Vec::new(),
             ndi_dirty: None,
@@ -6872,6 +6933,7 @@ impl Output {
         self.ndi_debt = Debt::default();
         self.ndi_trouble = crate::applog::Lasting::default();
         self.ndi_target = None;
+        self.ndi_black = [None, None];
         self.ndi_pending.clear();
         self.ndi_buffers.clear();
         self.ndi_dirty = None;
@@ -7607,7 +7669,25 @@ impl Output {
         }
         let (w, h) = NDI_SIZE;
         let mut all_painted = true;
-        let mut groups = groups.into_iter().enumerate().filter(|(_, group)| match which {
+        // Screens switched off are sent the one black picture kept for them: nothing is painted
+        // for them or read back, and the others don't wait for it. (No picture is on its way back
+        // here, so none of theirs can come after it.)
+        let (off, groups): (Vec<_>, Vec<_>) =
+            groups.into_iter().enumerate().partition(|(_, group)| self.screen_motion().is_plain_black(group.of));
+        for (_, group) in &off {
+            if which.takes_screen(group.of, false, self.is_stage(group.of)) {
+                self.send_black(group);
+            }
+        }
+        if off.is_empty() {
+            self.ndi_black = [None, None];
+        }
+        if groups.is_empty() {
+            // Nothing comes back to say that all is well after a picture was lost.
+            self.ndi_lost = Lost::default();
+            self.ndi_lost_trouble = crate::applog::Lasting::default();
+        }
+        let mut groups = groups.into_iter().filter(|(_, group)| match which {
             Which::Only { screens, .. } => screens.contains(&group.of),
             _ => true,
         });
@@ -7745,6 +7825,37 @@ impl Output {
         self.ndi_debt = Debt::default();
         if let Some(more) = self.ndi_trouble.over() {
             crate::applog::event("output", &format!("The NDI picture is drawn again, after {more} more not drawn"));
+        }
+    }
+
+    /// Hands the sources and outputs of a screen switched off the black picture kept for all of
+    /// them, or the clear one for a see-through screen.
+    fn send_black(&mut self, group: &NdiGroup) {
+        let see_through = self.see_through(group.of);
+        let clear = see_through.is_some();
+        let pixels = self.ndi_black[usize::from(clear)].get_or_insert_with(|| black_pixels(clear)).clone();
+        let (w, h) = NDI_SIZE;
+        let sent = ndi_sent(see_through);
+        self.say_sample(&group.fills, &pixels);
+        for (_, ndi) in self.ndi.iter().filter(|(id, _)| group.fills.contains(id)) {
+            ndi.show_shared_last(w, h, pixels.clone(), sent);
+        }
+        for (card, alpha) in self.decklink_for(&group.fills, &group.keys, sent) {
+            card.show_shared(w, h, pixels.clone(), alpha);
+        }
+    }
+
+    /// Testing aid: SOFTPRESENTER_NDI_SAMPLE (see `NdiSample`).
+    fn say_sample(&self, ids: &[Uuid], pixels: &[u8]) {
+        let Some(sample) = &self.ndi_sample else { return };
+        let means: Vec<String> =
+            sample.means(pixels, NDI_SIZE.0 as usize).iter().map(|mean| format!("{mean:.3}")).collect();
+        for id in ids {
+            let whose = if self.is_stage(*id) { "stage screen" } else { "audience screen" };
+            crate::applog::event(
+                "output",
+                &format!("Testing aid: the NDI picture of the {whose} {id} is {}", means.join(" ")),
+            );
         }
     }
 
@@ -7938,18 +8049,7 @@ impl Output {
                             }
                             Arc::new(pixels)
                         };
-                        // Testing aid: SOFTPRESENTER_NDI_SAMPLE (see `NdiSample`).
-                        if let Some(sample) = &self.ndi_sample {
-                            let means: Vec<String> =
-                                sample.means(&pixels, w as usize).iter().map(|mean| format!("{mean:.3}")).collect();
-                            for id in &readback.ids {
-                                let whose = if self.is_stage(*id) { "stage screen" } else { "audience screen" };
-                                crate::applog::event(
-                                    "output",
-                                    &format!("Testing aid: the NDI picture of the {whose} {id} is {}", means.join(" ")),
-                                );
-                            }
-                        }
+                        self.say_sample(&readback.ids, &pixels);
                         let handing = Instant::now();
                         rows = handing - copying;
                         for (ndi, sent, moves) in sources {
@@ -9988,9 +10088,7 @@ impl Output {
         let (w, h) = NDI_SIZE;
         for group in ndi_groups(&self.ndi_seen()) {
             let of = group.of;
-            // The people on stage need the words now; a key with no fill to follow is black, and
-            // so is a screen switched off, at once: nothing fades in it.
-            if self.is_stage(of) || self.key_of(of).is_some() || self.dark.contains(&of) {
+            if self.screen_motion().changes_at_once(of) {
                 continue;
             }
             let Some(at) = self.ndi_shown.iter().position(|(have, _)| *have == of) else { continue };
@@ -11356,6 +11454,13 @@ fn solid_fill(alpha: crate::screens::Alpha) -> Solid {
     }
 }
 
+/// A black picture at NDI's size, or a clear one.
+fn black_pixels(clear: bool) -> Arc<Vec<u8>> {
+    let (w, h) = NDI_SIZE;
+    let pixel = if clear { [0; 4] } else { [0, 0, 0, 255] };
+    Arc::new(pixel.repeat(w as usize * h as usize))
+}
+
 /// How a picture of a screen this see-through (or solid) is sent over NDI.
 fn ndi_sent(see_through: Option<crate::screens::Alpha>) -> sp_ndi::Sent {
     match see_through {
@@ -12260,6 +12365,62 @@ mod tests {
         let preview = Arc::<LivePreview>::default();
         let output = Output::new(device.clone(), queue, painter, theme, tell, Default::default(), preview, None);
         Some((output, device))
+    }
+
+    /// A driver that held the screens' thread until the window had made another device: the panic
+    /// that comes of the old one was taken for a fault of the drawing, and the screens stood still
+    /// until the app was started again, the new device unread in the queue.
+    #[test]
+    fn a_panic_with_word_of_a_lost_device_still_to_be_read_is_the_loss() {
+        let (window, rx) = channel();
+        let rx = Inbox::new(rx);
+        let panicked = || -> std::thread::Result<Served> { Err(Box::new("a panic")) };
+        let resized = |at: u32| OutputMsg::Resized(Uuid::nil(), at, at);
+        window.send(resized(1)).unwrap();
+        assert!(!ended_by_the_loss(&panicked(), &rx), "a fault of the drawing");
+        assert!(!device_went(&rx), "nor is it why the thread could not start over");
+        let (gone, _let_go) = channel();
+        window.send(OutputMsg::DeviceLost(gone)).unwrap();
+        window.send(resized(2)).unwrap();
+        assert!(!ended_by_the_loss(&Ok(Served::Closing), &rx), "the app closes");
+        assert!(ended_by_the_loss(&panicked(), &rx));
+        assert!(device_went(&rx), "nor does a thread that could not start over stand still for it");
+        // What was looked through is still read, each once and in its order, and what comes later
+        // after it.
+        window.send(resized(3)).unwrap();
+        assert!(matches!(rx.try_recv(), Ok(OutputMsg::Resized(_, 1, 1))));
+        assert!(matches!(rx.try_recv(), Ok(OutputMsg::DeviceLost(_))));
+        assert!(matches!(rx.try_recv(), Ok(OutputMsg::Resized(_, 2, 2))));
+        assert!(!ended_by_the_loss(&panicked(), &rx), "it was read: the next panic is the drawing's");
+        assert!(matches!(rx.try_recv(), Ok(OutputMsg::Resized(_, 3, 3))));
+        assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+    }
+
+    /// The same, on to the new device: the screens go on with it, and what the window sent before
+    /// and after it is read then, in its order.
+    #[test]
+    fn the_screens_go_on_with_a_device_that_waited_for_them() {
+        let test = "the_screens_go_on_with_a_device_that_waited_for_them";
+        let Some((output, device)) = with_no_screens(test) else { return };
+        let queue = output.queue.clone();
+        let (window, rx) = channel();
+        let rx = Inbox::new(rx);
+        let resized = |at: u32| OutputMsg::Resized(Uuid::nil(), at, at);
+        let (gone, let_go) = channel();
+        let (draws, screens_draw) = channel();
+        let (painter_made, _made) = channel();
+        let (_window_made, window_made) = channel();
+        let hand_off = HandOff { one_at_a_time: false, painter_made, window_made };
+        window.send(OutputMsg::DeviceLost(gone)).unwrap();
+        window.send(resized(1)).unwrap();
+        window.send(OutputMsg::NewDevice(NewDevice { device, queue, take_off: false, hand_off, draws })).unwrap();
+        window.send(resized(2)).unwrap();
+        assert!(ended_by_the_loss(&Err(Box::new("a panic")), &rx));
+        assert!(wait_for_device(output, &rx).is_some(), "the screens have a device again");
+        assert_eq!((let_go.try_recv(), screens_draw.try_recv()), (Ok(()), Ok(true)), "and the window was told");
+        assert!(matches!(rx.try_recv(), Ok(OutputMsg::Resized(_, 1, 1))));
+        assert!(matches!(rx.try_recv(), Ok(OutputMsg::Resized(_, 2, 2))));
+        assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
     }
 
     /// With no screen connected, what plays on the Announcements layer moves in the operator's
@@ -15348,6 +15509,27 @@ mod tests {
         let looks = [(second, crate::screens::Look { key_of: Some(first), ..Default::default() })];
         let keyed = ScreenMotion { looks: &looks, ..first_off };
         assert_eq!(pictures(&keyed), vec![vec![first], vec![second], vec![third]]);
+
+        // A screen that is off never fades, nor does a key: `begin_ndi_fades` passes them over.
+        assert!(![first, second, third].iter().any(|id| on.changes_at_once(*id)));
+        assert_eq!([first, second, third].map(|id| first_off.changes_at_once(id)), [true, false, false]);
+        assert_eq!([first, second, third].map(|id| keyed.changes_at_once(id)), [true, true, false]);
+
+        // Only one that is off is sent the black kept for all of them; not one with a colour of its
+        // own, which it shows while it is off, unless it is see-through.
+        assert!(![first, second, third].iter().any(|id| on.is_plain_black(*id)));
+        assert_eq!([first, second, third].map(|id| two_off.is_plain_black(id)), [true, true, false]);
+        let green = sp_model::Rgba { r: 0, g: 255, b: 0, a: 255 };
+        let see_through = Some(crate::screens::Alpha::Straight);
+        let coloured = [
+            (first, crate::screens::Look { color: green, ..Default::default() }),
+            (second, crate::screens::Look { color: green, see_through, ..Default::default() }),
+        ];
+        let coloured = ScreenMotion { looks: &coloured, ..two_off };
+        assert_eq!([first, second, third].map(|id| coloured.is_plain_black(id)), [false, true, false]);
+        let (black, clear) = (black_pixels(false), black_pixels(true));
+        assert_eq!((black.len(), clear.len()), (1920 * 1080 * 4, 1920 * 1080 * 4));
+        assert_eq!((&black[..4], &clear[..4]), (&[0, 0, 0, 255][..], &[0; 4][..]));
     }
 
     #[test]
