@@ -692,6 +692,24 @@ impl LiveValues {
         worked_out.changed
     }
 
+    /// What was set at `paths` still held at `at`: as fresh as if it had been set again, and no
+    /// change. An older word than the last takes nothing back.
+    pub fn still_holds(&mut self, paths: &[String], at: u64) {
+        for path in paths {
+            let Some(place) = values::parse_path(path).ok().and_then(|path| self.find(path.name)) else { continue };
+            let Entry { definition, reading } = &mut self.entries[place];
+            if definition.stale_after.is_some() && reading.data.is_some() && reading.set_at.is_none_or(|set| set < at) {
+                reading.set_at = Some(at);
+                self.dirty = true;
+            }
+        }
+    }
+
+    /// Whether a value is stale, as the screens are shown it now.
+    pub fn any_stale(&self, now: u64) -> bool {
+        self.entries.iter().any(|entry| entry.reading.stale(&entry.definition, now))
+    }
+
     /// `value set PATH WORDS…`: a whole text, number or picture value takes the words as they
     /// are; a whole record or list takes them as JSON; a part inside one takes them as JSON when
     /// they read as JSON (`15200`, `{"text": "…"}`), and as text when they don't. What it asks to
@@ -1737,6 +1755,15 @@ pub mod tests {
         let fresh = store.refresh(start + Duration::from_secs(4), 4000, Language::English).shown.unwrap();
         assert_eq!(fill_words("{score}", Some(&fresh)), "3");
         assert_eq!(stale.changes(&fresh), HashSet::from([name_key("score")]));
+        // So does word from its source that it still holds, without it being set, or any change.
+        let changes = store.at_change();
+        assert!(!store.any_stale(5000) && store.any_stale(6000));
+        store.still_holds(&["score".to_owned(), "gone".to_owned()], 5500);
+        assert!(!store.any_stale(7000), "counted from when it was heard");
+        assert_eq!(store.at_change(), changes);
+        assert!(store.refresh(start + Duration::from_secs(7), 7000, Language::English).shown.is_none());
+        store.still_holds(&["score".to_owned()], 5000);
+        assert!(!store.any_stale(7000), "an older word takes nothing back");
         store.entries[0].definition.when_stale = WhenStale::Hide;
         store.changed();
         let hidden = store.refresh(start + Duration::from_secs(9), 9000, Language::English).shown.unwrap();

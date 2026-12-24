@@ -17942,7 +17942,16 @@ impl App {
     /// event loop, so it runs even with the window hidden.
     fn tick_live_values(&mut self, now: Instant) -> Option<Instant> {
         let running = self.running.as_mut()?;
-        let refresh = running.home_state.live_values.refresh(now, live_values::now_ms(), i18n::current());
+        let values = &mut running.home_state.live_values;
+        // Before any is taken for stale: what the sources say still holds.
+        for (paths, at) in self.live_feed.as_mut().map(live_feed::LiveFeed::take_holding).unwrap_or_default() {
+            values.still_holds(&paths, at);
+        }
+        let now_ms = live_values::now_ms();
+        let refresh = values.refresh(now, now_ms, i18n::current());
+        if let Some(feed) = &self.live_feed {
+            feed.note_stale(values.any_stale(now_ms));
+        }
         if refresh.status {
             self.remote.stir();
         }

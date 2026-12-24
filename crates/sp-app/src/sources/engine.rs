@@ -275,6 +275,10 @@ impl ValueSink for Tracker {
         }
         self.out.source_state(source, state);
     }
+
+    fn still_good(&self, source: &str, paths: &super::Paths, at: std::time::SystemTime) {
+        self.out.still_good(source, paths, at);
+    }
 }
 
 /// Writes the settings on a thread of its own: the latest asked for, after the one being

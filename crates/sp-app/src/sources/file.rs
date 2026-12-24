@@ -39,7 +39,7 @@ pub fn run(mut ctx: Ctx) {
                     Err(trouble) => ctx.trouble(trouble, ctx.limits.poll),
                 }
             }
-            Ok(_) => {}
+            Ok(_) => ctx.heard(),
         }
         if !ctx.wait(ctx.limits.poll) {
             break;

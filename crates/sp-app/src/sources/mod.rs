@@ -33,6 +33,7 @@ mod ws;
 #[cfg(test)]
 mod tests;
 
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 pub use commands::{Planned, carry_out, plan, run as command, test_in_background};
@@ -48,7 +49,14 @@ pub trait ValueSink: Send + Sync {
     fn set_many(&self, source: &str, batch: Vec<(String, serde_json::Value)>);
     /// How the source is doing, each time that changes.
     fn source_state(&self, source: &str, state: SourceState);
+    /// The source was heard from at `at`, and what it set at `paths` still holds: the same
+    /// answer again, "not modified", a file unchanged, or a stream still open. At most about
+    /// once a second.
+    fn still_good(&self, _source: &str, _paths: &Paths, _at: SystemTime) {}
 }
+
+/// Where a source's values go: the paths it set.
+pub type Paths = Arc<Vec<String>>;
 
 /// What a source is doing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

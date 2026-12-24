@@ -7,7 +7,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use super::config::{Kind, SourceConfig};
 use super::net;
-use super::{Phase, SourceState, Trouble, ValueSink};
+use super::{Paths, Phase, SourceState, Trouble, ValueSink};
 use crate::pictures::remote::LocalCheck;
 
 /// The sizes and times every source keeps to.
@@ -44,6 +44,10 @@ impl Limits {
         local: net::LOCAL,
     };
 }
+
+/// How often a source at most says that its values still hold. A value goes stale
+/// after whole seconds, so more often would tell nothing.
+const SAY_GOOD_EVERY: Duration = Duration::from_millis(900);
 
 /// Stops a source's thread, and keeps it from setting anything once stopped: what it sends goes
 /// through [`Gate::emit`], which holds the gate, so once [`Gate::stop`] returns nothing more is
@@ -140,6 +144,11 @@ pub struct Ctx {
     state: SourceState,
     sent_state: Option<SourceState>,
     last_batch: Option<Vec<(String, serde_json::Value)>>,
+    /// Where the values that still hold went: the last document's, or for a stream, whose events
+    /// may each set a part, every one's.
+    holding: Paths,
+    /// When they were last said to hold.
+    said_good: Option<Instant>,
 }
 
 impl Ctx {
@@ -159,6 +168,8 @@ impl Ctx {
             state: SourceState::new(Phase::Connecting),
             sent_state: None,
             last_batch: None,
+            holding: Paths::default(),
+            said_good: None,
         }
     }
 
@@ -175,6 +186,14 @@ impl Ctx {
     pub fn values(&mut self, batch: Vec<(String, serde_json::Value)>) {
         let now = self.clock.wall();
         self.state.last_contact = Some(now);
+        let stream = matches!(self.config.kind, Kind::Sse | Kind::Websocket);
+        let new = |path: &String| !stream || !self.holding.contains(path);
+        let paths: Vec<String> = batch.iter().map(|(path, _)| path.clone()).filter(new).collect();
+        if !stream {
+            self.holding = Arc::new(paths);
+        } else if !paths.is_empty() {
+            Arc::make_mut(&mut self.holding).extend(paths);
+        }
         if batch.is_empty() || self.last_batch.as_ref() == Some(&batch) {
             return;
         }
@@ -184,9 +203,24 @@ impl Ctx {
         self.gate.emit(|| sink.set_many(name, batch));
     }
 
-    /// Heard from it (a `304`, a stream opened, a ping answered), without new values.
+    /// Heard from it (a `304`, a file unchanged, a stream opened, a ping answered), without new
+    /// values. While all is well with it, those it sent still hold.
     pub fn heard(&mut self) {
         self.state.last_contact = Some(self.clock.wall());
+        if self.state.phase == Phase::Live && self.state.error.is_none() {
+            self.still_good();
+        }
+    }
+
+    /// Says that the values it sent still hold, so that they don't go stale for not changing.
+    fn still_good(&mut self) {
+        let now = self.clock.now();
+        if self.holding.is_empty() || self.said_good.is_some_and(|at| now.duration_since(at) < SAY_GOOD_EVERY) {
+            return;
+        }
+        self.said_good = Some(now);
+        let (sink, name, at) = (&self.sink, self.config.name.as_str(), self.clock.wall());
+        self.gate.emit(|| sink.still_good(name, &self.holding, at));
     }
 
     pub fn connecting(&mut self) {
@@ -200,6 +234,7 @@ impl Ctx {
         self.state.error = trouble;
         if trouble.is_none() {
             self.state.failures = 0;
+            self.still_good();
         }
         self.send_state();
     }
