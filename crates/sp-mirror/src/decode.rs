@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::late::{HeldUp, Lateness};
 use crate::stream::{Codec, Settings};
 
 /// The largest picture handed on. A sender's picture is scaled down to fit, never up.
@@ -185,6 +186,15 @@ impl Pictures {
             slot.spare = Some(old.bytes);
         }
         self.ready.notify_one();
+    }
+
+    /// A decoded picture that is not handed on: its buffer serves for the next.
+    fn pass_over(&self, bytes: Vec<u8>) {
+        self.decoded.fetch_add(1, Ordering::Relaxed);
+        self.replaced.fetch_add(1, Ordering::Relaxed);
+        if let Ok(mut slot) = self.slot.lock() {
+            slot.spare = Some(bytes);
+        }
     }
 
     /// A buffer of `len` bytes: the one last written out, if there is one.
@@ -371,6 +381,7 @@ impl Decoder {
                 let len = if kind == Kind::Nv12 { pixels * 3 / 2 } else { pixels * 4 };
                 let mut first = true;
                 let mut slow = Behind::default();
+                let (mut late, mut held) = (Lateness::default(), HeldUp::new("in FFmpeg"));
                 loop {
                     let mut bytes = pictures.buffer(len);
                     if stdout.read_exact(&mut bytes).is_err() {
@@ -383,7 +394,9 @@ impl Decoder {
                             started.elapsed().as_millis()
                         ));
                     }
-                    let (stamp, took) = given.lock().map(|mut given| given.back()).unwrap_or_default();
+                    let ((stamp, took), newer) =
+                        given.lock().map(|mut given| (given.back(), !given.0.is_empty())).unwrap_or_default();
+                    held.note(took);
                     if slow.came(took, Instant::now()) {
                         behind.store(true, Ordering::Relaxed);
                         crate::events::log(format!(
@@ -391,7 +404,11 @@ impl Decoder {
                             took.as_millis()
                         ));
                     }
-                    pictures.put(Picture { kind, session, width, height, stamp, bytes });
+                    if late.pass_over(stamp, Instant::now(), newer) {
+                        pictures.pass_over(bytes);
+                    } else {
+                        pictures.put(Picture { kind, session, width, height, stamp, bytes });
+                    }
                 }
                 alive.store(false, Ordering::Relaxed);
             }));

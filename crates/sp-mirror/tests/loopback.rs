@@ -20,6 +20,7 @@ use std::net::{Ipv4Addr, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use aes::cipher::{KeyIvInit, StreamCipher};
@@ -66,6 +67,8 @@ struct Helper {
     events: Receiver<serde_json::Value>,
     pictures: Receiver<Shown>,
     sounds: Receiver<sound::Heard>,
+    /// While a test holds this, nothing is read: SoftPresenter stands still.
+    reading: Arc<Mutex<()>>,
     control: u16,
     video: u16,
 }
@@ -112,8 +115,11 @@ impl Helper {
         let (show, pictures) = channel();
         let (sing, sounds) = channel();
         let mut stdout = child.stdout.take().unwrap();
+        let reading = Arc::new(Mutex::new(()));
+        let may_read = Arc::clone(&reading);
         std::thread::spawn(move || {
             loop {
+                drop(may_read.lock());
                 let mut header = [0_u8; 32];
                 if stdout.read_exact(&mut header).is_err() {
                     break;
@@ -151,7 +157,7 @@ impl Helper {
                 }
             }
         });
-        let mut helper = Helper { child, stdin: Some(stdin), events, pictures, sounds, control: 0, video: 0 };
+        let mut helper = Helper { child, stdin: Some(stdin), events, pictures, sounds, reading, control: 0, video: 0 };
         let listening = helper.expect("listening");
         // Never announced, in any test.
         assert_eq!(listening["announced"], false);
@@ -690,6 +696,106 @@ fn a_sender_that_goes_silent_is_let_go_within_seconds() {
     drop((sender, video));
 }
 
+/// The first picture's time on the sender's clock, where a test gives them their real times.
+const FIRST: u64 = 50_000_000_000;
+
+/// Sends thirty pictures a second for eight seconds, `hold` in the middle of it, and gives how
+/// late each came out: when, in seconds after it was let go again, and by how many milliseconds.
+fn through_a_stall(ffmpeg: PathBuf, kind: &str, hold: impl FnOnce(&Helper)) -> Vec<(f64, f64)> {
+    let helper = Helper::start_for(false, Some(ffmpeg), kind);
+    let mut sender = Sender::connect(helper.control);
+    let (ekey, key) = sender.begin(6);
+    sender.setup_session(&ekey, "A steady sender");
+    assert_eq!(sender.answer().unwrap().0, 200);
+    let port = sender.setup_streams(5);
+    let mut video = VideoOut::connect(port, &key, 5);
+    let clip = wide();
+    video.settings(&clip);
+    let began = Instant::now();
+    let sending = std::thread::spawn(move || {
+        for n in 0..240_u64 {
+            let due = Duration::from_micros(n * 1_000_000 / 30);
+            std::thread::sleep((began + due).saturating_duration_since(Instant::now()));
+            video.time = Some(FIRST + due.as_nanos() as u64);
+            video.picture(&clip.pictures[n as usize % clip.pictures.len()]);
+        }
+        video
+    });
+    std::thread::sleep(Duration::from_millis(2500));
+    hold(&helper);
+    let again = Instant::now();
+    let _video = sending.join().unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let came: Vec<Shown> = helper.pictures.try_iter().collect();
+    assert_eq!(came.last().unwrap().stamp / 1_000_000, (FIRST + 239 * 1_000_000_000 / 30) / 1_000_000, "the last one");
+    while let Ok(event) = helper.events.try_recv() {
+        println!("    {event}");
+    }
+    came.iter()
+        .map(|shown| {
+            let due = began + Duration::from_nanos(shown.stamp - FIRST);
+            let after = shown.at.saturating_duration_since(again).as_secs_f64();
+            (after, shown.at.saturating_duration_since(due).as_secs_f64() * 1e3)
+        })
+        .filter(|(after, _)| *after > 0.0)
+        .collect()
+}
+
+/// How many of these came more than 300 ms late, and the middle one's lateness once a second
+/// has gone by.
+fn after_a_stall(kind: &str, came: &[(f64, f64)]) -> (usize, f64) {
+    let late = came.iter().filter(|(_, late)| *late > 300.0).count();
+    let mut later: Vec<f64> = came.iter().filter(|(after, _)| *after > 1.0).map(|(_, late)| *late).collect();
+    later.sort_by(f64::total_cmp);
+    let middle = later[later.len() / 2];
+    println!("    {kind}: {} came after the stall, {late} of them late; {middle:.0} ms a second later", came.len());
+    (late, middle)
+}
+
+/// FFmpeg stands still for three seconds (a computer with far too much to do): what waited goes
+/// through it, but the room is not shown three seconds of the past.
+#[test]
+#[cfg(unix)]
+fn a_stall_in_decoding_costs_a_jerk_and_not_a_delay() {
+    use std::os::unix::fs::PermissionsExt;
+    let ffmpeg = need_ffmpeg!();
+    let folder = std::env::temp_dir().join(format!("sp-mirror-stall-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    // The same FFmpeg, with its process number written down.
+    let (told, number) = (folder.join("told"), folder.join("number"));
+    let words = format!("#!/bin/sh\necho $$ > '{}'\nexec '{}' \"$@\"\n", number.display(), ffmpeg.display());
+    std::fs::write(&told, words).unwrap();
+    std::fs::set_permissions(&told, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let came = through_a_stall(told, "nv12", |_| {
+        let number = std::fs::read_to_string(&number).unwrap();
+        let signal = |name: &str| assert!(Command::new("kill").args([name, number.trim()]).status().unwrap().success());
+        signal("-STOP");
+        std::thread::sleep(Duration::from_secs(3));
+        signal("-CONT");
+    });
+    std::fs::remove_dir_all(&folder).unwrap();
+    let (late, middle) = after_a_stall("nv12", &came);
+    assert!(late <= 8, "{late} pictures of the past were handed on");
+    assert!(middle < 100.0, "still {middle} ms late");
+}
+
+/// SoftPresenter takes nothing for three seconds: of decoded pictures only the one it was
+/// taking and the newest wait. Coded ones all come, in order: the rest are made from them.
+#[test]
+fn a_reader_that_stands_still_costs_a_jerk_and_not_a_delay() {
+    let ffmpeg = need_ffmpeg!();
+    for kind in ["nv12", "h264"] {
+        let came = through_a_stall(ffmpeg.clone(), kind, |helper| {
+            let held = helper.reading.lock().unwrap();
+            std::thread::sleep(Duration::from_secs(3));
+            drop(held);
+        });
+        let (late, middle) = after_a_stall(kind, &came);
+        assert!(if kind == "h264" { late > 60 } else { late <= 8 }, "{kind}: {late} late");
+        assert!(middle < 100.0, "{kind}: still {middle} ms late");
+    }
+}
+
 /// A sender that pairs first (as one does when the receiver says it supports legacy pairing,
 /// and as some do anyway) mixes the shared secret into the key; the pictures still decode.
 #[test]
@@ -978,6 +1084,7 @@ fn measure_how_far_behind_it_falls() {
                 (began + Duration::from_micros(n * 1_000_000 / fps)).saturating_duration_since(Instant::now()),
             );
             sent.push(Instant::now());
+            video.time = Some(FIRST + n * 1_000_000_000 / fps);
             video.picture(&clip.pictures[n as usize % clip.pictures.len()]);
             held = held.max(sent[n as usize].elapsed());
         }
@@ -988,11 +1095,18 @@ fn measure_how_far_behind_it_falls() {
         shown.push((picture.stamp, picture.at));
     }
     let (sent, held, _video) = sending.join().unwrap();
+    for event in helper.events.try_iter() {
+        if let Some(text) = event["text"].as_str().filter(|text| text.contains("held up")) {
+            println!("    {text}");
+        }
+    }
     let times: std::collections::HashMap<u64, Instant> =
-        sent.iter().enumerate().map(|(n, at)| (stamp(n as u64).1, *at)).collect();
+        sent.iter().enumerate().map(|(n, at)| ((n as u64 * 1_000_000 + fps / 2) / fps, *at)).collect();
     let mut late: Vec<f64> = shown
         .iter()
-        .filter_map(|(stamp, at)| Some(at.duration_since(*times.get(stamp)?).as_secs_f64() * 1e3))
+        .filter_map(|(stamp, at)| {
+            Some(at.duration_since(*times.get(&((stamp - FIRST + 500) / 1000))?).as_secs_f64() * 1e3)
+        })
         .collect();
     let last = late.last().copied().unwrap_or_default();
     late.sort_by(f64::total_cmp);

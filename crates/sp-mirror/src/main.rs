@@ -41,6 +41,7 @@ mod discovery;
 mod events;
 mod fairplay;
 mod keys;
+mod late;
 mod plists;
 mod request;
 mod server;

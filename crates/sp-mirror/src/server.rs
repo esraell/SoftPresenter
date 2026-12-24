@@ -27,6 +27,7 @@ use crate::decode::{self, Decoder, Kind, Pictures, Wanted};
 use crate::events::{clean, log, say};
 use crate::fairplay::{self, FairPlay};
 use crate::keys::{Identity, Pairing, VideoCipher};
+use crate::late::{HeldUp, Lateness};
 use crate::request::{Bad, Request, Response, read_request};
 use crate::sound::{Format, Sound};
 use crate::{discovery, plists, sound, stream};
@@ -948,6 +949,9 @@ fn video_connection(shared: &Arc<Shared>, stream: TcpStream, peer: SocketAddr) {
     let mut annex_b = Vec::new();
     let (mut pictures, mut dropped) = (0_u64, 0_u64);
     let mut size_changes: Vec<Instant> = Vec::new();
+    let mut coming = Lateness::default();
+    let mut held_before = HeldUp::new("before they were read from the network");
+    let mut held_after = HeldUp::new("on their way into FFmpeg");
     let why = loop {
         let mut head = [0_u8; stream::HEADER_LEN];
         if reader.read_exact(&mut head).is_err() {
@@ -1009,6 +1013,8 @@ fn video_connection(shared: &Arc<Shared>, stream: TcpStream, peer: SocketAddr) {
                 }
             }
             stream::Kind::Picture => {
+                let came = Instant::now();
+                held_before.note(coming.of(head.stamp, came));
                 // Every picture is decrypted, shown or not: the cipher runs across them all.
                 cipher.decrypt(&mut payload);
                 let (Some(way), Some(settings)) = (way.as_mut(), settings.as_ref()) else {
@@ -1046,6 +1052,7 @@ fn video_connection(shared: &Arc<Shared>, stream: TcpStream, peer: SocketAddr) {
                         lost.is_none_or(|since| since.elapsed() < WHOLE_WITHIN)
                     }
                 };
+                held_after.note(came.elapsed());
                 if !taken {
                     break "the decoder stopped";
                 }
