@@ -203,7 +203,8 @@ mod tests {
     #[test]
     fn an_order_has_an_end() {
         let mut tally = Tally::default();
-        let (order, missing) = order_of(&"v x ".repeat(MOST_IN_ORDER), 3, |name, _| name == "v", &mut tally);
+        let written = "v x ".repeat(MOST_IN_ORDER);
+        let (order, missing) = order_of(&written, 3, |name, _| name == "v", &mut tally);
         assert!(order.len() <= MOST_IN_ORDER && missing.len() <= MOST_IN_ORDER);
         assert_eq!(tally.done()[0].kind, LeftKind::Cut);
     }
