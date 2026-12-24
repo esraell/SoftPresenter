@@ -669,7 +669,7 @@ fn leave_at_zero(
     if let Some(up) = slide_up {
         let before = up.gone.len();
         up.gone.retain(|id, gone| {
-            !timers.iter().any(|timer| timer.id == *id && gone.is_over(timer, now, seconds_into_day))
+            !timers.iter().any(|timer| timer.id == *id && gone.comes_back(timer, now, seconds_into_day))
         });
         changed = up.gone.len() != before;
         for timer in slide.objects.iter().filter_map(|object| studio::linked_timer(object, timers)) {
@@ -24933,6 +24933,160 @@ mod tests {
         do_state_action(&mut state, &sp_model::ShowAction::Timer { id, act: sp_model::TimerDo::Start }, at(20));
         assert_eq!(leave_at_zero(&mut state, Some(&slide), at(20), 0), (None, true));
         assert!(left_out(&state, &slide).is_none());
+    }
+
+    /// A countdown to 10:00 on a Saturday, started by hand or counting by itself on Saturdays and
+    /// Sundays, whose box has left the slide: what brings the box back at once, and that nothing
+    /// done before midnight brings it back when the countdown counts again after it.
+    #[test]
+    fn a_box_that_left_comes_back_only_for_a_countdown_somebody_had_count_again() {
+        type Does = fn(&mut HomeState, Instant, u32);
+        const FIVE_PAST_TEN: (i8, i8, i8) = (19, 10, 5);
+        const AFTER_MIDNIGHT: (i8, i8, i8) = (20, 0, 5);
+        fn to(hour: u8, minute: u8) -> timers::Kind {
+            timers::Kind::CountdownTo { hour, minute, second: 0 }
+        }
+        fn weekend() -> timers::Days {
+            timers::Days::read(&["sat,sun".to_owned()]).expect("days")
+        }
+        // What is done, when (the day, the hour and the minute), and whether the box is back at
+        // once: of the one started by hand, and of the one with days.
+        let table: [(&str, (i8, i8, i8), Does, bool, bool); 14] = [
+            ("nothing", FIVE_PAST_TEN, |_, _, _| {}, false, false),
+            ("stopped", FIVE_PAST_TEN, |state, now, day| state.timers[0].stop(now, day), false, false),
+            (
+                "stopped and started",
+                FIVE_PAST_TEN,
+                |state, now, day| {
+                    state.timers[0].stop(now, day);
+                    state.timers[0].start(now);
+                },
+                false,
+                false,
+            ),
+            ("reset", FIVE_PAST_TEN, |state, _, day| state.timers[0].reset(day), false, false),
+            (
+                "given a later time",
+                FIVE_PAST_TEN,
+                |state, _, day| {
+                    state.timers[0].set_kind(to(10, 15), day);
+                },
+                true,
+                true,
+            ),
+            // Stopped, it counts to its new time only if it does so by itself.
+            (
+                "stopped and given a later time",
+                FIVE_PAST_TEN,
+                |state, now, day| {
+                    state.timers[0].stop(now, day);
+                    state.timers[0].set_kind(to(10, 15), day);
+                },
+                false,
+                true,
+            ),
+            (
+                "given a time that has passed",
+                FIVE_PAST_TEN,
+                |state, _, day| {
+                    state.timers[0].set_kind(to(9, 0), day);
+                },
+                false,
+                false,
+            ),
+            ("given days", FIVE_PAST_TEN, |state, _, day| state.timers[0].set_days(weekend(), day), false, false),
+            (
+                "its days taken away",
+                FIVE_PAST_TEN,
+                |state, _, day| state.timers[0].set_days(timers::Days::default(), day),
+                false,
+                false,
+            ),
+            (
+                "given five minutes and started",
+                FIVE_PAST_TEN,
+                |state, now, day| {
+                    state.timers[0].set_kind(timers::Kind::Countdown { seconds: 300 }, day);
+                    state.timers[0].start(now);
+                },
+                true,
+                true,
+            ),
+            (
+                "made to count up and started",
+                FIVE_PAST_TEN,
+                |state, now, day| {
+                    state.timers[0].set_kind(timers::Kind::Elapsed { start: 0, end: None }, day);
+                    state.timers[0].start(now);
+                },
+                true,
+                true,
+            ),
+            // The slide is put up anew, with every box, and no timer runs.
+            (
+                "the app restarted",
+                FIVE_PAST_TEN,
+                |state, _, _| {
+                    state.slide_up = None;
+                    state.at_zero = timers::AtZero::default();
+                    state.timers[0].run = Default::default();
+                },
+                true,
+                true,
+            ),
+            ("reset after midnight", AFTER_MIDNIGHT, |state, _, day| state.timers[0].reset(day), false, false),
+            (
+                "stopped and started after midnight",
+                AFTER_MIDNIGHT,
+                |state, now, day| {
+                    state.timers[0].stop(now, day);
+                    state.timers[0].start(now);
+                },
+                true,
+                true,
+            ),
+        ];
+        let begun = Instant::now();
+        // The moment and the clock at a time of the 19th, a Saturday, or the 20th.
+        let moment = |(day, hour, minute): (i8, i8, i8), second: i8| {
+            let seconds = (i64::from(day) - 19) * 86_400
+                + (i64::from(hour) - 9) * 3600
+                + i64::from(minute) * 60
+                + i64::from(second);
+            let now = begun + Duration::from_secs(u64::try_from(seconds).expect("from 9:00 on the 19th"));
+            (now, jiff::civil::date(2026, 12, day).at(hour, minute, second, 0))
+        };
+        for (what, at, does, by_hand, with_days) in table {
+            for (days, back) in [(timers::Days::default(), by_hand), (weekend(), with_days)] {
+                let mut timer =
+                    timers::Timer { kind: to(10, 0), days, clear_after_zero: true, ..clearing_timer(begun) };
+                if !days.is_empty() {
+                    timer.run = Default::default();
+                }
+                let mut slide = props::Prop::new("Welcome".to_owned()).slide;
+                slide.objects.push(timer_box(&timer));
+                let mut state = HomeState { timers: vec![timer], ..HomeState::default() };
+                // A pass of the loop, and whether the box is on the slide after it.
+                let pass = |state: &mut HomeState, (now, clock): (Instant, jiff::civil::DateTime)| {
+                    timers::keep_days(&mut state.timers, now, || clock);
+                    leave_at_zero(state, Some(&slide), now, when::seconds_into_day(clock.time()));
+                    left_out(state, &slide).is_none()
+                };
+                let row = format!("{what}, with days: {}", !days.is_empty());
+                assert!(pass(&mut state, moment((19, 9, 0), 0)) && state.timers[0].running(), "{row}");
+                assert!(pass(&mut state, moment((19, 10, 0), 0)), "{row}");
+                assert!(!pass(&mut state, moment((19, 10, 0), 1)), "{row}");
+                if at == AFTER_MIDNIGHT {
+                    assert!(!pass(&mut state, moment((20, 0, 0), 1)), "{row}");
+                }
+                let (now, clock) = moment(at, 0);
+                does(&mut state, now, when::seconds_into_day(clock.time()));
+                assert_eq!(pass(&mut state, (now, clock)), back, "{row}");
+                if !back {
+                    assert!(!pass(&mut state, moment((20, 0, 5), 1)), "{row}: by itself after midnight");
+                }
+            }
+        }
     }
 
     #[test]

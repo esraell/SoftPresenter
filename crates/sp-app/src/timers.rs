@@ -521,18 +521,23 @@ pub struct SlideUp {
 /// A countdown whose box has left the slide.
 #[derive(Clone, Copy, Debug)]
 pub struct Gone {
+    /// The last look at which it had nothing left to count, and what it counted then.
     pub at: Instant,
-    /// What it counted then.
     pub kind: Kind,
 }
 
 impl Gone {
-    /// Whether the box comes back: the countdown counts again because somebody started it again or
-    /// gave it another time since. Not one that counts again by itself, at midnight or because the
-    /// computer's clock was set back.
-    pub fn is_over(&self, timer: &Timer, now: Instant, seconds_into_day: u32) -> bool {
-        let anew = timer.run.started.is_some_and(|started| started > self.at) || timer.kind != self.kind;
-        anew && timer.running() && !timer.by_clock() && timer.value(now, seconds_into_day) > 0
+    /// Whether the box comes back, looked at on every pass of the loop: the countdown counts again
+    /// because somebody started it, or gave it a time still to come. Not one that counts again by
+    /// itself, at midnight or because the computer's clock was set back, nor for what was done to
+    /// it while it had nothing left: that is forgotten here.
+    pub fn comes_back(&mut self, timer: &Timer, now: Instant, seconds_into_day: u32) -> bool {
+        if timer.is_countdown() && timer.value(now, seconds_into_day) <= 0 {
+            *self = Gone { at: now, kind: timer.kind };
+            return false;
+        }
+        let started = timer.run.started.is_some_and(|started| started > self.at) && !timer.by_clock();
+        timer.running() && (timer.kind != self.kind || started)
     }
 }
 
@@ -1172,45 +1177,6 @@ mod tests {
         }
         assert!(!timers[0].running());
         assert_eq!(zero.leaves(timers[0].id, start), None);
-    }
-
-    #[test]
-    fn a_box_that_left_comes_back_when_somebody_starts_the_countdown_again() {
-        let start = Instant::now();
-        let at = |seconds: u64| start + Duration::from_secs(seconds);
-        let kind = Kind::Countdown { seconds: 5 };
-        let mut timer = Timer { kind, ..Timer::new("Break".to_owned()) };
-        timer.start(start);
-        let gone = Gone { at: at(6), kind };
-        assert!(!gone.is_over(&timer, at(7), 0), "still at zero");
-        let mut again = timer.clone();
-        again.reset(0);
-        assert!(!gone.is_over(&again, at(8), 0), "set back, not started");
-        again.start(at(8));
-        assert!(gone.is_over(&again, at(8), 0));
-        // Five more minutes given to it as it runs.
-        timer.set_kind(Kind::Countdown { seconds: 300 }, 0);
-        assert!(gone.is_over(&timer, at(8), 0));
-    }
-
-    /// A countdown to a time of day counts again after midnight, whoever started it, and one with
-    /// days on its next day: neither brings its box back.
-    #[test]
-    fn a_box_that_left_doesnt_come_back_by_itself_at_midnight() {
-        let start = Instant::now();
-        let later = start + Duration::from_secs(60);
-        let mut by_hand = Timer { days: Days::default(), ..weekly("sunday") };
-        by_hand.start(start);
-        let gone = Gone { at: start + Duration::from_secs(1), kind: by_hand.kind };
-        assert!(by_hand.value(later, 1) > 0);
-        assert!(!gone.is_over(&by_hand, later, 1));
-        let mut timer = weekly("sat,sun");
-        keep_days(std::slice::from_mut(&mut timer), start, || at(19, 9, 0, 0));
-        keep_days(std::slice::from_mut(&mut timer), later, || at(20, 0, 0, 1));
-        assert!(timer.by_clock() && timer.value(later, 1) > 0);
-        assert!(!gone.is_over(&timer, later, 1));
-        timer.start(later);
-        assert!(gone.is_over(&timer, later, 1), "somebody started it");
     }
 
     #[test]
