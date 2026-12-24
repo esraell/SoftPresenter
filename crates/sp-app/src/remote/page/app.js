@@ -6354,7 +6354,7 @@ const REMOTE_WORDS = {
    "No picture now": "Hat gerade kein Bild",
    "iPhone, iPad or Mac screen": "Bildschirm von iPhone, iPad oder Mac",
    "AirPlay is off": "AirPlay ist aus",
-   "An AirPlay box is on the screens now, so its picture will show at once.": "Gerade ist ein AirPlay-Feld auf den Bildschirmen, das Bild erscheint also sofort.",
+   "An AirPlay box is on the screens now, so its picture will show at once, with its sound if the box has Sound on.": "Gerade ist ein AirPlay-Feld auf den Bildschirmen, das Bild erscheint also sofort, mit Ton, wenn er im Feld eingeschaltet ist.",
    "Waiting for a device": "Wartet auf ein Gerät",
    "AirPlay is switched off": "AirPlay ist ausgeschaltet",
    "The main computer is in control of this room.": "Der Hauptcomputer steuert diesen Raum.",
@@ -7194,7 +7194,7 @@ const REMOTE_WORDS = {
    "No picture now": "Ahora no tiene imagen",
    "iPhone, iPad or Mac screen": "Pantalla de iPhone, iPad o Mac",
    "AirPlay is off": "AirPlay desactivado",
-   "An AirPlay box is on the screens now, so its picture will show at once.": "Ahora hay un cuadro de AirPlay en las pantallas, así que su imagen aparecerá enseguida.",
+   "An AirPlay box is on the screens now, so its picture will show at once, with its sound if the box has Sound on.": "Ahora hay un cuadro de AirPlay en las pantallas, así que su imagen aparecerá enseguida, con su sonido si el cuadro lo tiene activado.",
    "Waiting for a device": "Esperando un dispositivo",
    "AirPlay is switched off": "AirPlay está desactivado",
    "The main computer is in control of this room.": "La computadora principal controla esta sala.",
@@ -8034,7 +8034,7 @@ const REMOTE_WORDS = {
    "No picture now": "Сейчас изображения нет",
    "iPhone, iPad or Mac screen": "Экран iPhone, iPad или Mac",
    "AirPlay is off": "AirPlay выключен",
-   "An AirPlay box is on the screens now, so its picture will show at once.": "На экранах сейчас есть блок AirPlay, поэтому изображение появится сразу.",
+   "An AirPlay box is on the screens now, so its picture will show at once, with its sound if the box has Sound on.": "На экранах сейчас есть блок AirPlay, поэтому изображение появится сразу, а если в блоке включён звук, будет слышен и он.",
    "Waiting for a device": "Ждём устройство",
    "AirPlay is switched off": "AirPlay выключен",
    "The main computer is in control of this room.": "Этим залом управляет главный компьютер.",
@@ -8874,7 +8874,7 @@ const REMOTE_WORDS = {
    "No picture now": "Зараз зображення немає",
    "iPhone, iPad or Mac screen": "Екран iPhone, iPad чи Mac",
    "AirPlay is off": "AirPlay вимкнено",
-   "An AirPlay box is on the screens now, so its picture will show at once.": "На екранах зараз є рамка AirPlay, тому зображення зʼявиться одразу.",
+   "An AirPlay box is on the screens now, so its picture will show at once, with its sound if the box has Sound on.": "На екранах зараз є рамка AirPlay, тому зображення зʼявиться одразу, а якщо в рамці ввімкнено звук, буде чути і його.",
    "Waiting for a device": "Чекаємо на пристрій",
    "AirPlay is switched off": "AirPlay вимкнено",
    "The main computer is in control of this room.": "Цією залою керує головний комп’ютер.",
@@ -9567,7 +9567,7 @@ const remoteAsks = () => (REMOTE.parts.notices || []).filter(n => n.kind === 'as
   // said before the tap: with an AirPlay box on a slide that is up, letting the device in shows it there with no click
   const atOnce = !!(state.airplay && state.airplay.atOnce) && acts.some(a => a.id === 'mirror:allow');
   if (mirror && !letIn) return { kind: 'ask', text: n.text, html: html`${n.text} <span class="sub">Letting a phone, iPad or Mac show its screen is decided at the computer, not from the remote page.</span>`, actions: [] };
-  return { kind: 'ask', text: n.text, html: atOnce ? html`${n.text} <b class="ask-now">An AirPlay box is on the screens now, so its picture will show at once.</b>` : null, actions: ok.map(a => [a.label, `remoteAnswer:${n.id},${a.id}`]) }; });
+  return { kind: 'ask', text: n.text, html: atOnce ? html`${n.text} <b class="ask-now">An AirPlay box is on the screens now, so its picture will show at once, with its sound if the box has Sound on.</b>` : null, actions: ok.map(a => [a.label, `remoteAnswer:${n.id},${a.id}`]) }; });
 A.remoteAnswer = ([id, action]) => remoteSend(['notices', 'answer', id, action]);
 // What is on screen, and the switches beside it.
 function remoteLive() {

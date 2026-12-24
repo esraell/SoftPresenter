@@ -807,10 +807,12 @@ and 26 MB.
   the first allowed is the session; the others' questions end.
 - SoftPresenter writes the helper's log lines on a thread of their own, 256 waiting at most (more
   are counted and left out), so they never hold up a question or an end, and never redraw.
-- Limits beyond the plan's: three connections from one address; an address that asked and hung up
-  three times in two minutes is turned away for the rest of them; an address the operator
+- Limits beyond the plan's: three connections from one address; an address that asked and got
+  no answer three times in two minutes (nobody gave one, or it hung up) is turned away for the
+  rest of them; an address the operator
   refused with Don't Allow is not asked about again for a minute (the operator is told once
-  that it tried); a picture may change size eight times in ten seconds; a property list may
+  that it tried); a picture may change size eight times in ten seconds, and a
+  video stream be opened as often, each new one in the older one's place; a property list may
   unfold to 2048 values and 256 KB.
 - `sp mirror` exists already (the plan had it in M4), so a test copy can be driven.
 

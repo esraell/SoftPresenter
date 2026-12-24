@@ -19,7 +19,7 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use crate::late::{HeldUp, Lateness};
@@ -231,12 +231,15 @@ struct Slot {
     closed: bool,
 }
 
+/// Whether a message (its header, then its bytes) is of this kind.
+fn is_of(message: &[u8], kind: Kind) -> bool {
+    message.get(4..8).is_some_and(|word| word == (kind as u32).to_le_bytes())
+}
+
 impl Slot {
     /// The first sound that waits, past anything else.
     fn sound(&mut self) -> Option<(Vec<u8>, Instant)> {
-        let at = self.queued.iter().position(|(_, message, _)| {
-            message.get(4..8).is_some_and(|kind| kind == (Kind::Sound as u32).to_le_bytes())
-        })?;
+        let at = self.queued.iter().position(|(_, message, _)| is_of(message, Kind::Sound))?;
         let (_, message, since) = self.queued.remove(at)?;
         self.queued_bytes -= message.len();
         Some((message, since))
@@ -314,6 +317,15 @@ impl Pictures {
         }
     }
 
+    /// What still waits of a session's pictures is not written; its sound is.
+    pub fn forget_pictures(&self, session: u32) {
+        if let Ok(mut slot) = self.slot.lock() {
+            slot.queued.retain(|(of, message, _)| *of != session || is_of(message, Kind::Sound));
+            slot.queued_bytes = slot.queued.iter().map(|(_, message, _)| message.len()).sum();
+            slot.newest.take_if(|picture| picture.session == session);
+        }
+    }
+
     /// Writes each queued message, and each newest picture, to `out` until writing fails
     /// (SoftPresenter has gone).
     pub fn write_to(&self, mut out: impl Write) {
@@ -339,8 +351,11 @@ impl Pictures {
             };
             let written = match &next {
                 Next::Message(session, message, _) => match message.split_first_chunk::<HEADER_LEN>() {
-                    // (Only a picture still coded is ever so long.)
-                    Some((head, bytes)) if bytes.len() > PART => self.write_parts(&mut out, *session, *head, bytes),
+                    // A picture still coded may come in parts, as a decoded one does. Sound never
+                    // does, however long: SoftPresenter takes parts of a picture only.
+                    Some((head, bytes)) if bytes.len() > PART && is_of(message, Kind::H264) => {
+                        self.write_parts(&mut out, *session, *head, bytes)
+                    }
                     _ => out.write_all(message).and_then(|()| out.flush()),
                 },
                 Next::Picture(picture) => {
@@ -464,9 +479,23 @@ impl Behind {
     }
 }
 
-/// One FFmpeg child, decoding one stream at one size.
+/// Ends a [`Decoder`]'s FFmpeg from another thread, so that a thread which waits for that FFmpeg
+/// to take a picture waits no longer. The decoder itself then sees to the rest.
+#[derive(Clone)]
+pub struct Stopper(Arc<Mutex<Child>>);
+
+impl Stopper {
+    pub fn stop(&self) {
+        // (Never waits: whoever holds it is ending it already.)
+        if let Ok(mut child) = self.0.try_lock() {
+            let _ = child.kill();
+        }
+    }
+}
+
+/// One FFmpeg child, decoding one stream at one size. Dropped, it has gone.
 pub struct Decoder {
-    child: Child,
+    child: Arc<Mutex<Child>>,
     stdin: Option<ChildStdin>,
     threads: Vec<std::thread::JoinHandle<()>>,
     alive: Arc<AtomicBool>,
@@ -503,7 +532,7 @@ impl Decoder {
             command.creation_flags(0x0800_0000);
         }
         let mut child = command.spawn()?;
-        let mut stdin = child.stdin.take();
+        let stdin = child.stdin.take();
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
         let alive = Arc::new(AtomicBool::new(true));
@@ -562,10 +591,17 @@ impl Decoder {
                 });
             }));
         }
-        if let Some(stdin) = stdin.as_mut() {
+        let (child, sets) = (Arc::new(Mutex::new(child)), settings.parameter_sets.clone());
+        let mut decoder = Decoder { child, stdin, threads, alive, given, sets, width, height };
+        // (A decoder by now: if this fails, its FFmpeg is ended with it.)
+        if let Some(stdin) = decoder.stdin.as_mut() {
             stdin.write_all(&ivf_header(settings))?;
         }
-        Ok(Decoder { child, stdin, threads, alive, given, sets: settings.parameter_sets.clone(), width, height })
+        Ok(decoder)
+    }
+
+    pub fn stopper(&self) -> Stopper {
+        Stopper(self.child.clone())
     }
 
     /// Gives FFmpeg a picture, with the sender's time for it. `false` when FFmpeg has stopped.
@@ -585,8 +621,11 @@ impl Decoder {
 impl Drop for Decoder {
     fn drop(&mut self) {
         self.stdin = None;
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        {
+            let mut child = self.child.lock().unwrap_or_else(PoisonError::into_inner);
+            let _ = child.kill();
+            let _ = child.wait();
+        }
         for thread in self.threads.drain(..) {
             let _ = thread.join();
         }
@@ -751,6 +790,22 @@ mod tests {
     }
 
     #[test]
+    fn what_waits_of_a_sessions_pictures_is_let_go_and_its_sound_is_not() {
+        let pictures = Pictures::default();
+        let coded = [&header(Kind::H264, 7, (2, 1), 4, 4)[..], &[5; 4]].concat();
+        for (session, message) in [(7, coded.clone()), (7, sound_message(1)), (8, coded.clone())] {
+            pictures.queue(session, message);
+        }
+        pictures.put(picture(9, 4));
+        pictures.forget_pictures(7);
+        let slot = pictures.slot.lock().unwrap();
+        assert!(slot.newest.is_none());
+        let left: Vec<&Vec<u8>> = slot.queued.iter().map(|(_, message, _)| message).collect();
+        assert_eq!(left, [&sound_message(1), &coded]);
+        assert_eq!(slot.queued_bytes, sound_message(1).len() + coded.len());
+    }
+
+    #[test]
     fn a_picture_that_was_not_taken_is_replaced_by_the_next() {
         let pictures = Arc::new(Pictures::default());
         for n in 0..3_u8 {
@@ -858,6 +913,21 @@ mod tests {
             wire.iter().filter(|(kind, ..)| *kind == part).flat_map(|(.., bytes)| bytes.clone()).collect();
         assert_eq!(whole, vec![9; len]);
         assert_eq!(pictures.slot.lock().unwrap().queued_bytes, 0);
+    }
+
+    #[test]
+    fn only_a_picture_is_ever_sent_in_parts_and_sound_is_whole_however_long() {
+        let (pictures, mut wire) = (Pictures::default(), Vec::new());
+        let len = PART + 8;
+        for kind in [Kind::Sound, Kind::H264] {
+            pictures.queue(7, [&header(kind, 7, (44_100, 2), len as u32, 1)[..], vec![6; len].as_slice()].concat());
+        }
+        pictures.queue(7, vec![0]);
+        pictures.write_to(At { wire: &mut wire, parts: 0, does: |_| {} });
+        let kinds: Vec<(u32, usize)> =
+            messages(&wire[..wire.len() - 1]).iter().map(|(kind, len, _)| (*kind, *len)).collect();
+        let part = Kind::Part as u32;
+        assert_eq!(kinds, [(Kind::Sound as u32, len), (Kind::H264 as u32 | IN_PARTS, len), (part, PART), (part, 8)]);
     }
 
     #[test]

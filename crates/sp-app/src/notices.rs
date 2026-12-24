@@ -1635,7 +1635,7 @@ mod tests {
         assert_eq!(words(&notices), ["Anna's iPhone wants to show its screen.", "Something else."]);
         assert!(notices.mirror_shows_at_once(true), "drawn again");
         assert!(!notices.mirror_shows_at_once(true));
-        let warned = "Anna's iPhone wants to show its screen. An AirPlay box is on the screens now, so its picture will show at once.";
+        let warned = "Anna's iPhone wants to show its screen. An AirPlay box is on the screens now, so its picture will show at once, with its sound if the box has Sound on.";
         assert_eq!(words(&notices), [warned, "Something else."]);
         assert!(notices.mirror_shows_at_once(false));
         assert_eq!(words(&notices)[0], "Anna's iPhone wants to show its screen.");

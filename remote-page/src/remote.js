@@ -364,7 +364,7 @@ const remoteAsks = () => (REMOTE.parts.notices || []).filter(n => n.kind === 'as
   // said before the tap: with an AirPlay box on a slide that is up, letting the device in shows it there with no click
   const atOnce = !!(state.airplay && state.airplay.atOnce) && acts.some(a => a.id === 'mirror:allow');
   if (mirror && !letIn) return { kind: 'ask', text: n.text, html: html`${n.text} <span class="sub">Letting a phone, iPad or Mac show its screen is decided at the computer, not from the remote page.</span>`, actions: [] };
-  return { kind: 'ask', text: n.text, html: atOnce ? html`${n.text} <b class="ask-now">An AirPlay box is on the screens now, so its picture will show at once.</b>` : null, actions: ok.map(a => [a.label, `remoteAnswer:${n.id},${a.id}`]) }; });
+  return { kind: 'ask', text: n.text, html: atOnce ? html`${n.text} <b class="ask-now">An AirPlay box is on the screens now, so its picture will show at once, with its sound if the box has Sound on.</b>` : null, actions: ok.map(a => [a.label, `remoteAnswer:${n.id},${a.id}`]) }; });
 A.remoteAnswer = ([id, action]) => remoteSend(['notices', 'answer', id, action]);
 // What is on screen, and the switches beside it.
 function remoteLive() {

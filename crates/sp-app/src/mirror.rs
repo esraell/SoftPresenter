@@ -228,7 +228,10 @@ pub(crate) fn said_name(name: &str) -> String {
 /// Said under a device's question in the window while an AirPlay box is on the screens (the
 /// remote page says it too): letting it in shows its picture there with no click more.
 pub(crate) fn at_once() -> &'static str {
-    t("mirror.asks.at_once", "An AirPlay box is on the screens now, so its picture will show at once.")
+    t(
+        "mirror.asks.at_once",
+        "An AirPlay box is on the screens now, so its picture will show at once, with its sound if the box has Sound on.",
+    )
 }
 
 /// This computer's name as its owner wrote it ("Front Mac"), for the name devices see.
@@ -1661,7 +1664,7 @@ pub fn pane(ui: &mut egui::Ui, view: &mut View) {
         ui.label(
             RichText::new(t(
                 "mirror.ask.off",
-                "Anyone on this network can connect without being asked. Their screen shows only when you show it, or at once where an AirPlay box is already on the screens.",
+                "Anyone on this network can connect without being asked. Their screen shows only when you show it, or at once where an AirPlay box is already on the screens, with its sound if the box has Sound on.",
             ))
             .color(CARE),
         );
@@ -2052,7 +2055,7 @@ impl crate::App {
                     )),
                     "keeps_asking" => notices.info(tf(
                         "mirror.refused.keeps_asking",
-                        "{name} asked and hung up several times, so it is turned away for a minute or two.",
+                        "{name} asked several times and got no answer, so it is turned away for a minute or two.",
                         &[("name", &said_name(&name))],
                     )),
                     _ => {}

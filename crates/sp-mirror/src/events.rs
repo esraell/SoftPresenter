@@ -43,18 +43,25 @@ pub fn say(event: serde_json::Value) {
 }
 
 /// A line for SoftPresenter's log: a step of the protocol, in plain words, with no key in it.
-/// About a device that has not been let in ([`about_stranger`]) only so many are said.
+/// About a device ([`about_stranger`], [`let_in`]) only so many are said.
 pub fn log(text: impl AsRef<str>) {
     let now = Instant::now();
-    let (said, left_out) = STRANGER.with_borrow_mut(|stranger| {
-        let Some((peer, lines)) = stranger else { return (true, 0) };
-        *lines += 1;
-        let Ok(mut said) = LINES.lock() else { return (false, 0) };
-        let lines_of_it = *lines;
-        said.get_or_insert_with(|| Lines::new(now)).may_say(*peer, lines_of_it, now)
+    let (said, left_out, of) = ABOUT.with_borrow_mut(|about| match about {
+        About::Ours => (true, 0, ""),
+        About::Stranger(peer, lines) => {
+            *lines += 1;
+            let Ok(mut said) = LINES.lock() else { return (false, 0, "") };
+            let (said, left_out) = said.get_or_insert_with(|| Lines::new(now)).may_say(*peer, *lines, now);
+            (said, left_out, "devices that were not let in")
+        }
+        About::LetIn => {
+            let Ok(mut said) = LINES_LET_IN.lock() else { return (false, 0, "") };
+            let (said, left_out) = said.get_or_insert_with(|| Minute::new(now)).may_say(true, LINES_DEVICE, now);
+            (said, left_out, "the device that was let in")
+        }
     });
     if left_out > 0 {
-        line(&format!("{left_out} lines about devices that were not let in were left out"));
+        line(&format!("{left_out} lines about {of} were left out"));
     }
     if said {
         line(text.as_ref());
@@ -72,20 +79,33 @@ const LINES_EACH: u32 = 30;
 const LINES_ADDRESS: u32 = 90;
 const LINES_ALL: u32 = 300;
 
+/// And in a minute about the device that was let in: far more than one has when it does what a
+/// device does.
+const LINES_DEVICE: u32 = 600;
+
+/// What a thread's lines are about.
+enum About {
+    /// This program itself.
+    Ours,
+    /// A device nobody has let in, and how many lines this connection of it has had.
+    Stranger(IpAddr, u32),
+    LetIn,
+}
+
 thread_local! {
-    /// The device this thread is serving, while nobody has let it in, and the lines about it.
-    static STRANGER: RefCell<Option<(IpAddr, u32)>> = const { RefCell::new(None) };
+    static ABOUT: RefCell<About> = const { RefCell::new(About::Ours) };
 }
 static LINES: Mutex<Option<Lines>> = Mutex::new(None);
+static LINES_LET_IN: Mutex<Option<Minute>> = Mutex::new(None);
 
 /// From now on this thread's lines are about a device nobody has let in.
 pub fn about_stranger(peer: IpAddr) {
-    STRANGER.set(Some((peer, 0)));
+    ABOUT.set(About::Stranger(peer, 0));
 }
 
-/// The device this thread serves was let in: every line about it is said.
+/// The device this thread serves was let in: many more lines about it are said.
 pub fn let_in() {
-    STRANGER.set(None);
+    ABOUT.set(About::LetIn);
 }
 
 /// How often something was done from each address in the last minute, a minute at a time.
@@ -119,35 +139,54 @@ impl PerMinute {
     }
 }
 
+/// The lines said, and those left out, in the present minute.
+#[derive(Debug)]
+struct Minute {
+    since: Instant,
+    said: u32,
+    left_out: u64,
+}
+
+impl Minute {
+    fn new(now: Instant) -> Minute {
+        Minute { since: now, said: 0, left_out: 0 }
+    }
+
+    /// Whether a line is said, if it otherwise `may` be and fewer than `most` were, and how many
+    /// were left out in the minute that has just gone by.
+    fn may_say(&mut self, may: bool, most: u32, now: Instant) -> (bool, u64) {
+        let mut before = 0;
+        if now.saturating_duration_since(self.since) >= Duration::from_secs(60) {
+            before = self.left_out;
+            *self = Minute::new(now);
+        }
+        let said = may && self.said < most;
+        if said {
+            self.said += 1;
+        } else {
+            self.left_out += 1;
+        }
+        (said, before)
+    }
+}
+
 /// The lines said about devices nobody let in.
 #[derive(Debug)]
 struct Lines {
     addresses: PerMinute,
-    since: Instant,
-    all: u32,
-    left_out: u64,
+    all: Minute,
 }
 
 impl Lines {
     fn new(now: Instant) -> Lines {
-        Lines { addresses: PerMinute::new(now), since: now, all: 0, left_out: 0 }
+        Lines { addresses: PerMinute::new(now), all: Minute::new(now) }
     }
 
     /// Whether a connection's line of this number is said, and how many were left out in the
     /// minute that has just gone by.
     fn may_say(&mut self, peer: IpAddr, number: u32, now: Instant) -> (bool, u64) {
-        let mut before = 0;
-        if now.saturating_duration_since(self.since) >= Duration::from_secs(60) {
-            before = std::mem::take(&mut self.left_out);
-            (self.since, self.all) = (now, 0);
-        }
-        let said = number <= LINES_EACH && self.all < LINES_ALL && self.addresses.count(peer, now) <= LINES_ADDRESS;
-        if said {
-            self.all += 1
-        } else {
-            self.left_out += 1
-        }
-        (said, before)
+        let may = number <= LINES_EACH && self.addresses.count(peer, now) <= LINES_ADDRESS;
+        self.all.may_say(may, LINES_ALL, now)
     }
 }
 
@@ -195,6 +234,18 @@ mod tests {
         let later = now + Duration::from_secs(61);
         assert_eq!(lines.may_say(one, 1, later), (true, 221 * 1000 - u64::from(LINES_ALL)));
         assert_eq!(lines.may_say(one, 2, later), (true, 0));
+    }
+
+    #[test]
+    fn a_device_let_in_has_many_more_lines_and_not_without_end() {
+        let now = Instant::now();
+        let mut lines = Minute::new(now);
+        let said = |lines: &mut Minute, at| (0..10_000).filter(|_| lines.may_say(true, LINES_DEVICE, at).0).count();
+        assert_eq!(said(&mut lines, now), LINES_DEVICE as usize);
+        // The next minute's first says how many were left out, and they are said again.
+        let later = now + Duration::from_secs(60);
+        assert_eq!(lines.may_say(true, LINES_DEVICE, later), (true, 10_000 - u64::from(LINES_DEVICE)));
+        assert_eq!(said(&mut lines, later), LINES_DEVICE as usize - 1);
     }
 
     #[test]

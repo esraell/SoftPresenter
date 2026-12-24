@@ -178,7 +178,7 @@ impl SoundOut {
 }
 
 /// A sender let in without being asked about.
-fn connected(helper: &Helper) -> (Sender, [u8; 16], u32) {
+pub fn connected(helper: &Helper) -> (Sender, [u8; 16], u32) {
     let mut sender = Sender::connect(helper.control);
     let (ekey, key) = sender.begin(5);
     sender.setup_session(&ekey, "A phone");
@@ -289,6 +289,65 @@ fn lost_packets_are_asked_for_again_or_are_silence_of_their_own_length() {
     assert_eq!(silent.len(), 1, "the two lost for good, and not the one sent again");
     assert_eq!(silent[0].samples.len() / 2, 2 * 480);
     helper.finish();
+}
+
+/// The network loses a fifth of a second of sound, then a second, then ten, in each of the three
+/// formats: the device stays, every message is one SoftPresenter takes (what reads them looks), and
+/// the sound after each loss has its own time. The first is filled with silence, the others are
+/// not: nothing makes up seconds of it.
+#[test]
+fn a_moment_or_seconds_of_lost_sound_do_not_end_the_screen() {
+    let ffmpeg = need_ffmpeg!();
+    let through = |format: (u64, u32), coded: &[u8]| {
+        let helper = Helper::start(false, Some(ffmpeg.clone()));
+        let (mut sender, key, _) = connected(&helper);
+        let mut sound = SoundOut::setup(&mut sender, &key, format, coded);
+        sound.packets.truncate(50);
+        let packets = |samples: u32| samples / format.1;
+        let half = packets(22_050);
+        sound.play(half, |_| false);
+        for lost in [44_100 / 5, 44_100, 10 * 44_100] {
+            // The device still says every second that it is there.
+            let mut left = packets(lost);
+            while left > 0 {
+                let some = left.min(packets(44_100));
+                sound.play(some, |_| true);
+                assert_eq!(sender.request("POST", "/feedback", None, &[]).0, 200);
+                left -= some;
+            }
+            let from = sound.sent;
+            sound.play(half, |number| number < from);
+        }
+        let pieces = heard(&helper);
+        // Where a piece doesn't begin as the one before it ends, and by how many samples.
+        let gaps: Vec<u32> = pieces
+            .windows(2)
+            .filter_map(|two| {
+                let end = two[0].stamp + two[0].samples.len() as u64 / 2 * 1_000_000_000 / 44_100;
+                let gap = two[1].stamp as i64 - end as i64;
+                assert!(gap > -50_000, "{format:?}: a piece came before its time by {gap}");
+                (gap >= 50_000).then(|| (gap as f64 * 44_100.0 / 1e9).round() as u32)
+            })
+            .collect();
+        // (Apple Lossless waits so long for lost packets that a few after a second of them go too.)
+        let due = [44_100, 10 * 44_100].map(|lost| packets(lost) * format.1);
+        let most = 4 * format.1;
+        assert!(
+            gaps.len() == 2 && gaps.iter().zip(due).all(|(gap, due)| (due - 3..due + most).contains(gap)),
+            "{gaps:?}"
+        );
+        // All that was sent is there: as sound, as silence, or in those two gaps.
+        let there = pieces.iter().map(|piece| piece.samples.len() as u32 / 2).sum::<u32>() + gaps.iter().sum::<u32>();
+        assert!(there.abs_diff(sound.sent * format.1) <= 6, "{format:?}: {there} of {}", sound.sent * format.1);
+        assert!(helper.events.try_iter().all(|event| event["event"] != "stopped"), "{format:?}: the device stays");
+        helper.finish();
+    };
+    std::thread::scope(|scope| {
+        for (format, coded) in [((8, 480), ELD), ((2, 352), ALAC), ((4, 1024), LC)] {
+            let through = &through;
+            scope.spawn(move || through(format, coded));
+        }
+    });
 }
 
 #[test]
