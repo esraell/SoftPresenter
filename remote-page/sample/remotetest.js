@@ -138,8 +138,10 @@
     ok('a song from All Songs shows its slides, read by its id', await until(() => byId(DOC.songs, hb.id) && byId(DOC.songs, hb.id).loaded) && sentSince(i).includes(`slides ${hb.appId}`));
     await wait(120); i = REMOTE.sent.length; click(`[data-a="go:lib-${hb.id},1"]`);
     ok('and a click on one goes up by the song’s id', sentSince(i).includes(`go ${hb.appId} 2`));
-    remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { library: { songs: 3, rev: '4-1', libraries: [{ name: 'Hymns, old', songs: 3, missing: 1 }] } } });
-    const lib = DOC.libraries.find(l => l.name === 'Hymns, old'); i = REMOTE.sent.length; click(`src:lib,${lib.id}`); await until(() => !!REMOTE.libs['Hymns, old']);
+    remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { library: { songs: 3, rev: '4-1', libraries: [{ name: 'Hymns, old', songs: 3, missing: 1 }, { name: 'Not told' }] } } });
+    const lib = DOC.libraries.find(l => l.name === 'Hymns, old'), libCount = name => { const row = all('.sh-src.lib').find(e => e.querySelector('.t').textContent === name); return row && ((row.querySelector('.meta') || {}).textContent || ''); };
+    ok('a library not opened yet has the number of songs it lists, and none at all while that isn’t known', await until(() => libCount('Hymns, old') === '2') && libCount('Not told') === '');
+    i = REMOTE.sent.length; click(`src:lib,${lib.id}`); await until(() => !!REMOTE.libs['Hymns, old']);
     ok('a library of its own opens with its songs, each by its id, leaving out one that can’t be found', sentSince(i).includes('library Hymns, old') && librarySongs().map(s => s.title).join('|') === 'Harbour Lights|Morning Hills');
     click(`src:pl,${frontPl().id}`);
     remoteTake({ type: 'change', version: v + 3, parts: { screens: { ...REMOTE.parts.screens, screens: [...REMOTE.parts.screens.screens, { name: 'Stage TV', kind: 'stage', shown: true, tone: 'good', doing: 'In a window' }] } } });
