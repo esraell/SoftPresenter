@@ -443,3 +443,28 @@ fn measure_a_picture() {
     let read = decode_file(&path, side, &Bounds::default()).map(|picture| (picture.width(), picture.height()));
     eprintln!("{}: {read:?} in {:?}, reckoned at {needs:?} MB", path.display(), start.elapsed());
 }
+
+/// A photo held on its side: its pixels as they lie in the file aren't turned, though the picture
+/// for the screens is; and both keep to the bounds.
+#[test]
+fn pixels_as_stored_are_not_turned_and_keep_to_the_bounds() {
+    let mut photo = Vec::new();
+    let encoder = image::codecs::jpeg::JpegEncoder::new(&mut photo);
+    encoder.write_image(&[90; 40 * 20 * 3], 40, 20, ColorType::Rgb8.into()).expect("a JPEG");
+    // One entry, "orientation": 6, a quarter turn.
+    let mut exif = b"Exif\0\0MM\0\x2a\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0".to_vec();
+    let mut part = vec![0xFF, 0xE1];
+    part.extend((exif.len() as u16 + 2).to_be_bytes());
+    part.append(&mut exif);
+    photo.splice(2..2, part);
+    let source = || Cursor::new(photo.as_slice());
+    let free = bounds(MOST_PIXELS, 256 * MB);
+    let size = |picture: DynamicImage| (picture.width(), picture.height());
+    assert_eq!(stored_size(source(), &free), Ok((40, 20)));
+    assert_eq!(pixels(source(), 0, Way::Stored, &free).map(size), Ok((40, 20)));
+    assert_eq!(pixels(source(), 10, Way::Stored, &free).map(size), Ok((10, 5)));
+    assert_eq!(pixels(source(), 0, Way::Up, &free).map(size), Ok((20, 40)));
+    let few = bounds(700, 256 * MB);
+    assert!(matches!(stored_size(source(), &few), Err(Refused::TooLarge { width: 40, height: 20, .. })));
+    assert!(matches!(pixels(source(), 0, Way::Stored, &few), Err(Refused::TooLarge { .. })));
+}

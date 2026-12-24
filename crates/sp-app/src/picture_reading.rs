@@ -4,7 +4,8 @@
 //! A picture file can be small and still unpack to gigabytes (one colour, thirty thousand pixels
 //! a side), and the decoders make room for all of it as soon as they are asked. On a computer
 //! with little memory (a Raspberry Pi) the system then ends the app, and the screens go dark.
-//! So every picture a person adds or a phone sends goes through [`decode`]:
+//! So every picture a person adds, a phone sends, a presentation holds or a site gives goes
+//! through [`pixels`] (or [`decode`], which makes of them what the screens draw):
 //!
 //! 1. its size is read from its first bytes, and what unpacking it will take is worked out from
 //!    its format ([`Header::need`]);
@@ -437,8 +438,41 @@ fn open(path: &Path) -> Result<std::io::BufReader<std::fs::File>, Refused> {
     std::fs::File::open(path).map(std::io::BufReader::new).map_err(|e| Refused::Unopened(e.to_string()))
 }
 
-/// Unpacks a picture (see the module's head). Not for the app's main thread.
-pub fn decode<R: BufRead + Seek>(mut source: R, max_side: u32, bounds: &Bounds) -> Result<Picture, Refused> {
+/// Unpacks a picture for the screens (see the module's head). Not for the app's main thread.
+pub fn decode<R: BufRead + Seek>(source: R, max_side: u32, bounds: &Bounds) -> Result<Picture, Refused> {
+    let rgba = pixels(source, max_side, Way::Up, bounds)?.into_rgba8();
+    let (width, height) = rgba.dimensions();
+    Picture::from_rgba(width, height, rgba.into_raw()).ok_or(Refused::Empty)
+}
+
+/// Which way up a picture's pixels are given.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Way {
+    /// Turned as its camera held it.
+    Up,
+    /// As they lie in the file: what a part of a picture given in the file's own measures is
+    /// cut from.
+    Stored,
+}
+
+/// The size of a picture as its pixels lie in the file, if it is within the bounds. Nothing of
+/// it is unpacked.
+pub fn stored_size<R: BufRead + Seek>(mut source: R, bounds: &Bounds) -> Result<(u32, u32), Refused> {
+    caught(|| {
+        let header = header(&mut source)?;
+        check_size(header.width, header.height, bounds)?;
+        Ok((header.width, header.height))
+    })
+}
+
+/// Unpacks a picture to its pixels, no more than `max_side` on its longer side (0: as many as it
+/// has). Not for the app's main thread.
+pub fn pixels<R: BufRead + Seek>(
+    mut source: R,
+    max_side: u32,
+    way: Way,
+    bounds: &Bounds,
+) -> Result<DynamicImage, Refused> {
     caught(|| {
         let header = header(&mut source)?;
         check_size(header.width, header.height, bounds)?;
@@ -460,10 +494,10 @@ pub fn decode<R: BufRead + Seek>(mut source: R, max_side: u32, bounds: &Bounds) 
         } else {
             picture.resize_exact(width, height, image::imageops::FilterType::Triangle)
         };
-        picture.apply_orientation(header.orientation);
-        let rgba = picture.into_rgba8();
-        let (width, height) = rgba.dimensions();
-        Picture::from_rgba(width, height, rgba.into_raw()).ok_or(Refused::Empty)
+        if way == Way::Up {
+            picture.apply_orientation(header.orientation);
+        }
+        Ok(picture)
     })
 }
 
