@@ -869,7 +869,8 @@ impl Fruitless {
 
     /// How long a run that only writes errors goes on, with the graphics chip's decoder or FFmpeg's
     /// own, in a video that `played`: that has given a picture, in this run or one before. `None`:
-    /// to the file's end, where FFmpeg stops by itself.
+    /// to the file's end, where FFmpeg stops by itself. A run FFmpeg takes round by itself has no
+    /// such end, so there only its own pictures count: it began at the file's start.
     fn most(on_chip: bool, played: bool) -> Option<Duration> {
         if on_chip { Some(Self::ON_CHIP) } else { (!played).then_some(Self::ON_PROCESSOR) }
     }
@@ -2583,6 +2584,7 @@ impl Direct {
         let name_errors = shown_name(&self.path);
         let on_hardware = self.hardware.is_some();
         let (fruitless_errors, given_up_v) = (fruitless.clone(), given_up.clone());
+        let gave = picture_out.clone();
         let (failed_errors, problem_errors, first_picture) =
             (hardware_failed.clone(), problem.clone(), self.first.clone());
         let drained = std::thread::spawn(move || {
@@ -2608,7 +2610,10 @@ impl Direct {
                     && fruitless_errors.lock().unwrap_or_else(PoisonError::into_inner).line(
                         &said,
                         Instant::now(),
-                        Fruitless::most(on_hardware, first_picture.get().is_some()),
+                        Fruitless::most(
+                            on_hardware,
+                            first_picture.get().is_some() && (!goes_round || gave.load(Ordering::Relaxed)),
+                        ),
                     )
                 {
                     if on_hardware {
@@ -4987,15 +4992,39 @@ mod tests {
     /// [`input`]): a damaged stretch then takes as long to read as it is.
     pub(super) const ON_A_SLOW_DISK: &str = "on a slow disk";
 
+    /// How a film with a damaged stretch played.
+    struct Played {
+        /// When each picture that came is in the film, and where the player said it was then.
+        pictures: Vec<(f64, f64)>,
+        problem: Option<String>,
+        ended: bool,
+        /// It has sound, and an output that took it.
+        heard: bool,
+        /// What the player told the log.
+        said: Vec<String>,
+    }
+
+    impl Played {
+        fn last(&self) -> f64 {
+            self.pictures.last().map_or(-1.0, |&(at, _)| at)
+        }
+
+        fn in_order(&self) -> bool {
+            self.pictures.is_sorted_by(|(one, _), (next, _)| one <= next)
+        }
+    }
+
+    impl std::fmt::Display for Played {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            let (came, first) = (self.pictures.len(), self.pictures.first().map_or(-1.0, |&(at, _)| at));
+            write!(f, "{came} pictures from {first:.2} to {:.2} s, ended {}, ", self.last(), self.ended)?;
+            write!(f, "problem {:?}, log {:?}", self.problem, self.said)
+        }
+    }
+
     /// Plays a film with a damaged stretch, its file's name ending in `disk`, to its end or to a
-    /// problem: when each picture that came is in the film, the problem, whether it ended, and what the
-    /// player told the log.
-    fn damaged_film(
-        film: &[u8],
-        disk: &str,
-        begin: Begin,
-        within: Duration,
-    ) -> Option<(Vec<f64>, Option<String>, bool, Vec<String>)> {
+    /// problem.
+    fn damaged_film(film: &[u8], disk: &str, begin: Begin, within: Duration) -> Option<Played> {
         static FILMS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         if tool("ffmpeg").is_none() {
             crate::skipped("FFmpeg isn't on this computer: a film with a damaged stretch wasn't checked");
@@ -5008,22 +5037,31 @@ mod tests {
         std::fs::write(&path, film).unwrap();
         let mut player =
             Player::open_with(&path, false, Arc::default(), begin, HARDWARE, Duration::ZERO).expect("it opens");
+        player.set_volume(0.0);
         player.play();
-        let (started, mut at) = (Instant::now(), Vec::new());
+        let (started, mut pictures) = (Instant::now(), Vec::new());
         while started.elapsed() < within && !player.ended() && player.problem().is_none() {
             std::thread::sleep(player.tick().min(Duration::from_millis(5)));
-            at.extend(player.slot.lock().unwrap().frame.take().map(|frame| frame.at));
+            let came = player.slot.lock().unwrap().frame.take().map(|frame| frame.at);
+            pictures.extend(came.map(|at| (at, player.position())));
         }
-        let (problem, ended) = (player.problem(), player.ended());
-        let said = std::iter::from_fn(|| player.take_note()).collect();
+        let played = Played {
+            pictures,
+            problem: player.problem(),
+            ended: player.ended(),
+            heard: player.told(|told| told.info.is_some_and(|info| info.sound) && told.sound_output),
+            said: std::iter::from_fn(|| player.take_note()).collect(),
+        };
         drop(player);
         let _ = std::fs::remove_dir_all(&dir);
-        Some((at, problem, ended, said))
+        Some(played)
     }
 
     /// Three seconds of a film, six seconds with every picture's data overwritten, and three more
-    /// (made by `testdata/damaged-films.py`, as the next).
+    /// (made by `testdata/damaged-films.py`, as the next two).
     const DAMAGED_FOR_6: &[u8] = include_bytes!("../testdata/film-damaged-6.mkv");
+    /// The same with a sound track, which is whole.
+    const DAMAGED_FOR_6_WITH_SOUND: &[u8] = include_bytes!("../testdata/film-damaged-6-with-sound.mkv");
     /// Three seconds, and then eight overwritten, to its end.
     const DAMAGED_TO_THE_END: &[u8] = include_bytes!("../testdata/film-damaged-to-its-end.mkv");
 
@@ -5033,12 +5071,30 @@ mod tests {
     #[test]
     fn a_film_goes_on_after_a_long_damaged_stretch() {
         let played = damaged_film(DAMAGED_FOR_6, ON_A_SLOW_DISK, Begin::default(), Duration::from_secs(40));
-        let Some((at, problem, ended, said)) = played else { return };
-        left_the_chip("a film with a long damaged stretch", &said);
-        let after = at.iter().filter(|&&at| at > 9.1).count();
-        assert!(problem.is_none() && ended, "{problem:?}, its last picture at {:?}", at.last());
-        assert!(after > 45 && at.last().is_some_and(|&last| last > 11.8), "{after} after it, to {:?}", at.last());
-        assert!(at.is_sorted(), "nothing is shown twice");
+        let Some(played) = played else { return };
+        left_the_chip("a film with a long damaged stretch", &played.said);
+        assert!(played.problem.is_none() && played.ended, "{played}");
+        let after = played.pictures.iter().filter(|&&(at, _)| at > 9.1).count();
+        assert!(after > 45 && played.last() > 11.8, "{after} after it: {played}");
+        assert!(played.in_order(), "nothing is shown twice: {played}");
+    }
+
+    /// One with sound: the sound plays on through the damage, and the pictures after it are in step
+    /// with it, to the end.
+    #[test]
+    fn a_films_sound_and_pictures_are_in_step_after_a_damaged_stretch() {
+        let whole = Duration::from_secs(40);
+        let played = damaged_film(DAMAGED_FOR_6_WITH_SOUND, ON_A_SLOW_DISK, Begin::default(), whole);
+        let Some(played) = played else { return };
+        left_the_chip("a film with sound and a long damaged stretch", &played.said);
+        if !played.heard {
+            crate::skipped_in_part("a film's sound over a damaged stretch: no output on this computer took it");
+        }
+        assert!(played.problem.is_none() && played.ended && played.last() > 11.8, "{played}");
+        // From a second and a half after the damage on: the pictures have caught up by then.
+        let after: Vec<_> = played.pictures.iter().filter(|&&(at, _)| at > 10.5).collect();
+        let off = after.iter().map(|(at, sound)| (at - sound).abs()).fold(0.0, f64::max);
+        assert!(after.len() > 20 && off < 0.1, "{} after it, {off:.3} s off: {played}", after.len());
     }
 
     /// Started inside the damaged stretch (a start point, a seek, or a run that takes over there), a
@@ -5048,27 +5104,23 @@ mod tests {
         let range = crate::PlaybackRange { starts_at: Some(4.0), ends_at: None };
         let begin = Begin { range, ..Begin::default() };
         let played = damaged_film(DAMAGED_FOR_6, "on a fast disk", begin, Duration::from_secs(30));
-        let Some((at, problem, ended, said)) = played else { return };
-        assert!(problem.is_none() && ended, "{problem:?} {said:?}");
-        let (first, last) = (at.first().copied(), at.last().copied());
-        assert!(last.is_some_and(|last| last > 11.8), "from {first:?} to {last:?}: {said:?}");
+        let Some(played) = played else { return };
+        assert!(played.problem.is_none() && played.ended && played.last() > 11.8, "{played}");
     }
 
     /// One with nothing after the damage has only ended, as one cut short has; looping, it goes round.
     #[test]
     fn a_film_damaged_to_its_end_has_ended() {
         let played = damaged_film(DAMAGED_TO_THE_END, ON_A_SLOW_DISK, Begin::default(), Duration::from_secs(40));
-        let Some((at, problem, ended, said)) = played else { return };
-        left_the_chip("a film damaged to its end", &said);
-        assert!(problem.is_none() && ended, "{problem:?}, its last picture at {:?}", at.last());
-        assert!(at.last().is_some_and(|&last| last > 2.8), "{:?}", at.last());
+        let Some(played) = played else { return };
+        left_the_chip("a film damaged to its end", &played.said);
+        assert!(played.problem.is_none() && played.ended && played.last() > 2.8, "{played}");
         let begin = Begin { looping: true, ..Begin::default() };
         let played = damaged_film(DAMAGED_TO_THE_END, ON_A_SLOW_DISK, begin, Duration::from_secs(20));
-        let Some((at, problem, ..)) = played else { return };
-        assert_eq!(problem, None);
+        let Some(played) = played else { return };
+        assert_eq!(played.problem, None);
         // FFmpeg takes it round by itself, or is started again from its start.
-        let again = !at.is_sorted() || at.last().is_some_and(|&last| last > 11.5);
-        assert!(again, "it showed its good part again: {} pictures, to {:?}", at.len(), at.last());
+        assert!(!played.in_order() || played.last() > 11.5, "it showed its good part again: {played}");
     }
 
     /// Every film in the folder SOFTPRESENTER_DAMAGED_FILMS names: goes on to its last picture.
@@ -5077,16 +5129,10 @@ mod tests {
     fn damaged_films_go_on_to_their_ends() {
         let folder = std::env::var_os("SOFTPRESENTER_DAMAGED_FILMS").expect("the folder's name");
         for film in std::fs::read_dir(folder).unwrap().map(|film| film.unwrap().path()) {
-            let Some(began) = tool("ffmpeg").map(|_| Instant::now()) else { return };
             let read = std::fs::read(&film).unwrap();
-            let (at, problem, ended, said) =
-                damaged_film(&read, ON_A_SLOW_DISK, Begin::default(), Duration::from_secs(120)).unwrap();
-            let (last, took) = (at.last().copied().unwrap_or(-1.0), began.elapsed());
-            println!(
-                "{}: {} pictures to {last:.2} s in {took:.1?}, ended {ended}, {problem:?}, {said:?}",
-                film.display(),
-                at.len()
-            );
+            let played = damaged_film(&read, ON_A_SLOW_DISK, Begin::default(), Duration::from_secs(120));
+            let Some(played) = played else { return };
+            println!("{}: {played}", film.display());
         }
     }
 
