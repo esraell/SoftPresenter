@@ -29,6 +29,16 @@ pub struct Timer {
     /// Keep counting past the end (shown with a minus sign), rather than stopping there.
     #[serde(default)]
     pub allow_overrun: bool,
+    /// For a countdown to a time of day: the days of the week it repeats on, a bit for each with
+    /// Monday the lowest. None chosen is the one time today, as it always was. With some chosen it
+    /// counts to the next of those times, however many hours away, and then to the one after.
+    #[serde(default, skip_serializing_if = "is_no_days")]
+    pub days: u8,
+    /// For a countdown: how many seconds after it gets to zero it clears, being put back to its
+    /// start and taken off the screens (the message that shows it comes down). `None` leaves it at
+    /// zero until it is cleared. A timer that runs over never clears itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clear_after: Option<u32>,
     /// Running or not, and the time counted so far. Not kept between runs.
     #[serde(skip)]
     pub run: Run,
@@ -53,6 +63,8 @@ impl Timer {
             name,
             kind: Kind::Countdown { seconds: 5 * 60 },
             allow_overrun: false,
+            days: 0,
+            clear_after: None,
             run: Run::default(),
         }
     }
@@ -116,6 +128,56 @@ impl Timer {
         Some(now + Duration::from_nanos(u64::from(1_000_000_000 - fraction)))
     }
 
+    /// Whether it is a countdown to a time of day that repeats on chosen days.
+    pub fn repeats(&self) -> bool {
+        matches!(self.kind, Kind::CountdownTo { .. }) && self.days != 0
+    }
+
+    /// For a countdown to a time of day that repeats: the seconds to its next time and the
+    /// seconds since its last. `None` for any other timer.
+    fn repeat_distances(&self) -> Option<(i64, i64)> {
+        let Kind::CountdownTo { hour, minute, second } = self.kind else {
+            return None;
+        };
+        let target = i64::from(hour) * 3600 + i64::from(minute) * 60 + i64::from(second);
+        distances(self.days, target, i64::from(seconds_into_week()))
+    }
+
+    /// The seconds a repeating countdown holds at zero, which is as long as it clears after: none
+    /// but the second it gets there, if it does not clear.
+    fn hold(&self) -> i64 {
+        i64::from(self.clear_after.unwrap_or(0))
+    }
+
+    /// How many whole seconds a countdown has been at zero: `None` before it gets there, while it
+    /// is not running, for one that runs over and for a count up. For one that repeats on chosen
+    /// days, the seconds since its last time.
+    pub fn seconds_at_zero(&self, now: Instant, seconds_into_day: u32) -> Option<u64> {
+        if let Some((_, since)) = self.repeat_distances() {
+            return u64::try_from(since).ok();
+        }
+        if !self.running() || self.allow_overrun {
+            return None;
+        }
+        match self.kind {
+            Kind::Countdown { seconds } => self.counted(now).as_secs().checked_sub(u64::from(seconds)),
+            Kind::CountdownTo { hour, minute, second } => {
+                let target = u32::from(hour) * 3600 + u32::from(minute) * 60 + u32::from(second);
+                seconds_into_day.checked_sub(target).map(u64::from)
+            }
+            Kind::Elapsed { .. } => None,
+        }
+    }
+
+    /// True when it was told to clear after it gets to zero and has been at zero that long. One that
+    /// repeats is due for a moment only, so it clears its message once, not all week.
+    pub fn due_to_clear(&self, now: Instant, seconds_into_day: u32) -> bool {
+        let Some(after) = self.clear_after.map(u64::from) else {
+            return false;
+        };
+        self.seconds_at_zero(now, seconds_into_day).is_some_and(|at| at >= after && (!self.repeats() || at < after + 2))
+    }
+
     /// The timer's value in seconds at `now`: what is left for a countdown (below zero once it
     /// has run over, if it may), or what has passed for a count up. `seconds_into_day` is the
     /// wall clock, for counting down to a time of day.
@@ -124,6 +186,12 @@ impl Timer {
         let value = match self.kind {
             Kind::Countdown { seconds } => i64::from(seconds) - counted,
             Kind::CountdownTo { hour, minute, second } => {
+                // On chosen days it counts to the next of them, however far away, running or not.
+                if let Some((to, since)) = self.repeat_distances() {
+                    // It holds at zero for the seconds it clears after (none: just the second it gets
+                    // there), then goes on to the next time.
+                    return if since <= self.hold() { 0 } else { to };
+                }
                 let target = i64::from(hour) * 3600 + i64::from(minute) * 60 + i64::from(second);
                 let day = if self.running() { seconds_into_day } else { self.run.stopped_at };
                 target - i64::from(day)
@@ -157,6 +225,9 @@ impl Timer {
     pub fn countdown_remaining(&self, now: Instant, into_day: Duration) -> Option<Duration> {
         let remaining = match self.kind {
             Kind::Countdown { seconds } => Duration::from_secs(u64::from(seconds)).checked_sub(self.counted(now)),
+            Kind::CountdownTo { .. } if self.days != 0 => {
+                self.repeat_distances().map(|(to, _)| Duration::from_secs(u64::try_from(to).unwrap_or(0)))
+            }
             Kind::CountdownTo { hour, minute, second } => {
                 let target = u64::from(hour) * 3600 + u64::from(minute) * 60 + u64::from(second);
                 Duration::from_secs(target).checked_sub(into_day)
@@ -181,10 +252,15 @@ impl Timer {
             Kind::CountdownTo { hour, minute, second } => {
                 let time = form.time_of_day(hour, minute, second);
                 // One o'clock has a word of its own in some languages ("la 1:00", "las 11:00").
-                if hour == 1 || (form.twelve && hour == 13) {
+                let said = if hour == 1 || (form.twelve && hour == 13) {
                     tf("tools.timer.down_to.one", "Counts down to {time}", &[("time", &time)])
                 } else {
                     tf("tools.timer.down_to", "Counts down to {time}", &[("time", &time)])
+                };
+                if self.days == 0 {
+                    said
+                } else {
+                    format!("{said}{}", tf("tools.timer.on_days", " ({days})", &[("days", &day_names(self.days))]))
                 }
             }
             Kind::Elapsed { start: 0, end: None } => t("tools.timer.up", "Counts up").to_owned(),
@@ -237,6 +313,56 @@ pub fn parse_clock(text: &str) -> Option<u32> {
 /// The seconds since midnight on the computer's clock.
 pub fn seconds_into_day() -> u32 {
     crate::when::seconds_into_day(crate::when::now().time())
+}
+
+/// The seconds since Monday began on the computer's clock, for counting to a time on chosen days.
+pub fn seconds_into_week() -> u32 {
+    let now = crate::when::now();
+    let weekday = u32::from(now.weekday().to_monday_zero_offset().unsigned_abs());
+    weekday * 86_400 + crate::when::seconds_into_day(now.time())
+}
+
+const WEEK: i64 = 7 * 86_400;
+
+fn is_no_days(days: &u8) -> bool {
+    *days == 0
+}
+
+/// The days, Monday first, as the short names the cards and the tooltip give them.
+pub fn day_names(days: u8) -> String {
+    let names = [
+        t("tools.timer.day.mon", "Mon"),
+        t("tools.timer.day.tue", "Tue"),
+        t("tools.timer.day.wed", "Wed"),
+        t("tools.timer.day.thu", "Thu"),
+        t("tools.timer.day.fri", "Fri"),
+        t("tools.timer.day.sat", "Sat"),
+        t("tools.timer.day.sun", "Sun"),
+    ];
+    names
+        .iter()
+        .enumerate()
+        .filter(|&(bit, _)| days >> bit & 1 == 1)
+        .map(|(_, name)| *name)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// How far on from `now` (seconds into the week, Monday's start being 0) is the next time the
+/// clock reads `target` seconds into a day on one of `days`, and how far back was the last. Both
+/// are zero at that second. `None` when no day is chosen.
+fn distances(days: u8, target: i64, now: i64) -> Option<(i64, i64)> {
+    let now = now.rem_euclid(WEEK);
+    (0..7_u32)
+        .filter(|&day| days >> day & 1 == 1)
+        .map(|day| {
+            let at = i64::from(day) * 86_400 + target;
+            ((at - now).rem_euclid(WEEK), (now - at).rem_euclid(WEEK))
+        })
+        .fold(None, |best, (to, since)| match best {
+            None => Some((to, since)),
+            Some((nearest, latest)) => Some((nearest.min(to), latest.min(since))),
+        })
 }
 
 fn file() -> Option<std::path::PathBuf> {

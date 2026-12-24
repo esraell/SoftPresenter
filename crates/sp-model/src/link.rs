@@ -64,6 +64,10 @@ mod timer_id {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "to", rename_all = "snake_case")]
 pub enum TextLink {
+    /// The words of the slide's main language: every box that is not the translation's.
+    Main,
+    /// The words of the slide's translation.
+    Translation,
     /// The time of day.
     Clock {
         // Omitted by older linked clocks, which always drew unpadded 12-hour time.
@@ -122,7 +126,9 @@ impl TextLink {
     pub const MOST_LINES: u8 = 40;
 
     /// The links that need nothing more to choose, in menu order. A timer is chosen by name.
-    pub const SIMPLE: [TextLink; 9] = [
+    pub const SIMPLE: [TextLink; 11] = [
+        TextLink::Main,
+        TextLink::Translation,
         Self::CLOCK,
         TextLink::Date,
         TextLink::SongTitle,
@@ -136,6 +142,8 @@ impl TextLink {
 
     pub fn name(self) -> &'static str {
         match self {
+            TextLink::Main => "Main",
+            TextLink::Translation => "Translation",
             TextLink::Clock { .. } => "Clock",
             TextLink::Date => "Date",
             TextLink::Timer { .. } => "Timer",

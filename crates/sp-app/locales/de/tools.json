@@ -225,5 +225,19 @@
   "tools.voxlive.show.hint": "Diese Untertitel auf den Bildschirmen zeigen, anstelle dessen, was gerade dort ist",
   "tools.timer.no_such": "Diesen Timer gibt es nicht.",
   "tools.timer.needs_name": "Ein Timer braucht einen Namen.",
-  "tools.timer.taken": "Es gibt schon einen Timer mit dem Namen „{name}“."
+  "tools.timer.taken": "Es gibt schon einen Timer mit dem Namen „{name}“.",
+  "tools.timer.days": "Tage",
+  "tools.timer.every_day": "Jeden Tag",
+  "tools.timer.kind.down_to_days": "Bis zu einer Uhrzeit, an gewählten Tagen",
+  "tools.timer.day.mon": "Mo",
+  "tools.timer.day.tue": "Di",
+  "tools.timer.day.wed": "Mi",
+  "tools.timer.day.thu": "Do",
+  "tools.timer.day.fri": "Fr",
+  "tools.timer.day.sat": "Sa",
+  "tools.timer.day.sun": "So",
+  "tools.timer.on_days": " ({days})",
+  "tools.timer.clears": "Nach Null löschen",
+  "tools.timer.clears.about": "Zurücksetzen und die Meldung von den Bildschirmen nehmen",
+  "tools.timer.clears_after": "Löschen nach"
 }

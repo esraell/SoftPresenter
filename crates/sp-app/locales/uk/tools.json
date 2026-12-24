@@ -226,5 +226,19 @@
   "tools.voxlive.show.hint": "Показати ці субтитри на екранах замість того, що там є",
   "tools.timer.no_such": "Такого таймера немає.",
   "tools.timer.needs_name": "Таймеру потрібна назва.",
-  "tools.timer.taken": "Таймер з назвою {name} уже є."
+  "tools.timer.taken": "Таймер з назвою {name} уже є.",
+  "tools.timer.days": "Дні",
+  "tools.timer.every_day": "Щодня",
+  "tools.timer.kind.down_to_days": "До часу, у вибрані дні",
+  "tools.timer.day.mon": "Пн",
+  "tools.timer.day.tue": "Вт",
+  "tools.timer.day.wed": "Ср",
+  "tools.timer.day.thu": "Чт",
+  "tools.timer.day.fri": "Пт",
+  "tools.timer.day.sat": "Сб",
+  "tools.timer.day.sun": "Нд",
+  "tools.timer.on_days": " ({days})",
+  "tools.timer.clears": "Очистити після нуля",
+  "tools.timer.clears.about": "Повернути до початку й прибрати його повідомлення з екранів",
+  "tools.timer.clears_after": "Очистити через"
 }

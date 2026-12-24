@@ -465,6 +465,20 @@ fn overlay_update(
     state.props_live.retain(|(prop, since)| {
         prop.auto_clear.is_none_or(|after| now.saturating_duration_since(*since).as_secs() < u64::from(after))
     });
+    // A countdown that was told to clear once it has been at zero long enough is put back, and the
+    // message showing it comes off the screens.
+    let day = timers::seconds_into_day();
+    let mut cleared = Vec::new();
+    for timer in state.timers.iter_mut().filter(|timer| timer.due_to_clear(now, day)) {
+        timer.reset(day);
+        cleared.push(messages::timer_token(&timer.name));
+    }
+    if !cleared.is_empty()
+        && let Some((message, _)) = state.message_live.as_ref()
+        && cleared.iter().any(|token| message.text.contains(token))
+    {
+        state.message_live = None;
+    }
     if let Some((message, since)) = state.message_live.as_ref()
         && let Some(after) = message.dismiss_after
         && now.saturating_duration_since(*since).as_secs() >= u64::from(after)
@@ -2113,6 +2127,10 @@ fn action_command(action: KeyAction) -> Option<Command> {
         | KeyAction::RemoveFromPlaylist
         | KeyAction::GoToBible
         | KeyAction::GoToService
+        | KeyAction::StageLayout(_)
+        | KeyAction::NextStageLayout
+        | KeyAction::PreviousStageLayout
+        | KeyAction::RunMacro(_)
         | KeyAction::Nothing => return None,
     })
 }
@@ -4567,6 +4585,13 @@ impl App {
                 control::AudioReply::settle_before(&mut self.held_audio, &self.player, control::AudioOpening::Stopped);
                 self.player.stop();
             }
+            // Clear All, and Clear Announcements, also forget the slide held on the layer, and
+            // switch the Announce buttons off.
+            if matches!(command, Command::ClearAll | Command::Clear(sp_engine::Layer::Announcements)) {
+                running.home_state.announce_overlay = None;
+                running.home_state.announce_songs.clear();
+                running.home_state.announce_playlists.clear();
+            }
             // Clear All, and Clear Announcements, take the Announcements layer off.
             let on_screens = running.output.as_ref().is_some_and(|output| output.holds_announcement());
             let live = &mut running.home_state.announcement_live;
@@ -4590,10 +4615,13 @@ impl App {
 
             any |= changes.slides || changes.media || changes.output_enabled || changes.selection || changes.builds;
         }
+        // With a song's Announce button on, a slide of it that went on screen goes on the
+        // Announcements layer instead.
+        self.send_slide_to_announcements(live_before);
         // A slide going on screen takes the announcements off every screen that shows slides, until
         // they are started again (told to the screens before the slide, so it comes with the
         // slide's own transition).
-        if self.show.live().is_some() && self.show.live() != live_before {
+        if self.show.live().is_some() && self.show.live() != live_before && !self.keeps_announcements() {
             self.announcements_off_for_slide();
         }
         let live = self.show.live();
@@ -8476,6 +8504,20 @@ impl App {
     /// id), if it is still there. As [`App::add_media_file`] says.
     fn add_media_file_to(&mut self, path: &std::path::Path, playlist: Option<Uuid>) -> Result<bool, String> {
         let _stall = stall::inside(stall::Doing::Media);
+        // A file from outside the library (a flash drive, say) is copied into the library's Media
+        // folder first, and the copy is what is added, so that taking the drive away never leaves
+        // the bin with nothing to play. One already in the bin, or already in the library, stays.
+        let kept_copy;
+        let path: &std::path::Path = if self.show.media().iter().any(|item| item.path == path) {
+            path
+        } else {
+            let (copy, said) = media::keep_a_copy(path, crate::bible_store::data_dir().as_deref(), "Media");
+            if let (Some(said), Some(running)) = (said, self.running.as_mut()) {
+                running.home_state.notices.info(said);
+            }
+            kept_copy = copy;
+            &kept_copy
+        };
         // A file already in the bin isn't added twice; it joins the playlist shown, if any. One a
         // followed folder brought in counts from now on as added by hand, so it stays in the bin
         // when it leaves the folder.
@@ -15947,8 +15989,59 @@ impl App {
                     running.home_window.request_redraw();
                 }
             }
+            // The stage's layouts, and the macros, as the Stage tab and a macro's button do them.
+            KeyAction::StageLayout(id) => self.stage_layout_key(Some(id), 0),
+            KeyAction::NextStageLayout => self.stage_layout_key(None, 1),
+            KeyAction::PreviousStageLayout => self.stage_layout_key(None, -1),
+            KeyAction::RunMacro(id) => self.macro_key(id),
             // A key set to Nothing is kept from the window and does nothing (`show_key_press`).
             KeyAction::Nothing => {}
+        }
+    }
+
+    /// A key set to a stage layout, or to the next or previous one (Settings › Keys): every stage
+    /// screen switches to it, as a click on its tile in the Stage tab does. `step` goes round the
+    /// layouts from the first stage screen's.
+    fn stage_layout_key(&mut self, layout: Option<sp_model::Uuid>, step: isize) {
+        let Some(running) = self.running.as_mut() else { return };
+        let state = &mut running.home_state;
+        if state.stage_layouts.is_empty() {
+            state.stage_layouts = crate::stage::builtin_layouts();
+        }
+        let stages: Vec<usize> = state
+            .screens
+            .iter()
+            .enumerate()
+            .filter(|(_, screen)| screen.kind == crate::screens::Kind::Stage)
+            .map(|(at, _)| at)
+            .collect();
+        let layouts: Vec<sp_model::Uuid> = state.stage_layouts.iter().map(|have| have.id).collect();
+        if stages.is_empty() || layouts.is_empty() {
+            return;
+        }
+        let target = match layout {
+            Some(id) if layouts.contains(&id) => id,
+            Some(_) => return,
+            None => {
+                let now = crate::stage::layout_for(&state.stage_layouts, state.screens[stages[0]].stage_layout).id;
+                let at = layouts.iter().position(|id| *id == now).unwrap_or(0) as isize;
+                layouts[(at + step).rem_euclid(layouts.len() as isize) as usize]
+            }
+        };
+        for &at in &stages {
+            state.screens[at].stage_layout = Some(target);
+        }
+        state.screens_changed = true;
+        running.home_window.request_redraw();
+    }
+
+    /// A key set to a macro (Settings › Keys): its steps are done, as a click on its button does.
+    fn macro_key(&mut self, id: sp_model::Uuid) {
+        let Some(running) = self.running.as_mut() else { return };
+        let steps = running.home_state.macros.iter().find(|made| made.id == id).map(|made| made.actions.clone());
+        if let Some(steps) = steps {
+            running.home_state.actions_to_run.extend(steps);
+            running.home_window.request_redraw();
         }
     }
 

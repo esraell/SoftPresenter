@@ -793,21 +793,23 @@ pub fn apply_style(ctx: &egui::Context) {
         style.spacing.button_padding = vec2(10.0, 5.0);
         style.spacing.item_spacing = vec2(8.0, 6.0);
         style.spacing.interact_size.y = 26.0;
-        // No scroll bars anywhere, egui's own lists and menus included: everything scrolls by
-        // the trackpad, the wheel or the keys, and no strip at the edge takes room or clicks.
+        // Scroll bars you can grab, on egui's own lists and menus too, and on every area of ours:
+        // a thin one floats at the edge only while there is more than fits, keeps no room of its
+        // own (nothing shrinks or moves), is faint at rest, and takes the mouse to drag or to click
+        // in its track. The wheel, the trackpad and the keys scroll as before.
         style.spacing.scroll = egui::style::ScrollStyle {
             floating: true,
-            bar_width: 0.0,
-            floating_width: 0.0,
+            bar_width: 9.0,
+            floating_width: 4.0,
             floating_allocated_width: 0.0,
-            bar_inner_margin: 0.0,
-            bar_outer_margin: 0.0,
+            bar_inner_margin: 2.0,
+            bar_outer_margin: 1.0,
             dormant_background_opacity: 0.0,
-            active_background_opacity: 0.0,
-            interact_background_opacity: 0.0,
-            dormant_handle_opacity: 0.0,
-            active_handle_opacity: 0.0,
-            interact_handle_opacity: 0.0,
+            active_background_opacity: 0.25,
+            interact_background_opacity: 0.45,
+            dormant_handle_opacity: 0.35,
+            active_handle_opacity: 0.7,
+            interact_handle_opacity: 1.0,
             ..egui::style::ScrollStyle::floating()
         };
     });
@@ -2291,7 +2293,7 @@ pub fn picture_list(
 ) -> egui::ScrollArea {
     let area = egui::ScrollArea::vertical()
         .id_salt(salt)
-        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
         .min_scrolled_height(0.0)
         .auto_shrink([false, false]);
     let id = ui.make_persistent_id(egui::IdSalt::new(salt));
@@ -2573,6 +2575,25 @@ pub fn icon_button(ui: &egui::Ui, rect: Rect, id: egui::Id, icon: Icon, strength
     }
     let ink = if hot || on { TEXT } else { TEXT_DIM.gamma_multiply(strength) };
     icons::paint(ui.painter(), icon, Rect::from_center_size(rect.center(), egui::Vec2::splat(14.0)), ink);
+    response
+}
+
+/// The Announce button on a song's bar or a media playlist's line: a megaphone, green while on.
+pub fn announce_key(ui: &egui::Ui, rect: Rect, id: egui::Id, strength: f32, on: bool) -> egui::Response {
+    let response = ui.interact(rect, id, Sense::click());
+    if on {
+        ui.painter().rect_filled(rect, RADIUS, READY.gamma_multiply(0.25));
+    } else if response.hovered() {
+        ui.painter().rect_filled(rect, RADIUS, BUTTON);
+    }
+    let ink = if on {
+        READY
+    } else if response.hovered() {
+        TEXT
+    } else {
+        TEXT_DIM.gamma_multiply(strength)
+    };
+    icons::paint(ui.painter(), Icon::Megaphone, Rect::from_center_size(rect.center(), egui::Vec2::splat(14.0)), ink);
     response
 }
 
@@ -6651,7 +6672,24 @@ fn preview_block(
     // and go with the transition, as the picture does; the words at the right change at once.
     let light = pos2(inner.min.x + 6.5, head);
     let lamp_id = egui::Id::unique("preview lamp");
-    let lit = kit::lamp(ui, light, 7.0, lamp_id, on_screen.then_some(TALLY), pace);
+    let announced = state.announcement_live.is_some() || state.announce_overlay.is_some();
+    let lit = kit::lamp(ui, light, 7.0, lamp_id, if announced { Some(READY) } else { on_screen.then_some(TALLY) }, pace);
+    let light_key = ui.interact(
+        Rect::from_center_size(light, vec2(24.0, 24.0)),
+        ui.scope_id().with("announce what shows"),
+        Sense::click(),
+    );
+    let light_hint = light_key.hint(if announced {
+        t("right.preview.announce.on", "Something is on the Announcements layer. Click to clear it")
+    } else {
+        t(
+            "right.preview.announce.hint",
+            "Nothing is on the Announcements layer. Click to put what is on screen there",
+        )
+    });
+    if light_hint.clicked() {
+        state.announce_live_request = true;
+    }
     let (switch, picked) = pill_switch(
         ui,
         "preview of",
@@ -8088,7 +8126,7 @@ fn video_chip(length: Option<f64>, own: Option<u32>) -> Option<String> {
 }
 
 /// A picture's time in a media playlist, as its tile says it: "5 s".
-fn seconds_chip(seconds: u32) -> String {
+pub(crate) fn seconds_chip(seconds: u32) -> String {
     tf("media.seconds_chip", "{n} s", &[("n", &seconds.to_string())])
 }
 
@@ -8254,7 +8292,7 @@ pub fn media_strip(
                     let rows = (order.len() + 2).div_ceil(columns);
                     // Room round the rows, so the ring of an item on screen or picked out is
                     // not cut off at the edges.
-                    let tall = 6.0 + rows as f32 * MEDIA_ROW - (MEDIA_ROW - MEDIA_TILE.y);
+                    let tall = (6.0 + rows as f32 * MEDIA_ROW - (MEDIA_ROW - MEDIA_TILE.y)).max(0.0);
                     let (whole, _) = ui.allocate_exact_size(vec2(ui.available_width(), tall), Sense::hover());
                     let tile_rect = |place: usize| {
                         let at = vec2(
@@ -10039,15 +10077,15 @@ pub mod tests {
     }
 
     #[test]
-    fn a_list_too_long_for_its_room_shows_no_scroll_bar_and_its_right_edge_takes_clicks() {
+    fn a_list_too_long_for_its_room_shows_a_thin_scroll_bar_and_its_rows_take_clicks() {
         let ctx = styled();
         let style = ctx.global_style();
         assert_eq!(style.spacing.scroll.allocated_width(), 0.0, "no room is kept for a bar");
-        assert_eq!(style.spacing.scroll.bar_width, 0.0, "no strip at the edge senses the pointer");
-        // Forty rows in a list 200 high and 300 wide: a click 1 point in from its right edge,
-        // where a bar would be, still reaches the first row.
+        assert!(style.spacing.scroll.bar_width > 0.0, "a strip at the edge takes the mouse, to drag");
+        // Forty rows in a list 200 high and 300 wide: a click in the middle of the first row
+        // reaches it, and the rows have the list's whole width (the bar floats over them).
         let (mut clicked, mut width) = (false, 0.0);
-        let first_row = pos2(299.0, 12.0);
+        let first_row = pos2(150.0, 12.0);
         let frames =
             [vec![Event::PointerMoved(first_row)], vec![press(first_row, true)], vec![press(first_row, false)], vec![]];
         for (n, events) in frames.into_iter().enumerate() {

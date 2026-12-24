@@ -79,10 +79,34 @@ pub fn first_lines(text: &str, lines: u8) -> String {
     text.lines().take(usize::from(lines)).collect::<Vec<_>>().join("\n")
 }
 
+/// The words of a slide's main language or of its translation, each box's on its own lines.
+/// Linked boxes are left out, with one exception: a box linked to Main or Translation that has
+/// words of its own is those words (the slide's own main box, linked to Main, still shows its
+/// lyrics), while one that only says "[Main]" takes them from the others and never reads itself.
+fn words_of(slide: &Slide, which: StageWords) -> String {
+    slide
+        .objects
+        .iter()
+        .filter(|object| match object.link {
+            None => true,
+            Some(link @ (TextLink::Main | TextLink::Translation)) => {
+                object.as_text().is_some_and(|text| text.trim() != placeholder(link))
+            }
+            Some(_) => false,
+        })
+        .filter(|object| shows_language(which, language_of(object.role.as_ref())))
+        .filter_map(|object| object.as_text())
+        .filter(|text| !text.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// What a link shows now, on a slide.
 pub fn value(link: TextLink, slide: &Slide, values: &Values) -> String {
     let owned = |text: Option<&str>| text.unwrap_or("").to_owned();
     match link {
+        TextLink::Main => words_of(slide, StageWords::Main),
+        TextLink::Translation => words_of(slide, StageWords::Translation),
         TextLink::Clock { format } => values.clock.text(format),
         TextLink::Date => jiff::ZonedDateTime::now().strftime("%A, %-d %B %Y").to_string(),
         TextLink::Timer { id, format } => timer_value(id, format, values.timers).unwrap_or_default(),

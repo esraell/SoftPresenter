@@ -238,5 +238,8 @@
   "quickhelp.about.agree": "Die neue Version installieren, wenn SoftPresenter beendet wird. Bis dahin ändert sich nichts.",
   "quickhelp.about.clear_install": "Die Bildschirme leeren, dann die neue Version installieren und SoftPresenter neu starten.",
   "quickhelp.about.keep_screens": "Die Bildschirme so lassen, wie sie sind. Nichts wird neu gestartet.",
-  "quickhelp.about.disagree": "Diese Version behalten: Die neue wird beim Beenden nicht installiert."
+  "quickhelp.about.disagree": "Diese Version behalten: Die neue wird beim Beenden nicht installiert.",
+  "quickhelp.tools.timer.days": "Die Wochentage, an denen er bis zu seiner Uhrzeit zählt. Einer bleibt angehakt.",
+  "quickhelp.tools.timer.clears": "Hat der Timer so lange bei null gestanden, wird er zurückgesetzt, und die Nachricht, die ihn zeigt, verschwindet von den Bildschirmen.",
+  "quickhelp.tools.timer.clears_after": "Wie viele Sekunden nach null der Timer gelöscht wird."
 }

@@ -227,7 +227,7 @@ fn strip(ui: &mut egui::Ui, bar: Rect, lists: &[(Uuid, String)], chosen: Option<
     let mut strip_ui = ui.new_child(egui::UiBuilder::new().max_rect(well.shrink(3.0)));
     egui::ScrollArea::horizontal()
         .id_salt("backdrop media playlists")
-        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
         .auto_shrink([false, false])
         .show(&mut strip_ui, |ui| {
             let (whole, _) = ui.allocate_exact_size(vec2(inside, kit::STRIP - 6.0), Sense::hover());

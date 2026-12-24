@@ -294,6 +294,7 @@
   "notices.bible.unreadable": "SoftPresenter не вдалося прочитати {name}.",
   "notices.dialog.bible_file": "Виберіть файл Біблії",
   "notices.media.needs_ffmpeg": "Для відтворення цього відео потрібен FFmpeg, а на цьому компʼютері його немає. {advice}",
+  "notices.media.too_big_to_copy": "{name} завеликий, щоб копіювати його в SoftPresenter, і залишається на своєму диску: не виймайте диск до кінця служіння.",
   "notices.media.already_in_bin": "Цей файл уже є в медіатеці.",
   "notices.media.missing_refused": "{name} немає на цьому компʼютері (на непідключеному диску або переміщено), тому його не можна показати. «Знайти…» допоможе його знайти.",
   "notices.media.unreadable_refused": "{name} не вдається прочитати, тому його не можна показати. «Знайти…» дасть змогу вибрати для нього інший файл.",

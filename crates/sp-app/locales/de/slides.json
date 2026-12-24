@@ -52,6 +52,8 @@
   "slides.words.hint_key": "Text bearbeiten: den Liedtext als reinen Text ändern ({key})",
   "slides.arrangement": "Arrangement: die Teile des Lieds in anderer Reihenfolge spielen",
   "slides.notes": "Notizen: die Notizen der Folie anzeigen, die gerade live ist",
+  "slides.announce.song": "Ankündigen: dieses Lied auf die Ankündigungsebene legen; angeklickte Folien daraus gehen ebenfalls dorthin",
+  "slides.announce.song.on": "Auf der Ankündigungsebene. Zum Abnehmen klicken",
   "slides.version.set": "Wird mit der Variante {name} gezeigt. Klicke zum Ändern",
   "slides.version.set_kept": "Wird mit der Variante {name} gezeigt, die danach bleibt. Klicke zum Ändern",
   "slides.version.example": "Mit einer Designvariante zeigen, etwa {example}",

@@ -997,10 +997,108 @@ pub fn load_small(path: &Path) -> Result<(Picture, bool), String> {
     Ok((picture, whole))
 }
 
+/// The most a file may be for a copy of it to be kept in the library when it is added, as for the
+/// pictures and videos of a song document; a larger one is used from where it is.
+pub const LARGEST_COPY: u64 = 300 * 1024 * 1024;
+
+/// Keeps a copy of a file added from outside the library (a picture or video from a flash drive,
+/// a track from a disk) in the library's `folder` ("Media", "Audio"), so that taking the drive it
+/// came from away in the middle of a service never leaves what was added with nothing to play.
+/// Gives the file to use from now on, and, when it could not be copied, why, in words for the
+/// notices.
+///
+/// That is the file's own place when it is in the library already, when there is no library to
+/// keep it in, or when it could not be copied (too large, no room, the drive gone); otherwise the
+/// copy, under the file's own name ("Name 2.jpg" when a different file has that name already). A
+/// copy made before of the same file is used again, never written twice.
+pub fn keep_a_copy(path: &Path, library: Option<&Path>, folder: &str) -> (PathBuf, Option<String>) {
+    let Some(library) = library else { return (path.to_owned(), None) };
+    if path.starts_with(library) {
+        return (path.to_owned(), None);
+    }
+    let Some(name) = path.file_name().map(|name| name.to_string_lossy().into_owned()) else {
+        return (path.to_owned(), None);
+    };
+    let Ok(size) = std::fs::metadata(path).map(|meta| meta.len()) else { return (path.to_owned(), None) };
+    if size > LARGEST_COPY {
+        return (
+            path.to_owned(),
+            Some(tf(
+                "notices.media.too_big_to_copy",
+                "{name} is too large to copy into SoftPresenter, so it stays on its drive: keep the drive in until the service is over.",
+                &[("name", &name)],
+            )),
+        );
+    }
+    let dir = library.join(folder);
+    if let Err(problem) = std::fs::create_dir_all(&dir) {
+        return (
+            path.to_owned(),
+            Some(tf(
+                "notices.images.not_copied",
+                "Could not copy {name}: {error}",
+                &[("name", &name), ("error", &problem.to_string())],
+            )),
+        );
+    }
+    let (stem, ending) = match name.rsplit_once('.') {
+        Some((stem, ending)) if !stem.is_empty() => (stem.to_owned(), format!(".{ending}")),
+        _ => (name.clone(), String::new()),
+    };
+    for n in 1..1000 {
+        let file = if n == 1 { name.clone() } else { format!("{stem} {n}{ending}") };
+        let target = dir.join(&file);
+        if !target.exists() {
+            return match crate::images::copy_into(path, &dir, &file) {
+                Ok(()) => (target, None),
+                Err(problem) => (path.to_owned(), Some(problem)),
+            };
+        }
+        if crate::pack::same_contents(&target, path) {
+            return (target, None);
+        }
+    }
+    (
+        path.to_owned(),
+        Some(tf("media.samples.no_name", "Could not find a name for {name} in the Media folder.", &[("name", &name)])),
+    )
+}
+
 #[cfg(test)]
 mod tests {
 
     use super::*;
+
+    #[test]
+    fn a_file_added_from_a_drive_is_copied_into_the_library_and_used_from_there() {
+        let root = std::env::temp_dir().join(format!("sp-keep-{}", sp_model::Uuid::new_v4()));
+        let (drive, library) = (root.join("drive"), root.join("library"));
+        std::fs::create_dir_all(drive.join("other")).unwrap();
+        std::fs::create_dir_all(&library).unwrap();
+        let file = drive.join("Welcome.jpg");
+        std::fs::write(&file, b"one").unwrap();
+        let (kept, said) = keep_a_copy(&file, Some(&library), "Media");
+        assert_eq!(said, None);
+        assert_eq!(kept, library.join("Media").join("Welcome.jpg"));
+        assert_eq!(std::fs::read(&kept).unwrap(), b"one", "a copy of what was on the drive");
+        // The drive taken away: the copy is still there to play.
+        std::fs::remove_file(&file).unwrap();
+        assert!(kept.is_file());
+        // The same file again uses the copy; a different file with that name gets a number.
+        std::fs::write(&file, b"one").unwrap();
+        assert_eq!(keep_a_copy(&file, Some(&library), "Media").0, kept);
+        let other = drive.join("other").join("Welcome.jpg");
+        std::fs::write(&other, b"two").unwrap();
+        let (second, _) = keep_a_copy(&other, Some(&library), "Media");
+        assert_eq!(second, library.join("Media").join("Welcome 2.jpg"));
+        assert_eq!(std::fs::read(&second).unwrap(), b"two");
+        // A file in the library already, no library, and a file that isn't there stay as they are.
+        assert_eq!(keep_a_copy(&kept, Some(&library), "Media").0, kept);
+        assert_eq!(keep_a_copy(&file, None, "Media").0, file);
+        let missing = drive.join("gone.jpg");
+        assert_eq!(keep_a_copy(&missing, Some(&library), "Media"), (missing.clone(), None));
+        std::fs::remove_dir_all(&root).ok();
+    }
 
     #[test]
     fn picture_countdown_uses_the_playlists_time_or_its_own_show_for() {

@@ -404,6 +404,18 @@ pub struct HomeState {
     /// plays there, with its name.
     pub announcement_request: Option<Option<crate::announcements::Announce>>,
     pub announcement_live: Option<(crate::announcements::Announce, String)>,
+    /// The light beside the preview's Audience/Stage switch was clicked (see
+    /// `App::toggle_announce_mode`).
+    pub announce_live_request: bool,
+    /// The slide (presentation, slide) held on the Announcements layer, drawn over any picture
+    /// or video playing there.
+    pub announce_overlay: Option<(usize, usize)>,
+    /// The songs (by id) whose Announce button is on: a slide clicked in one goes on the
+    /// Announcements layer.
+    pub announce_songs: Vec<sp_model::Uuid>,
+    /// The media playlists (by id) whose Announce button is on: a picture or video clicked in
+    /// one goes on the Announcements layer.
+    pub announce_playlists: Vec<sp_model::Uuid>,
     /// What last played on the Announcements layer this run, kept after it stops, so that a
     /// click on it plays it there again (see `announcements::for_media`).
     pub announced_last: Option<crate::announcements::Announce>,
@@ -2457,6 +2469,10 @@ impl Default for HomeState {
             song_transition_request: None,
             announcement_request: None,
             announcement_live: None,
+            announce_live_request: false,
+            announce_overlay: None,
+            announce_songs: Vec::new(),
+            announce_playlists: Vec::new(),
             announced_last: None,
             announcement_click: None,
             announcement_media: None,
@@ -6084,7 +6100,7 @@ fn slide_list_head(
         // A long list scrolls; it is scrolled to the song open when that changes.
         let mut area = egui::ScrollArea::vertical()
             .id_salt("edit songs")
-            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
             .max_height(EDIT_SONGS_TALL)
             .min_scrolled_height(0.0)
             .auto_shrink([false, true]);
@@ -9003,6 +9019,26 @@ pub fn screens_ui(ui: &mut egui::Ui, state: &mut HomeState, output_on: bool) -> 
                 ui.add_space(4.0);
                 voxlive_row(ui, &mut look.voxlive, index);
             }
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(t("screens.look.words", "Words")).color(TEXT_DIM));
+                ui.add_space(8.0);
+                ui.checkbox(&mut look.translation, t("screens.look.translation", "Song translation")).hint(t(
+                    "screens.look.translation.hover",
+                    "Untick to show only the main words of songs on this screen, for a lower third",
+                ));
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(t("screens.look.bible", "Bible")).color(TEXT_DIM));
+                ui.add_space(8.0);
+                let hint = t(
+                    "screens.look.bible.hover",
+                    "Which Bibles this screen shows, each with its reference: the first (Main) and the second (Translation)",
+                );
+                ui.checkbox(&mut look.bible_first, t("screens.look.bible1", "Bible 1")).hint(hint);
+                ui.checkbox(&mut look.bible_second, t("screens.look.bible2", "Bible 2")).hint(hint);
+            });
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 ui.label(egui::RichText::new(t("screens.look.colour", "Colour")).color(TEXT_DIM)).hint(t(

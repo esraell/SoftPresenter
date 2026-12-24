@@ -2211,7 +2211,7 @@ pub fn page<R>(
     let mut area = egui::ScrollArea::vertical()
         .id_salt(salt)
         .auto_shrink([false, false])
-        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded);
     if let Some(down) = scrolled {
         area = area.vertical_scroll_offset(down);
     }

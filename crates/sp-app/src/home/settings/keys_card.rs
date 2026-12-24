@@ -675,6 +675,21 @@ fn chooser_list() -> Vec<Line> {
     list
 }
 
+/// A part of a chooser's list that goes by the show's own names (the stage layouts, the macros):
+/// its heading, then each action. Gives the one clicked.
+fn chooser_section(ui: &mut egui::Ui, now: KeyAction, heading: &str, actions: &[KeyAction]) -> Option<KeyAction> {
+    let mut chosen = None;
+    ui.add_space(4.0);
+    let heading = egui::RichText::new(heading.to_uppercase()).font(fixed_semibold(10.5)).color(TEXT_FAINT);
+    ui.add(egui::Label::new(heading).selectable(false));
+    for &action in actions {
+        if ui.add(egui::Button::selectable(now == action, action.words())).clicked() {
+            chosen = Some(action);
+        }
+    }
+    chosen
+}
+
 /// One key's row: a line over it, the key's cap, its chooser, and at the right a changed row's
 /// default or an added key's note, and an added key's ×.
 fn key_row(ui: &mut egui::Ui, state: &mut HomeState, f_keys: bool, key: ShowKey, chooser: f32, asked: &mut Asked) {
@@ -709,6 +724,13 @@ fn key_row(ui: &mut egui::Ui, state: &mut HomeState, f_keys: bool, key: ShowKey,
     }
     ui.painter().galley(cap_at.center() - galley.size() / 2.0, galley, TEXT);
     // The chooser, one width on every row.
+    if state.stage_layouts.is_empty() {
+        state.stage_layouts = crate::stage::builtin_layouts();
+    }
+    let layouts: Vec<(sp_model::Uuid, String)> =
+        state.stage_layouts.iter().map(|layout| (layout.id, layout.name.clone())).collect();
+    let macros: Vec<(sp_model::Uuid, String)> = state.macros.iter().map(|made| (made.id, made.name.clone())).collect();
+    crate::key_table::remember_names(layouts.clone(), macros.clone());
     let now = state.keys.action(key);
     let cell =
         Rect::from_min_size(pos2(place.min.x + KEY_COLUMN + BETWEEN, place.min.y + 1.0), vec2(chooser, ROW - 1.0));
@@ -731,6 +753,16 @@ fn key_row(ui: &mut egui::Ui, state: &mut HomeState, f_keys: bool, key: ShowKey,
                         ui.add(egui::Label::new(heading).selectable(false));
                     }
                     Line::Separator => {
+                        // What goes by the show's own names: the stage layouts, and the macros.
+                        let stage: Vec<KeyAction> = [KeyAction::NextStageLayout, KeyAction::PreviousStageLayout]
+                            .into_iter()
+                            .chain(layouts.iter().map(|(id, _)| KeyAction::StageLayout(*id)))
+                            .collect();
+                        chosen = chooser_section(ui, now, t("settings.keys.group.stage", "Stage"), &stage).or(chosen);
+                        if !macros.is_empty() {
+                            let made: Vec<KeyAction> = macros.iter().map(|(id, _)| KeyAction::RunMacro(*id)).collect();
+                            chosen = chooser_section(ui, now, t("settings.keys.group.macros", "Macros"), &made).or(chosen);
+                        }
                         ui.separator();
                     }
                     Line::Action(action) => {

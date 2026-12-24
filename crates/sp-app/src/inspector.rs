@@ -172,6 +172,8 @@ pub fn link_name(link: sp_model::TextLink) -> &'static str {
         TextLink::Timer { .. } => t("inspector.link.timer_kind", "Timer"),
         TextLink::SongTitle => t("inspector.link.song_title", "Song Title"),
         TextLink::Group => t("inspector.link.group", "Group"),
+        TextLink::Main => t("inspector.link.main", "Main"),
+        TextLink::Translation => t("inspector.link.translation", "Translation"),
         TextLink::SlideLabel => t("inspector.link.slide_label", "Slide Label"),
         TextLink::NextSlide { .. } => t("inspector.link.next_slide", "Next Slide"),
         TextLink::Notes { .. } => t("inspector.link.notes", "Slide Notes"),
@@ -227,6 +229,18 @@ fn link_taken(link: Option<sp_model::TextLink>, option: sp_model::TextLink) -> s
         (Some(link), option) if link.same_kind(option) => link,
         (_, option) => option,
     }
+}
+
+/// The Bible names a template's box can be given in the Holds menu, with the box each is: the first
+/// Bible's verse and reference, the second's.
+fn bible_names() -> [(sp_model::Role, &'static str); 4] {
+    use sp_model::Role;
+    [
+        (Role::primary(), t("inspector.role.bible1", "Bible 1")),
+        (Role::reference(), t("inspector.role.reference1", "Reference 1")),
+        (Role::translation(), t("inspector.role.bible2", "Bible 2")),
+        (Role::translation_reference(), t("inspector.role.reference2", "Reference 2")),
+    ]
 }
 
 /// The marks before each line of a box, in the language set.
@@ -2969,8 +2983,8 @@ fn lines_row(ui: &mut egui::Ui, column: f32, lines: &mut u8) {
 /// What a box showing a slide's words can show of a song's slide, in the menu's order.
 const SONG_WORDS: [StageWords; 3] = [StageWords::All, StageWords::Main, StageWords::Translation];
 
-/// And of a Bible passage's.
-const BIBLE_WORDS: [StageWords; 2] = [StageWords::All, StageWords::Main];
+/// And of a Bible passage's: every translation, the first only, or the second only.
+const BIBLE_WORDS: [StageWords; 3] = [StageWords::All, StageWords::Main, StageWords::Translation];
 
 /// What a choice of words is called, for a song's slide or a Bible passage's.
 fn words_name(bible: bool, words: StageWords) -> &'static str {
@@ -3198,7 +3212,8 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
                 // What a word cannot have (alignment, shadow) goes to the box.
                 let mut whole = wanted.clone();
                 for_each_span_setting(&mut whole, &box_look);
-                *style = TextStyle::between(&base, &whole);
+                let next = box_settings(style, &base, &whole, &shown);
+                *style = next;
                 // The words stay selected: the field takes the keyboard back.
                 inspector.refocus_typing = true;
             }
@@ -3212,7 +3227,8 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
                     whole.fill = wanted.fill;
                     sp_model::clear_in_spans(spans, length, |span| span.fill = None);
                 }
-                *style = TextStyle::between(&base, &whole);
+                let next = box_settings(style, &base, &whole, &shown);
+                *style = next;
             }
         }
         // A switch or a choice is a step of its own; dragging a size or a colour is one run.
@@ -3238,7 +3254,8 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
             None => {
                 let mut whole = box_look.clone();
                 whole.size = stepped(box_look.size);
-                *style = TextStyle::between(&base, &whole);
+                let next = box_settings(style, &base, &whole, &box_look);
+                *style = next;
                 for span in spans.iter_mut() {
                     if let Some(size) = span.style.size {
                         span.style.size = Some(stepped(size));
@@ -3293,6 +3310,13 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
             }
             if link.is_some() {
                 spans.clear();
+            }
+            // Main and Translation also say which language the box is, so a theme draws it in
+            // that language's box.
+            match link {
+                Some(sp_model::TextLink::Main) => object.role = Some(sp_model::Role::primary()),
+                Some(sp_model::TextLink::Translation) => object.role = Some(sp_model::Role::translation()),
+                _ => {}
             }
             object.link = link;
             // A new link is an undo step of its own, as a new look is.
@@ -3365,6 +3389,9 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
     if for_theme && boxes == 1 && !linked {
         let mut holds = object.role.clone();
         let mut new_kind = None;
+        // A box named for the Bible whose words it holds: Bible 1 and Reference 1 are the Main
+        // and Reference boxes, Bible 2 and Reference 2 the Translation and Translation reference.
+        let mut bible_name: Option<&'static str> = None;
         row(ui, column, t("inspector.row.holds", "Holds"), |ui| {
             let shown =
                 holds.as_ref().map_or_else(|| crate::editor::fixed_text_label().to_owned(), crate::editor::role_label);
@@ -3379,6 +3406,18 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
                     let why = t("editor.add.box.taken", "This template has one already");
                     if key.reason(why).clicked() {
                         holds = Some(role);
+                        ui.close();
+                    }
+                }
+                ui.separator();
+                for (role, name) in bible_names() {
+                    let on = holds.as_ref() == Some(&role) && object.name == name;
+                    let taken = holds.as_ref() != Some(&role) && taken_roles.contains(&role);
+                    let key = ui.add_enabled(!taken, egui::Button::selectable(on, name));
+                    let why = t("editor.add.box.taken", "This template has one already");
+                    if key.reason(why).clicked() {
+                        holds = Some(role);
+                        bible_name = Some(name);
                         ui.close();
                     }
                 }
@@ -3446,6 +3485,10 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
                 object.name = role.label();
             }
             object.role = holds;
+            inspector.new_step = true;
+        }
+        if let Some(name) = bible_name {
+            object.name = name.to_owned();
             inspector.new_step = true;
         }
     }
@@ -3548,6 +3591,22 @@ fn has_plain_look(stage_look: Option<&TextStyle>, style: &TextStyle, base: &BoxS
         Some(look) => style.over(base) == look.over(base),
         None => style.is_default(),
     }
+}
+
+/// The box's own settings that make `whole` out of the theme's `base`: only what differs from the
+/// theme is kept, except Align and Up/Down. Those stay the box's own once they are chosen, and
+/// after, even where they match this theme: otherwise a choice that happened to be the theme's was
+/// not kept, and the box then followed whichever theme or version drew it, so it seemed not to
+/// take. `shown` is the look before the change.
+fn box_settings(was: &TextStyle, base: &BoxStyle, whole: &BoxStyle, shown: &BoxStyle) -> TextStyle {
+    let mut now = TextStyle::between(base, whole);
+    if whole.valign != shown.valign || was.valign.is_some() {
+        now.valign = Some(whole.valign);
+    }
+    if whole.align != shown.align || was.align.is_some() {
+        now.align = Some(whole.align);
+    }
+    now
 }
 
 /// Puts the box's own value back in each setting a word can have.

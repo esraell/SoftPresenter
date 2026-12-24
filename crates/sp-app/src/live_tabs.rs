@@ -395,7 +395,7 @@ fn timers_tab(ui: &mut egui::Ui, state: &mut HomeState) {
         let card_id = egui::Id::unique(("timer card", id));
         let shown = kit::Card::new(card_id)
             .open(state.timer_open == Some(id))
-            .lamp(timer.running().then_some(kit::OK))
+            .lamp((timer.running() || timer.repeats()).then_some(kit::OK))
             .show_with_underlay(
                 ui,
                 &mut (),
@@ -431,14 +431,17 @@ fn timers_tab(ui: &mut egui::Ui, state: &mut HomeState) {
         if let Some(Some(action)) = kit::context_menu(&head, timer_menu) {
             asked = Some((index, action));
         }
-        if let Some((kind, overrun, renamed)) = shown.fold {
+        if let Some((kind, days, overrun, clear, renamed)) = shown.fold {
             let timer = &mut state.timers[index];
             let kind_changed = kind != timer.kind;
-            if kind_changed || overrun != timer.allow_overrun {
+            if kind_changed || days != timer.days || overrun != timer.allow_overrun || clear != timer.clear_after {
                 let reset = std::mem::discriminant(&kind) != std::mem::discriminant(&timer.kind)
+                    || (days != 0) != (timer.days != 0)
                     || (kind_changed && matches!(kind, timers::Kind::CountdownTo { .. }) && !timer.running());
                 timer.kind = kind;
+                timer.days = days;
                 timer.allow_overrun = overrun;
+                timer.clear_after = clear;
                 if reset {
                     timer.reset(day);
                 }
@@ -475,6 +478,8 @@ fn timers_tab(ui: &mut egui::Ui, state: &mut HomeState) {
             let mut copy = Timer::new(name);
             copy.kind = source.kind;
             copy.allow_overrun = source.allow_overrun;
+            copy.days = source.days;
+            copy.clear_after = source.clear_after;
             copy.reset(day);
             state.timers.insert(index + 1, copy);
             state.timers_changed = true;
@@ -484,7 +489,7 @@ fn timers_tab(ui: &mut egui::Ui, state: &mut HomeState) {
         }
         None => {}
     }
-    if state.timers.iter().any(Timer::running) {
+    if state.timers.iter().any(|timer| timer.running() || timer.repeats()) {
         ui.ctx().request_repaint_after(until_next_second() + Duration::from_millis(5));
     }
 }
@@ -512,7 +517,8 @@ fn timer_head(ui: &egui::Ui, row: Rect, card_id: egui::Id, timer: &Timer, now: I
     ui.painter().galley(pos2(row.min.x, y - name.size().y / 2.0), name, TEXT);
     kit::window(ui.painter(), readout, 6.0);
     let running = timer.running();
-    let lit = kit::lit_amount(ui.ctx(), card_id.with("readout"), running, kit::Pace::Lamp);
+    // One that repeats on chosen days is counting, started or not.
+    let lit = kit::lit_amount(ui.ctx(), card_id.with("readout"), running || timer.repeats(), kit::Pace::Lamp);
     let ink = kit::mixed(kit::OK, TEXT_FAINT, lit);
     paint_spaced(ui, readout.center(), Align2::CENTER_CENTER, &timer.text(now, day), time_font, ink, 0.0);
     let id = timer.id;
@@ -563,7 +569,7 @@ fn timer_settings(
     timer: &Timer,
     form: &crate::clock::TimeForm,
     select_name: bool,
-) -> (timers::Kind, bool, Option<String>) {
+) -> (timers::Kind, u8, bool, Option<u32>, Option<String>) {
     use timers::Kind;
     let id = egui::Id::unique(("timer settings", timer.id));
     let name_id = egui::Id::unique(("timer name", timer.id));
@@ -581,15 +587,24 @@ fn timer_settings(
             false,
         )
     });
+    // The days a choice starts with: none for the one time today, Sunday for the one that repeats
+    // (its Days row then turns others on).
+    let sunday = 1 << 6;
     let choices = [
-        (t("tools.timer.kind.down_from", "Down from a length"), Kind::Countdown { seconds: 300 }),
-        (t("tools.timer.kind.down_to", "Down to a time of day"), Kind::CountdownTo { hour: 11, minute: 0, second: 0 }),
-        (t("tools.timer.kind.up", "Up"), Kind::Elapsed { start: 0, end: None }),
+        (t("tools.timer.kind.down_from", "Down from a length"), Kind::Countdown { seconds: 300 }, 0u8),
+        (t("tools.timer.kind.down_to", "Down to a time of day"), Kind::CountdownTo { hour: 11, minute: 0, second: 0 }, 0),
+        (
+            t("tools.timer.kind.down_to_days", "Down to a time, on chosen days"),
+            Kind::CountdownTo { hour: 10, minute: 0, second: 0 },
+            sunday,
+        ),
+        (t("tools.timer.kind.up", "Up"), Kind::Elapsed { start: 0, end: None }, 0),
     ];
     let selected = match timer.kind {
         Kind::Countdown { .. } => 0,
+        Kind::CountdownTo { .. } if timer.days != 0 => 2,
         Kind::CountdownTo { .. } => 1,
-        Kind::Elapsed { .. } => 2,
+        Kind::Elapsed { .. } => 3,
     };
     let picked = kit::fold_row(ui, t("tools.timer.counts", "Counts"), |ui, rect| {
         let field = kit::choice(ui, rect, id.with("counts"), choices[selected].0, kit::ChoiceLook::Window).hint(t(
@@ -598,16 +613,17 @@ fn timer_settings(
         ));
         kit::menu(&field, |ui| {
             let mut picked = None;
-            for (index, (words, kind)) in choices.into_iter().enumerate() {
+            for (index, (words, kind, days)) in choices.into_iter().enumerate() {
                 if kit::menu_row(ui, Some(index == selected), None, words).hint(words).clicked() && index != selected {
-                    picked = Some(kind);
+                    picked = Some((kind, days));
                 }
             }
             picked
         })
         .flatten()
     });
-    let kind = match picked.unwrap_or(timer.kind) {
+    let (kind, mut days) = picked.unwrap_or((timer.kind, timer.days));
+    let kind = match kind {
         Kind::Countdown { seconds } => {
             let length = timer_duration(ui, t("tools.timer.length", "Length"), id.with("duration"), Some(seconds), "");
             Kind::Countdown { seconds: length.flatten().unwrap_or(seconds) }
@@ -616,6 +632,12 @@ fn timer_settings(
             let (hour, minute, second) = kit::fold_row(ui, t("tools.timer.time", "Time"), |ui, rect| {
                 timer_time_field(ui, rect, id.with("time"), form, (hour, minute, second))
             });
+            // Only the choice that repeats has days.
+            if days != 0 {
+                days = kit::fold_row(ui, t("tools.timer.days", "Days"), |ui, rect| {
+                    timer_days_field(ui, rect, id.with("days"), days)
+                });
+            }
             Kind::CountdownTo { hour, minute, second }
         }
         Kind::Elapsed { start, end } => {
@@ -630,6 +652,11 @@ fn timer_settings(
             Kind::Elapsed { start: from.flatten().unwrap_or(start), end: stops.unwrap_or(end) }
         }
     };
+    // One that repeats on chosen days goes on to the next time, so it has no running over.
+    if matches!(kind, Kind::CountdownTo { .. }) && days != 0 {
+        let clear = clear_after_rows(ui, id, timer.clear_after);
+        return (kind, days, timer.allow_overrun, clear, renamed);
+    }
     let (keys, overrun) = kit::fold_switch(
         ui,
         id.with("overrun"),
@@ -640,7 +667,73 @@ fn timer_settings(
     for key in keys {
         key.hint(t("quickhelp.tools.timer.overrun", "Go on counting past the end, so a running-over shows."));
     }
-    (kind, overrun.unwrap_or(timer.allow_overrun), renamed)
+    let overrun = overrun.unwrap_or(timer.allow_overrun);
+    // A countdown that stops at zero can clear itself some seconds after it gets there.
+    let clear = if matches!(kind, Kind::Elapsed { .. }) || overrun { None } else { clear_after_rows(ui, id, timer.clear_after) };
+    (kind, days, overrun, clear, renamed)
+}
+
+/// The Clear after zero rows: a switch, and with it on, how many seconds after zero the timer
+/// clears. Gives the setting as it is now.
+fn clear_after_rows(ui: &mut egui::Ui, id: egui::Id, now: Option<u32>) -> Option<u32> {
+    let (keys, on) = kit::fold_switch(
+        ui,
+        id.with("clears"),
+        t("tools.timer.clears", "Clear after zero"),
+        t("tools.timer.clears.about", "Put it back, and take its message off the screens"),
+        now.is_some(),
+    );
+    for key in keys {
+        key.hint(t(
+            "quickhelp.tools.timer.clears",
+            "Once it has been at zero that long, it is put back and the message that shows it comes off the screens.",
+        ));
+    }
+    if !on.unwrap_or(now.is_some()) {
+        return None;
+    }
+    let seconds = now.unwrap_or(10);
+    let typed = timer_duration(ui, t("tools.timer.clears_after", "Clear after"), id.with("clear after"), Some(seconds), "");
+    Some(typed.flatten().unwrap_or(seconds).max(1))
+}
+
+/// The days of the week a timer counts to its time on: a field that says them, Monday first, and
+/// opens a menu with a tick for each. It stays open while days are ticked. One day always stays
+/// ticked (with none, the timer would be the one time today). Gives the days as they are now.
+fn timer_days_field(ui: &mut egui::Ui, rect: Rect, id: egui::Id, days: u8) -> u8 {
+    let names = [
+        t("tools.timer.day.mon", "Mon"),
+        t("tools.timer.day.tue", "Tue"),
+        t("tools.timer.day.wed", "Wed"),
+        t("tools.timer.day.thu", "Thu"),
+        t("tools.timer.day.fri", "Fri"),
+        t("tools.timer.day.sat", "Sat"),
+        t("tools.timer.day.sun", "Sun"),
+    ];
+    let shown = if days == 0b111_1111 {
+        t("tools.timer.every_day", "Every day").to_owned()
+    } else {
+        timers::day_names(days)
+    };
+    let field = kit::choice(ui, rect, id, &shown, kit::ChoiceLook::Window)
+        .hint(t("quickhelp.tools.timer.days", "The days of the week it counts to its time on. One stays ticked."));
+    let mut now = days;
+    egui::Popup::from_toggle_button_response(&field)
+        .frame(kit::menu_frame())
+        .gap(4.0)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+            ui.set_min_width(150.0);
+            for (bit, name) in names.into_iter().enumerate() {
+                let on = now >> bit & 1 == 1;
+                // Unticking the last one does nothing.
+                if kit::menu_row(ui, Some(on), None, name).clicked() && now ^ (1 << bit) != 0 {
+                    now ^= 1 << bit;
+                }
+            }
+        });
+    now
 }
 
 /// A duration, or an empty field when the timer may count with no end.

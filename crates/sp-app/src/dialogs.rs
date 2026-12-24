@@ -858,8 +858,23 @@ impl crate::App {
     /// Tracks chosen with Add Audio join the playlist they were chosen for, if it is still
     /// there, each once.
     fn add_audio_chosen(&mut self, playlist: Uuid, chosen: Vec<PathBuf>) {
+        // Each track is copied into the library's Audio folder first (see `media::keep_a_copy`),
+        // so that taking the drive it came from away never leaves the playlist with nothing to play.
+        let library = crate::bible_store::data_dir();
+        let mut said = Vec::new();
+        let chosen: Vec<PathBuf> = chosen
+            .into_iter()
+            .map(|path| {
+                let (kept, why) = crate::media::keep_a_copy(&path, library.as_deref(), "Audio");
+                said.extend(why);
+                kept
+            })
+            .collect();
         let Some(running) = self.running.as_mut() else { return };
         let state = &mut running.home_state;
+        for why in said {
+            state.notices.info(why);
+        }
         let Some(tracks) =
             state.audio.playlists.iter_mut().find(|list| list.id == playlist).map(|list| &mut list.tracks)
         else {

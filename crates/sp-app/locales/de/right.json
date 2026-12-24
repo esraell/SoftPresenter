@@ -17,6 +17,8 @@
   "right.layer.announce.short": "Ankünd.",
   "right.layer.announce.clear": "Ankündigungen ausblenden: sie von den Bildschirmen nehmen",
   "right.layer.idle": "Nichts aktiv",
+  "right.preview.announce.on": "Auf der Ankündigungsebene liegt etwas. Zum Leeren klicken",
+  "right.preview.announce.hint": "Auf der Ankündigungsebene liegt nichts. Klicken, um das Angezeigte dorthin zu legen",
   "right.preview.audience": "Saal",
   "right.preview.audience.hint": "Anzeigen, was die Bildschirme im Saal zeigen",
   "right.preview.stage": "Bühne",

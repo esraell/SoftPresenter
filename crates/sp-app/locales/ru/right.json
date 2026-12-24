@@ -19,6 +19,8 @@
   "right.layer.announce.short": "Объявл.",
   "right.layer.announce.clear": "Убрать объявления с экранов",
   "right.layer.idle": "Ничего не показано",
+  "right.preview.announce.on": "На слое объявлений что-то есть. Нажмите, чтобы очистить",
+  "right.preview.announce.hint": "На слое объявлений ничего нет. Нажмите, чтобы поместить туда показанное",
   "right.preview.audience": "Зал",
   "right.preview.audience.hint": "Показать то, что на экранах для зала",
   "right.preview.stage": "Сцена",

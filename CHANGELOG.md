@@ -5,7 +5,24 @@ Version 1.0.0 is the first release. The 0.x builds before it were for testing.
 
 ## Unreleased
 
-Nothing yet.
+Your changes on 1.0.0: Announce on songs and playlists, keys for stage layouts and macros, countdowns that repeat and clear themselves, and more.
+
+### New
+
+- **Announce.** A megaphone on each song's bar sends the song to the Announcements layer, and a media playlist's own line has Play, Each Picture (with a Custom time you type in seconds) and a megaphone. What you click in a song or playlist that is announcing goes on the layer too, and a slide there is drawn over any picture or video. The preview's lamp is green when anything is on the layer: click it to clear the layer, or, when lit orange, to put what is on screen there.
+- **Keys for stage layouts and macros.** In Settings > Keys, any key can switch to a stage layout, to the next or previous one, or run a macro.
+- **Main and Translation for a text box.** A text box's Shows list has Main and Translation, to show only the slide's main words or only its translation.
+- **Words a screen shows.** Settings > Screens > Look has a Song translation tick and Bible 1 and Bible 2 ticks, so a lower third can leave the translation or a Bible out.
+- **Countdowns that repeat on chosen days.** A countdown to a time of day can repeat on the days you tick, going on to the next one by itself.
+- **Clear after zero.** A countdown can put itself back, and take its message off the screens, a number of seconds after it gets to zero.
+- **Bible names.** A template box's Holds menu offers Bible 1, Reference 1, Bible 2 and Reference 2.
+- **Scroll bars you can drag.** A thin bar floats at the edge of anything that scrolls, so you can drag it as well as use the wheel.
+- **A copy of what you add.** A picture, video or track added from outside the library, a flash drive say, is copied into it.
+
+### Fixed
+
+- **An empty media playlist no longer crashes.** Showing one asked for a negative height.
+- **Align and Up/Down stay put.** A choice that matched the theme was not kept, so the box seemed not to take it.
 
 ## 1.0.0 — 22 December 2026
 

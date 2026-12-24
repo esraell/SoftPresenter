@@ -56,6 +56,8 @@
   "slides.words.hint_key": "Editar letra: la letra de la canción como texto, para cambiarla ({key})",
   "slides.arrangement": "Arreglo: reproducir los grupos de la canción en otro orden",
   "slides.notes": "Notas: mostrar en pantalla las notas de la diapositiva",
+  "slides.announce.song": "Anunciar: poner esta canción en la capa de anuncios; las diapositivas que pulses en ella también irán allí",
+  "slides.announce.song.on": "En la capa de anuncios. Clic para quitarla",
   "slides.version.set": "Se muestra con la versión {name}. Haz clic para cambiarla",
   "slides.version.set_kept": "Se muestra con la versión {name}, que se mantiene después. Haz clic para cambiarla",
   "slides.version.example": "Mostrarlo con una versión del tema, como {example}",

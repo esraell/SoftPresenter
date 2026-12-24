@@ -1029,7 +1029,7 @@ pub fn slide_scroll(
     let alone = matches!(decks, [Deck::Slides(SlideDeck { item: None, .. })]);
     let mut area = egui::ScrollArea::vertical()
         .id_salt("slide grid")
-        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
         .min_scrolled_height(0.0)
         .auto_shrink([false, false]);
     let room = ui.available_rect_before_wrap();
@@ -2625,6 +2625,34 @@ fn item_bar(
             .hint(t("slides.notes", "Notes: show the notes of the slide on screen"));
         if notes.clicked() {
             state.show_notes = !state.show_notes;
+        }
+        // Announce: this song goes on the Announcements layer now, and the slides clicked in it
+        // after go there too, until it is switched off.
+        let announcing = state.announce_songs.contains(&song.id);
+        let words = if announcing {
+            t("slides.announce.song.on", "On the Announcements layer. Click to take it off")
+        } else {
+            t(
+                "slides.announce.song",
+                "Announce: send this song to the Announcements layer; slides you click in it go there too",
+            )
+        };
+        if crate::studio::announce_key(ui, place(), id.with("announce"), strength, announcing).hint(words).clicked() {
+            match state.announce_songs.iter().position(|have| *have == song.id) {
+                Some(held) => {
+                    state.announce_songs.remove(held);
+                    if state.announcement_live.as_ref().is_some_and(|(what, _)| {
+                        matches!(what, crate::announcements::Announce::Song(playing) if *playing == at)
+                    }) {
+                        state.announcement_request = Some(None);
+                    }
+                }
+                None => {
+                    state.announce_playlists.clear();
+                    state.announce_songs = vec![song.id];
+                    state.announcement_request = Some(Some(crate::announcements::Announce::Song(at)));
+                }
+            }
         }
         let more = more_button(ui, place(), id.with("more"), near);
         egui::Popup::menu(&more).show(|ui| menu(ui, state));

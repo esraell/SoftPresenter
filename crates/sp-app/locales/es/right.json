@@ -17,6 +17,8 @@
   "right.layer.announce": "Anuncios",
   "right.layer.announce.clear": "Quitar los anuncios: sacarlos de las pantallas",
   "right.layer.idle": "No se muestra nada",
+  "right.preview.announce.on": "Hay algo en la capa de anuncios. Clic para vaciarla",
+  "right.preview.announce.hint": "No hay nada en la capa de anuncios. Clic para poner ahí lo que se muestra",
   "right.preview.audience": "Público",
   "right.preview.audience.hint": "Ver lo que muestran las pantallas del público",
   "right.preview.stage": "Escenario",

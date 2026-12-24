@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use winit::keyboard::{Key, KeyCode, ModifiersState, PhysicalKey};
 
 use crate::i18n::{t, tf};
+use sp_model::Uuid;
 
 /// A key pressed, as the window reports it: what it does or types (`logical`), its place on the
 /// keyboard (`physical`), which the table goes by, and the modifiers held with it.
@@ -731,6 +732,22 @@ impl Refusal {
     }
 }
 
+/// The names of the stage layouts and the macros, kept for the words of the actions that go by
+/// them (`KeyAction::words`), which have no way to ask the window.
+struct Names {
+    layouts: Vec<(Uuid, String)>,
+    macros: Vec<(Uuid, String)>,
+}
+
+static NAMES: std::sync::Mutex<Names> = std::sync::Mutex::new(Names { layouts: Vec::new(), macros: Vec::new() });
+
+/// Keeps the names of the stage layouts and the macros, as the window has them now.
+pub fn remember_names(layouts: Vec<(Uuid, String)>, macros: Vec<(Uuid, String)>) {
+    if let Ok(mut names) = NAMES.lock() {
+        *names = Names { layouts, macros };
+    }
+}
+
 /// What a show key can do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum KeyAction {
@@ -754,6 +771,14 @@ pub enum KeyAction {
     RemoveFromPlaylist,
     GoToBible,
     GoToService,
+    /// Switches every stage screen to this stage layout.
+    StageLayout(Uuid),
+    /// Switches the stage screens to the next stage layout, going round.
+    NextStageLayout,
+    /// Switches the stage screens to the previous stage layout, going round.
+    PreviousStageLayout,
+    /// Runs this macro.
+    RunMacro(Uuid),
     /// Nothing in the show.
     Nothing,
 }
@@ -764,6 +789,8 @@ pub enum ActionGroup {
     Clear,
     Slides,
     PlaylistViews,
+    Stage,
+    Macros,
     None,
 }
 
@@ -810,6 +837,10 @@ impl KeyAction {
             KeyAction::RemoveFromPlaylist => "remove_from_playlist",
             KeyAction::GoToBible => "go_bible",
             KeyAction::GoToService => "go_service",
+            KeyAction::StageLayout(_) => "stage_layout",
+            KeyAction::NextStageLayout => "next_stage_layout",
+            KeyAction::PreviousStageLayout => "previous_stage_layout",
+            KeyAction::RunMacro(_) => "run_macro",
             KeyAction::Nothing => "nothing",
         }
     }
@@ -819,8 +850,62 @@ impl KeyAction {
         KeyAction::ALL.into_iter().find(|action| action.name() == name)
     }
 
+    /// The action as the preferences file keeps it: its name, and for a stage layout or a macro
+    /// the id after a colon.
+    pub fn stored(self) -> String {
+        match self {
+            KeyAction::StageLayout(id) => format!("stage_layout:{id}"),
+            KeyAction::RunMacro(id) => format!("run_macro:{id}"),
+            other => other.name().to_owned(),
+        }
+    }
+
+    /// The action kept in the preferences file as `stored` says, if this copy knows it.
+    pub fn from_stored(stored: &str) -> Option<KeyAction> {
+        if let Some(id) = stored.strip_prefix("stage_layout:") {
+            return Uuid::parse_str(id).ok().map(KeyAction::StageLayout);
+        }
+        if let Some(id) = stored.strip_prefix("run_macro:") {
+            return Uuid::parse_str(id).ok().map(KeyAction::RunMacro);
+        }
+        match stored {
+            "next_stage_layout" => Some(KeyAction::NextStageLayout),
+            "previous_stage_layout" => Some(KeyAction::PreviousStageLayout),
+            other => KeyAction::from_name(other),
+        }
+    }
+
+    /// The words of an action that goes by a stage layout's or a macro's name (kept by
+    /// `remember_names`).
+    fn dynamic_words(self) -> Option<String> {
+        let names = NAMES.lock().ok()?;
+        let name_of = |list: &[(Uuid, String)], id: Uuid| {
+            list.iter().find(|(have, _)| *have == id).map_or_else(|| "?".to_owned(), |(_, name)| name.clone())
+        };
+        match self {
+            KeyAction::StageLayout(id) => {
+                let name = name_of(names.layouts.as_slice(), id);
+                Some(tf("settings.keys.do.stage_layout", "Stage Layout: {name}", &[("name", &name)]))
+            }
+            KeyAction::RunMacro(id) => {
+                let name = name_of(names.macros.as_slice(), id);
+                Some(tf("settings.keys.do.run_macro", "Macro: {name}", &[("name", &name)]))
+            }
+            KeyAction::NextStageLayout => {
+                Some(t("settings.keys.do.next_stage_layout", "Next Stage Layout").to_owned())
+            }
+            KeyAction::PreviousStageLayout => {
+                Some(t("settings.keys.do.previous_stage_layout", "Previous Stage Layout").to_owned())
+            }
+            _ => None,
+        }
+    }
+
     /// The action in words, as its chooser says it.
     pub fn words(self) -> String {
+        if let Some(words) = self.dynamic_words() {
+            return words;
+        }
         match self {
             KeyAction::ClearAll => t("settings.keys.do.clear_all", "Clear All"),
             KeyAction::ClearSlide => t("settings.keys.do.clear_slide", "Clear Slide"),
@@ -839,6 +924,10 @@ impl KeyAction {
             KeyAction::RemoveFromPlaylist => t("settings.keys.do.remove_from_playlist", "Remove from Playlist"),
             KeyAction::GoToBible => t("settings.keys.do.go_bible", "Go to Bible"),
             KeyAction::GoToService => t("settings.keys.do.go_service", "Go to Service"),
+            KeyAction::StageLayout(_)
+            | KeyAction::NextStageLayout
+            | KeyAction::PreviousStageLayout
+            | KeyAction::RunMacro(_) => "",
             KeyAction::Nothing => t("settings.keys.do.nothing", "Nothing"),
         }
         .to_owned()
@@ -864,6 +953,8 @@ impl KeyAction {
             | KeyAction::RemoveFromPlaylist
             | KeyAction::GoToBible
             | KeyAction::GoToService => ActionGroup::PlaylistViews,
+            KeyAction::StageLayout(_) | KeyAction::NextStageLayout | KeyAction::PreviousStageLayout => ActionGroup::Stage,
+            KeyAction::RunMacro(_) => ActionGroup::Macros,
             KeyAction::Nothing => ActionGroup::None,
         }
     }
@@ -993,7 +1084,7 @@ impl KeyTable {
     pub fn action(&self, key: ShowKey) -> KeyAction {
         self.changed
             .get(key.name())
-            .and_then(|name| KeyAction::from_name(name))
+            .and_then(|name| KeyAction::from_stored(name))
             .unwrap_or_else(|| KeyTable::default_action(self.style, key))
     }
 
@@ -1106,7 +1197,7 @@ impl KeyTable {
         if action == KeyTable::default_action(self.style, key) && !self.is_added(key) {
             self.changed.remove(key.name());
         } else {
-            self.changed.insert(key.name().to_owned(), action.name().to_owned());
+            self.changed.insert(key.name().to_owned(), action.stored());
         }
     }
 

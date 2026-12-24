@@ -238,5 +238,8 @@
   "quickhelp.about.agree": "Instalar la nueva versión cuando SoftPresenter se cierre. Hasta entonces no cambia nada.",
   "quickhelp.about.clear_install": "Despejar las pantallas, instalar la nueva versión y volver a abrir SoftPresenter.",
   "quickhelp.about.keep_screens": "Dejar las pantallas como están. No se reinicia nada.",
-  "quickhelp.about.disagree": "Quedarte con esta versión: la nueva no se instala al salir."
+  "quickhelp.about.disagree": "Quedarte con esta versión: la nueva no se instala al salir.",
+  "quickhelp.tools.timer.days": "Los días de la semana en que cuenta hasta su hora. Siempre queda uno marcado.",
+  "quickhelp.tools.timer.clears": "Cuando el temporizador lleva tanto tiempo en cero, vuelve al inicio y el mensaje que lo muestra sale de las pantallas.",
+  "quickhelp.tools.timer.clears_after": "Cuántos segundos después de llegar a cero se borra el temporizador."
 }

@@ -333,6 +333,32 @@ pub(crate) fn drawn_slide(
     Arc::new(drawn)
 }
 
+/// The slide without the words a screen leaves out. A song loses its translation when the
+/// screen's `translation` is off. A Bible slide loses its first Bible (the Main box and its
+/// reference) or its second (the Translation box and its reference) when `bible_first` or
+/// `bible_second` is off; any other box of it stays. Shapes, pictures and the rest stay.
+pub(crate) fn without_hidden_words(slide: &Slide, look: &crate::screens::Look) -> Slide {
+    use crate::links::{Language, language_of};
+    let bible = slide.template == Some(sp_model::BIBLE_TEMPLATE);
+    let mut kept = slide.clone();
+    kept.objects.retain(|object| {
+        if object.as_text().is_none() {
+            return true;
+        }
+        let language = language_of(object.role.as_ref());
+        if bible {
+            match language {
+                Language::Main => look.bible_first,
+                Language::Translation => look.bible_second,
+                Language::Other => true,
+            }
+        } else {
+            look.translation || language != Language::Translation
+        }
+    });
+    kept
+}
+
 /// Whether every build on a slide has been set going: each click it waits for has come, and
 /// the slide is fully on, which is when the builds that start with it do. (Whether one is still
 /// under way is `Slide::built`'s to say.)
@@ -4874,7 +4900,16 @@ impl Output {
         // screen never gets here: no mark, as no copyright line.)
         let slide = frame.slide.as_ref().filter(|_| slide_shown).map(|slide| {
             let clock = self.build_clock();
-            drawn_slide(slide, &theme, frame.version, clock, &values, frame.words_hidden, frame.end_mark)
+            // A screen that leaves the translation, or one of the Bibles, out draws the slide
+            // without those words.
+            let trimmed;
+            let shown: &Slide = if look.translation && look.bible_first && look.bible_second {
+                &**slide
+            } else {
+                trimmed = without_hidden_words(slide, &look);
+                &trimmed
+            };
+            drawn_slide(shown, &theme, frame.version, clock, &values, frame.words_hidden, frame.end_mark)
         });
         let media = self.video_picture.clone().or_else(|| frame.media.clone());
         let announcement = self

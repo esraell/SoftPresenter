@@ -226,5 +226,19 @@
   "tools.voxlive.show.hint": "Показать эти субтитры на экранах вместо того, что там сейчас",
   "tools.timer.no_such": "Такого таймера нет.",
   "tools.timer.needs_name": "У таймера должно быть название.",
-  "tools.timer.taken": "Таймер с названием {name} уже есть."
+  "tools.timer.taken": "Таймер с названием {name} уже есть.",
+  "tools.timer.days": "Дни",
+  "tools.timer.every_day": "Каждый день",
+  "tools.timer.kind.down_to_days": "До времени, в выбранные дни",
+  "tools.timer.day.mon": "Пн",
+  "tools.timer.day.tue": "Вт",
+  "tools.timer.day.wed": "Ср",
+  "tools.timer.day.thu": "Чт",
+  "tools.timer.day.fri": "Пт",
+  "tools.timer.day.sat": "Сб",
+  "tools.timer.day.sun": "Вс",
+  "tools.timer.on_days": " ({days})",
+  "tools.timer.clears": "Очистить после нуля",
+  "tools.timer.clears.about": "Вернуть к началу и убрать его сообщение с экранов",
+  "tools.timer.clears_after": "Очистить через"
 }

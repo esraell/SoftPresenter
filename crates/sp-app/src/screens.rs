@@ -291,6 +291,19 @@ pub struct Look {
     pub props: bool,
     pub messages: bool,
     pub announcements: bool,
+    /// Whether a song's translation is drawn here. Off, the screen shows only the main
+    /// language of songs: a lower third that has no box for the translation would otherwise
+    /// draw it over the main words. Bible slides are chosen by `bible_first` and `bible_second`.
+    #[serde(skip_serializing_if = "is_on")]
+    pub translation: bool,
+    /// Whether a Bible slide's first Bible (its verse, the Main box, and its reference) is drawn
+    /// here.
+    #[serde(skip_serializing_if = "is_on")]
+    pub bible_first: bool,
+    /// Whether a Bible slide's second Bible (the Translation box and its reference) is drawn
+    /// here: a stream that shows two Bibles but no translation of the songs.
+    #[serde(skip_serializing_if = "is_on")]
+    pub bible_second: bool,
     /// Whether it shows VoxLive's live captions when they are put on the screens. Off (a stream
     /// that carries the songs and the Bible, but must never carry the captions), while captions
     /// are on screen it shows nothing on the slide layer, as if that layer were cleared on it
@@ -356,6 +369,9 @@ impl Default for Look {
             props: true,
             messages: true,
             announcements: true,
+            translation: true,
+            bible_first: true,
+            bible_second: true,
             voxlive: true,
             color: Rgba::BLACK,
             mask: [0.0; 4],

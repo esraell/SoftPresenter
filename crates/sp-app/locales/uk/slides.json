@@ -127,6 +127,8 @@
   "slides.note.looking_up": "Шукаємо…",
   "slides.note.missing": "Цієї презентації вже немає в бібліотеці.",
   "slides.notes": "Нотатки: показати нотатки слайда, що на екрані",
+  "slides.announce.song": "Оголошення: вивести цю пісню в шар оголошень; натиснуті в ній слайди теж підуть туди",
+  "slides.announce.song.on": "У шарі оголошень. Натисніть, щоб прибрати",
   "slides.page_waiting": "Сторінка {page}…",
   "slides.piece.move_left": "Перемістити ліворуч",
   "slides.piece.move_right": "Перемістити праворуч",

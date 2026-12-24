@@ -646,6 +646,8 @@ mod tests {
             assert_eq!(
                 words,
                 [
+                    "Main",
+                    "Translation",
                     "Clock",
                     "Date",
                     "Song Title",
@@ -662,7 +664,7 @@ mod tests {
             // On a stage, the words on screen now and the NEXT label are beside the next slide.
             let stage: Vec<String> =
                 linked_choices(Editor::Stage, &timers).into_iter().map(|(_, words)| words).collect();
-            assert_eq!(stage[4..9], ["Slide Label", "Current Slide", "Next Slide", "Next Label", "Slide Notes"]);
+            assert_eq!(stage[6..11], ["Slide Label", "Current Slide", "Next Slide", "Next Label", "Slide Notes"]);
             assert_eq!(stage.len(), words.len() + 2);
             // A stage's item for each link that has one; the date, the slide's label and the
             // copyright line are plain linked boxes there too.
@@ -670,7 +672,7 @@ mod tests {
             use crate::stage::{CLOCK, GROUP, MESSAGE, NEXT, NOTES, TITLE};
             assert_eq!(
                 items,
-                [Some(CLOCK), None, Some(TITLE), Some(GROUP), None, Some(NEXT), Some(NOTES), Some(MESSAGE), None]
+                [None, None, Some(CLOCK), None, Some(TITLE), Some(GROUP), None, Some(NEXT), Some(NOTES), Some(MESSAGE), None]
             );
             assert_eq!(crate::stage::item_for(sp_model::TextLink::FIRST_TIMER), Some(crate::stage::TIMER));
         });

@@ -294,6 +294,7 @@
   "notices.bible.unreadable": "SoftPresenter no pudo leer {name}.",
   "notices.dialog.bible_file": "Elige un archivo de Biblia",
   "notices.media.needs_ffmpeg": "Este vídeo necesita FFmpeg para reproducirse y FFmpeg no está en este ordenador. {advice}",
+  "notices.media.too_big_to_copy": "{name} es demasiado grande para copiarlo en SoftPresenter, así que sigue en su unidad: deje la unidad conectada hasta que termine el servicio.",
   "notices.media.already_in_bin": "Ese archivo ya está en la mediateca.",
   "notices.media.missing_refused": "{name} no está en este ordenador (en una unidad sin conectar, o se ha movido), así que no se puede mostrar. Buscar… lo encuentra.",
   "notices.media.unreadable_refused": "{name} no se puede leer, así que no se puede mostrar. Buscar… elige otro archivo para él.",

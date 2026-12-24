@@ -115,7 +115,7 @@ pub fn item_for(link: TextLink) -> Option<&'static str> {
         TextLink::SongTitle => Some(TITLE),
         TextLink::Group => Some(GROUP),
         TextLink::StageMessage => Some(MESSAGE),
-        TextLink::Date | TextLink::SlideLabel | TextLink::Copyright => None,
+        TextLink::Date | TextLink::SlideLabel | TextLink::Copyright | TextLink::Main | TextLink::Translation => None,
     }
 }
 
