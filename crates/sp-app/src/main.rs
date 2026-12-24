@@ -13610,12 +13610,17 @@ impl App {
         let (tx, waker) = (self.pack_tx.clone(), self.waker.clone());
         let job = self.start_job();
         self.packs_under_way.push((job, name.clone()));
+        let called = pack::shown(&name);
         std::thread::spawn(move || {
             bringing::window_reads("a song pack opened");
-            let result = pack::open(&path, &staging).map(|opened| {
-                let look = here.look(&opened);
-                (opened, look)
-            });
+            // A fault in either is the pack's failure, and is said, as one in comparing it again is.
+            let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                pack::open(&path, &staging).map(|opened| {
+                    let look = here.look(&opened);
+                    (opened, look)
+                })
+            }));
+            let result = read.unwrap_or_else(|_| Err(file_import::went_wrong(&called)));
             if result.is_err() {
                 let _ = std::fs::remove_dir_all(&staging);
             }
