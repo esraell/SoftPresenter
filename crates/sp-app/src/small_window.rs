@@ -43,6 +43,14 @@
 //! would leave that room empty. The Edit view's right column keeps its full width: its fields
 //! are made for it.
 //!
+//! **In a small window the right column has a narrow form** ([`narrow_column`], where the
+//! column is high enough for it): the layer keys two in a row, in three lower rows, Clear All
+//! lower too; the preview's head with its switch alone, and what it said at its right in the
+//! readout; the readout's lines under one another, each as wide as the column. Its least width
+//! is then about the left column's (`studio::right_least_narrow`), and it takes a fifth of the
+//! layout at most. Trial, 24 Dec: the owner chooses between this and the form above from
+//! pictures.
+//!
 //! The widths and heights here follow the window's size, and the least width the language;
 //! never what is on screen.
 
@@ -96,6 +104,9 @@ pub struct RightColumn {
     pub over_tabs: f32,
     /// The room under that for the tool tabs.
     pub body: f32,
+    /// How many layer keys stand in a row: three (two rows), or two (three rows) in the narrow
+    /// form ([`narrow_column`]).
+    pub keys_in_a_row: usize,
 }
 
 /// What the keys and the room round them give up, at most, in a window lower than the least
@@ -135,7 +146,58 @@ pub fn right_column(window_tall: f32, column_tall: f32, block: f32) -> RightColu
         clear: clear - 6.0 * part,
         over_tabs: over_tabs - 4.0 * part,
         body: body_room + picture_less + rows_less + keys_less,
+        keys_in_a_row: 3,
     }
+}
+
+/// The narrow form's keys: a layer key and Clear All, lower than in any other window, so the
+/// third row of layer keys costs little; and the room over the first row, between two rows,
+/// over Clear All and over the tab keys.
+pub const NARROW_KEY: f32 = 30.0;
+pub const NARROW_CLEAR: f32 = 36.0;
+const NARROW_OVER: f32 = 10.0;
+const NARROW_BETWEEN: f32 = 6.0;
+/// The least room the tools have in the narrow form: their two rows of tab keys.
+pub const NARROW_LEAST_BODY: f32 = 77.0;
+/// How much of the layout's width the right column takes at most in its narrow form.
+pub const RIGHT_SHARE_NARROW: f32 = 0.2;
+
+/// Whether a window of `window` points, as the screen counts them (not as it is laid out), is
+/// a small one: under the least layout in either direction, where Automatic draws it smaller.
+/// The right column may take its narrow form there.
+pub fn small(window: egui::Vec2) -> bool {
+    let least = crate::interface_size::HOME_LEAST;
+    window.x < least.x || window.y < least.y
+}
+
+/// The right column's narrow form in a small window, for a column `column_tall` high whose
+/// preview block is `block` tall with its picture whole: the six layer keys two in a row, in
+/// three rows of [`NARROW_KEY`], Clear All [`NARROW_CLEAR`] high, and the preview block
+/// without the room for a video's two rows (they stand in the readout's place while a video is
+/// on, as in any low window). The picture gives up what the tools' least room needs, down to
+/// [`LEAST_PICTURE`]; then the tools have less, down to their tab keys
+/// ([`NARROW_LEAST_BODY`]). In a column too low for that there is no narrow form (`None`): it
+/// has the form of [`right_column`], three keys in a row.
+pub fn narrow_column(column_tall: f32, block: f32) -> Option<RightColumn> {
+    let (key, clear) = (NARROW_KEY, NARROW_CLEAR);
+    let keys = 3.0 * key + 2.0 * NARROW_BETWEEN;
+    let fixed = RIGHT_INSET + (block - VIDEO_ROOM) + NARROW_OVER + keys + NARROW_OVER + clear + NARROW_OVER;
+    let body_room = column_tall - RIGHT_INSET - fixed;
+    let lacks = (LEAST_BODY - (body_room + VIDEO_ROOM_ADDED)).max(0.0);
+    let picture_less = lacks.min(PICTURE - LEAST_PICTURE);
+    let body = body_room + picture_less;
+    (body >= NARROW_LEAST_BODY).then_some(RightColumn {
+        picture_less,
+        rows_less: VIDEO_ROOM,
+        over_keys: NARROW_OVER,
+        between_keys: NARROW_BETWEEN,
+        over_clear: NARROW_OVER,
+        key,
+        clear,
+        over_tabs: NARROW_OVER,
+        body,
+        keys_in_a_row: 2,
+    })
 }
 
 /// How much of the layout's width the right column takes at most.
@@ -155,9 +217,12 @@ pub const ROUND_PICTURE: f32 = 2.0 * RIGHT_INSET + 20.0;
 /// narrower than the least the app keeps its window at ([`crate::interface_size`]), and only
 /// in a language whose words are long; the names then show their short forms, and the words
 /// at the right of the preview's head are cut short.
-pub fn right_width(layout_wide: f32, picture_tall: f32, least: f32, full: f32, others: f32) -> f32 {
+///
+/// `share` is how much of the layout it takes at most: [`RIGHT_SHARE`], or
+/// [`RIGHT_SHARE_NARROW`] in its narrow form.
+pub fn right_width(layout_wide: f32, picture_tall: f32, least: f32, full: f32, others: f32, share: f32) -> f32 {
     let filled = picture_tall * 16.0 / 9.0 + ROUND_PICTURE;
-    let wanted = filled.min(layout_wide * RIGHT_SHARE).min(full).max(least.min(full));
+    let wanted = filled.min(layout_wide * share).min(full).max(least.min(full));
     wanted.min((layout_wide - others) / 2.0 - 1.0)
 }
 
@@ -271,7 +336,7 @@ mod tests {
     /// The right column's width and its preview in a layout of `wide` by `tall`.
     fn right(wide: f32, tall: f32) -> (f32, PreviewForm, RightColumn) {
         let form = at(tall);
-        let width = right_width(wide, PICTURE - form.picture_less, LEAST, FULL, OTHERS);
+        let width = right_width(wide, PICTURE - form.picture_less, LEAST, FULL, OTHERS, RIGHT_SHARE);
         (width, preview(width, &form), form)
     }
 
@@ -334,6 +399,44 @@ mod tests {
         for (wide, tall) in [(889.0, 533.0), (1022.0, 476.0), (1057.0, 600.0), (1171.0, 558.0), (1369.0, 667.0)] {
             assert!(right(wide, tall).0 < FULL - 15.0, "{wide} x {tall}: {}", right(wide, tall).0);
         }
+    }
+
+    #[test]
+    fn the_narrow_form_has_every_key_and_the_tab_keys_or_is_not_taken() {
+        // A column too low for three rows of keys over the tab keys has the other form.
+        assert!(narrow_column(414.0, BLOCK).is_none(), "920 × 428: three in a row");
+        let mut last: Option<RightColumn> = None;
+        for column in 300..=1100 {
+            let Some(form) = narrow_column(column as f32, BLOCK) else {
+                assert!(last.is_none(), "{column}: once it stands, it stands in every higher column");
+                continue;
+            };
+            assert_eq!((form.keys_in_a_row, form.key, form.clear), (2, NARROW_KEY, NARROW_CLEAR));
+            assert!(form.key >= crate::studio::LEAST_CLICK, "a key stays tall enough to press");
+            assert!(form.body >= NARROW_LEAST_BODY && PICTURE - form.picture_less >= LEAST_PICTURE - 0.01, "{form:?}");
+            // The picture is at its least before the tools have less than their least room.
+            if form.body + VIDEO_ROOM_ADDED < LEAST_BODY - 0.01 {
+                assert!(PICTURE - form.picture_less <= LEAST_PICTURE + 0.01, "{column}: {form:?}");
+            }
+            // All of it is as tall as the column, and it changes by degrees.
+            let fixed = RIGHT_INSET
+                + (BLOCK - form.picture_less - form.rows_less)
+                + form.over_keys
+                + 3.0 * form.key
+                + 2.0 * form.between_keys
+                + form.over_clear
+                + form.clear
+                + form.over_tabs;
+            assert!((fixed + form.body + RIGHT_INSET - column as f32).abs() < 0.01, "{column}: {form:?}");
+            if let Some(last) = last {
+                assert!((last.picture_less - form.picture_less).abs() <= 1.01 && (last.body - form.body).abs() <= 1.01);
+            }
+            last = Some(form);
+        }
+        assert!(last.is_some_and(|form| form.picture_less == 0.0));
+        // Small: under the least layout in either direction.
+        assert!(small(egui::vec2(1232.0, 600.0)) && small(egui::vec2(951.0, 900.0)));
+        assert!(!small(egui::vec2(1100.0, 700.0)) && !small(egui::vec2(1366.0, 768.0)));
     }
 
     #[test]
