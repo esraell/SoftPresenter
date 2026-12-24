@@ -9566,12 +9566,23 @@ impl App {
         self.save_media_list();
     }
 
+    /// Whether an item's video is on the Media layer and has given pictures: whatever is found out about
+    /// its file, it can be played.
+    fn video_plays(&self, id: Uuid) -> bool {
+        let live = self.show.live_media().and_then(|index| self.show.media().get(index));
+        live.is_some_and(|item| item.id == id)
+            && self.video.as_ref().is_some_and(|(playing, player)| *playing == id && player.gave_picture())
+    }
+
     /// Which of these are files added by hand that couldn't be read, with where each is. Their
     /// reasons are kept for the replies waiting for them (`answer_adding`).
     fn turned_away(&mut self, arrived: &[bin_pictures::Arrived]) -> Vec<(Uuid, std::path::PathBuf)> {
         let mut turned_away = Vec::new();
         for arrived in arrived {
             let bin_pictures::Arrived::Refused(id, problem, gone) = arrived else { continue };
+            if self.video_plays(*id) {
+                continue;
+            }
             // (One the bin had that there was no memory for just then is still being read, for a reply.)
             if self.added_by_hand.contains(id) || self.bin_pictures.short(*id).is_none() {
                 for held in &mut self.held_adding {
@@ -9676,6 +9687,12 @@ impl App {
                 }
                 // A video's tile shows its length.
                 Arrived::Length(id, length) => self.note_media_length(id, length),
+                // Its still couldn't be read, or its file is gone, while it plays: it plays on, and so does
+                // its media playlist. It isn't marked, which would take it out of the round.
+                Arrived::Refused(id, ..) if self.video_plays(id) => {
+                    self.added_by_hand.remove(&id);
+                    applog::event("media", "the still of the video on screen couldn't be read: it plays on");
+                }
                 // (The reader logged why it was refused.)
                 Arrived::Refused(id, problem, gone) => {
                     let never_read = self.bin_pictures.small(id).is_none();
@@ -9723,9 +9740,10 @@ impl App {
                             self.unread_with_songs.push(item.name.clone());
                         }
                         // On screen already (asked for before its file was found to be missing,
-                        // at the start): taken off, as the item leaving the bin took it off.
+                        // at the start): taken off, as the item leaving the bin took it off. A picture
+                        // asked for since still comes.
                         if live == Some(id) {
-                            self.apply(vec![Command::Clear(sp_engine::Layer::Media)]);
+                            self.clear_media_for_asked();
                         }
                         start_again = playing.or(start_again);
                     }

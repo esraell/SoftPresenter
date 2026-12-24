@@ -14991,6 +14991,70 @@ fn a_media_playlist_whose_pictures_are_refused_together_leaves_the_screens_as_th
     copy.quit().assert_clean(&run);
 }
 
+/// A video that plays while its still can't be read (its file went meanwhile) plays on, and its media
+/// playlist goes on after it.
+#[test]
+fn a_video_that_plays_stays_up_when_its_still_cant_be_read() {
+    // (Windows doesn't let a file go that is being played.)
+    if cfg!(windows) {
+        return;
+    }
+    let name = "a_video_that_plays_stays_up_when_its_still_cant_be_read";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = video_of_length(&run, name, "Slow grey.mkv", 20) else { return };
+    let copy = with_pictures_in_the_bin(&run, &["Blue.png"], &[]);
+    copy.ok(&["media", "add", &video.to_string_lossy()]);
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "add", "Slow grey.mkv", "Blue.png", "to", "Loop"]);
+    copy.quit().assert_clean(&run);
+    let from = run.log().len();
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_PICTURES", "8000:Slow")]);
+    copy.ok(&["media-playlist", "play", "Loop"]);
+    copy.wait_for("its first picture", Duration::from_secs(7), |status| {
+        status["media"] == "Slow grey.mkv" && status["media_coming"].is_null()
+    });
+    std::fs::remove_file(&video).expect("the video's file");
+    wait_for_log(&run, from, "read the bin's", Duration::from_secs(20));
+    std::thread::sleep(Duration::from_millis(500));
+    let status = copy.status();
+    assert_eq!(status["media"], "Slow grey.mkv", "it plays on{}", run.context());
+    assert!(!status["media_playlist"].is_null(), "{status}");
+    copy.wait_for("the playlist's next", Duration::from_secs(40), |status| status["media"] == "Blue.png");
+    copy.quit().assert_clean(&run);
+}
+
+/// A video goes up while its still is being read. Its file turns out to be missing before its first picture
+/// came, so it is taken off, and a picture asked for since still comes.
+#[test]
+fn a_picture_asked_for_still_comes_when_the_video_before_it_is_taken_off_as_missing() {
+    let name = "a_picture_asked_for_still_comes_when_the_video_before_it_is_taken_off_as_missing";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = video_of_length(&run, name, "Slow grey.mkv", 60) else { return };
+    let copy = run.start(&[]);
+    copy.ok(&["media", "add", &video.to_string_lossy()]);
+    copy.quit().assert_clean(&run);
+    write_png(&run.file("Slow.png"), [30, 90, 200]);
+    let from = run.log().len();
+    let copy = run.start(&[
+        ("SOFTPRESENTER_SLOW_PICTURES", "15000:Slow"),
+        ("SOFTPRESENTER_VIDEO_WAIT", "60000"),
+        ("SOFTPRESENTER_VIDEO_OPEN_SLOW", "60000"),
+    ]);
+    copy.ok(&["media", "show", "Slow grey"]);
+    std::thread::scope(|scope| {
+        // (Added after the start, so it is read last.)
+        adding(scope, &run, &["Slow.png"]);
+        scope.spawn(|| run.sp(&["media", "show", "Slow.png"]));
+        let status = copy
+            .wait_for("the picture asked for", Duration::from_secs(10), |status| status["media_coming"] == "Slow.png");
+        assert_eq!(status["media"], "Slow grey.mkv", "the video stays up meanwhile{}", run.context());
+        std::fs::remove_file(&video).expect("the video's file");
+        wait_for_log(&run, from, "kept in the bin, marked Missing", Duration::from_secs(20));
+        copy.wait_for("the picture", Duration::from_secs(20), |status| status["media"] == "Slow.png");
+    });
+    copy.quit().assert_clean(&run);
+}
+
 /// A media playlist whose pictures all don't answer goes from one to the next, says so once of each, and
 /// leaves the screens as they are.
 #[test]
