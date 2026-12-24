@@ -6154,6 +6154,13 @@ impl App {
     /// it stops going round, on the last of them (its still, or nothing), and the operator is
     /// told once.
     fn none_would_play(&mut self, playlist: Uuid) {
+        self.stop_media_playlist();
+        self.cycle_failed = 0;
+        self.say_none_would_play("media", playlist);
+    }
+
+    /// Says so, in the log and to the operator, for a media playlist on either layer.
+    fn say_none_would_play(&mut self, log: &str, playlist: Uuid) {
         let name = self
             .running
             .as_ref()
@@ -6161,13 +6168,11 @@ impl App {
             .map(|p| p.name.clone())
             .unwrap_or_default();
         applog::event(
-            "media",
+            log,
             &format!(
                 "a whole round of the media playlist {name} went by and none of its videos would play: it stops going round"
             ),
         );
-        self.stop_media_playlist();
-        self.cycle_failed = 0;
         let said = crate::i18n::tf(
             "notices.media_playlist.none_played",
             "None of the videos in \u{201c}{playlist}\u{201d} would play, so it stopped going round.",

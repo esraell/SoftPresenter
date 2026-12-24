@@ -367,6 +367,51 @@ pub fn video_done(others: bool, ended: bool, timed: bool, wont_play: bool, dwelt
     others && (ended || timed || (wont_play && dwelt))
 }
 
+/// The videos a media playlist going round on the Announcements layer has gone on from, one after the
+/// other, as they wouldn't play. A whole round of them stops it, on the last of them, until something
+/// is added to the playlist.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FailedRound {
+    in_a_row: usize,
+    /// How many items it had when it stopped.
+    stopped: Option<usize>,
+}
+
+/// What [`FailedRound::done`] answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AfterItem {
+    GoesOn,
+    /// It stops on this item: to be said.
+    Stops,
+    /// It stopped before, and has nothing new to go on to.
+    Stopped,
+}
+
+impl FailedRound {
+    /// The item shown is done with; `wont_play` when it is a video, on in the playlist, that wouldn't
+    /// play. The playlist has `items` that are on.
+    pub fn done(&mut self, wont_play: bool, items: usize) -> AfterItem {
+        if !wont_play {
+            *self = FailedRound::default();
+            return AfterItem::GoesOn;
+        }
+        if self.stopped.is_some_and(|had| items <= had) {
+            return AfterItem::Stopped;
+        }
+        if self.in_a_row + 1 >= items {
+            self.stopped = Some(items);
+            return AfterItem::Stops;
+        }
+        self.in_a_row += 1;
+        self.stopped = None;
+        AfterItem::GoesOn
+    }
+
+    pub fn has_stopped(&self) -> bool {
+        self.stopped.is_some()
+    }
+}
+
 /// Whether a video that has played for `played` (see [`VideoTime`]) has had the time it has
 /// of its own in its playlist (`seconds`; none: it plays to its end, and is never timed out).
 pub fn video_timed(played: Duration, seconds: Option<u32>) -> bool {
@@ -1195,6 +1240,20 @@ mod tests {
             VideoSettings { end_action: Some(VideoEnd::Clear), starts_at: Some(2.0), ends_at: None }
         );
         assert!(!serde_json::to_string(&list).unwrap().contains("volume"));
+    }
+
+    #[test]
+    fn a_round_of_videos_that_wont_play_stops_until_the_playlist_has_more() {
+        let mut round = FailedRound::default();
+        assert_eq!(round.done(true, 3), AfterItem::GoesOn);
+        assert_eq!(round.done(true, 3), AfterItem::GoesOn);
+        assert_eq!(round.done(false, 3), AfterItem::GoesOn, "one that plays: counted anew");
+        assert_eq!(round.done(true, 2), AfterItem::GoesOn);
+        assert_eq!(round.done(true, 2), AfterItem::Stops);
+        assert_eq!(round.done(true, 2), AfterItem::Stopped, "said once");
+        assert_eq!(round.done(true, 3), AfterItem::GoesOn, "one was added: it is tried");
+        assert_eq!(round.done(true, 3), AfterItem::Stops);
+        assert!(round.has_stopped());
     }
 
     /// A playlist goes on from a video that ended at once, and from one that won't play (never
