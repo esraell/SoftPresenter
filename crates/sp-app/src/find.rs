@@ -89,7 +89,7 @@ pub fn search_bibles(typed: &str, bibles: &[(String, Arc<Bible>)], reading: &Rea
         let (reader, language) = reading_typed(&reference.languages, reading, &languages);
         let reader_bible = &bibles[reader].1;
         // The operator's words: the same verse in their Bible, as the slides line it up.
-        let there = sp_bible::convert(*first, lead.info.numbering, reader_bible.info.numbering);
+        let there = sp_bible::convert(*first, &**lead, &**reader_bible);
         let line = reader_bible.verse(there).unwrap_or(words);
         let lookup = lead.label(*first, *last);
         let named =
@@ -115,10 +115,11 @@ pub fn search_bibles(typed: &str, bibles: &[(String, Arc<Bible>)], reading: &Rea
         let (short, bible) = &bibles[at];
         for (place, words) in verses_holding(bible, typed, VERSES_LISTED - rows.len()) {
             // Opened as the first Bible numbers it, which the slides follow.
-            let there = sp_bible::convert(place, bible.info.numbering, lead.info.numbering);
+            let there = sp_bible::convert(place, &**bible, &**lead);
             let (quoted, (short, line)) = in_chosen(reading, &languages, bibles, there, at, (short, words));
-            // Named as the Bible quoted numbers it; kept as the Bible it was found in has it.
-            let named = sp_bible::convert(there, lead.info.numbering, bibles[quoted].1.info.numbering);
+            // Named as the Bible quoted numbers it (the verse found, as it is there); kept as the
+            // Bible it was found in has it.
+            let named = if quoted == at { place } else { sp_bible::convert(there, &**lead, &*bibles[quoted].1) };
             rows.push(BibleRow {
                 title: sp_bible::reading_label(&languages[quoted], named, named),
                 tag: tf("notices.find.bible_tag.from", "BIBLE \u{b7} {bible}", &[("bible", &short.to_uppercase())]),
@@ -188,7 +189,7 @@ fn in_chosen<'a>(
 ) -> (usize, (&'a str, &'a str)) {
     let Some(chosen) = reading.chosen_in(languages).filter(|chosen| *chosen != found) else { return (found, as_found) };
     let ((short, bible), lead) = (&bibles[chosen], &bibles[0].1);
-    let place = sp_bible::convert(there, lead.info.numbering, bible.info.numbering);
+    let place = sp_bible::convert(there, &**lead, &**bible);
     match bible.verse(place) {
         Some(words) => (chosen, (short.as_str(), words)),
         None => (found, as_found),
@@ -223,12 +224,12 @@ pub fn search_page(typed: &str, bibles: &[(String, Arc<Bible>)], reading: &Readi
         let language = &languages[at];
         for (place, words) in verses_holding(bible, typed, PAGE_VERSES - found.verses.len()) {
             // The verse as the first translation numbers it, which the slides follow.
-            let there = sp_bible::convert(place, bible.info.numbering, lead.info.numbering);
+            let there = sp_bible::convert(place, &**bible, &**lead);
             let as_found = (bible.info.short.as_str(), words);
             let (quoted, (short, words)) = in_chosen(reading, &languages, bibles, there, at, as_found);
-            // Named as the Bible quoted numbers it.
-            let (named, at_quoted) =
-                (&languages[quoted], sp_bible::convert(there, lead.info.numbering, bibles[quoted].1.info.numbering));
+            // Named as the Bible quoted numbers it: the verse found, as it is there.
+            let named = &languages[quoted];
+            let at_quoted = if quoted == at { place } else { sp_bible::convert(there, &**lead, &*bibles[quoted].1) };
             found.verses.push(crate::bible::FoundVerse {
                 reference: sp_bible::reading_label(named, at_quoted, at_quoted),
                 chapter: format!("{} {}", sp_bible::reading_book_name(at_quoted.book, named, true), at_quoted.chapter),
@@ -702,6 +703,10 @@ mod tests {
         let psalm = rows.iter().find(|row| row.line.contains("valley of the shadow of death")).expect("Psalm 23:4");
         assert_eq!((psalm.title.as_str(), psalm.lookup.as_str()), ("Psalm 23:4", "Псалтирь 22:4"));
         assert_eq!(psalm.language.as_deref(), Some("en"));
+        // A verse whose words are the end of another of the Synodal's keeps its own number.
+        let end = search_bibles("dismissed the assembly", &bibles, &Reading::auto("ru"));
+        let end = end.iter().find(|row| row.line.contains("dismissed the assembly")).expect("Acts 19:41");
+        assert!(end.title.ends_with(" 19:41") && end.lookup.ends_with(" 19:40"), "{end:?}");
         // Russian words, in the Russian Bible.
         let russian = search_bibles("долиною смертной тени", &bibles, &Reading::auto("en"));
         assert!(!russian.is_empty() && russian.iter().all(|row| row.tag == "BIBLE \u{b7} SYN"), "{russian:?}");

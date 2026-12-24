@@ -21,7 +21,7 @@ pub use books::{
     BOOKS, Book, book_by_code, book_by_number, book_by_osis, book_by_standard_code, book_by_written_name, book_name,
     find_book, find_book_in, find_book_typed, reading_book_name, suggest_books,
 };
-pub use numbering::{Fit, Numbering, convert, fit};
+pub use numbering::{Counted, Fit, Numbering, convert, fit, stands_alone};
 
 const FIRST_LINE: &str = "softpresenter-bible 1";
 /// The first line of Bible files made before the project was renamed (the shipped ones and the

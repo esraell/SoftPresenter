@@ -21,4 +21,5 @@ copyright SIL Global, under the MIT licence:
 > DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 > OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-Copied on 2026-11-19.
+Copied on 2026-11-19. They stay as they are: where they put a verse beside the wrong words, our
+own pairs in `src/numbering.rs` come first.

@@ -5,7 +5,7 @@ use egui::{Align, Align2, Color32, FontId, Frame, Layout, Rect, Sense, Stroke, p
 
 use std::sync::Arc;
 
-use sp_bible::{Bible, LAST, Numbering, Range, VerseRef, convert, parse_reference_in};
+use sp_bible::{Bible, Counted, LAST, Numbering, Range, VerseRef, convert, parse_reference_in};
 use sp_model::{Group, Object, Presentation, Rgba, Role, Slide, Uuid};
 
 use crate::home::BibleTarget;
@@ -412,6 +412,7 @@ pub fn renumber(range: sp_bible::Range, from: Numbering, to: Numbering, bibles: 
     if from == to {
         return sp_bible::Range { start: first, end: last };
     }
+    let (from, to) = (Counted::among(from, bibles), Counted::among(to, bibles));
     let end = if last.verse == sp_bible::LAST {
         VerseRef { verse: sp_bible::LAST, ..convert(VerseRef { verse: 1, ..last }, from, to) }
     } else {
@@ -586,9 +587,13 @@ impl Making {
         )
     }
 
+    /// The Bible the verses are numbered in: the first translation's.
+    fn lead<'a>(&'a self, row: &'a RowChoice) -> &'a Bible {
+        &self.rows.first().unwrap_or(row).bible
+    }
+
     fn in_row(&self, row: &RowChoice, place: VerseRef) -> VerseRef {
-        let lead = self.rows.first().map_or(row.bible.info.numbering, |lead| lead.bible.info.numbering);
-        convert(place, lead, row.bible.info.numbering)
+        convert(place, self.lead(row), &*row.bible)
     }
 
     /// Verses as the Bible names them (each slide's name, read back to find the verse on screen),
@@ -603,8 +608,17 @@ impl Making {
     /// The words of some of the verses, in one translation.
     fn words(&self, row: &RowChoice, verses: &[VerseRef]) -> String {
         let mut text = String::new();
+        let mut before = None;
         for place in verses {
+            if sp_bible::stands_alone(*place, self.lead(row), &*row.bible) {
+                continue;
+            }
             let there = self.in_row(row, *place);
+            // Two verses together may be one here (a psalm's title and its first verse, 2
+            // Corinthians 13:12 and 13): its words once.
+            if before.replace(there) == Some(there) {
+                continue;
+            }
             let Some(words) = row.bible.verse(there) else { continue };
             if !text.is_empty() {
                 text.push(' ');
@@ -2726,6 +2740,50 @@ mod tests {
             build_passage("Пс 22:1", &russian_first, &BibleOptions::default(), None, &mut Asking::nothing()).unwrap();
         let shown = texts(passage.slide(0).unwrap().1).join(" | ");
         assert!(shown.contains("Пастырь мой") && shown.contains("The LORD is my shepherd"), "{shown}");
+    }
+
+    /// The passages the numbering tables had beside the wrong words (see `sp_bible::convert`).
+    #[test]
+    fn each_verse_stands_beside_its_own_words() {
+        let mut shelf = Shelf::shipped();
+        let english = rows(&mut shelf, &[("kjv", main(), reference()), ("syn", translation(), reference())]);
+        let russian = rows(&mut shelf, &[("syn", main(), None), ("kjv", translation(), None)]);
+        // The words of each slide: the first Bible's, the second's, and the references.
+        let slides = |typed: &str, rows: &[RowChoice], each_verse: bool| -> Vec<Vec<String>> {
+            let options = BibleOptions { break_on_new_verse: each_verse, ..BibleOptions::default() };
+            let passage = build_passage(typed, rows, &options, None, &mut Asking::nothing()).unwrap();
+            let words = |slide: &Slide| -> Vec<String> { texts(slide).into_iter().map(str::to_owned).collect() };
+            passage.slides().map(|(_, slide)| words(slide)).collect()
+        };
+        for (typed, first, second, references) in [
+            ("Proverbs 13:20", "He that walketh", "Общающийся с мудрыми", "Proverbs 13:20  ·  Притчи 13:21"),
+            ("Psalm 90:1", "A Prayer of Moses", "Господи! Ты нам прибежище", "Psalm 90:1  ·  Псалом 89:2"),
+            ("Isaiah 64:1", "Oh that thou", "О, если бы Ты расторг", "Isaiah 64:1  ·  "),
+            ("2 Corinthians 13:14", "The grace of the Lord", "Благодать Господа", "2 Corinthians 13:14  ·  "),
+        ] {
+            let shown = slides(typed, &english, true).remove(0);
+            assert!(shown[0].starts_with(first) && shown[1].starts_with(second), "{shown:?}");
+            assert!(shown[2].starts_with(references), "{shown:?}");
+        }
+        // One slide for the passage: each verse once, whichever Bible is first.
+        let count = |words: &str, piece: &str| words.matches(piece).count();
+        let shown = slides("Psalm 90:1-4", &english, false).remove(0);
+        for piece in ["прибежище в род", "Прежде нежели родились горы", "Ты возвращаешь", "тысяча лет"]
+        {
+            assert_eq!(count(&shown[1], piece), 1, "{shown:?}");
+        }
+        let shown = slides("Псалом 89:1-5", &russian, false).remove(0);
+        for piece in ["our dwelling place", "Before the mountains", "Thou turnest", "a thousand years"] {
+            assert_eq!(count(&shown[1], piece), 1, "{shown:?}");
+        }
+        let shown = slides("2 Corinthians 13:12-14", &english, false).remove(0);
+        assert_eq!((count(&shown[1], "Приветствуйте"), count(&shown[1], "Благодать")), (1, 1), "{shown:?}");
+        // The proverb English Bibles haven't: nothing beside it, and the next has its own words.
+        let shown = slides("Притчи 13:14-15", &russian, true);
+        assert_eq!(shown[0].len(), 1, "{shown:?}");
+        assert!(shown[1][1].starts_with("The law of the wise"), "{shown:?}");
+        let shown = slides("Притчи 13:14-15", &russian, false).remove(0);
+        assert_eq!(count(&shown[1], "The law of the wise"), 1, "{shown:?}");
     }
 
     #[test]

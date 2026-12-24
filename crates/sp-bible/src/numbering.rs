@@ -6,13 +6,14 @@
 //!
 //! The numbers come from the standard tables in `data/` (see its README): each says how its
 //! tradition's verses map to the original-language numbering, so any two can be matched by
-//! going through the original.
+//! going through the original. Where the tables have a verse beside the wrong words, or beside
+//! none, our own pairs (`AGAINST_ENGLISH`, `AGAINST_ORIGINAL`) come first.
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use crate::VerseRef;
 use crate::books::{BOOKS, book_by_standard_code};
+use crate::{Bible, VerseRef};
 
 /// A way of numbering verses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,9 +107,155 @@ fn table(numbering: Numbering) -> Option<&'static Table> {
     }
 }
 
-/// The same verse under another way of numbering. Where the traditions agree the number is
-/// unchanged.
-pub fn convert(verse: VerseRef, from: Numbering, to: Numbering) -> VerseRef {
+/// Which ways one of our own pairs is read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Way {
+    Both,
+    /// Only towards the Synodal, which joins the verse to one that is another's partner already.
+    ToSynodal,
+    /// Only from the Synodal, for the same reason.
+    FromSynodal,
+}
+
+/// A run of verses whose words stand beside each other, whatever the tables say.
+struct Pair {
+    book: &'static str,
+    /// The first verse in the other numbering, how many verses its chapter has, and the same in
+    /// the Synodal. A Bible whose chapter is of another length numbers it some other way (many
+    /// end 2 Corinthians at 13:13, few have the Synodal's extra Proverbs 13:14): the tables
+    /// answer for it.
+    other: (u16, u16),
+    other_length: u16,
+    synodal: (u16, u16),
+    synodal_length: u16,
+    /// How many verses, one after another.
+    run: u16,
+    way: Way,
+}
+
+const fn pair(
+    book: &'static str,
+    (other, other_length): ((u16, u16), u16),
+    (synodal, synodal_length): ((u16, u16), u16),
+    run: u16,
+    way: Way,
+) -> Pair {
+    Pair { book, other, other_length, synodal, synodal_length, run, way }
+}
+
+/// English verses and the Synodal's, each read in the texts the app ships with. The tables can't
+/// split a verse, and miss an extra one.
+const AGAINST_ENGLISH: &[Pair] = &[
+    // The Synodal's 26:1 begins with "After the plague", a verse of its own in the Hebrew.
+    pair("NUM", ((26, 1), 65), ((26, 1), 65), 1, Way::FromSynodal),
+    // "Go in peace"; its last words ("And he arose and departed") are the Synodal's 20:43.
+    pair("1SA", ((20, 42), 42), ((20, 42), 43), 1, Way::ToSynodal),
+    // "Their horses", which the Hebrew leaves out.
+    pair("NEH", ((7, 68), 73), ((7, 68), 73), 1, Way::Both),
+    // "Lord, thou hast been our dwelling place"; the Synodal's 89:1 is the title alone.
+    pair("PSA", ((90, 1), 17), ((89, 2), 17), 1, Way::Both),
+    // The Synodal has a verse more here, from the Greek: see [`stands_alone`].
+    pair("PRO", ((13, 14), 25), ((13, 15), 26), 12, Way::Both),
+    // "Oh that thou wouldest rend the heavens".
+    pair("ISA", ((64, 1), 12), ((64, 1), 12), 1, Way::Both),
+    // "He dismissed the assembly" ends the Synodal's 19:40.
+    pair("ACT", ((19, 41), 41), ((19, 40), 40), 1, Way::ToSynodal),
+    // "All the saints salute you" ends the Synodal's 13:12, and its 13:13 is the grace.
+    pair("2CO", ((13, 13), 14), ((13, 12), 13), 1, Way::ToSynodal),
+    pair("2CO", ((13, 14), 14), ((13, 13), 13), 1, Way::Both),
+    // "Peace be to thee" ends the English 14.
+    pair("3JO", ((1, 14), 14), ((1, 15), 15), 1, Way::FromSynodal),
+    // Both begin with the sand of the sea, a verse of its own in the Greek.
+    pair("REV", ((13, 1), 18), ((13, 1), 18), 1, Way::FromSynodal),
+];
+
+/// The same for verses numbered as in the Hebrew and Greek.
+const AGAINST_ORIGINAL: &[Pair] = &[
+    pair("NUM", ((26, 1), 65), ((26, 1), 65), 1, Way::FromSynodal),
+    pair("PSA", ((90, 1), 17), ((89, 2), 17), 1, Way::Both),
+    // The title, which begins the Synodal's 141:1.
+    pair("PSA", ((142, 1), 8), ((141, 1), 7), 1, Way::ToSynodal),
+    pair("PRO", ((13, 14), 25), ((13, 15), 26), 12, Way::Both),
+    pair("REV", ((13, 1), 18), ((13, 1), 18), 1, Way::FromSynodal),
+];
+
+/// What a verse is counted in: a Bible, or a way of numbering when no Bible of it is at hand.
+#[derive(Clone, Copy)]
+pub struct Counted<'a> {
+    numbering: Numbering,
+    bible: Option<&'a Bible>,
+}
+
+impl<'a> Counted<'a> {
+    /// A way of numbering, as the first of these Bibles that is numbered so has it.
+    pub fn among(numbering: Numbering, bibles: &[&'a Bible]) -> Counted<'a> {
+        Counted { numbering, bible: bibles.iter().copied().find(|bible| bible.info.numbering == numbering) }
+    }
+
+    /// Whether its chapter may have this many verses: yes when that isn't known.
+    fn may_have(self, book: usize, chapter: u16, verses: u16) -> bool {
+        let has = self.bible.map_or(0, |bible| bible.last_verse(book, chapter));
+        has == 0 || has == verses
+    }
+}
+
+impl From<Numbering> for Counted<'_> {
+    fn from(numbering: Numbering) -> Self {
+        Counted { numbering, bible: None }
+    }
+}
+
+impl<'a> From<&'a Bible> for Counted<'a> {
+    fn from(bible: &'a Bible) -> Self {
+        Counted { numbering: bible.info.numbering, bible: Some(bible) }
+    }
+}
+
+/// The same verse in another Bible, or under another way of numbering. Where the traditions
+/// agree the number is unchanged.
+pub fn convert<'a, 'b>(verse: VerseRef, from: impl Into<Counted<'a>>, to: impl Into<Counted<'b>>) -> VerseRef {
+    let (from, to) = (from.into(), to.into());
+    by_our_pairs(verse, from, to).unwrap_or_else(|| by_the_tables(verse, from.numbering, to.numbering))
+}
+
+/// The verse as our own pairs have it, when they have it and both Bibles number its chapter so.
+fn by_our_pairs(verse: VerseRef, from: Counted, to: Counted) -> Option<VerseRef> {
+    let (pairs, to_synodal) = match (from.numbering, to.numbering) {
+        (Numbering::English, Numbering::Synodal) => (AGAINST_ENGLISH, true),
+        (Numbering::Synodal, Numbering::English) => (AGAINST_ENGLISH, false),
+        (Numbering::Original, Numbering::Synodal) => (AGAINST_ORIGINAL, true),
+        (Numbering::Synodal, Numbering::Original) => (AGAINST_ORIGINAL, false),
+        _ => return None,
+    };
+    let code = BOOKS.get(verse.book)?.code;
+    pairs.iter().filter(|pair| pair.book == code).find_map(|pair| {
+        let (other, synodal) = ((pair.other, pair.other_length), (pair.synodal, pair.synodal_length));
+        let ((here, here_length), (there, there_length), other_way) =
+            if to_synodal { (other, synodal, Way::FromSynodal) } else { (synodal, other, Way::ToSynodal) };
+        let step = verse.verse.checked_sub(here.1).filter(|step| *step < pair.run)?;
+        let ours = pair.way != other_way
+            && verse.chapter == here.0
+            && from.may_have(verse.book, here.0, here_length)
+            && to.may_have(verse.book, there.0, there_length);
+        ours.then_some(VerseRef { book: verse.book, chapter: there.0, verse: there.1 + step })
+    })
+}
+
+/// Whether a verse has no words of its own in the other Bible, though [`convert`] names a verse
+/// that is there: the Synodal's Proverbs 13:14, from the Greek. That verse is another's partner,
+/// so its words don't belong beside this one.
+pub fn stands_alone<'a, 'b>(verse: VerseRef, from: impl Into<Counted<'a>>, to: impl Into<Counted<'b>>) -> bool {
+    let (from, to) = (from.into(), to.into());
+    from.numbering == Numbering::Synodal
+        && to.numbering != Numbering::Synodal
+        && (verse.chapter, verse.verse) == (13, 14)
+        && BOOKS.get(verse.book).is_some_and(|book| book.code == "PRO")
+        && from.may_have(verse.book, 13, 26)
+        && to.may_have(verse.book, 13, 25)
+}
+
+/// The verse as the standard tables have it.
+fn by_the_tables(verse: VerseRef, from: Numbering, to: Numbering) -> VerseRef {
     if from == to {
         return verse;
     }
@@ -276,5 +423,129 @@ mod tests {
     fn the_same_numbering_changes_nothing() {
         let verse = at("PSA", 23, 1);
         assert_eq!(convert(verse, Numbering::English, Numbering::English), verse);
+    }
+
+    /// A shipped Bible. Testing aid: SOFTPRESENTER_TEST_ROOT, as in `tests/shipped.rs`.
+    fn shipped(name: &str) -> Bible {
+        let path = match std::env::var("SOFTPRESENTER_TEST_ROOT") {
+            Ok(root) => format!("{root}/assets/bibles/{name}.spbible"),
+            Err(_) => format!("{}/../../assets/bibles/{name}.spbible", env!("CARGO_MANIFEST_DIR")),
+        };
+        Bible::from_bytes(&std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"))).unwrap()
+    }
+
+    #[test]
+    fn our_pairs_name_books_there_are() {
+        for pair in AGAINST_ENGLISH.iter().chain(AGAINST_ORIGINAL) {
+            assert!(BOOKS.iter().any(|book| book.code == pair.book), "{}", pair.book);
+        }
+    }
+
+    #[test]
+    fn our_pairs_put_the_same_words_beside_each_other() {
+        for step in 0..12 {
+            both_ways("PRO", (13, 14 + step), (13, 15 + step));
+        }
+        both_ways("2CO", (13, 12), (13, 12));
+        both_ways("2CO", (13, 14), (13, 13));
+        both_ways("PSA", (90, 1), (89, 2));
+        both_ways("PSA", (90, 2), (89, 3));
+        both_ways("ISA", (64, 1), (64, 1));
+        both_ways("ISA", (64, 2), (64, 2));
+        both_ways("NEH", (7, 68), (7, 68));
+        both_ways("NEH", (7, 69), (7, 69));
+        both_ways("1SA", (20, 42), (20, 42));
+        both_ways("NUM", (26, 1), (26, 1));
+        both_ways("REV", (13, 1), (13, 1));
+        let to_synodal =
+            |code, chapter, verse| convert(at(code, chapter, verse), Numbering::English, Numbering::Synodal);
+        let to_english =
+            |code, chapter, verse| convert(at(code, chapter, verse), Numbering::Synodal, Numbering::English);
+        assert_eq!(to_synodal("2CO", 13, 13), at("2CO", 13, 12));
+        assert_eq!(to_synodal("ACT", 19, 41), at("ACT", 19, 40));
+        assert_eq!(to_english("3JO", 1, 15), at("3JO", 1, 14));
+        assert_eq!(to_english("PSA", 89, 1), at("PSA", 90, 1), "the title is the first verse's");
+        // The verse English Bibles haven't: its number stays, and none of their words are its.
+        assert_eq!(to_english("PRO", 13, 14), at("PRO", 13, 14));
+        assert!(stands_alone(at("PRO", 13, 14), Numbering::Synodal, Numbering::English));
+        assert!(!stands_alone(at("PRO", 13, 15), Numbering::Synodal, Numbering::English));
+        assert!(!stands_alone(at("PRO", 13, 14), Numbering::English, Numbering::Synodal));
+        // The Hebrew and Greek numbering.
+        let original =
+            |code, chapter, verse| convert(at(code, chapter, verse), Numbering::Original, Numbering::Synodal);
+        assert_eq!(original("PRO", 13, 20), at("PRO", 13, 21));
+        assert_eq!(convert(at("PRO", 13, 21), Numbering::Synodal, Numbering::Original), at("PRO", 13, 20));
+        assert_eq!(original("PSA", 90, 1), at("PSA", 89, 2));
+        assert_eq!(original("PSA", 142, 1), at("PSA", 141, 1));
+        assert_eq!(original("2CO", 13, 13), at("2CO", 13, 13));
+    }
+
+    /// A Bible of one chapter, `verses` long.
+    fn of_one_chapter(numbering: Numbering, code: &str, chapter: u16, verses: u16) -> Bible {
+        let info = crate::Info {
+            id: "test".to_owned(),
+            name: "Test".to_owned(),
+            short: "T".to_owned(),
+            language: "en".to_owned(),
+            terms: "Written for a test".to_owned(),
+            credit: String::new(),
+            source: "a test".to_owned(),
+            numbering,
+            loose: false,
+        };
+        let lines: Vec<String> = (1..=verses).map(|verse| format!("{code} {chapter}:{verse} Words.")).collect();
+        Bible::from_verse_lines(info, &lines.join("\n"), str::to_owned)
+    }
+
+    /// A Bible that numbers such a chapter some other way keeps what the tables say.
+    #[test]
+    fn our_pairs_are_only_for_bibles_that_number_the_chapter_so() {
+        let syn = shipped("syn");
+        // English Bibles that end 2 Corinthians at 13:13 have the saints in 13:12, as the Synodal.
+        let ends_at_13 = of_one_chapter(Numbering::English, "2CO", 13, 13);
+        for verse in [12, 13] {
+            assert_eq!(convert(at("2CO", 13, verse), &ends_at_13, &syn), at("2CO", 13, verse));
+            assert_eq!(convert(at("2CO", 13, verse), &syn, &ends_at_13), at("2CO", 13, verse));
+        }
+        // A Bible numbered as the Synodal without its extra proverb.
+        let without = of_one_chapter(Numbering::Synodal, "PRO", 13, 25);
+        assert_eq!(convert(at("PRO", 13, 20), Numbering::English, &without), at("PRO", 13, 20));
+        assert_eq!(convert(at("PRO", 13, 20), &without, Numbering::English), at("PRO", 13, 20));
+        assert!(!stands_alone(at("PRO", 13, 14), &without, Numbering::English));
+    }
+
+    /// Every verse of the shipped Bibles, each against each: these and no others differ from what
+    /// the tables say.
+    #[test]
+    fn only_these_verses_differ_from_the_tables() {
+        let bibles = ["kjv", "bsb", "web", "syn"].map(shipped);
+        let run = |from: u16| (0..12).map(move |step| format!("PRO 13:{}", from + step));
+        let mut to_synodal: Vec<String> =
+            ["1SA 20:42", "NEH 7:68", "PSA 90:1", "ISA 64:1", "ACT 19:41", "2CO 13:13", "2CO 13:14"]
+                .map(str::to_owned)
+                .into();
+        to_synodal.extend(run(14));
+        to_synodal.sort();
+        let mut to_english: Vec<String> =
+            ["NUM 26:1", "NEH 7:68", "ISA 64:1", "2CO 13:13", "3JO 1:15", "REV 13:1"].map(str::to_owned).into();
+        to_english.extend(run(15));
+        to_english.sort();
+        for from in &bibles {
+            for to in &bibles {
+                let mut differ: Vec<String> = from
+                    .all()
+                    .map(|(verse, _)| verse)
+                    .filter(|v| convert(*v, from, to) != by_the_tables(*v, from.info.numbering, to.info.numbering))
+                    .map(|v| format!("{} {}:{}", BOOKS[v.book].code, v.chapter, v.verse))
+                    .collect();
+                differ.sort();
+                let expected = match (from.info.numbering, to.info.numbering) {
+                    (Numbering::English, Numbering::Synodal) => to_synodal.as_slice(),
+                    (Numbering::Synodal, Numbering::English) => to_english.as_slice(),
+                    _ => &[],
+                };
+                assert_eq!(differ, expected, "{} beside {}", from.info.id, to.info.id);
+            }
+        }
     }
 }

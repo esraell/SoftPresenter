@@ -55,44 +55,53 @@ fn english_and_russian_psalms_line_up() {
     assert!(syn.verse(russian).unwrap().contains("Помилуй меня"));
 }
 
-/// Every English verse should land on a verse the Russian text has, and the other way round.
-/// The few that do not are the joined verses the numbering table says it does not cover.
+/// Every King James verse has a Synodal one, and every Synodal verse a King James one but those
+/// English Bibles leave out.
 #[test]
-fn almost_every_verse_has_a_partner_in_the_other_numbering() {
+fn every_verse_has_a_partner_in_the_other_numbering() {
     let (kjv, syn) = (load("kjv"), load("syn"));
-    let lost: Vec<String> = kjv
-        .all()
-        .map(|(v, _)| v)
-        .filter(|v| syn.verse(convert(*v, Numbering::English, Numbering::Synodal)).is_none())
-        .map(name)
-        .collect();
-    let lost_back: Vec<String> = syn
-        .all()
-        .map(|(v, _)| v)
-        .filter(|v| kjv.verse(convert(*v, Numbering::Synodal, Numbering::English)).is_none())
-        .map(name)
-        .collect();
-    println!("English verses with no Russian partner: {lost:?}");
-    println!("Russian verses with no English partner: {lost_back:?}");
-    assert!(lost.len() <= 12, "{} English verses have no Russian partner: {lost:?}", lost.len());
-    assert!(lost_back.len() <= 20, "{} Russian verses have no English partner: {lost_back:?}", lost_back.len());
+    let lost = |from: &Bible, to: &Bible| -> Vec<String> {
+        from.all().map(|(v, _)| v).filter(|v| to.verse(convert(*v, from, to)).is_none()).map(name).collect()
+    };
+    assert_eq!(lost(&kjv, &syn), Vec::<String>::new(), "King James verses with no Synodal partner");
+    assert_eq!(
+        lost(&syn, &kjv),
+        ["JOS 24:34", "JOS 24:35", "JOS 24:36", "PRO 4:28", "PRO 4:29"],
+        "Synodal verses with no King James partner"
+    );
+    // The Synodal's extra proverb in chapter 13 is told another way: the number is there in
+    // English, with another verse's words.
+    let alone: Vec<String> =
+        syn.all().map(|(v, _)| v).filter(|v| sp_bible::stands_alone(*v, &syn, &kjv)).map(name).collect();
+    assert_eq!(alone, ["PRO 13:14"]);
 }
 
-/// Two English verses should not land on the same Russian verse, apart from the handful the
-/// Russian text joins into one.
+/// Two English verses don't land on the same Russian verse, apart from those the Russian text
+/// joins into one.
 #[test]
 fn english_verses_land_on_different_russian_verses() {
-    let kjv = load("kjv");
+    let (kjv, syn) = (load("kjv"), load("syn"));
     let mut seen = std::collections::HashMap::new();
     let mut shared = Vec::new();
     for (verse, _) in kjv.all() {
-        let there = convert(verse, Numbering::English, Numbering::Synodal);
+        let there = convert(verse, &kjv, &syn);
         if let Some(first) = seen.insert(there, verse) {
             shared.push(format!("{} and {} -> {}", name(first), name(verse), name(there)));
         }
     }
-    println!("English verses sharing a Russian verse: {shared:?}");
-    assert!(shared.len() <= 12, "{} English verses share a Russian verse: {shared:?}", shared.len());
+    assert_eq!(
+        shared,
+        [
+            "LEV 14:55 and LEV 14:56 -> LEV 14:55",
+            "PSA 13:5 and PSA 13:6 -> PSA 12:6",
+            "PSA 90:5 and PSA 90:6 -> PSA 89:6",
+            "SOL 1:1 and SOL 1:2 -> SOL 1:1",
+            "ISA 3:19 and ISA 3:20 -> ISA 3:19",
+            "ACT 19:40 and ACT 19:41 -> ACT 19:40",
+            "2CO 11:32 and 2CO 11:33 -> 2CO 11:32",
+            "2CO 13:12 and 2CO 13:13 -> 2CO 13:12",
+        ]
+    );
 }
 
 /// The numbering judged from each shipped Bible's chapter lengths, as an imported Bible's is
