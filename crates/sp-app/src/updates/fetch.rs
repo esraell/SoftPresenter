@@ -30,9 +30,12 @@
 //! 7. **The yes** ([`agree`]): it goes in only once the operator has said so, at quit, or now
 //!    with Update and Restart when nothing is on the screens ([`start_install`]). A run that ends
 //!    without its Quit (the system ends it at a log-off or a shut-down, where nothing is put in: the
-//!    helper could be ended half way) leaves the yes in the updates folder ([`YES`]). The next run
-//!    looks for the version soon after its start, every step above made again, and it goes in at
-//!    that run's Quit without being asked about twice.
+//!    helper could be ended half way; a crash; a Quit with something on the screens) leaves the
+//!    yes in the updates folder ([`YES`]). The next run keeps the download, looks for the version
+//!    without waiting out the day (where the daily check is on, and never while anything is on the
+//!    screens), makes every check above again, says that it goes in, and puts it in at its Quit.
+//!    Only that version: a newer one is asked about. Don't Update, Cancel and a refusal take the
+//!    yes away.
 //! 8. **The install** ([`install::start_helper`]): the version is checked newer once more, the
 //!    file's SHA-256 once more, and the helper, after the app has quit, checks the SHA-256 again
 //!    and the system's signature and the version again on the unpacked copy before it swaps it
@@ -173,6 +176,14 @@ struct Ready {
     agreed: bool,
 }
 
+impl Ready {
+    /// What the row and the notices are told of it.
+    fn said(&self) -> Fetch {
+        let version = self.version.clone();
+        if self.agreed { Fetch::Agreed { version } } else { Fetch::Ready { version } }
+    }
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
@@ -194,6 +205,9 @@ pub fn begin(newest: &Newest) -> bool {
         }
         Ok(None) => false,
         Err(why) => {
+            if let Some(folder) = folder().filter(|_| why.refused()) {
+                keep_yes(&folder, None);
+            }
             super::report(Fetch::Failed { version: newest.version.clone(), why, retries: false });
             false
         }
@@ -327,17 +341,23 @@ fn io_trouble(error: &std::io::Error) -> Trouble {
 pub fn run() {
     let job = lock(&JOB).take();
     if let Some(job) = job {
-        let outcome = fetch_and_check(&job);
+        let outcome = match folder() {
+            Some(folder) => {
+                let get = |url: &str| get(url, super::local_releases().is_some(), false);
+                let outcome = fetch_and_check(&job, &folder, get, os_check, super::report);
+                fetched(&job, &folder, VERSION, outcome)
+            }
+            None => Err(Fetch::Failed {
+                version: job.version,
+                why: Trouble::Other("no folder for downloads".to_owned()),
+                retries: false,
+            }),
+        };
         match outcome {
-            Ok(zip) => {
-                *lock(&READY) =
-                    Some(Ready { version: job.version.clone(), zip, sha256: job.file.sha256.clone(), agreed: false });
-                crate::applog::event("update", &format!("{} is downloaded and checked", job.version));
-                super::report(Fetch::Ready { version: job.version.clone() });
-                // Said yes to in an earlier run, which ended without putting it in.
-                if folder().and_then(|folder| yes_kept(&folder, VERSION)).as_ref() == Some(&job.version) {
-                    agree(true);
-                }
+            Ok(ready) => {
+                let said = ready.said();
+                *lock(&READY) = Some(ready);
+                super::report(said);
                 // Testing aid: SOFTPRESENTER_UPDATES_AGREE (a test copy only) gives the yes
                 // Update When I Quit gives, or with `restart` (or `restart-open`, which has a Mac
                 // copy opened again as a Mac app is) presses Update and Restart, so a test on a
@@ -349,35 +369,65 @@ pub fn run() {
                     None => {}
                 }
             }
-            Err(Stop::Cancelled) => super::report(Fetch::Cancelled { version: job.version }),
-            Err(Stop::Trouble(why)) => {
-                crate::applog::event("update", &format!("{} was not fetched: {why:?}", job.version));
-                super::report(Fetch::Failed { version: job.version, why, retries: false });
-            }
+            Err(said) => super::report(said),
         }
     }
     BUSY.store(false, Relaxed);
 }
 
-fn fetch_and_check(job: &Job) -> Result<PathBuf, Stop> {
+/// What a fetch came to: the version ready, said yes to already if an earlier run was told so; or
+/// what is reported instead. Cancel is the row's only no while a version comes down, and one that
+/// was refused would be refused again: both take the yes away. One that couldn't be reached
+/// doesn't.
+fn fetched(job: &Job, folder: &Path, own: &str, outcome: Result<PathBuf, Stop>) -> Result<Ready, Fetch> {
+    let version = job.version.clone();
+    match outcome {
+        Ok(zip) => {
+            let agreed = yes_kept(folder, own).as_ref() == Some(&version);
+            let earlier = if agreed { "; an earlier run was told that it is to go in at quit" } else { "" };
+            crate::applog::event("update", &format!("{version} is downloaded and checked{earlier}"));
+            Ok(Ready { version, zip, sha256: job.file.sha256.clone(), agreed })
+        }
+        Err(Stop::Cancelled) => {
+            keep_yes(folder, None);
+            Err(Fetch::Cancelled { version })
+        }
+        Err(Stop::Trouble(why)) => {
+            if why.refused() {
+                keep_yes(folder, None);
+            }
+            crate::applog::event("update", &format!("{version} was not fetched: {why:?}"));
+            Err(Fetch::Failed { version, why, retries: false })
+        }
+    }
+}
+
+/// The version's file in `folder`, checked: one an earlier run fetched, or one fetched now with
+/// `get`; then the system's own signature on it (`os_check`). How far it is, it says to `say`.
+fn fetch_and_check<R: Read>(
+    job: &Job,
+    folder: &Path,
+    get: impl Fn(&str) -> Result<R, Trouble>,
+    os_check: impl Fn(&Path, &Path, &str, &str) -> Result<(), Refusal>,
+    mut say: impl FnMut(Fetch),
+) -> Result<PathBuf, Stop> {
     let other = |e: std::io::Error| Stop::Trouble(Trouble::Other(e.to_string()));
-    let folder = folder().ok_or_else(|| Stop::Trouble(Trouble::Other("no folder for downloads".to_owned())))?;
-    std::fs::create_dir_all(&folder).map_err(other)?;
-    clear_downloads(&folder, Some(&job.file.name));
+    std::fs::create_dir_all(folder).map_err(other)?;
+    clear_downloads(folder, |name| name == job.file.name);
     let zip = folder.join(&job.file.name);
     // Fetched already (by an earlier run): used once it is checked again.
     let kept = std::fs::metadata(&zip).is_ok_and(|meta| meta.len() == job.file.size)
         && install::sha256_of(&zip).is_ok_and(|sha| sha == job.file.sha256);
     if !kept {
         let part = folder.join(format!("{}.part", job.file.name));
-        let from = get(&job.url, super::local_releases().is_some(), false).map_err(Stop::Trouble)?;
+        let from = get(&job.url).map_err(Stop::Trouble)?;
         let total = job.file.size;
         download(from, total, &job.file.sha256, &part, &super::cancel_asked, &mut |done| {
-            super::report(Fetch::Downloading { version: job.version.clone(), done, total });
+            say(Fetch::Downloading { version: job.version.clone(), done, total });
         })?;
         std::fs::rename(&part, &zip).map_err(other)?;
     }
-    if let Err(why) = os_check(&zip, &folder, &job.file.sha256, &job.version) {
+    if let Err(why) = os_check(&zip, folder, &job.file.sha256, &job.version) {
         crate::applog::event("update", &format!("{} was refused: {why}", job.version));
         let _ = std::fs::remove_file(&zip);
         return Err(Stop::Trouble(trouble_of_refusal(&why)));
@@ -394,14 +444,14 @@ fn trouble_of_refusal(why: &Refusal) -> Trouble {
     }
 }
 
-/// Deletes what earlier downloads left in the folder (but `keep`): versions fetched and not put
-/// in, and pieces of ones broken off.
-fn clear_downloads(folder: &Path, keep: Option<&str>) {
+/// Deletes what earlier downloads left in the folder (but those to `keep`): versions fetched and
+/// not put in, and pieces of ones broken off.
+fn clear_downloads(folder: &Path, keep: impl Fn(&str) -> bool) {
     let Ok(entries) = std::fs::read_dir(folder) else { return };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         let download = name.starts_with("SoftPresenter-") && (name.ends_with(".zip") || name.ends_with(".zip.part"));
-        if download && Some(name.as_str()) != keep {
+        if download && !keep(&name) {
             let _ = std::fs::remove_file(entry.path());
         }
     }
@@ -496,17 +546,17 @@ fn os_check_in(_zip: &Path, _stage: &Path, _sha256: &str, _version: &str) -> Res
 /// The operator says yes to the version ready (Update When I Quit), or takes the yes back
 /// (Don't Update): the row shows which.
 pub fn agree(yes: bool) {
-    let version = {
+    let (version, said) = {
         let mut ready = lock(&READY);
         let Some(ready) = ready.as_mut() else { return };
         ready.agreed = yes;
-        ready.version.clone()
+        (ready.version.clone(), ready.said())
     };
     crate::applog::event("update", &format!("{version}: {}", if yes { "to go in at quit" } else { "not to go in" }));
     if let Some(folder) = folder() {
         keep_yes(&folder, yes.then_some(&version));
     }
-    super::report(if yes { Fetch::Agreed { version } } else { Fetch::Ready { version } });
+    super::report(said);
 }
 
 /// The version said yes to and not put in yet, in the updates folder: for the run after this one,
@@ -530,7 +580,9 @@ fn keep_yes(folder: &Path, version: Option<&String>) {
 /// The version an earlier run was told yes to and didn't put in, if it is newer than `own`. It is
 /// only the yes: the version is looked for, fetched and checked as any other.
 fn yes_kept(folder: &Path, own: &str) -> Option<String> {
-    let kept = std::fs::read_to_string(folder.join(YES)).ok()?;
+    let mut kept = String::new();
+    // Longer than any version is no version.
+    std::fs::File::open(folder.join(YES)).ok()?.take(100).read_to_string(&mut kept).ok()?;
     let newer = Version::parse(&kept).is_some_and(|kept| Version::parse(own).is_some_and(|own| kept > own));
     newer.then_some(kept)
 }
@@ -571,31 +623,12 @@ pub fn start_install(then: Then) -> Result<bool, String> {
         return Ok(false);
     }
     let started = (|| {
-        if Version::parse(VERSION).is_none_or(|own| Version::parse(&ready.version).is_none_or(|new| new <= own)) {
-            return Err(format!("{} isn't newer than {VERSION}", ready.version));
-        }
-        if install::sha256_of(&ready.zip)? != ready.sha256 {
-            let _ = std::fs::remove_file(&ready.zip);
-            *lock(&READY) = None;
-            return Err("the download changed since it was checked".to_owned());
-        }
         let folder = folder().ok_or("no folder for the helper")?;
-        let signed_by = if cfg!(windows) { WINDOWS_SIGNER } else { MAC_REQUIREMENT };
-        let plan = install::Plan {
-            zip: ready.zip.clone(),
-            sha256: ready.sha256.clone(),
-            from: VERSION.to_owned(),
-            to: ready.version.clone(),
-            signed_by: Some(signed_by.to_owned()),
-        };
-        install::start_helper(&plan, &folder, then)?;
-        // From here on it is the helper's; if that fails, the next run says so, and asks again.
-        keep_yes(&folder, None);
-        crate::applog::event(
-            "update",
-            &format!("putting {} in place of {VERSION} once the app has quit", ready.version),
-        );
-        Ok(true)
+        let put = put_in(&ready, &folder, VERSION, then, install::start_helper);
+        if !ready.zip.is_file() {
+            *lock(&READY) = None;
+        }
+        put
     })();
     if started.is_err() {
         STARTED.store(false, Relaxed);
@@ -603,12 +636,53 @@ pub fn start_install(then: Then) -> Result<bool, String> {
     started
 }
 
+/// Checks once more that `ready` is newer than `own` and that its file is the one that was checked,
+/// and hands it to the `helper`. From then on it is the helper's, and the yes is used up: if that
+/// fails, the next run says so, and asks again.
+fn put_in(
+    ready: &Ready,
+    folder: &Path,
+    own: &str,
+    then: Then,
+    helper: impl FnOnce(&install::Plan, &Path, Then) -> Result<(), String>,
+) -> Result<bool, String> {
+    if then == Then::Nothing && !ready.agreed {
+        return Ok(false);
+    }
+    if Version::parse(own).is_none_or(|own| Version::parse(&ready.version).is_none_or(|new| new <= own)) {
+        return Err(format!("{} isn't newer than {own}", ready.version));
+    }
+    if install::sha256_of(&ready.zip)? != ready.sha256 {
+        let _ = std::fs::remove_file(&ready.zip);
+        return Err("the download changed since it was checked".to_owned());
+    }
+    let signed_by = if cfg!(windows) { WINDOWS_SIGNER } else { MAC_REQUIREMENT };
+    let plan = install::Plan {
+        zip: ready.zip.clone(),
+        sha256: ready.sha256.clone(),
+        from: own.to_owned(),
+        to: ready.version.clone(),
+        signed_by: Some(signed_by.to_owned()),
+    };
+    helper(&plan, folder, then)?;
+    keep_yes(folder, None);
+    crate::applog::event("update", &format!("putting {} in place of {own} once the app has quit", ready.version));
+    Ok(true)
+}
+
+/// Deletes the downloads of earlier runs, but the one of the version said yes to: it is checked
+/// again before it goes in ([`fetch_and_check`]), not fetched again at every start until then.
+fn clear_earlier(folder: &Path, own: &str) {
+    let yes = yes_kept(folder, own).map(|version| format!("SoftPresenter-{version}-"));
+    clear_downloads(folder, |name| yes.as_ref().is_some_and(|yes| name.starts_with(yes) && name.ends_with(".zip")));
+}
+
 /// At the start: how the last install went (said once in the notices), and what earlier runs
 /// left. `None` when there was none.
 pub fn start_up() -> Option<install::Outcome> {
     let folder = folder()?;
     let outcome = install::finish_previous(&folder);
-    clear_downloads(&folder, None);
+    clear_earlier(&folder, VERSION);
     let _ = std::fs::remove_file(folder.join("updater.exe"));
     outcome
 }
@@ -791,7 +865,7 @@ mod tests {
         ] {
             std::fs::write(folder.join(name), b"x").unwrap();
         }
-        clear_downloads(&folder, Some("SoftPresenter-0.9.2-mac.zip"));
+        clear_downloads(&folder, |name| name == "SoftPresenter-0.9.2-mac.zip");
         let mut left: Vec<String> = std::fs::read_dir(&folder)
             .unwrap()
             .flatten()
@@ -811,7 +885,7 @@ mod tests {
         keep_yes(&folder, None);
         keep_yes(&folder, Some(&version));
         // The start clears old downloads, not the yes.
-        clear_downloads(&folder, None);
+        clear_earlier(&folder, "1.0.1");
         assert_eq!(yes_kept(&folder, "1.0.1"), Some(version.clone()));
         // It went in, or a newer version came another way.
         assert_eq!(yes_kept(&folder, "1.0.2"), None);
@@ -820,6 +894,110 @@ mod tests {
         assert_eq!(yes_kept(&folder, "1.0.1"), None, "taken back");
         std::fs::write(folder.join(YES), "no version").unwrap();
         assert_eq!(yes_kept(&folder, "1.0.1"), None);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// Everything around a yes that outlives its run, with stand-ins only for the network, the
+    /// system's signature and the helper. (The app's own ends aren't in it: at a log-off nothing of
+    /// the updater runs, which is where the first run stops here.)
+    #[test]
+    fn a_yes_given_before_a_log_off_puts_that_version_in_at_the_next_runs_quit() {
+        let folder = temp("whole-way");
+        let zip = b"the new version".to_vec();
+        let job = |version: &str| Job {
+            version: version.to_owned(),
+            file: manifest::File {
+                name: format!("SoftPresenter-{version}-mac.zip"),
+                size: zip.len() as u64,
+                sha256: sha(&zip),
+            },
+            url: MAC_URL.to_owned(),
+        };
+        let (fetches, checks) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
+        let fetch = |version: &str| {
+            let get = |_: &str| {
+                fetches.set(fetches.get() + 1);
+                Ok(zip.as_slice())
+            };
+            let signed = |at: &Path, _: &Path, sha256: &str, _: &str| {
+                checks.set(checks.get() + 1);
+                assert_eq!(install::sha256_of(at).unwrap(), sha256);
+                Ok(())
+            };
+            let job = job(version);
+            fetched(&job, &folder, "1.0.1", fetch_and_check(&job, &folder, get, signed, |_| ()))
+        };
+        let never = |_: &install::Plan, _: &Path, _: Then| -> Result<(), String> { panic!("nobody said yes") };
+
+        // The first run: ready, asked about, and nothing goes in without a yes.
+        let ready = fetch("1.0.2").unwrap();
+        assert_eq!(ready.said(), Fetch::Ready { version: "1.0.2".to_owned() });
+        assert_eq!(put_in(&ready, &folder, "1.0.1", Then::Nothing, never), Ok(false));
+        // The yes; then the log-off ends the run without its Quit.
+        keep_yes(&folder, Some(&ready.version));
+        drop(ready);
+        assert_eq!((fetches.get(), checks.get()), (1, 1));
+
+        // The next start keeps the download, and the version is ready with the yes, once it is
+        // checked again: not fetched again, and not asked about.
+        clear_earlier(&folder, "1.0.1");
+        let ready = fetch("1.0.2").unwrap();
+        assert_eq!((fetches.get(), checks.get()), (1, 2), "checked again, not fetched again");
+        assert_eq!(ready.said(), Fetch::Agreed { version: "1.0.2".to_owned() });
+
+        // A helper that can't be started leaves the yes; one that is started has it.
+        let broken = put_in(&ready, &folder, "1.0.1", Then::Nothing, |_, _, _| Err("no".to_owned()));
+        assert_eq!((broken, yes_kept(&folder, "1.0.1")), (Err("no".to_owned()), Some("1.0.2".to_owned())));
+        let mut put = None;
+        let went = put_in(&ready, &folder, "1.0.1", Then::Nothing, |plan, _, then| {
+            put = Some((plan.clone(), then));
+            Ok(())
+        });
+        assert_eq!(went, Ok(true));
+        let (plan, then) = put.expect("the helper has it");
+        assert_eq!((plan.from.as_str(), plan.to.as_str(), then), ("1.0.1", "1.0.2", Then::Nothing));
+        assert_eq!((plan.sha256, plan.signed_by.is_some()), (sha(&zip), true));
+        assert_eq!(yes_kept(&folder, "1.0.1"), None, "used up");
+
+        // A yes to one version is none to the next.
+        keep_yes(&folder, Some(&"1.0.2".to_owned()));
+        let other = fetch("1.0.3").unwrap();
+        assert_eq!(other.said(), Fetch::Ready { version: "1.0.3".to_owned() });
+        assert_eq!(put_in(&other, &folder, "1.0.1", Then::Nothing, never), Ok(false));
+        // Nor is anything else in the file.
+        for foreign in ["", "yes", "1.0.3\n1.0.3", "../1.0.3", "1.0.3 ", "v1.0.3", &"1.0.3".repeat(100)] {
+            std::fs::write(folder.join(YES), foreign).unwrap();
+            assert_eq!(fetch("1.0.3").unwrap().said(), Fetch::Ready { version: "1.0.3".to_owned() }, "{foreign:?}");
+        }
+        std::fs::write(folder.join(YES), [0xff, 0xfe, 0]).unwrap();
+        assert!(!fetch("1.0.3").unwrap().agreed);
+
+        // A download that changed is never put in.
+        let mut changed = fetch("1.0.3").unwrap();
+        changed.agreed = true;
+        std::fs::write(&changed.zip, b"another file").unwrap();
+        assert!(put_in(&changed, &folder, "1.0.1", Then::Nothing, never).is_err());
+        assert!(!changed.zip.exists());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn cancel_and_a_refusal_take_a_kept_yes_away_and_a_lost_network_does_not() {
+        let folder = temp("yes-ends");
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = manifest::File { name: "SoftPresenter-1.0.2-mac.zip".to_owned(), size: 1, sha256: sha(b"x") };
+        let job = Job { version: "1.0.2".to_owned(), file, url: MAC_URL.to_owned() };
+        for (stop, stays) in [
+            (Stop::Cancelled, false),
+            (Stop::Trouble(Trouble::NotSigned), false),
+            (Stop::Trouble(Trouble::NotNewer), false),
+            (Stop::Trouble(Trouble::Unreached), true),
+            (Stop::Trouble(Trouble::Timeout), true),
+        ] {
+            keep_yes(&folder, Some(&job.version));
+            assert!(fetched(&job, &folder, "1.0.1", Err(stop.clone())).is_err());
+            assert_eq!(yes_kept(&folder, "1.0.1").is_some(), stays, "{stop:?}");
+        }
         std::fs::remove_dir_all(folder).unwrap();
     }
 

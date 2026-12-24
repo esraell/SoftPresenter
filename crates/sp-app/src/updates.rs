@@ -1161,6 +1161,19 @@ impl Checks {
                     false,
                 ),
             ),
+            // Said yes to before it was ever said to be ready here: in an earlier run, which ended
+            // without putting it in.
+            Fetch::Agreed { version } => (
+                format!("ready {version}"),
+                (
+                    tf(
+                        "settings.updates.ready_agreed_notice",
+                        "Update ready: SoftPresenter {version}. It goes in when you quit, as you chose. To change that, see Settings \u{203a} About.",
+                        &[("version", version)],
+                    ),
+                    false,
+                ),
+            ),
             Fetch::Ready { version } => (
                 format!("ready {version}"),
                 (tf("settings.updates.ready_notice", "Version {version} is ready.", &[("version", version)]), false),
@@ -3028,6 +3041,26 @@ mod tests {
             checks.status(),
             Status { checking: false, last: Some((Found::Newest, 1)), fetch: None, auto: false }
         );
+    }
+
+    #[test]
+    fn a_yes_kept_from_an_earlier_run_has_a_notice_of_its_own_and_one_given_now_has_none() {
+        let ready = Fetch::Ready { version: "1.0.2".to_owned() };
+        let agreed = Fetch::Agreed { version: "1.0.2".to_owned() };
+        // Kept: the version is agreed to without ever having been said to be ready.
+        let checks = Checks::new();
+        checks.report(Some(agreed.clone()));
+        let said = "Update ready: SoftPresenter 1.0.2. It goes in when you quit, as you chose. To change that, see Settings \u{203a} About.";
+        assert_eq!(checks.take_notice(), Some((said.to_owned(), false)));
+        // Taken back in the row: nothing more is said of that version.
+        checks.report(Some(ready.clone()));
+        assert_eq!(checks.take_notice(), None);
+        // Given now: the notice that it is ready was the one.
+        let checks = Checks::new();
+        checks.report(Some(ready));
+        assert_eq!(checks.take_notice(), ready_notice("1.0.2"));
+        checks.report(Some(agreed));
+        assert_eq!(checks.take_notice(), None);
     }
 
     #[test]

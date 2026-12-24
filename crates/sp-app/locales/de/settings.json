@@ -485,6 +485,7 @@
   "settings.updates.cant.package": "Diese Kopie wird über die Updates des Systems aktualisiert.",
   "settings.updates.cant.package_off": "Die Updates von SoftPresenter sind auf diesem Computer ausgeschaltet. Ein Administrator kann sie so wieder einschalten: {command}",
   "settings.updates.cant.source": "Diese Kopie kann sich nicht selbst aktualisieren.",
+  "settings.updates.ready_agreed_notice": "Update bereit: SoftPresenter {version}. Es wird installiert, wenn du die App beendest, wie du es gewählt hast. Ändern kannst du das unter Einstellungen › Über.",
   "settings.updates.ready_ask_notice": "Update bereit: SoftPresenter {version}. Es wird installiert, wenn du es sagst, unter Einstellungen › Über.",
   "settings.updates.went_in": "SoftPresenter wurde auf Version {version} aktualisiert.",
   "settings.updates.not_in": "Das Update auf {version} wurde nicht installiert. Es wurde nichts geändert.",
