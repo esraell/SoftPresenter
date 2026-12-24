@@ -2491,6 +2491,22 @@ pub fn not_opened(remote: bool, begun: Option<&str>) -> String {
     })
 }
 
+/// The refusal of a view asked for from outside the computer that would take away what is
+/// unfinished there ([`HomeState::view_takes_unfinished`]), with its code noted, in words for a page
+/// (in the app's language) or for an assistant.
+pub fn not_switched(remote: bool) -> String {
+    use crate::i18n::{Language, current, with_language};
+    let refused = with_language(if remote { current() } else { Language::English }, || {
+        t(
+            "remote.refused.view_unfinished",
+            "The view stays: something is unfinished at the computer. Close it there, then try again.",
+        )
+        .to_owned()
+    });
+    crate::control::note_refusal(&refused, crate::commands::codes::Code::EditingAtComputer, serde_json::json!({}));
+    refused
+}
+
 /// An action waiting to be carried out ([`HomeState::actions_to_run`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToRun {
@@ -3638,6 +3654,21 @@ impl HomeState {
     pub fn unfinished(&self) -> bool {
         let typing = self.reflow.is_some() || self.renaming_song.is_some() || self.renaming_service.is_some();
         typing || self.edit_kind().is_some() || (self.bible_open && self.reference_begun())
+    }
+
+    /// Whether the window switched to view `to` (`control::VIEWS`) would take away what the operator
+    /// is in the middle of, as [`Self::unfinished`] has it; the view it shows takes nothing. (Words
+    /// typed in Edit Words stay there.)
+    pub fn view_takes_unfinished(&self, to: usize) -> bool {
+        let shown = match self.edit_kind() {
+            Some(EditKind::Slides) => Some(1),
+            Some(EditKind::Themes) => Some(3),
+            Some(_) => None,
+            None => Some(if self.bible_open { 2 } else { 0 }),
+        };
+        let typing = self.renaming_song.is_some() || self.renaming_service.is_some();
+        let unfinished = typing || self.edit_kind().is_some() || (self.bible_open && self.reference_begun());
+        shown != Some(to) && unfinished
     }
 
     /// Whether `playlist go` leaves this item unopened: opening it would take a reference begun off
@@ -19790,6 +19821,20 @@ mod tests {
         let keys = slide_column_place(&ctx, &show, &mut state, "Duplicate");
         drag_slides(&ctx, &show, &mut state, third - vec2(0.0, 60.0), keys, false).drop_without_applying_deltas();
         assert_eq!(state.slide_request, None, "let go over the keys above the list");
+    }
+
+    /// A view asked for takes away an editor open, a name being typed and a reference begun, unless it
+    /// is the view shown; Edit Words keeps its words.
+    #[test]
+    fn a_view_switched_to_takes_what_is_unfinished_in_another() {
+        let takes = |state: &HomeState| [0, 1, 2, 3].map(|to| state.view_takes_unfinished(to));
+        let (_, editing) = song_open(&[("Verse 1", 1)], 0);
+        assert_eq!(takes(&editing), [true, false, true, true]);
+        assert_eq!(takes(&props_open(&["Logo"], 0)), [true; 4]);
+        assert_eq!(takes(&HomeState::default()), [false; 4]);
+        assert_eq!(takes(&HomeState { bible_open: true, ..HomeState::default() }), [false; 4]);
+        let naming = HomeState { renaming_song: Some("Half a ti".to_owned()), ..HomeState::default() };
+        assert_eq!(takes(&naming), [false, true, true, true]);
     }
 
     /// While the name or the words of a message, a timer, a macro or a prop are being typed on the

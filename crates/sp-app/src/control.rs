@@ -5087,7 +5087,19 @@ impl crate::App {
 
     fn ctl_view(&mut self, which: &str) -> Result<Reply, String> {
         let at = view_numbered(which)?;
+        self.view_stays(at)?;
         Ok(self.switch_view(at))
+    }
+
+    /// Whether `view WHICH` may switch the window: refused to a page, a button, a deck's key and an
+    /// assistant while the operator is in the middle of something another view would take away; the
+    /// next key pressed there would otherwise be the show's.
+    pub(crate) fn view_stays(&self, at: usize) -> Result<(), String> {
+        let state = self.running.as_ref().map(|running| &running.home_state).filter(|_| self.outside_call());
+        match state.is_some_and(|state| state.view_takes_unfinished(at)) {
+            true => Err(crate::home::not_switched(self.remote_call)),
+            false => Ok(()),
+        }
     }
 
     /// `view WHICH` carried out, once the view is found by its number (`view_numbered`). Its

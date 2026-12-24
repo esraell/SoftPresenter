@@ -472,6 +472,7 @@ fn plan(app: &crate::App, parsed: &Parsed) -> Result<Plan, Refusal> {
         }
         "view" => {
             let at = view_numbered(parsed.rest().first().map(String::as_str).unwrap_or("")).map_err(refuse)?;
+            app.view_stays(at).map_err(refuse)?;
             switch(Change::View(at), Does::View(at))
         }
         "announce.stop" => switch(Change::AnnounceStop, Does::Clear(Clearing::Announcements)),
@@ -779,7 +780,10 @@ fn apply(app: &mut crate::App, plan: Plan, _by: &crate::By) -> Outcome {
         Change::Audience(on) => app.audience_on(on),
         Change::Stage(on) => app.stage_on(on),
         Change::Continuous(on) => app.set_continuous(on),
-        Change::View(at) => app.switch_view(at),
+        Change::View(at) => {
+            app.view_stays(at).map_err(|text| Refusal::of(text, "view"))?;
+            app.switch_view(at)
+        }
         Change::AnnounceStop => app.announce_stop(),
     })
 }

@@ -607,7 +607,7 @@ unchecked. `sp` may name any kind; a remote page or an AI assistant only the kin
 | `stage layout delete LAYOUT` | Deletes a stage layout at once, as the editor's Delete (it asks nothing): `sp undo` puts it back. The last one stays; stage screens that showed it show the first layout |
 | `stage layout rename LAYOUT to NAME`, `stage layout move LAYOUT up\|down\|N` | Renames a stage layout; moves it one place up or down the list, or to number N. A screen called one of these words is reached by its number in `stage layout SCREEN LAYOUT` |
 | `test bars\|grid\|white\|off` | A test pattern on the audience screens |
-| `view service\|bible\|edit\|themes`, `view words [SONG]` | Switches the window's view (`show`, the Service view's old name, still works; `themes` is the Edit view on the themes; `edit` is the Edit view on a song's slides); `view words` opens Edit Words, the song's words as text (`view reflow`, its old word, still works); words being typed there for that song stay |
+| `view service\|bible\|edit\|themes`, `view words [SONG]` | Switches the window's view (`show`, the Service view's old name, still works; `themes` is the Edit view on the themes; `edit` is the Edit view on a song's slides); `view words` opens Edit Words, the song's words as text (`view reflow`, its old word, still works); words being typed there for that song stay. From a page, a button, a deck or an assistant a view is refused (`editing_at_computer`) while something another view would take away is unfinished at the computer: the Edit view open, a name being typed, a reference begun on the Bible page |
 
 <a id="not-opened"></a>
 **Something unfinished at the computer.** `playlist go`, `song new` and `song import` open what they

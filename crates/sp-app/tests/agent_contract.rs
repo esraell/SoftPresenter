@@ -5485,6 +5485,38 @@ fn what_cant_be_undone_waits_on_a_yes_in_the_window() {
     copy.quit();
 }
 
+/// While a slide is open in the editor, an assistant's `view service` is refused and the editor
+/// stays, in its dry run too; the same view, and the person's own `view service`, go through.
+#[test]
+fn a_view_asked_for_from_outside_leaves_the_editor_open() {
+    let Some(run) = Run::new("a_view_asked_for_from_outside_leaves_the_editor_open") else { return };
+    assistants_let_in(&run);
+    let Some(copy) = with_full_control_and(&run, &[("SOFTPRESENTER_TYPING_IN", "Typed")]) else { return };
+    copy.ok(&["song", "new", "River", "--words", "Alder"]);
+    copy.ok(&["object", "add", "slide", "River", "1", "text", "Words being typed", "name=Typed"]);
+    let listed = copy.ok(&["object", "list", "slide", "River", "1"]);
+    let count = listed.data()["objects"].as_array().expect("its objects").len();
+    let from = run.log().len();
+    copy.ok(&["view", "edit"]);
+    wait_for_objects(&run, from, count);
+    let (token, _) = hello(&copy, "claude-code");
+    for view in ["service", "bible", "themes"] {
+        let refused = unhurried(&copy, &token, &["view", view]);
+        assert_eq!((&refused["ok"], &refused["code"]), (&json!(false), &json!("editing_at_computer")), "{refused}");
+        assert!(refused["text"].as_str().unwrap_or_default().ends_with("Close it there, then try again."), "{refused}");
+    }
+    assert_eq!(unhurried(&copy, &token, &["view", "edit"])["ok"], true);
+    copy.ok(&["object", "add", "slide", "River", "1", "shape", "name=Bar"]);
+    wait_for_objects(&run, from, count + 1);
+    copy.ok(&["view", "service"]);
+    let began = Instant::now();
+    while unhurried(&copy, &token, &["view", "bible"])["ok"] != true {
+        assert!(began.elapsed() < Duration::from_secs(20), "still refused{}", run.context());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    copy.quit();
+}
+
 /// The ATEM's stream, its macros and the end of its recording wait on a yes in the window too; what
 /// the switcher would refuse anyway (none is connected here) is refused so, and nobody is asked.
 #[test]

@@ -365,7 +365,8 @@ may include a Canva sync (a new announcements video). Buttons can never do more 
   words hidden and shown again (`words hide|show`), the slide picked for Enter and Enter itself
   (`pick`, `pick N`, `pick next|previous`, `show-picked`), the
   clears, `audience`, `identify`, `stage on|off|message`, `view service|show|edit|bible|themes`
-  (a view switched to keeps what the operator has typed in Edit Words), showing and hiding a
+  (a view switched to keeps what the operator has typed in Edit Words; it is refused,
+  `editing_at_computer`, while the Edit view is open or a name or reference is being typed there), showing and hiding a
   message or a prop, a timer's start, stop and reset, `macro run` (the macro's own steps,
   whatever they are), `announce`, the media and audio players and the video's controls, `group`,
   `hotkey`, the test patterns, a theme version used or put off).
