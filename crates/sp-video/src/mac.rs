@@ -178,8 +178,8 @@ impl Filed {
 /// The size a file's pictures are stored in, before they are turned (see [`coded`]). It reads the file, and
 /// may wait on the system: never on the main thread.
 pub fn stored_size(path: &Path) -> Option<(u32, u32)> {
-    let url = file_url(path).ok()?;
     objc2::rc::autoreleasepool(|_| {
+        let url = file_url(path).ok()?;
         // SAFETY: a valid file URL and no options; an asset may be made and read on any thread.
         let asset = unsafe { AVURLAsset::URLAssetWithURL_options(&url, None) };
         coded(&asset).map(|(width, height, _)| (width, height))
@@ -191,8 +191,8 @@ pub fn stored_size(path: &Path) -> Option<(u32, u32)> {
 /// `None` when the system can't say. It reads the file, and may wait on the system: never on the main
 /// thread.
 pub fn pictures_in(path: &Path, runs: &[(f64, f64, u64)]) -> Option<u64> {
-    let url = NSURL::fileURLWithPath(&NSString::from_str(file_text(path).ok()?));
     objc2::rc::autoreleasepool(|_| {
+        let url = file_url(path).ok()?;
         // SAFETY: a valid file URL and no options; an asset may be made and read on any thread.
         let asset = unsafe { AVURLAsset::URLAssetWithURL_options(&url, None) };
         runs.iter().map(|&(from, to, _)| pictures_between(&asset, from, to)).sum()
@@ -1711,12 +1711,14 @@ mod tests {
     fn reading_a_still_or_a_picture_leaves_nothing_in_the_threads_pool() {
         let missing = Path::new("/nowhere/no such file.mov");
         type Read = fn(&Path);
-        let reads: [(&str, Read); 5] = [
+        let reads: [(&str, Read); 7] = [
             ("still", |path| assert!(still(path, 64, 0.0).is_err())),
             ("length", |path| assert!(length(path).is_none())),
             ("picture_size", |path| assert!(picture_size(path).is_err())),
             ("picture_depth", |path| assert!(picture_depth(path).is_none())),
             ("picture", |path| assert!(picture(path, 64).is_err())),
+            ("stored_size", |path| assert!(stored_size(path).is_none())),
+            ("pictures_in", |path| assert!(pictures_in(path, &[]).is_none())),
         ];
         for (name, read) in reads {
             read(missing);

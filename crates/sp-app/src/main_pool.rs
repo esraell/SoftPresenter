@@ -23,8 +23,9 @@
 //!
 //! A thread of the app's own has no loop of the system's at all: its pool is emptied only as it
 //! ends. The screens' thread (`output::serve`) and the one that asks for each window's next picture
-//! (`surface_setup::in_a_pool`) live as long as the app or the window, so each of their passes is a
-//! [`pass`] too, which ends before the thread waits. So is one of any other long-lived thread that
+//! (`output::next_picture`: the screens' windows and the operator's; the graphics library asks the
+//! system for the layer's window with each) live as long as the app or the window, so each of their
+//! passes is a [`pass`] too, which ends before the thread waits. So is one of any other long-lived thread that
 //! has the system's objects in hand: the remote page's reads of a picture, the thumbnails, the
 //! Stream Deck's and the sound output's.
 //!

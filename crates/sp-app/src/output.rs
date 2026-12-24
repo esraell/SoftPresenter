@@ -12951,6 +12951,21 @@ mod tests {
         assert!(output.test_line_for(id, &frame).is_none(), "its time was up before this drawing");
     }
 
+    /// A line whose time is up is let go of with the message in hand, before that message is done:
+    /// where messages wait each time round, the thread never comes to look for one itself.
+    #[test]
+    fn a_test_line_goes_when_its_time_is_up_while_messages_wait() {
+        let test = "a_test_line_goes_when_its_time_is_up_while_messages_wait";
+        let Some((mut output, _device)) = with_no_screens(test) else { return };
+        let (window, rx) = channel();
+        let rx = Inbox::new(rx);
+        output.test_line = Some(TestLine::new(Uuid::new_v4(), "The words stand here", Instant::now()));
+        window.send(OutputMsg::Shutdown).unwrap();
+        let ended = one_pass(&mut output, &rx, Some(Ok(OutputMsg::NextPictureCame)));
+        assert!(matches!(ended, Err(Served::Closing)));
+        assert!(output.test_line.is_none(), "it still stands");
+    }
+
     /// A driver that held the screens' thread until the window had made another device: the panic
     /// that comes of the old one was taken for a fault of the drawing, and the screens stood still
     /// until the app was started again, the new device unread in the queue.
