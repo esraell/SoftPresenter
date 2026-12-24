@@ -599,7 +599,7 @@
     await p.look('John 3:16-17'); let i = REMOTE.sent.length, notes = NOTES.length; click('brAdd'); await wait(80);
     ok('Add to Playlist asks what the words name, then adds to the playlist in front', sentSince(i).join('|') === 'bible text John 3:16-17|bible John 3:16-17 --add');
     ok('and says what the app says it did', NOTES.length === notes + 1 && NOTES[0].text === 'Added John 3:16-17 to Sunday Morning.');
-    const other = DOC.playlists.find(x => !x.front); if (other) { i = REMOTE.sent.length; M.brAdd().find(x => x.t.includes(other.name)).f(); await wait(80); ok('or to another, by its number', sentSince(i)[1] === `bible John 3:16-17 --add to ${other.num}`); }
+    const other = DOC.playlists.find(x => !x.front); if (other) { i = REMOTE.sent.length; M.brAdd().find(x => x.t.includes(other.name)).f(); await wait(80); ok('or to another, by its name: a number may be another’s by now', sentSince(i)[1] === `bible John 3:16-17 --add to ${REMOTE.parts.playlists.find(x => x.number === other.num).name}`); }
     p.shown = () => ({ ok: false, text: 'This role may not change playlists.' }); const r0 = refusals; notes = NOTES.length; click('brAdd'); await wait(80); ok('a role that may not is told so, and nothing claims it was added', refusals === r0 + 1 && NOTES.length === notes);
     p.answer = () => p.text('John 3:18'); i = REMOTE.sent.length; click('brAdd'); await wait(80);
     ok('words that name another passage by now add nothing: that one is shown to read', !sentSince(i).some(x => /--add/.test(x)) && /John 3:18/.test(q('#brHead .bi-title').textContent) && /reads differently/.test(q('#brSays').textContent));
@@ -618,6 +618,43 @@
     await stepped(); REMOTE.lastStep = 0; const k = REMOTE.sent.length; key('ArrowDown'); await wait(); ok('with a verse on screen, ↓ is Next', /^next/.test(sentSince(k)[0] || '')); await stepped();
     await p.live(null); const j = REMOTE.sent.length; key('ArrowDown'); key('Home'); key('End'); await wait(); ok('with nothing on screen, the arrows, Home and End put nothing up', sentSince(j).length === 0);
     key('r'); await wait(); ok('a letter starts a reference', document.activeElement === q('#bRef') && q('#bRef').value === 'r'); q('#bRef').blur();
+  }));
+  // The Service's open item is a song in all of these (deskBible, phoneBible): a key that acts on it from the Bible sends next, previous or go
+  const press = async (k, sent = []) => { await stepped(); REMOTE.lastStep = 0; const i = REMOTE.sent.length; key(k); await wait(60); sent.push(...sentSince(i)); return sentSince(i).join('|'); };
+  await run('The wide page’s Bible: with nothing on screen, no key puts the service’s song up', () => deskBible(async p => {
+    await p.live(null); const none = []; let r0 = refusals;
+    for (const k of [' ', 'PageDown', 'ArrowRight', 'ArrowLeft', 'PageUp', 'ArrowDown', 'ArrowUp', 'Enter', 'Home', 'End']) await press(k, none);
+    ok(`before anything is looked up, none sends anything (${none.join(', ')})`, !none.length); ok('and Next says to press Show', refusals > r0 && /press Show/.test(q('#hint').textContent));
+    await p.look('John 3:16-17'); const show = 'bible John 3:16-17 --show --expect mark:John 3:16-17', still = [];
+    for (const k of ['ArrowRight', 'ArrowLeft', 'PageUp', 'ArrowDown', 'ArrowUp', 'Enter']) await press(k, still);
+    ok(`with a passage open, the arrows, Page Up and Enter put nothing up (${still.join(', ')})`, !still.length);
+    { const i = REMOTE.sent.length; REMOTE.lastStep = 0; r0 = refusals; A.step([1]); A.step([-1]); await wait(60); ok('nor do the Next and Previous keys on the page, and Next says so', !sentSince(i).length && refusals === r0 + 1); }
+    for (const [k, name] of [[' ', 'Space'], ['PageDown', 'Page Down']]) { const sent = await press(k); ok(`${name} puts the passage up, as Show does with its mark (${sent})`, sent === show); await wait(600); }
+    { const i = REMOTE.sent.length; document.body.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', repeat: true, bubbles: true, cancelable: true })); await wait(60); ok('a held Space puts nothing up', !sentSince(i).length); }
+    await p.type('John 3:18'); ok('and while another reference is typed it puts nothing up', await press(' ') === '');
+    click('phBAgain'); await wait(); { const i = REMOTE.sent.length; await stepped(); REMOTE.lastStep = 0; click(p.show()); key(' '); await wait(60); const s = sentSince(i); ok('a Next pressed right after Show goes on from the passage', s[0] === show && s[1] === 'next'); await stepped(); await wait(600); }
+    state.picked = { deck: HK(), set: [0] }; key('Delete'); await wait(); ok('Delete leaves the slide picked in Service alone', !state.sheet); if (state.sheet) closeSheet(); state.picked = { deck: null, set: [] };
+  }));
+  await run('The wide page’s Bible: a look-up that fails leaves the keyboard in the field', () => deskBible(async p => {
+    const field = q('#bRef'), inField = () => document.activeElement === field;
+    field.focus(); await p.look('John 3:16'); ok('found, the keyboard is the show’s again', !inField());
+    p.answer = () => ({ ok: false, text: 'There is no book like that.' }); field.focus(); await p.look('Jhn 3:61'); ok('not found, it stays, to be put right', inField() && field.value === 'Jhn 3:61');
+    p.answer = null; p.hits = []; await p.look('xyzzy'); ok('and so when no verse has the words', inField());
+    let give; p.answer = () => new Promise(f => { give = f; }); await p.look('John 3:17'); ok('and until the answer comes', inField()); await p.type('John 3:18'); give(p.text('John 3:17')); await wait(80); ok('what is typed meanwhile keeps it', inField() && field.value === 'John 3:18'); field.blur();
+  }));
+  await run('The wide page’s Bible: the Buttons role has no Add to Playlist', () => deskBible(async p => {
+    await p.look('John 3:16'); const had = document.body.classList.contains('role-buttons'), shows = () => getComputedStyle(q('[data-a="brAdd"]')).display !== 'none';
+    document.body.classList.remove('role-buttons'); const others = shows(); document.body.classList.add('role-buttons'); ok('it is there for others and not for it', others && !shows()); document.body.classList.toggle('role-buttons', had);
+  }));
+  await run('The phone’s Bible with a keyboard: no key acts on the service behind it', () => phoneBible(async p => {
+    await p.look('John 3:16'); const open = state.openItem, still = [];
+    for (const k of ['Enter', 'v', 'c', '1', '2', 'ArrowDown', 'ArrowUp', 'Home', 'End']) await press(k, still);
+    ok(`with a song on screen, Enter, letters, ↑, ↓, Home and End do nothing (${still.join(', ')})`, !still.length && state.openItem === open);
+    await p.live(null); const none = []; for (const k of ['Enter', 'v', 'ArrowDown', 'ArrowUp', 'ArrowRight', 'ArrowLeft', 'PageUp']) await press(k, none);
+    ok(`nor with nothing on screen, nor do the arrows and Page Up (${none.join(', ')})`, !none.length && state.openItem === open);
+    ok('Space puts the passage up, as Show does with its mark', await press(' ') === 'bible John 3:16 --show --expect mark:John 3:16'); await wait(600);
+    { const i = REMOTE.sent.length; REMOTE.lastStep = 0; const r0 = refusals; A.step([1]); await wait(60); ok('the Next key says to press Show', !sentSince(i).length && refusals === r0 + 1); }
+    state.picked = { deck: HK(), set: [0] }; key('Delete'); await wait(); ok('Delete asks nothing', !state.sheet); if (state.sheet) closeSheet(); state.picked = { deck: null, set: [] };
   }));
   await run('The wide page’s Bible in the page’s language', () => deskBible(async p => {
     await p.look('John 3:16'); const words = { de: ['Bücher', 'Verlauf', 'Seite', 'Kapitel'], es: ['Libros', 'Historial', 'Página', 'capítulo'], ru: ['Книги', 'История', 'Страница', 'глава'], uk: ['Книги', 'Історія', 'Сторінка', 'розділ'] };
