@@ -253,7 +253,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   the library again, so a song that is in both comes in once. Once it is open the page behind it takes no clicks, and Escape, Return, Space,
   ← and → are the window's own (Escape closes it), while a clicker's Page Down and Page Up, the F rows
   and the Clear keys do what they always do. In the window nothing comes in before **Bring It In**: the window
-  says what is new, the same, different and missing here, and shows each song that is different
+  says what is new (up to three titles, then how many more), how many pictures and videos are in the
+  file, and what is the same, different and missing here, and shows each song that is different
   slide by slide beside the one here, with Keep Both (chosen; the one from home comes in as
   "Amazing Grace (from home)"), Use the One from Home and Use the One at Church. Songs are compared
   by all that is in them, pictures too, and one typed on both computers is found by its title.

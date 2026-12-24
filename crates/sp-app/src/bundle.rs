@@ -505,7 +505,8 @@ pub(crate) fn place_file(
     brought.note(from, dir, placed)
 }
 
-fn place_file_now(
+/// The same for one on whose behalf it was looked for already ([`pack::Brought::placed`]).
+pub(crate) fn place_file_now(
     from: &Path,
     name: &str,
     video: bool,

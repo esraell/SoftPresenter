@@ -28,6 +28,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use sp_model::{MediaItem, Object, ObjectKind, Presentation, ShowAction, Theme, Uuid, VideoEnd, VideoSettings};
 
+use crate::bundle::Placing;
 use crate::i18n::{quoted, t, tf, tn};
 use crate::media;
 use crate::pack_look::Thing;
@@ -1354,14 +1355,23 @@ pub fn bring_file(file: &str, opened: &Opened, library: &Path, brought: &mut Bro
     let named = match file.strip_prefix(MEDIA_PREFIX) {
         Some(name) if plain(name).is_some() => match opened.videos.get(name) {
             Some(from) => {
-                place(from, name, &library.join("Media"), brought, true).map(|n| format!("{MEDIA_PREFIX}{n}"))
+                // (One that is in the media bin too is one file here, though the pack holds it twice.)
+                let size = |file: &Path| std::fs::metadata(file).ok().map(|meta| meta.len());
+                let same = |other: &PathBuf| size(other) == size(from) && same_contents(other, from);
+                let called = || {
+                    let in_bin = opened.media_items.iter().find(|item| media_file(item, opened).is_some_and(same));
+                    in_bin.map(|item| item.name.as_str()).or_else(|| opened.called(&format!("media/{name}"), file))
+                };
+                let placed = place(from, name, called, &library.join("Media"), brought, true);
+                placed.map(|name| format!("{MEDIA_PREFIX}{name}"))
             }
             // Left out of the pack: kept, so the slide shows the video as missing.
             None => Some(file.to_owned()),
         },
-        None if plain(file).is_some() => {
-            opened.pictures.get(file).and_then(|from| place(from, file, &library.join("Images"), brought, false))
-        }
+        None if plain(file).is_some() => opened
+            .pictures
+            .get(file)
+            .and_then(|from| place(from, file, || None, &library.join("Images"), brought, false)),
         _ => None,
     };
     brought.names.insert(file.to_owned(), named.clone());
@@ -1369,20 +1379,33 @@ pub fn bring_file(file: &str, opened: &Opened, library: &Path, brought: &mut Bro
 }
 
 /// Puts a picture or video from the pack in `dir`: the file there with the same contents if
-/// there is one, else a copy under a new name. Returns its name there.
-pub(crate) fn place(from: &Path, label: &str, dir: &Path, brought: &mut Brought, video: bool) -> Option<String> {
+/// there is one, else a copy under a new name. Returns its name there. One of the media bin is
+/// `called` by its name there: the bin names an item by its file, so at the next start one with a
+/// made-up name would be shown by that. (Asked only when it isn't there yet: files may be read for it.)
+fn place<'a>(
+    from: &Path,
+    label: &str,
+    called: impl FnOnce() -> Option<&'a str>,
+    dir: &Path,
+    brought: &mut Brought,
+    video: bool,
+) -> Option<String> {
     let named = |path: PathBuf| path.file_name().map(|name| name.to_string_lossy().into_owned());
     if let Some(done) = brought.placed(from, dir) {
         return done.and_then(named);
     }
     crate::bringing::window_reads("a song pack's file put in the library");
-    let placed = place_now(from, label, dir, brought, video);
+    let placed = place_now(from, label, called(), dir, brought, video);
     brought.note(from, dir, placed).and_then(named)
 }
 
-fn place_now(from: &Path, label: &str, dir: &Path, brought: &mut Brought, video: bool) -> Placed {
+fn place_now(from: &Path, label: &str, name: Option<&str>, dir: &Path, brought: &mut Brought, video: bool) -> Placed {
     let moved = brought.moved(from).filter(|_| !from.exists());
     let from = moved.as_deref().unwrap_or(from);
+    if let Some(name) = name {
+        let placing = if moved.is_some() { Placing::Copy } else { Placing::Move };
+        return crate::bundle::place_file_now(from, name, video, dir, brought, placing).unwrap_or(Placed::Not);
+    }
     if let Some(ours) = brought.same_of_ours(from, dir) {
         return ours;
     }
@@ -1479,7 +1502,7 @@ pub fn bring_media_item(entry: &MediaEntry, opened: &Opened, library: &Path, bro
     let (folder, name) = entry.file.split_once('/')?;
     let video = folder == "media";
     let dir = library.join("Media");
-    place(from, name, &dir, brought, video).map(|placed| dir.join(placed))
+    place(from, name, || Some(&entry.name), &dir, brought, video).map(|placed| dir.join(placed))
 }
 
 /// Points every picture and video of a song from a pack at the library's copies (see
@@ -2049,6 +2072,58 @@ mod tests {
         assert!(read_back_into_place(&partial, &to, entries + 1).is_err());
         read_back_into_place(&partial, &to, entries).unwrap();
         assert!(!partial.exists() && open(&to, &dir.join("staging")).is_ok());
+    }
+
+    /// The media bin names an item by its file, so a pack's pictures and videos are in the library under
+    /// the names they had in the bin at home, not under those of the pack.
+    #[test]
+    fn what_a_pack_brings_to_the_media_bin_keeps_its_name() {
+        let folder = crate::whole_file::tests::TestDir::new("pack-names");
+        let dir = &folder.0;
+        let library = dir.join("library");
+        let item = |name: &str, file: &str, byte: u8| {
+            let path = dir.join(file);
+            std::fs::write(&path, vec![byte; 500]).unwrap();
+            MediaItem::new(name.to_owned(), path)
+        };
+        let items = [
+            item("Sunrise over the hills.png", "a.png", 1),
+            item("Sunrise over the hills.png", "b.png", 2),
+            item("Countdown.mp4", "c.mp4", 3),
+        ];
+        let mut song = sp_model::parse_song_text("River Song", "One\n\nTwo\n\nThree\n");
+        for (slide, item) in song.groups[0].slides.iter_mut().zip(&items) {
+            slide.actions = vec![ShowAction::Media { id: item.id }];
+        }
+        // The video is on a slide by itself too.
+        let shown = Object::image(items[2].path.to_string_lossy().into_owned(), "Video".to_owned(), 4, 3);
+        song.groups[0].slides[0].objects.push(shown);
+        let bin = |id: Uuid| items.iter().find(|item| item.id == id).cloned();
+        let pack = dir.join("Sunday.sppack");
+        Export::plan(vec![song], &[], None, |_| None, &bin, |_| None).write(&pack).unwrap();
+        for again in [false, true] {
+            let opened = open(&pack, &dir.join(format!("staging-{again}"))).unwrap();
+            let mut brought = Brought::ahead();
+            let mut song = opened.songs[0].clone();
+            bring_song_files(&mut song, &opened, &library, &mut brought);
+            let names = items.iter().map(|item| {
+                let entry = opened.media_items.iter().find(|entry| entry.id == item.id).expect("in the pack");
+                let path = bring_media_item(entry, &opened, &library, &mut brought).expect("in the library");
+                assert_eq!(path.parent(), Some(library.join("Media").as_path()));
+                path.file_name().unwrap().to_string_lossy().into_owned()
+            });
+            let names: Vec<String> = names.collect();
+            assert_eq!(names, ["Sunrise over the hills.png", "Sunrise over the hills 2.png", "Countdown.mp4"]);
+            let on_the_slide = format!("{MEDIA_PREFIX}Countdown.mp4");
+            assert!(files_shown(&song).any(|file| file == on_the_slide), "the same file");
+            // (Kept, as what shows them does.)
+            brought.placed.values().for_each(|placed| {
+                if let Placed::Made(made) = placed {
+                    made.keep();
+                }
+            });
+            assert_eq!(std::fs::read_dir(library.join("Media")).unwrap().count(), 3, "again, nothing is added");
+        }
     }
 
     /// A picture whose bytes changed on the way is named as the media bin has it, else as its slide
