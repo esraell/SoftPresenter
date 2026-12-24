@@ -90,6 +90,10 @@ fn songs_come_whole_from_every_place_their_words_are_kept() {
     assert_eq!(all[3], carried("row 3".to_owned(), "Nothing".to_owned(), Err(NoWords::Empty)));
     assert_eq!((all[10].title.as_str(), slides(&all[10])), ("Song 11", vec![("", "Words of number 11")]));
     assert_eq!(made(&[]), (Vec::new(), None));
+    // Two records with one number, which no whole library has, are still two songs.
+    let twin = |title: &str| Song { record: 9, ..song(title, "Light") };
+    let keys = made(&[twin("One"), twin("Two")]).0.into_iter().map(|song| song.key);
+    assert_eq!(keys.collect::<Vec<_>>(), ["9", "row 1"]);
 }
 
 #[test]
@@ -255,9 +259,11 @@ fn change(bytes: &[u8], at: usize, to: &[u8]) -> Vec<u8> {
     bytes
 }
 
-/// Seven songs, so three blocks; the words of each are in a shared block but the last's.
+/// Seven songs, so three blocks; the words of each are in a shared block but the last's, and no two
+/// are of one length.
 fn seven() -> (Vec<u8>, Vec<u8>) {
-    let mut songs: Vec<Song> = (0..6).map(|n| song(&format!("Song {n}"), &format!("Words of number {n}"))).collect();
+    let words = |n: usize| format!("Words of number {n}{}", " and on".repeat(n));
+    let mut songs: Vec<Song> = (0..6).map(|n| song(&format!("Song {n}"), &words(n))).collect();
     songs.push(song("Long", &"Along the long road home\n".repeat(40)));
     files(&songs)
 }

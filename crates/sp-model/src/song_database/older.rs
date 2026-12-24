@@ -271,6 +271,7 @@ pub fn read_older_song_database(
     let pages = Pages::of(&titles, &song_words, until);
 
     let (mut slides, mut guessed, mut example) = (0, 0, None);
+    let mut named = HashSet::new();
     for (number, row) in rows.iter().enumerate() {
         if until() {
             break;
@@ -309,8 +310,10 @@ pub fn read_older_song_database(
         let ccli_song = song_number(&line_of(reference), &vendor);
         let copyright = Copyright { artist: String::new(), author: author_said, publisher, year, ccli_song };
         let song = read.and_then(|words| song_of(Details { title: title_said.clone(), copyright }, &words.read));
-        let id = record.map(|field| field.number(row)).filter(|id| !id.is_empty());
-        let stored = carried(id.unwrap_or_else(|| format!("row {number}")), title_said, song);
+        // By its record's number, where it has one that no song before it had.
+        let id = record.map(|field| field.number(row)).filter(|id| !id.is_empty() && id != "0");
+        let id = id.filter(|id| named.insert(id.clone())).unwrap_or_else(|| format!("row {number}"));
+        let stored = carried(id, title_said, song);
         slides += stored.song.as_ref().map_or(0, Presentation::slide_count);
         each(stored);
         if slides > ALL_SLIDES {
