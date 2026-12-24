@@ -4425,8 +4425,18 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   playlist's item on screen; `"role": "control"` there lets keys do what a page with editing
   may, but never set up the outputs). The first-generation decks (the first Stream Deck, the Mini) are not spoken to. An
   account that isn't root needs the udev rule in `packaging/linux/udev/`. A test copy and a
-  quiet run open no real deck. Not yet: the `deck` commands from `sp`, a page editor in the
+  quiet run open no real deck. `sp deck` lists the decks and sets a key, the page and the
+  brightness ([cli.md](cli.md#a-stream-deck)); Settings shows the decks and their keys, with
+  the brightness, a switch for each deck and Reset. Not yet: a page editor in the
   window, a key lit by a live value, and the Neo's and the +'s other controls.
+- **Overlay pages for a streaming program.** The app serves web pages with a clear background for a
+  browser source: the slide's words, the song's title and credits, what is next, a timer, a live
+  value, the message, a corner mark, or several of them in one page. **Settings › Phone remote ›
+  Overlays › On this computer** (or `sp remote overlays on`) serves them to programs on this
+  computer only, with no password, and is off until switched on. A browser source on another
+  computer uses Remote Control's address and is paired once with a code. A church's own pages go
+  in the `overlays` folder in the data folder
+  ([remote-api.md](remote-api.md#overlay-pages)).
 
 ## AI assistants (MCP)
 
@@ -4519,6 +4529,24 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   `trouble`, with a reason code) and whether VoxLive, TimelyChurch and Canva are connected and
   syncing; a screen's health changing is said as an event
   ([remote-api.md](remote-api.md#the-state-part-by-part)). A room phone isn't sent either.
+
+## A sound desk and a video switcher
+
+- **An ATEM.** Settings › Integrations › ATEM connects to a Blackmagic ATEM switcher by its
+  address. Its page shows the model, the video standard, whether its keyer suits SoftPresenter's
+  fill and key, and whether the graphics are on air; `sp atem` also says what is on program and
+  preview. The switcher is only read until a kind of action (a cut, a keyer, a macro, the stream)
+  is allowed there or with `sp atem allow`.
+- **An Allen & Heath CQ.** Settings › Integrations › Mixer holds the desk's one control
+  connection, so no other program can use it meanwhile, and shows the channels' mutes and levels.
+  Nothing is sent until its kind is allowed, and never a level above the ceiling (0 dB unless
+  changed).
+- **Mics follow the camera.** With both connected, a cut to a camera can open its mics and close
+  the others. Connecting, or switching the rule on, sends nothing until the next cut, and a mute
+  changed on the desk in the last ten seconds is left alone.
+- Both are off until given an address. On another computer with the same library they stay off
+  until somebody connects there. See
+  [the command line guide](cli.md#a-sound-desk-and-a-video-switcher).
 
 ## From the command line
 - Preparing a service from the command line, as the window does it: `playlist new|rename|delete|

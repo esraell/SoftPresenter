@@ -102,7 +102,15 @@ under Settings › About › What's new. In short:
 - **Remote Control.** Run the show from a phone, tablet or computer on the church's network: switched
   on in Settings, the app serves a page over HTTPS behind a password
   ([docs/remote-api.md](docs/remote-api.md)). A program, such as a button panel's, can pair with
-  a one-time code from `sp remote pair` and then only runs the show.
+  a one-time code from `sp remote pair` and then only runs the show. Add Media on the page sends
+  pictures and videos from the phone into the media bin.
+- **Streams and other programs.** Overlay pages with the words, the song's title and timers go
+  into a streaming program's browser source. What is on screen can go to other programs over OSC,
+  as text files or to a web address, and numbers from other programs can show on the screens;
+  those two are set up from the command line for now ([docs/cli.md](docs/cli.md)).
+- **Studio gear.** SoftPresenter can connect to a Blackmagic ATEM switcher, an Allen & Heath CQ
+  sound desk and, on Linux, a Stream Deck XL. The switcher and the desk are only read until you
+  allow more.
 - **TimelyChurch.** A church on TimelyChurch's Growth or Pro plan connects in Settings ›
   Integrations › TimelyChurch with a pairing code an administrator makes there. The next four
   weeks of setlists and service plans come in as playlists, with their songs and translations,
@@ -385,6 +393,8 @@ The code is a Rust workspace:
                        Windows)
     crates/sp-wayland  files dragged onto the window on a Linux Wayland desktop
     crates/sp-streamdeck  a Stream Deck plugged into the computer, through Linux's HID device files
+    crates/sp-kms      screens on Linux with no desktop, through the display hardware
+    crates/sp-winapi   the few Windows calls the app makes itself
     crates/sp-app      the app and its windows
     crates/sp-mirror   softpresenter-mirror, a separate program that receives an iPhone, iPad or
                        Mac screen (unofficial; docs/licences/screen-mirroring.md)
