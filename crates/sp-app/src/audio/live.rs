@@ -378,6 +378,9 @@ struct Align {
     low: (f64, f64, Option<Instant>),
     dry: u64,
     dry_at: Option<Instant>,
+    /// How long without a gap lets the floor down a step, and whether the last change was that.
+    patience: Duration,
+    let_down: bool,
     /// How far the sound is from its picture, smoothed, in seconds (behind it when more than 0).
     off: Option<f64>,
     /// The last figures, for the trace: when the sound is heard after its stamp, when the
@@ -401,11 +404,14 @@ const HELD_CEILING: f64 = 2.8;
 /// the card's blocks come and go at paces of their own, so the ring's level swings by a block. Each
 /// time it runs dry all the same (a busy computer, a poor network), that much more is kept, to a
 /// most: a few milliseconds later are not noticed, a gap is. After a while with none, it is a step
-/// less again: one bad minute does not leave the sound late for the evening.
+/// less again, down to the least a steady link needs: one bad minute does not leave the sound late
+/// for the evening. Where that made it run dry again, the next try is twice as long in coming.
 const LOWEST: f64 = 0.010;
+const LOWEST_LEAST: f64 = 0.005;
 const LOWEST_MORE: f64 = 0.010;
 const LOWEST_MOST: f64 = 0.080;
 const LOWEST_LESS: Duration = Duration::from_mins(3);
+const LOWEST_LESS_MOST: Duration = Duration::from_hours(1);
 /// How far off its picture sound is moved at once, in seconds; and the farthest it is held for
 /// (a stamp further ahead is no sound's of now).
 const FAR: f64 = 0.060;
@@ -437,6 +443,8 @@ impl Align {
             low: (f64::MAX, f64::MAX, None),
             dry: 0,
             dry_at: None,
+            patience: LOWEST_LESS,
+            let_down: false,
             off: None,
             said,
             trim: Trim::default(),
@@ -457,12 +465,16 @@ impl Align {
             self.dry = dry;
             self.floor = (self.floor + LOWEST_MORE).min(LOWEST_MOST);
             self.dry_at = Some(now);
+            if std::mem::take(&mut self.let_down) {
+                self.patience = (self.patience * 2).min(LOWEST_LESS_MOST);
+            }
             // It fills up anew: what waited before that says nothing any more.
             self.low = (waits, waits, Some(now));
         }
-        if now.duration_since(*self.dry_at.get_or_insert(now)) >= LOWEST_LESS {
+        if now.duration_since(*self.dry_at.get_or_insert(now)) >= self.patience {
             self.dry_at = Some(now);
-            self.floor = (self.floor - LOWEST_MORE).max(LOWEST);
+            self.let_down |= self.floor > LOWEST_LEAST;
+            self.floor = (self.floor - LOWEST_MORE).max(LOWEST_LEAST);
         }
         let (before, this, since) = &mut self.low;
         *this = this.min(waits);
@@ -935,8 +947,24 @@ mod tests {
             }
             writer.push(48_000, [&[0.5; 480][..], &[0.5; 480]].into_iter(), now, Some(now), Some(Duration::ZERO));
         }
-        assert!(floor(&writer) < more, "{more} to {}", floor(&writer));
+        assert!(floor(&writer) < more && more >= LOWEST, "{more} to {}", floor(&writer));
         assert!(writer.stream.dry_runs.load(Ordering::Relaxed) <= dry[5] + 1);
+    }
+
+    #[test]
+    fn a_step_less_that_ran_dry_is_tried_again_only_after_twice_as_long() {
+        let mut align = Align::moving(Duration::ZERO);
+        let began = Instant::now();
+        let mut at = |minutes: u64, dry: u64| {
+            align.level(0.1, dry, began + Duration::from_mins(minutes));
+            (align.floor * 1000.0).round() as u32
+        };
+        // Steady from the start: the least. It runs dry there, and is tried again after six minutes.
+        assert_eq!([at(0, 0), at(2, 0), at(3, 0), at(60, 0)], [10, 10, 5, 5]);
+        assert_eq!([at(61, 1), at(64, 1), at(67, 1)], [15, 15, 5]);
+        assert_eq!([at(68, 2), at(79, 2), at(80, 2)], [15, 15, 5]);
+        // Many at once are one bad while: the next try is not put off for each.
+        assert_eq!([at(81, 3), at(81, 4), at(81, 5), at(104, 5), at(105, 5)], [15, 25, 35, 35, 25]);
     }
 
     #[test]
