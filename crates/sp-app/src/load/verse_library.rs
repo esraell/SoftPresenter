@@ -14,24 +14,32 @@ use sp_model::carried::{Carried, LeftBehind, LeftKind};
 use super::library_folder::{add, entries, is_folder, is_kind, may_be_library, unknown};
 use super::song_pair::{has_changes_waiting, read_at_one_moment};
 use super::{Refused, Why, file_name, has_extension, openlyrics, title_from_name, unreadable};
-use crate::find_songs::{Marks, marks};
+use crate::find_songs::{Marks, marks, only_in_cloud};
 
 /// The songs' file, and the folder it is in within the program's data folder.
 const SONGS: &str = "songs.sqlite";
 const SONGS_IN: &str = "songs";
+/// The folders that are the library, of the program's data folder. (What else is there is counted;
+/// what a person put beside it is found by itself.)
+pub const OWN: &[&str] = &[SONGS_IN];
 /// The largest database of something else whose rows are counted.
 const LARGEST: u64 = 256 * 1024 * 1024;
 
-/// True for a database that is such a library, and for a folder with one: the program's data
-/// folder, or the one of its songs. It opens the file: it is asked of one that isn't only in the
-/// cloud. The program's data folder whose songs are is taken by its names, and nothing in it is
-/// opened; a folder with nothing but such a file's name in it isn't.
+/// True for a database that is such a library, and for the program's data folder, which has one in
+/// its folder of songs. (Of any other folder with one the file is the library, whatever else is
+/// there.) It opens the database, unless that is only in the cloud: then its name says whether it is
+/// one, and nothing is opened.
 pub fn is_one(path: &Path) -> bool {
-    if is_folder(path) {
-        let Some(songs) = songs_in(path) else { return false };
-        return if is_in_cloud(&songs) { songs.parent() != Some(path) } else { is_library(&songs) };
+    let folder = is_folder(path);
+    let songs = if folder { songs_in(path) } else { Some(path.to_owned()) };
+    let Some(songs) = songs.filter(|songs| !folder || songs.parent() != Some(path)) else { return false };
+    if !has_extension(&songs, "sqlite") {
+        return false;
     }
-    is_library(path)
+    if only_in_cloud(&songs) {
+        return songs.file_name().is_some_and(|name| name.eq_ignore_ascii_case(SONGS));
+    }
+    is_library(&songs)
 }
 
 fn is_library(path: &Path) -> bool {
@@ -234,9 +242,9 @@ mod tests {
                 left(LeftKind::Looks, 1, &["Blue"]),
             ]
         );
-        // The songs' own folder, and their file, have only the songs.
+        // The songs' own folder, and their file, have only the songs. The file is the library then.
+        assert!(is_one(&songs) && !is_one(&folder.join("songs")));
         for path in [folder.join("songs"), songs] {
-            assert!(is_one(&path));
             assert_eq!(read(&path).unwrap().len(), 3, "{path:?}");
         }
         assert!(!is_one(&tree.0) && !is_one(&folder.join("custom")));

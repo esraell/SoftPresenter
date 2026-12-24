@@ -270,6 +270,7 @@
   "settings.find.downloads": "Загрузки",
   "settings.find.desktop": "Рабочий стол",
   "settings.find.softprojector": "Папка SoftProjector",
+  "settings.find.openlp": "Папка OpenLP",
   "settings.find.choose_folder": "Выбрать папку…",
   "settings.find.another": "Искать в другой папке…",
   "settings.find.find": "Найти",

@@ -22,6 +22,8 @@ use crate::find_songs::{Marks, marks};
 
 const SONGS: &str = "Songs";
 const SETS: &str = "Sets";
+/// The folders that are the library, of the folder they are in.
+pub const OWN: &[&str] = &[SONGS, SETS];
 /// How many files, and folders in `Songs`, are looked into to tell what a folder is.
 const FIRST: usize = 20;
 

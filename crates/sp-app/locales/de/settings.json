@@ -270,6 +270,7 @@
   "settings.find.downloads": "Downloads",
   "settings.find.desktop": "Desktop",
   "settings.find.softprojector": "SoftProjector-Ordner",
+  "settings.find.openlp": "OpenLP-Ordner",
   "settings.find.choose_folder": "Ordner wählen…",
   "settings.find.another": "Anderen Ordner durchsuchen…",
   "settings.find.find": "Suchen",

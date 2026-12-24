@@ -1001,7 +1001,7 @@ mod tests {
         for video in media::VIDEOS {
             assert!(endings.contains(&video), "{video} can't be chosen: {endings:?}");
         }
-        for other in ["pptx", "key", "pdf", "png", "txt", "pro", "xml"] {
+        for other in ["pptx", "key", "pdf", "png", "txt", "pro", "xml", "qsp", "sqlite"] {
             assert!(endings.contains(&other), "{other} can't be chosen: {endings:?}");
         }
     }

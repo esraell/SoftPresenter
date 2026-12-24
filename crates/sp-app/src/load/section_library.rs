@@ -14,25 +14,36 @@ use super::library_folder::is_folder;
 use super::song_pair::read_at_one_moment;
 use super::verse_library::{in_cloud_by, is_file, must_be_file};
 use super::{Refused, Why, file_name, has_extension, openlyrics, unreadable};
-use crate::find_songs::{Marks, marks};
+use crate::find_songs::{Marks, marks, only_in_cloud};
 
 /// The name of the database's files, and what they end in.
 const DATABASE: &str = "database_new";
 const ITS_FILES: [&str; 5] = ["script", "log", "lobs", "data", "properties"];
 
 /// True for a song pack, and for the program's own database, which [`read_each`] refuses with what to
-/// do. It opens the file that may be a pack: it is asked of one that isn't only in the cloud. The
-/// database is told by its names, and nothing in it is opened.
+/// do. It opens the file that may be a pack, unless it is only in the cloud. The database is told by
+/// its names, and nothing in it is opened.
 pub fn is_one(path: &Path) -> bool {
     is_pack(path) || is_database(path)
 }
 
 fn is_pack(path: &Path) -> bool {
     let mut head = Vec::new();
-    has_extension(path, "qsp")
+    has_extension(path, super::SONG_PACK_ENDING)
         && must_be_file(path).is_ok()
+        && !only_in_cloud(path)
         && std::fs::File::open(path).is_ok_and(|file| file.take(4).read_to_end(&mut head).is_ok())
         && sp_model::bounded_zip::is_zip(&head)
+}
+
+/// True for the name of a pack, or of one of the database's files. The disk isn't looked at.
+pub fn is_named(path: &Path) -> bool {
+    has_extension(path, super::SONG_PACK_ENDING) || is_database_file(path)
+}
+
+fn is_database_file(path: &Path) -> bool {
+    path.file_stem().is_some_and(|name| name.eq_ignore_ascii_case(DATABASE))
+        && ITS_FILES.iter().any(|ending| has_extension(path, ending))
 }
 
 /// One of the database's files, or the folder they are in. (Not the folder that one is in: there may
@@ -41,9 +52,7 @@ fn is_database(path: &Path) -> bool {
     if is_folder(path) {
         return is_file(&path.join(format!("{DATABASE}.script")));
     }
-    path.file_stem().is_some_and(|name| name.eq_ignore_ascii_case(DATABASE))
-        && ITS_FILES.iter().any(|ending| has_extension(path, ending))
-        && is_file(path)
+    is_database_file(path) && is_file(path)
 }
 
 /// Every song of the pack, handed to `each` as it is read, then what stays behind, until `until`

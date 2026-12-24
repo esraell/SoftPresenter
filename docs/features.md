@@ -650,14 +650,30 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   than the Latin one has been tried yet. Files that are damaged or made to do harm are refused, or read within limits:
   256 MB a file, 200,000 songs, 2 MB of words and 2,000 slides a song. This is shown with files made for
   the tests, two of them by SQLite itself.
+- **Bringing songs across from OpenLP and Quelea.** OpenLP keeps its songs in one database,
+  `songs.sqlite`, in its folder of data; Quelea saves chosen songs as a song pack (`.qsp`). Import
+  files, a drop, Find songs on this computer and `sp song import` take the database, the folder of data
+  (`openlp`, or the folder in it) and a pack. Each song comes with its parts, its order, its details and
+  its translation; one of OpenLP's goes into a library named after its songbook. What doesn't come is
+  counted by kind (chords, notes, themes, Bibles) in a line of the notice, or in the report Find leaves.
+  A database with changes waiting beside it, or one that changes while it is read, brings nothing in,
+  and it says to close the program first. Quelea's own database can't be read: choosing one of its
+  files, or its folder `database_new`, says to export the songs there as a pack. Both files are read
+  whole, 256 MB at most, one library at a time, and never changed. This is shown with files made for the
+  tests, not with files either program saved.
+  Find also takes a folder `Songs` of song files without an ending, whose lyrics are lines with marks
+  (`[V1]`, `[C]`), with the sets in the folder `Sets` beside it as playlists. Such a folder dropped or
+  chosen brings its songs, and says that Find brings its playlists.
 - **Finding the songs already on this computer.** Settings › Song files › Find songs on this
   computer looks, at any time, for what the song import reads: SoftProjector's songbooks
   (`.sps`, zipped or not) and its database `spData.sqlite` (where SoftProjector keeps it on each
   system: beside its program, its VirtualStore copy or ProgramData on Windows, inside the app on
-  a Mac), EasyWorship's libraries (above; on Windows also in Public Documents),
+  a Mac), EasyWorship's libraries (above; on Windows also in Public Documents), OpenLP's songs and Quelea's packs
+  (above), folders of songs with marks (above),
   folders of `.pro` song documents (a library), and folders of song files (ChordPro and
   lyric files, SoftPresenter's own, and `.txt` whose words name a song's parts). It looks in
-  Documents, Downloads, Desktop and SoftProjector's folder, and in any folder added with Choose
+  Documents, Downloads, Desktop and SoftProjector's folder, in OpenLP's folder where this computer has one (`openlp` in the user's
+  application data; one moved elsewhere has to be added), and in any folder added with Choose
   a Folder… (Search Another Folder… once a search has found nothing), on a thread of its own.
   Before a search the card is one line, Look for songs you already have, whose sentence says
   where it looks, a folder added joining it ("…SoftProjector's folder and Worship songs."), and

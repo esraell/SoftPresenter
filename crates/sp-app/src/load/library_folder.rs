@@ -151,7 +151,7 @@ pub(super) fn unknown(path: &Path) -> LeftBehind {
 }
 
 /// Adds to the count of a kind, with the first few names.
-pub(super) fn add(all: &mut Vec<LeftBehind>, more: LeftBehind) {
+pub(crate) fn add(all: &mut Vec<LeftBehind>, more: LeftBehind) {
     const NAMES: usize = 5;
     let Some(kind) = all.iter_mut().find(|kind| kind.kind == more.kind) else {
         all.push(more);

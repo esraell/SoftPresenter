@@ -175,9 +175,12 @@ pub enum Usual {
     Downloads,
     Desktop,
     SoftProjector,
+    /// OpenLP's folder of data: looked in only where there is one.
+    OpenLp,
 }
 
 impl Usual {
+    /// Those a search always names.
     pub const ALL: [Usual; 4] = [Usual::Documents, Usual::Downloads, Usual::Desktop, Usual::SoftProjector];
 
     /// Its name, as the card's chips and rows say it.
@@ -187,6 +190,7 @@ impl Usual {
             Usual::Downloads => t("settings.find.downloads", "Downloads"),
             Usual::Desktop => t("settings.find.desktop", "Desktop"),
             Usual::SoftProjector => t("settings.find.softprojector", "SoftProjector\u{2019}s folder"),
+            Usual::OpenLp => t("settings.find.openlp", "OpenLP\u{2019}s folder"),
         }
     }
 }
@@ -220,6 +224,7 @@ impl Where {
     pub fn words(&self) -> String {
         let first = match &self.place {
             PlaceName::Usual(Usual::SoftProjector) => "SoftProjector".to_owned(),
+            PlaceName::Usual(Usual::OpenLp) => "OpenLP".to_owned(),
             other => other.words(),
         };
         std::iter::once(first).chain(self.parts.iter().cloned()).collect::<Vec<_>>().join(" \u{203a} ")
@@ -233,7 +238,7 @@ pub enum Kind {
     Songbook,
     /// Another worship program's songs, kept in two databases side by side (`load::song_pair`).
     Database,
-    /// Another program's library that is a folder as a whole (`load::library`).
+    /// Another program's library that is a folder as a whole, or one file (`load::library`).
     Folder,
     /// A folder of song documents.
     Library,
@@ -667,6 +672,10 @@ pub fn places(added: &[PathBuf]) -> Vec<Looked> {
             shallow: *usual == Usual::SoftProjector,
         })
         .collect();
+    let its: Vec<PathBuf> = home.iter().flat_map(|home| usual_folders(Usual::OpenLp, home)).collect();
+    if its.iter().any(|folder| folder.is_dir()) {
+        places.push(Looked { name: PlaceName::Usual(Usual::OpenLp), folders: its, shallow: false });
+    }
     places.extend(added.iter().map(|folder| Looked {
         name: PlaceName::Folder(folder_name(folder)),
         folders: vec![folder.clone()],
@@ -736,6 +745,7 @@ fn usual_folders(usual: Usual, home: &Path) -> Vec<PathBuf> {
             Usual::Downloads => home.join("Downloads"),
             Usual::Desktop => home.join("Desktop"),
             Usual::SoftProjector => home.join("SoftProjector"),
+            Usual::OpenLp => home.join("OpenLP"),
         }];
     }
     let own = |name: &str, xdg: &str| -> Vec<PathBuf> {
@@ -767,6 +777,13 @@ fn usual_folders(usual: Usual, home: &Path) -> Vec<PathBuf> {
         Usual::Downloads => own("Downloads", "XDG_DOWNLOAD_DIR"),
         Usual::Desktop => own("Desktop", "XDG_DESKTOP_DIR"),
         Usual::SoftProjector => softprojector_folders(home),
+        // Its folder of data is this one, or in it ("data" on Windows). Somebody who moved it adds it.
+        Usual::OpenLp if cfg!(windows) => {
+            let roaming = var("APPDATA").unwrap_or_else(|| home.join("AppData").join("Roaming"));
+            vec![roaming.join("openlp")]
+        }
+        Usual::OpenLp if cfg!(target_os = "macos") => vec![home.join("Library/Application Support/openlp")],
+        Usual::OpenLp => vec![home.join(".local/share/openlp")],
     }
 }
 
@@ -1065,10 +1082,11 @@ impl<'a> Walk<'a> {
         });
     }
 
-    /// Whether a place's folder, or one in it, is one library as a whole. A usual place is not:
-    /// what else is in Documents would never be listed.
+    /// Whether a place's folder, or one in it, is one library as a whole. A usual place is not, but
+    /// for a program's own: what else is in Documents would never be listed.
     fn is_library(&self, dir: &Path, at: &Where, depth: usize, shallow: bool) -> bool {
-        !shallow && (depth > 0 || matches!(at.place, PlaceName::Folder(_))) && load::library::is_folder(dir)
+        let may_be = matches!(at.place, PlaceName::Folder(_) | PlaceName::Usual(Usual::OpenLp));
+        !shallow && (depth > 0 || may_be) && load::library::is_folder(dir)
     }
 
     /// Looks in a folder: whether it is one library as a whole, and nothing in it is listed by
@@ -1194,7 +1212,7 @@ impl<'a> Walk<'a> {
             let name = book.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
             self.say(Found::Source(Box::new(Source {
                 name,
-                kind: Kind::Songbook,
+                kind: if has_ending(&book, load::SONG_PACK_ENDING) { Kind::Folder } else { Kind::Songbook },
                 place: at.clone(),
                 path: book,
                 read: Read::Nothing,
@@ -1260,7 +1278,7 @@ pub(crate) fn passed_over(name: &str) -> bool {
 /// What a file may hold, by its name alone.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Ending {
-    /// `.sps`, `.sqlite` or `.zip`, or the `Songs.db` of a pair of databases.
+    /// `.sps`, `.sqlite`, `.zip` or `.qsp`, or the `Songs.db` of a pair of databases.
     Songbook,
     /// A song document (`.pro`).
     Document,
@@ -1272,7 +1290,9 @@ enum Ending {
 
 /// What a file may hold, by its name (`shallow`: songbooks only).
 fn ending_of(path: &Path, shallow: bool) -> Option<Ending> {
-    if ["sps", "sqlite", "zip"].iter().any(|ending| has_ending(path, ending)) || load::song_pair::is_library(path) {
+    if ["sps", "sqlite", "zip", load::SONG_PACK_ENDING].iter().any(|ending| has_ending(path, ending))
+        || load::song_pair::is_library(path)
+    {
         return Some(Ending::Songbook);
     }
     if shallow {
@@ -1387,7 +1407,7 @@ fn mac_dataless(flags: u32) -> bool {
     flags & SF_DATALESS != 0
 }
 
-/// Whether a file may be a songbook: `.sps`, `.sqlite` and zips that list one.
+/// Whether a file may be a songbook: `.sps`, `.sqlite`, zips that list one, and song packs.
 fn is_songbook_file(path: &Path) -> bool {
     let ending = path.extension().map(|ending| ending.to_string_lossy().to_lowercase()).unwrap_or_default();
     match ending.as_str() {
@@ -1395,6 +1415,7 @@ fn is_songbook_file(path: &Path) -> bool {
         "db" => load::song_pair::is_library(path),
         // Only a zip's list of names is read, and only for a zip small enough to be one.
         "zip" => load::is_songbook(path),
+        load::SONG_PACK_ENDING => load::library::is_file(path),
         _ => false,
     }
 }
@@ -1418,6 +1439,9 @@ fn songbook_sources(
 ) -> Result<Vec<Source>, Cut> {
     if load::song_pair::is_one(path) {
         return library_source(path, place, Kind::Database, known, lists, until).map(|source| vec![source]);
+    }
+    if load::library::is_file(path) {
+        return library_source(path, place, Kind::Folder, known, lists, until).map(|source| vec![source]);
     }
     let file_name = path.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
     // Songs naming no songbook are named after the file: SoftProjector's own database's are its
@@ -1498,7 +1522,7 @@ fn library_source(
     until: &dyn Fn() -> bool,
 ) -> Result<Source, Cut> {
     let mut counted = Counted::default();
-    let name = library_name(place, kind);
+    let name = named_by_file(path, kind).unwrap_or_else(|| library_name(place, kind));
     // As its songs come in: one in no library by name goes into the source's own.
     let library_of = |library: Option<&str>| -> Option<Arc<str>> { Some(Arc::from(library.unwrap_or(&name))) };
     let (mut out, mut said) = (0, Vec::new());
@@ -1508,25 +1532,28 @@ fn library_source(
     let (mut playlists, mut left): (Vec<playlists_in::Found>, Vec<LeftBehind>) = Default::default();
     let (before, mut full) = (lists.borrow().held(), false);
     let read = load::library::read_each(path, until, &mut |carried| match carried {
-        Carried::Song(stored) => match stored.song {
-            Ok(song) => {
-                let files = load::Files::Carried(&stored.behind, &stored.boxes);
-                let hash = counted.count((song, files), path, &[], known);
-                let library = library_of(stored.library.as_deref());
-                if let Some(listed) = counted.listed.last_mut() {
-                    listed.library.clone_from(&library);
+        Carried::Song(stored) => {
+            stored.left.into_iter().for_each(|kind| load::add_left(&mut left, kind));
+            match stored.song {
+                Ok(song) => {
+                    let files = load::Files::Carried(&stored.behind, &stored.boxes);
+                    let hash = counted.count((song, files), path, &[], known);
+                    let library = library_of(stored.library.as_deref());
+                    if let Some(listed) = counted.listed.last_mut() {
+                        listed.library.clone_from(&library);
+                    }
+                    keys.insert(stored.key, (hash, library));
                 }
-                keys.insert(stored.key, (hash, library));
+                Err(why) => {
+                    out += 1;
+                    counted.listed.push(Listed {
+                        title: load::song_pair::title_words(&stored.title),
+                        is: Is::Out(why),
+                        library: library_of(stored.library.as_deref()),
+                    });
+                }
             }
-            Err(why) => {
-                out += 1;
-                counted.listed.push(Listed {
-                    title: load::song_pair::title_words(&stored.title),
-                    is: Is::Out(why),
-                    library: library_of(stored.library.as_deref()),
-                });
-            }
-        },
+        }
         Carried::Said(what) => said.push(what),
         Carried::Playlist(_) if full => {}
         Carried::Playlist(list) => {
@@ -1631,17 +1658,27 @@ fn leave(left: &mut Vec<LeftBehind>, kind: LeftKind, name: String) {
 /// only say what is in them ("…\First Church\v6.1\Databases\Data" is First Church); Songs, as its
 /// file, when no folder says more. One that is itself a folder somebody added has that one's name.
 fn library_name(place: &Where, kind: Kind) -> String {
-    let says_nothing = |name: &&String| {
-        let lower = name.to_lowercase();
-        let version = lower.strip_prefix('v').is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
-        version || ["data", "databases", "default", "songs"].contains(&lower.as_str())
-    };
     let itself = match &place.place {
-        PlaceName::Folder(name) if kind == Kind::Folder => Some(name),
+        PlaceName::Folder(name) if kind == Kind::Folder => Some(name.clone()),
+        PlaceName::Usual(Usual::OpenLp) => Some("OpenLP".to_owned()),
         _ => None,
     };
-    let named = place.parts.iter().rev().chain(itself).find(|name| !says_nothing(name));
+    let named = place.parts.iter().rev().chain(&itself).find(|name| !says_nothing(name));
     named.cloned().unwrap_or_else(|| "Songs".to_owned())
+}
+
+/// Whether a folder's or file's name only says what is in it, not whose it is.
+pub(crate) fn says_nothing(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    let version = lower.strip_prefix('v').is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
+    version || ["data", "databases", "default", "songs"].contains(&lower.as_str())
+}
+
+/// The name a library that is one file has from it, when that says whose it is.
+fn named_by_file(path: &Path, kind: Kind) -> Option<String> {
+    let is_one = kind == Kind::Folder && path.is_file();
+    let name = path.file_stem().filter(|_| is_one)?.to_string_lossy().into_owned();
+    (!says_nothing(&name)).then_some(name)
 }
 
 /// What the log says of a songbook found that couldn't be read: its ending, size and what it
@@ -1999,6 +2036,9 @@ pub(crate) fn read_within(
             Carried::Song(stored) if source.passes(stored.library.as_deref(), &stored.key) => {}
             Carried::Song(stored) => match stored.song {
                 Ok(song) => {
+                    // (No reader in the list hands over a picture or video. One that does needs them
+                    // here too, looked for as a song document's are: the song's key has them.)
+                    debug_assert!(stored.behind.is_empty() && stored.boxes.is_empty());
                     let read = load::ImportedFile {
                         wordless: stored.wordless,
                         library: stored.library,
@@ -2973,6 +3013,76 @@ pub(crate) mod tests {
         let found = search(at(&tree, &["Documents"]), Library::default(), Vec::new());
         assert_eq!((found.len(), found[0].why.clone()), (1, Some(load::Why::OpenElsewhere)));
         assert!(!found[0].can_import() && !found[0].can_choose());
+    }
+
+    #[test]
+    fn a_library_in_one_file_and_its_programs_folder_of_data_are_found() {
+        use sp_model::{song_pack_example, verse_database_example};
+        let tree = Tree::new("file-libraries");
+        let songs = verse_database_example::small();
+        tree.write("OpenLP/data/songs/songs.sqlite", &songs);
+        tree.write("OpenLP/data/bibles/Old Bible.sqlite", b"");
+        tree.write("Copies/openlp/songs.sqlite", &songs);
+        tree.write("Copies/openlp/Hill.cho", b"{title: Hill}\n{start_of_verse}\nUp the hill\n{end_of_verse}\n");
+        tree.write("Packs/Sunday.qsp", &song_pack_example::small());
+        tree.write("Packs/Empty.qsp", &song_pack_example::pack(&[("notes.txt", b"Buy lamps")]));
+        tree.write("Packs/No pack.qsp", b"Buy lamps");
+        tree.write("Packs/.hidden.qsp", &song_pack_example::small());
+        tree.write("Packs/Away (cloud).qsp", &song_pack_example::small());
+        tree.write("Packs/Copy (hidden).qsp", &song_pack_example::small());
+        tree.write("Packs/database_new/database_new.script", b"CREATE SCHEMA PUBLIC\n");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(tree.0.join("Packs/Sunday.qsp"), tree.0.join("Packs/Link.qsp")).unwrap();
+        let its = Looked { name: PlaceName::Usual(Usual::OpenLp), ..at(&tree, &["OpenLP"]).remove(0) };
+        let places = [vec![its], at(&tree, &["Copies", "Packs"])].concat();
+        let found = search_marked(places);
+        let rows: Vec<(&str, String, Kind, usize, bool)> = found
+            .iter()
+            .map(|source| (source.name.as_str(), source.place.words(), source.kind, source.songs, source.can_import()))
+            .collect();
+        let row = |name: &'static str, place: &str, kind: Kind, songs: usize| {
+            (name, place.to_owned(), kind, songs, songs > 0)
+        };
+        assert_eq!(
+            rows,
+            [
+                row("OpenLP", "OpenLP \u{203a} data", Kind::Folder, 3),
+                row("openlp", "Copies \u{203a} openlp", Kind::Folder, 3),
+                // A song beside the database is found as before.
+                row("openlp", "Copies \u{203a} openlp", Kind::SongFiles, 1),
+                row("Away (cloud).qsp", "Packs", Kind::Folder, 0),
+                row("Empty", "Packs", Kind::Folder, 0),
+                row("Sunday", "Packs", Kind::Folder, 3),
+                row("database_new", "Packs \u{203a} database_new", Kind::Folder, 0),
+            ]
+        );
+        let why: Vec<Option<load::Why>> = found.iter().map(|source| source.why.clone()).collect();
+        let (empty, refused) = (Some(load::Why::NoSongs), Some(load::Why::NotSongPack));
+        assert_eq!(why, [None, None, None, None, empty, None, refused]);
+        assert!(found[3].cloud, "it isn't opened");
+        assert!(found[0].left.iter().any(|left| left.kind == LeftKind::Bibles), "{:?}", found[0].left);
+        for source in [&found[0], &found[1], &found[5]] {
+            let (read, problems) = read_again(source, &|| false, &mut Vec::new());
+            let titles: Vec<&str> = read.iter().map(|(read, _)| read.song.title.as_str()).collect();
+            assert_eq!((titles, problems), (vec!["Harbour", "Lantern", "Meadow"], Vec::new()), "{}", source.name);
+        }
+    }
+
+    #[test]
+    fn a_folder_of_songs_with_marks_is_found_with_its_sets_as_playlists() {
+        let tree = Tree::new("marked-found");
+        let song = b"<song><title>Harbour</title><lyrics>[V1]\n Boats at rest\n</lyrics></song>";
+        tree.write("Documents/Worship/Songs/Harbour", song);
+        let set = b"<set><slide_groups><slide_group name=\"Harbour\" type=\"song\"/></slide_groups></set>";
+        tree.write("Documents/Worship/Sets/Sunday", set);
+        // What is beside the two folders is found by itself.
+        tree.write("Documents/Worship/Old/Hill.cho", b"{title: Hill}\n{start_of_verse}\nUp the hill\n");
+        let found = search(at(&tree, &["Documents"]), Library::default(), Vec::new());
+        let kinds: Vec<(&str, Kind)> = found.iter().map(|source| (source.name.as_str(), source.kind)).collect();
+        assert_eq!(kinds, [("Worship", Kind::Folder), ("Old", Kind::SongFiles)]);
+        let [list] = found[0].playlists.as_slice() else { panic!("one playlist: {found:#?}") };
+        assert_eq!((found[0].fresh(), list.new.len(), list.missing), (1, 1, 0));
+        assert_eq!(read_again(&found[0], &|| false, &mut Vec::new()).0.len(), 1);
     }
 
     #[test]

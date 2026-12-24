@@ -282,6 +282,7 @@
   "settings.find.downloads": "Descargas",
   "settings.find.desktop": "Escritorio",
   "settings.find.softprojector": "Carpeta de SoftProjector",
+  "settings.find.openlp": "Carpeta de OpenLP",
   "settings.find.choose_folder": "Elegir una carpeta…",
   "settings.find.another": "Buscar en otra carpeta…",
   "settings.find.find": "Buscar",

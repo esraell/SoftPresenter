@@ -18660,6 +18660,32 @@ fn one_library_of_a_folder_is_brought_in_by_name_and_a_refusal_leaves_nothing_ou
     copy.quit().assert_clean(&run);
 }
 
+/// A song pack another program saved is found and brought in, and that program's own database is
+/// refused with what to do.
+#[test]
+fn a_song_pack_is_found_and_imported_and_its_programs_database_is_refused() {
+    use sp_model::song_pack_example::small;
+    let Some(run) = Run::new("a_song_pack_is_found_and_imported_and_its_programs_database_is_refused") else {
+        return;
+    };
+    let packs = run.file("Packs");
+    std::fs::create_dir_all(packs.join("database_new")).expect("the folders");
+    std::fs::write(packs.join("Sunday.qsp"), small()).expect("the pack");
+    let script = packs.join("database_new/database_new.script");
+    std::fs::write(&script, "CREATE SCHEMA PUBLIC\n").expect("the database");
+    let copy = run.start(&[]);
+    let found = copy.ok(&["songs", "find", "--in", &packs.to_string_lossy()]);
+    let sources = found.data["sources"].as_array().cloned().unwrap_or_default();
+    let rows: Vec<_> = sources.iter().map(|row| (row["name"].as_str(), row["new"].as_u64())).collect();
+    assert_eq!(rows, [(Some("Sunday"), Some(3)), (Some("database_new"), Some(0))], "{}", found.text);
+    assert!(found.text.contains("as a song pack (.qsp)"), "{}", found.text);
+    let brought = copy.ok(&["songs", "find", "--import", "1"]).text;
+    assert!(brought.starts_with("3 songs came in"), "{brought}");
+    assert_eq!(titles_like(&copy, "Lantern"), 1);
+    copy.refused(&["song", "import", &script.to_string_lossy()], "as a song pack (.qsp)");
+    copy.quit().assert_clean(&run);
+}
+
 /// Two presentations of pictures with one title are two, however often their library is brought in;
 /// and a playlist brought in later, with nothing else, has the songs that are here already.
 #[test]

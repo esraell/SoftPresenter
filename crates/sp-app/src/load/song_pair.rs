@@ -10,6 +10,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use super::library::ReadEach;
 use super::{Caution, EachSong, Refused, Why};
 use crate::i18n::{count, t, tf, tn};
 use sp_model::NoWords;
@@ -266,29 +267,53 @@ pub fn wordless_words(songs: &[(String, Vec<String>)]) -> Option<String> {
     })
 }
 
-/// The songs of the library for an import of files, and what is said of those left out, the first
-/// few by name (Find songs on this computer lists every one).
-pub(super) fn import(path: &Path, until: &dyn Fn() -> bool, each: EachSong) -> Result<Vec<Caution>, Refused> {
+/// The songs of the library `read_each` reads for an import of files, and what is said of those left
+/// out, the first few by name (Find songs on this computer lists every one), and of what else is
+/// there and doesn't come.
+pub(super) fn import(
+    path: &Path,
+    read_each: ReadEach,
+    until: &dyn Fn() -> bool,
+    each: EachSong,
+) -> Result<Vec<Caution>, Refused> {
     const NAMED: usize = 5;
+    let (mut lists, mut behind) = (0_usize, Vec::new());
     let (mut came, mut left, mut wordless) = (0_usize, Vec::new(), Vec::new());
     let mut unsure = None;
     read_each(path, until, &mut |carried| match carried {
-        Carried::Song(stored) => match stored.song {
-            Ok(song) => {
-                came += 1;
-                if !stored.wordless.is_empty() {
-                    wordless.push((song.title.clone(), stored.wordless));
+        Carried::Song(stored) => {
+            stored.left.into_iter().for_each(|kind| super::add_left(&mut behind, kind));
+            match stored.song {
+                Ok(song) => {
+                    came += 1;
+                    if !stored.wordless.is_empty() {
+                        wordless.push((song.title.clone(), stored.wordless));
+                    }
+                    each(song, stored.library);
                 }
-                each(song, None);
+                Err(why) => left.push((stored.title, why)),
             }
-            Err(why) => left.push((stored.title, why)),
-        },
+        }
         Carried::Said(Said::UnsureLetters { songs, .. }) => unsure = Some(letters_unsure(path, songs)),
-        // This reader hands over nothing else.
-        Carried::Said(_) | Carried::Playlist(_) | Carried::Media(_) | Carried::Look(_) | Carried::Left(_) => {}
+        Carried::Playlist(_) => lists += 1,
+        Carried::Left(kind) => super::add_left(&mut behind, kind),
+        // None of the readers asked here hands over any of these.
+        Carried::Said(_) | Carried::Media(_) | Carried::Look(_) => {}
     })?;
     let caution = |said: String| Caution { short: said.clone(), said, whole_file: false };
-    let mut cautions: Vec<Caution> = unsure.into_iter().chain(wordless_words(&wordless)).map(caution).collect();
+    let lists = (lists > 0).then(|| {
+        tn(
+            "notices.import.lists_by_find",
+            lists as u64,
+            "{name} has {n} playlist too: Settings \u{203a} Song files \u{203a} Find brings it in.",
+            "{name} has {n} playlists too: Settings \u{203a} Song files \u{203a} Find brings them in.",
+            &[("name", &super::file_name(path))],
+        )
+    });
+    let behind = crate::import_report::also_there(behind.iter().map(|left| (left.kind.name(), left.count)))
+        .map(|said| format!("{}: {said}", super::file_name(path)));
+    let said = unsure.into_iter().chain(wordless_words(&wordless)).chain(lists).chain(behind);
+    let mut cautions: Vec<Caution> = said.map(caution).collect();
     if left.is_empty() {
         if came == 0 && !until() {
             let name = path.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
