@@ -138,6 +138,7 @@ mod setup;
 mod show_cli;
 mod showstate;
 mod slide_cli;
+mod small_window;
 mod song_ids;
 mod song_pack;
 mod song_report;

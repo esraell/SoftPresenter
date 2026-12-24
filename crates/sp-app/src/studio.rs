@@ -21,6 +21,7 @@ use crate::i18n::{t, tf, tk, tn, ts};
 use crate::icons::{self, Icon};
 use crate::kit;
 use crate::quick_help::Hint;
+use crate::small_window::RIGHT_INSET;
 use crate::timers::Timer;
 
 // A dark, quiet window built like a piece of equipment: greys in steps, each thing that sits on
@@ -6399,17 +6400,8 @@ fn playlist_items(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, command
         carry_out_item_ask(show, state, commands, ask);
     }
 }
-/// The least room kept for what is under Clear All (the tool tabs and the open one's
-/// contents). In a window too short for it the preview's picture gives up height, down to
-/// [`LEAST_PICTURE`], so the keys under it move up; this depends only on the window's height,
-/// never on what is on screen. Two rows of tab keys, their spacing and the gap before the page
-/// take 77 points, leaving 101 for the page; the room kept for the video's rows
-/// ([`VIDEO_ROOM_ADDED`]) then comes out of the page, never out of the picture.
-const LEAST_BODY: f32 = 178.0;
 /// Room for the tab keys and the top of the open tab while the video controls are open.
 const LEAST_BODY_WITH_VIDEO_CONTROLS: f32 = 150.0;
-/// The least height of the preview's picture in a short window (it is 180 in a tall one).
-const LEAST_PICTURE: f32 = 112.0;
 /// The height kept under the preview's readout for its last line (see [`next_line`]), always, so
 /// nothing moves when it says nothing.
 const NEXT_LINE: f32 = 16.0;
@@ -6418,13 +6410,9 @@ const READOUT_LINE: f32 = 17.0;
 /// How wide the readout's figure is kept, whatever it says: a slide's place, a video's time
 /// left, a video input's time on screen.
 const READOUT_FIGURE: f32 = 64.0;
-/// A window less tall than this is a short one: the right column's keys are less tall in it.
-pub const SHORT_WINDOW: f32 = 780.0;
 /// The size of a layer key's name, and the least it is set at to fit its key.
 const LAYER_NAME: f32 = 11.0;
 const LAYER_NAME_LEAST: f32 = 8.5;
-/// How far in from the right column's panel what is in it stands, on every side.
-const RIGHT_INSET: f32 = 10.0;
 
 /// Whether anything is on the audience screens: one of the five layers they show (a slide, held
 /// even with its words hidden; media; props; a message; an announcement). The sixth layer, the
@@ -6462,16 +6450,13 @@ pub fn right_column(
     let shown = right_panel().show(ui, |ui| {
         let viewport = ui.max_rect();
         let fold = video_fold_room(state);
-        // In a short window the keys are less tall and the picture gives up some height.
-        // Base this on the closed layout so opening the fold moves the keys by its full height.
-        let short = ui.ctx().content_rect().height() < SHORT_WINDOW;
-        let (key_tall, clear_tall, above_tabs) = if short { (36.0, 40.0, 12.0) } else { (44.0, 50.0, 18.0) };
-        let fixed_height =
-            10.0 + PREVIEW_HEIGHT + NEXT_LINE + 12.0 + key_tall + 10.0 + key_tall + 13.0 + clear_tall + above_tabs;
-        let body_room = viewport.height() - RIGHT_INSET - fixed_height;
-        // The picture gives up the height it would without the video's rows: their room comes
-        // out of the page under the tab keys.
-        let short_by = (LEAST_BODY - (body_room + VIDEO_ROOM_ADDED)).clamp(0.0, 180.0 - LEAST_PICTURE);
+        // In a short window the keys are less tall and the picture gives up some height, by the
+        // window's height alone (`small_window`). It is worked out with the fold closed, so
+        // opening the fold moves the keys by its full height.
+        let window_tall = ui.ctx().content_rect().height();
+        let form = crate::small_window::right_column(window_tall, viewport.height(), PREVIEW_HEIGHT + NEXT_LINE);
+        let (key_tall, clear_tall, above_tabs) = (form.key, form.clear, form.over_tabs);
+        let short_by = form.picture_less;
         let contents = |ui: &mut egui::Ui, column: Rect| {
             ui.allocate_rect(column, Sense::hover());
             const SIDE: f32 = RIGHT_INSET;
@@ -6501,7 +6486,7 @@ pub fn right_column(
             // The six layer keys: each is lit while its layer shows, and clears that layer alone. They
             // stand in the order the screens stack the layers, from the back: the media, the slide,
             // the announcements, the props, the message on top; then the audio, which is heard.
-            let keys_top = block.max.y + fold + 12.0;
+            let keys_top = block.max.y + fold + form.over_keys;
             let each = (width - 2.0 * 7.0) / 3.0;
             // Each key's hint names the keys that clear its layer now, as Settings › Keys has them.
             let table = state.keys.clone();
@@ -6560,7 +6545,7 @@ pub fn right_column(
             for (place, ((name_key, name_english), layer, held, hint)) in layers.into_iter().enumerate() {
                 // Lit while its layer shows; a layer with something on it has something to clear.
                 let lit = if layer == Layer::Slides { slide_lit } else { held };
-                let row = keys_top + (key_tall + 10.0) * (place / 3) as f32;
+                let row = keys_top + (key_tall + form.between_keys) * (place / 3) as f32;
                 let rect =
                     Rect::from_min_size(pos2(left + (each + 7.0) * (place % 3) as f32, row), vec2(each, key_tall));
                 let id = egui::Id::unique(("layer key", place));
@@ -6606,8 +6591,10 @@ pub fn right_column(
             // does, always in its place. Pressed, what is left of its edge keeps its own colour:
             // grey when it is grey, dark orange when it is orange.
             let any_live = on_screen || audio || state.stage_message_live;
-            let rect =
-                Rect::from_min_size(pos2(left, keys_top + 2.0 * key_tall + 10.0 + 13.0), vec2(width, clear_tall));
+            let rect = Rect::from_min_size(
+                pos2(left, keys_top + 2.0 * key_tall + form.between_keys + form.over_clear),
+                vec2(width, clear_tall),
+            );
             let id = egui::Id::unique("clear all");
             let amount = kit::lit_amount(ui.ctx(), id, any_live, with_slides);
             let (response, face) = kit::key(ui, rect, id, &clear_all_look(amount));
@@ -6626,7 +6613,7 @@ pub fn right_column(
                 Rect::from_min_max(pos2(left, rect.max.y + above_tabs), pos2(left + width, column.max.y - SIDE));
             column_body(ui, under, state, body);
         };
-        let overflow = LEAST_BODY_WITH_VIDEO_CONTROLS - (body_room + short_by - fold);
+        let overflow = LEAST_BODY_WITH_VIDEO_CONTROLS - (form.body() - fold);
         if fold > 0.0 && overflow > 0.0 {
             // Scroll the whole column only when the open controls leave too little room for
             // the tools. The scroll offset shifts the preview and the layer keys together.
@@ -7132,7 +7119,7 @@ const VIDEO_GAP: f32 = 7.0;
 const VIDEO_HANDLE: f32 = 26.0;
 const VIDEO_ROOM: f32 = VIDEO_ROW + VIDEO_GAP + VIDEO_HANDLE;
 /// How much more the video's rows take than the one 30-point row before them.
-const VIDEO_ROOM_ADDED: f32 = VIDEO_ROOM - 30.0;
+pub(crate) const VIDEO_ROOM_ADDED: f32 = VIDEO_ROOM - 30.0;
 const PREVIEW_HEIGHT: f32 = 316.0 + VIDEO_ROOM_ADDED;
 /// The room inside the box's edge, and between its rows, as the design has them.
 const VIDEO_FOLD_PADDING: f32 = 9.0;
@@ -13521,6 +13508,28 @@ pub mod tests {
         // 101 points, less the room kept for the video's rows, which the page gives up.
         assert!((page - (101.0 - VIDEO_ROOM_ADDED)).abs() <= 1.0, "room for the open tab: {page}");
         assert_eq!(tall_preview, Some(PREVIEW_HEIGHT + NEXT_LINE));
+        // A display that can't hold the least window lays it out lower than the least layout
+        // (`small_window`): 1920 × 1080 at 175% and at 200%, and lower still. The keys are lower
+        // and closer, the picture smaller; every key is whole, in order, none over another.
+        for low in [vec2(1317.0, 627.0), vec2(1297.0, 610.0), vec2(1150.0, 535.0)] {
+            let (low_layers, low_clear, low_tabs, low_preview, _) = places(low);
+            assert!(low_layers[0].height() < layers[0].height() && low_clear.height() < clear.height(), "{low:?}");
+            assert!(low_layers[0].height() >= LEAST_CLICK, "{low:?}");
+            assert!((low_layers[0].width() - layers[0].width()).abs() < 0.01, "{low:?}");
+            assert!(low_layers[3].min.y >= low_layers[0].max.y, "{low:?}: {low_layers:?}");
+            assert!(low_clear.min.y >= low_layers[5].max.y && low_tabs[0].min.y >= low_clear.max.y, "{low:?}");
+            let foot = low_tabs.iter().map(|tab| tab.max.y).fold(0.0, f32::max);
+            assert!(foot <= low.y - GAP, "{low:?}: the tab keys end at {foot}");
+            assert!((low_tabs[0].size() - usual_tabs[0].size()).length() < 0.01, "{low:?}");
+            // The picture has given up height, and keeps its least.
+            let block = low_preview.expect("the preview block");
+            let least =
+                PREVIEW_HEIGHT + NEXT_LINE - (crate::small_window::PICTURE - crate::small_window::LEAST_PICTURE_LOW);
+            assert!(block < PREVIEW_HEIGHT + NEXT_LINE && block >= least - 0.01, "{low:?}: {block}");
+        }
+        // Lower than any display gives: Clear All and the layer keys are the last to go.
+        let (low_layers, low_clear, _, _, _) = places(vec2(1150.0, 470.0));
+        assert!(low_clear.max.y <= 470.0 - GAP && low_clear.min.y >= low_layers[5].max.y, "{low_clear:?}");
     }
 
     #[test]
