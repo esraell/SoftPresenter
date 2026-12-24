@@ -6432,7 +6432,7 @@ impl App {
         if let Some(at) = at {
             // A video that plays goes up without its still, which couldn't be read.
             let item = &self.show.media()[at];
-            let shows = read || (media::is_video(&item.path) && media_refusal(&running.home_state, item).is_none());
+            let shows = read || (media::is_video(&item.path) && running.home_state.media_refusal(item).is_none());
             if shows {
                 self.apply(vec![Command::ShowMedia(at)]);
                 // In a media playlist its time counts from now.
