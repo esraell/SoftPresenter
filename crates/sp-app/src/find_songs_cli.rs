@@ -168,6 +168,30 @@ fn quit_words(came: usize, all_songs: bool, (made, lists): (usize, usize)) -> St
     format!("SoftPresenter is quitting: {came} songs came in{rest}{lists}.")
 }
 
+/// The songs an import takes of those read of a source, in the order they come in: those its playlists
+/// chosen name (`wanted`, by their keys), and with its songs ticked all but those `without`. A song that
+/// a library left out has too comes from the one that comes, whichever was read first: the first of
+/// two alike is the one that comes in.
+fn to_take(
+    source: &Source,
+    mut songs: Vec<find_songs::ReadSong>,
+    wanted: &HashSet<String>,
+    without: Option<&HashSet<u64>>,
+) -> impl Iterator<Item = find_songs::ReadSong> {
+    if !source.libraries.out.is_empty() {
+        songs.sort_by_key(|(read, _)| source.is_out(read.library.as_deref()));
+    }
+    songs.into_iter().filter(move |(read, path)| {
+        read.key.as_ref().is_some_and(|key| wanted.contains(key))
+            || without.is_some_and(|without| {
+                without.is_empty() || {
+                    let song = crate::load::as_imported(read.song.clone(), path);
+                    !without.contains(&find_songs::key_hash(&crate::load::import_key(&song)))
+                }
+            })
+    })
+}
+
 /// The libraries of a source that come, by name, when others of it are left out.
 fn libraries_taken(source: &Source) -> Vec<String> {
     if source.libraries.out.is_empty() {
@@ -459,7 +483,7 @@ impl crate::App {
                     for (at, source) in reading.iter().enumerate() {
                         let mut out = Vec::new();
                         let until = || stopping.load(Ordering::Relaxed);
-                        let (mut songs, problems) = find_songs::read_within(source, &until, &mut out, &mut room);
+                        let (songs, problems) = find_songs::read_within(source, &until, &mut out, &mut room);
                         if until() {
                             break;
                         }
@@ -470,19 +494,8 @@ impl crate::App {
                         if with_songs[at] && !out.is_empty() {
                             let _ = tx.send(Taken::Out(out));
                         }
-                        // A song that a library left out has too is taken from the one that comes.
-                        if !source.libraries.out.is_empty() {
-                            songs.sort_by_key(|(read, _)| source.is_out(read.library.as_deref()));
-                        }
-                        let ticked = |(read, path): &find_songs::ReadSong| {
-                            read.key.as_ref().is_some_and(|key| wanted[at].contains(key))
-                                || with_songs[at]
-                                    && (without.is_empty() || {
-                                        let song = crate::load::as_imported(read.song.clone(), path);
-                                        !without.contains(&find_songs::key_hash(&crate::load::import_key(&song)))
-                                    })
-                        };
-                        let mut songs = songs.into_iter().filter(ticked).peekable();
+                        let ticked = with_songs[at].then_some(&without);
+                        let mut songs = to_take(source, songs, &wanted[at], ticked).peekable();
                         while songs.peek().is_some() {
                             let batch: Vec<_> = songs.by_ref().take(if slow.is_zero() { BATCH } else { 1 }).collect();
                             if !slow.is_zero() {
@@ -1157,7 +1170,10 @@ fn libraries_called(names: &[Arc<str>], words: &[String]) -> Result<Vec<usize>, 
 
 #[cfg(test)]
 mod tests {
-    use super::{libraries_taken, quit_words, take_only};
+    use std::collections::HashSet;
+    use std::path::PathBuf;
+
+    use super::{libraries_taken, quit_words, take_only, to_take};
     use crate::find_songs::tests::two_libraries;
 
     #[test]
@@ -1187,6 +1203,50 @@ mod tests {
         });
         assert!(take_only(&mut card, 0, &named(&["main"])).unwrap_err().starts_with("Several libraries"));
         assert_eq!(take_only(&mut card, 0, &named(&["MAIN"])).unwrap().0, ["MAIN"]);
+    }
+
+    /// The first of two songs alike is the one that comes in, so where it comes from is the order.
+    #[test]
+    fn a_song_in_a_library_left_out_too_comes_from_the_one_that_comes_in_either_order() {
+        let mut card = two_libraries();
+        card.leave_library(0, "Old copy", true);
+        let source = &card.sources[0];
+        let read = |library: &str, title: &str| {
+            let song = sp_model::parse_song_text(title, "[Verse 1]\nA light on the water");
+            let read = crate::load::ImportedFile {
+                library: Some(library.to_owned()),
+                key: Some(format!("{library}/{title}")),
+                ..crate::load::ImportedFile::words(song)
+            };
+            (read, PathBuf::from("Church"))
+        };
+        let hash = |(read, path): &crate::find_songs::ReadSong| {
+            let song = crate::load::as_imported(read.song.clone(), path);
+            crate::find_songs::key_hash(&crate::load::import_key(&song))
+        };
+        let wanted = HashSet::from(["Old copy/Harbour".to_owned()]);
+        let came = |songs: Vec<_>, without: Option<&HashSet<u64>>| -> Vec<String> {
+            let mut have = HashSet::new();
+            let first = to_take(source, songs, &wanted, without).filter(|read| have.insert(hash(read)));
+            first.map(|(read, _)| read.key.unwrap()).collect()
+        };
+        let both = || [read("Main", "Harbour"), read("Old copy", "Harbour")];
+        let [main, old] = both();
+        let unticked = HashSet::from([hash(&main)]);
+        assert_eq!(hash(&main), hash(&old), "one song");
+        for turned in [false, true] {
+            let songs = || {
+                let mut songs = Vec::from(both());
+                if turned {
+                    songs.reverse();
+                }
+                songs
+            };
+            assert_eq!(came(songs(), Some(&HashSet::new())), ["Main/Harbour"]);
+            // Unticked in Main, or with Main's songs not coming, it is the playlist that brings it.
+            assert_eq!(came(songs(), Some(&unticked)), ["Old copy/Harbour"]);
+            assert_eq!(came(songs(), None), ["Old copy/Harbour"]);
+        }
     }
 
     #[test]
