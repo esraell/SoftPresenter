@@ -9422,7 +9422,10 @@ const remoteSays = r => !r.ok ? (r.text || 'SoftPresenter said no.')
   : (Array.isArray(r.warnings) ? r.warnings.map(w => w && w.text).filter(t => typeof t === 'string' && t).join('\n') : '');
 // A press (anything not `quiet`) says when it was pressed (`at`, else now), on the app's clock: the app refuses one that comes too late.
 // `parts`: the parts of the state the press counts on, as this page shows them (docs/remote-api.md, `expect`): changed since, it is refused.
-function remoteSend(args, quiet, at = Date.now(), ask, parts) {
+// (Or what they were at an earlier moment, as remoteSeen gave it.) A change is a press too, but remoteChange says what comes of it.
+const remoteSeen = parts => ({ version: REMOTE.version, epoch: REMOTE.epoch, parts });
+function remoteSend(args, how, at = Date.now(), ask, parts) {
+  const quiet = !!how && how !== 'change', expect = Array.isArray(parts) ? remoteSeen(parts) : parts;
   REMOTE.sent.push(args);
   if (!quiet) REMOTE.stepAgain = 0;      // pressed after a Next that waits: see step
   return new Promise(resolve => {
@@ -9433,9 +9436,32 @@ function remoteSend(args, quiet, at = Date.now(), ask, parts) {
     if (!off && REMOTE.waiting.size >= 4) return resolve({ ok: false, text: NO_ANSWER_SAID, busy: true });      // the server lets four wait
     const id = REMOTE.nextId++; REMOTE.waiting.set(id, resolve);
     if (!quiet) setTimeout(() => { if (REMOTE.waiting.get(id) !== resolve) return; REMOTE.overdue.add(id); REMOTE.stepAgain = 0; renderTop(); }, NO_ANSWER);
-    ws.send(JSON.stringify({ type: 'command', id, args: args.map(String), ...(ask ? { ask: String(ask) } : {}), ...(parts ? { expect: { version: REMOTE.version, epoch: REMOTE.epoch, parts } } : {}), ...(quiet || REMOTE.clock === null ? {} : { sent: Math.round(at + REMOTE.clock) }) }));
-  }).then(r => { const says = quiet ? '' : remoteSays(r); if (says) refuse(says); return r; });
+    ws.send(JSON.stringify({ type: 'command', id, args: args.map(String), ...(ask ? { ask: String(ask) } : {}), ...(expect ? { expect } : {}), ...(quiet || REMOTE.clock === null ? {} : { sent: Math.round(at + REMOTE.clock) }) }));
+  }).then(r => { const says = how ? '' : remoteSays(r); if (says) refuse(says); return r; });
 }
+// Every change to what is kept goes to the app through here, and nowhere else: a song, a playlist, a picture. Nothing on this
+// page changes until the app has changed it. `seen`: the parts the change counts on (see remoteSend); when somebody else has
+// changed one of them meanwhile, the app refuses and says so in its own words, and the page shows it as it is now. When the app
+// asks before it does it, its question is this page's sheet, and the same change goes again with the yes. One change at a time:
+// a second one pressed before the first is answered would count on what the first is about to change.
+// The answer is the app's reply; a question not answered with yes is { ok: false, no: true }.
+async function remoteChange(args, seen) {
+  if (pageRole() === 'buttons') { refuse(AT_THE_COMPUTER); return { ok: false }; }
+  if (REMOTE.changing) { refuse(NO_ANSWER_SAID); return { ok: false, busy: true }; }
+  const expect = Array.isArray(seen) ? remoteSeen(seen) : seen || null;
+  const send = async token => { REMOTE.changing = true; try { return await remoteSend(args, 'change', undefined, token, expect); } finally { REMOTE.changing = false; } };
+  let r = await send(); const ask = !r.ok && r.data && r.data.ask;
+  if (ask) {
+    const q = String(ask.question || ''), at = q.lastIndexOf('?') + 1;
+    const yes = await new Promise(done => { remoteConfirm(q.slice(0, at) || q, at ? q.slice(at).trim() : '', String(ask.yes || 'OK'), () => done(true)); state.sheet.shut = () => done(false); });
+    if (!yes) return { ok: false, no: true };
+    r = await send(ask.token);
+  }
+  const says = remoteSays(r); if (says) refuse(says);
+  return r;
+}
+// The same, for a change whose result isn't on view here: the app's own word of it goes in the notices.
+const remoteChangeSaid = (args, seen) => remoteChange(args, seen).then(r => { if (r.ok && r.text) toast(r.text); return r; });
 
 /* ───────── the app's state, as this page's ───────── */
 function emptyDoc() {      // never through clear(): only reads go to the app until someone presses something
@@ -9866,13 +9892,7 @@ remoteWrapA('addInput', orig => { orig(); remoteLookForInputs(); });
 // A media tile's Delete… (16 December): the app takes the item out of the bin, and a file sent from a page with it; the
 // owner: "yes it should be able to remove and add media", the room's phone too. The app asks first, once, in its own words: what
 // still uses it, and whether its file goes too (23 December). It refuses what is on the screens, without a question.
-async function remoteDeleteMedia(m) {
-  const args = ['media', 'delete', REMOTE.mediaById ? m.id : m.num || m.name], said = r => { if (r.ok) { if (r.text) toast(r.text); } else refuse(r.text || 'SoftPresenter said no.'); };
-  const r = await remoteSend(args, true), ask = !r.ok && r.data && r.data.ask;
-  if (!ask) return said(r);
-  const q = String(ask.question || ''), at = q.lastIndexOf('?') + 1;
-  remoteConfirm(q.slice(0, at) || q, at ? q.slice(at).trim() : '', String(ask.yes || 'Delete'), () => remoteSend(args, true, undefined, ask.token).then(said));
-}
+const remoteDeleteMedia = m => remoteChangeSaid(['media', 'delete', REMOTE.mediaById ? m.id : m.num || m.name]);
 remoteWrapA('inputPick', (orig, [id]) => { if (state.sheet && state.sheet.inputFor) return orig([id]); closeSheet(); if (okId(id)) remoteSend(['media', 'input', 'add', id]); });
 remoteWrapA('ndiIn', () => refuse(REASON.settings));
 // What makes or changes things opens nothing here: it says at once where it is done (a form filled in vain helps nobody).
@@ -9909,7 +9929,7 @@ const remoteThemes = () => remoteSend(['themes', '--ids'], true).then(r => { if 
 // A song's theme, transition and loop aren't in the state: the menu opens at once with the three grey, and they are ticked as the app answers
 remoteWrap('songLook', (orig, s) => {
   const id = s.appId || (s.passage ? null : s.num); if (!atBox() || !id) return orig(s);
-  const theme = { t: 'Theme', app: 'change', dim: true, sub: [] }, trans = { t: 'Transition', app: 'change', dim: true, sub: [] }, loop = { t: 'Loop to First Slide', app: 'change', dim: true }, set = (...a) => remoteSend(['song', a[0], id, ...a.slice(1)]);
+  const theme = { t: 'Theme', app: 'change', dim: true, sub: [] }, trans = { t: 'Transition', app: 'change', dim: true, sub: [] }, loop = { t: 'Loop to First Slide', app: 'change', dim: true }, set = (...a) => remoteChange(['song', a[0], id, ...a.slice(1)]);
   remoteSend(['song', 'info', id], true).then(async r => {
     if (!r.ok || !r.data) return refuse(r.text || 'SoftPresenter said no.');
     const themes = await remoteThemes(), d = r.data, plain = k => String(k).replace(/[\s_]/g, '').toLowerCase(), was = d.transition; if (!themes) return;
@@ -9929,13 +9949,13 @@ remoteWrapA('newSong', orig => { if (!atBox()) return refuse(REASON.edit); remot
 remoteWrap('newSongMake', (orig, a) => {
   const pl = state.src.type === 'pl' ? playlist() : null, lib = state.src.type === 'lib' && state.src.id !== 'all' ? byId(DOC.libraries, state.src.id) : null, has = a.words.trim();
   const at = pl ? pl.items.findIndex(i => i.id === state.openItem) : -1, create = $('npCreate'); if (create) create.disabled = true;
-  remoteSend(['song', 'new', a.title, ...(a.start === 'blank' ? ['--blank'] : has ? ['--words', a.words] : []), ...(a.theme ? ['--theme', a.theme] : []),
+  remoteChangeSaid(['song', 'new', a.title, ...(a.start === 'blank' ? ['--blank'] : has ? ['--words', a.words] : []), ...(a.theme ? ['--theme', a.theme] : []),
     ...(pl ? ['--playlist', pl.name, ...(at < 0 ? [] : ['at', String(at + 2)])] : [])]).then(async r => {      // right after the open item, as at the computer
     const open = $('npCreate') === create; if (!r.ok) { if (open && create) create.disabled = false; return; }
-    if (open) closeSheet(); if (r.text) toast(r.text);
+    if (open) closeSheet();
     const id = r.data && r.data.id; if (!okId(id)) return;
-    if (has && (a.author || a.ccli)) await remoteSend(['song', 'info', id, ...(a.author ? ['author=' + a.author] : []), ...(a.ccli ? ['ccli=' + a.ccli] : [])]);
-    if (lib) await remoteSend(['library', 'add', id, 'to', lib.name]);
+    if (has && (a.author || a.ccli)) await remoteChange(['song', 'info', id, ...(a.author ? ['author=' + a.author] : []), ...(a.ccli ? ['ccli=' + a.ccli] : [])]);
+    if (lib) await remoteChange(['library', 'add', id, 'to', lib.name]);
   });
   return false;
 });
@@ -9943,7 +9963,7 @@ remoteWrap('newSongMake', (orig, a) => {
 remoteWrapA('audioNew', () => { if (!atBox()) return refuse(REASON.edit);
   remoteSend(['audio', 'playlists'], true).then(r => { if (!r.ok) return refuse(r.text || 'SoftPresenter said no.');
     const have = (Array.isArray(r.data) ? r.data : []).map(n => ({ name: String(n).replace(/ \(\d+ tracks\)$/, '') }));
-    remoteAsk('New audio playlist', 'Name', freshName(have, 'Playlist'), name => { remoteSend(['audio', 'playlist', 'new', name]).then(x => { if (x.ok && x.text) toast(x.text); }); }); }); });
+    remoteAsk('New audio playlist', 'Name', freshName(have, 'Playlist'), name => { remoteChangeSaid(['audio', 'playlist', 'new', name]); }); }); });
 // The backdrop is set at the computer (the app keeps its command from pages: it can name a file on the computer), and a folder is imported there
 for (const name of ['bdSet', 'bdClear', 'bdChoose', 'bdFile', 'bdFit', 'bdKeep']) remoteWrapA(name, () => refuse('The backdrop is set at the computer for now: Settings › Screens.'));
 remoteWrapA('importFolder', () => refuse('Importing a folder of songs is done at the computer for now.'));

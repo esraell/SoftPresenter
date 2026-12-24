@@ -514,7 +514,7 @@
   });
   await run('A key works, or isn’t there', async () => {
     const m0 = DOC.media[0], harb = byId(DOC.songs, HARB().song), line = (items, name) => items.find(i => i && i.t === name), names = items => items.filter(i => i.t).map(i => i.t);
-    const had = JSON.stringify([DOC.playlists, DOC.media]);
+    const had = JSON.stringify([DOC.playlists, DOC.media]), macros0 = REMOTE.parts.macros || [];
     let i = REMOTE.sent.length; line(M.song([harb.id]), 'Play on Announcements Layer').f();
     ok('Play on Announcements Layer sends the presentation to it, by its id', sentSince(i).join('|') === `announce ${harb.appId || harb.num}` && !state.ann);
     i = REMOTE.sent.length; line(M.media([m0.id]), 'Play on Announcements Layer').f();
@@ -538,12 +538,41 @@
     for (const [tab, card] of [['Timers', 'timerOpen'], ['Messages', 'messageOpen'], ['Props', 'propOpen']]) { click(`tab:${tab}`); await wait(10);
       ok(`${tab}: a card opens no settings to fill in, and has no ⋯`, !q(`#tabbody [data-a^="${card}:"]`) && !q('#tabbody .tm-fold') && !q('#tabbody .lv-more') && !q('#tabbody .lv-h .iconbtn')); }
     click('tab:Messages'); ok('a saved message claims no look', !/Band/.test(q('#tabbody').textContent));
-    click('tab:Macros'); ok('a macro wears no colour the app didn’t send', DOC.macros.length > 0 && DOC.macros.every(m => m.color === '#808080'));
+    click('tab:Macros'); remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { macros: [{ name: 'Lights down', steps: [] }, { name: 'Lights up', steps: [] }] } });
+    ok('a macro wears no colour the app didn’t send', DOC.macros.length === 2 && DOC.macros.every(m => m.color === '#808080')); remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { macros: macros0 } });
     click('tab:Audio'); ok('Audio offers no playlist made up here, and no track to rename', !q('#tabbody [data-c="audioPl"]') && !q('#tabbody .lv-plrow') && !q('#tabbody .lv-more') && !q('#tabbody [data-a="audio:add"]'));
     click('tab:Timers');
     { const box = document.createElement('div'); put(box, inputDeep({ m: { name: 'Camera' }, x: { kind: 'ndi', id: 'STUDIO (Camera)', from: 'STUDIO', live: true, fmt: '' } }));
       ok('a video input on screen shows no figures the app didn’t send', /STUDIO/.test(box.textContent) && !/dropped|Mbit|kHz|a second/.test(box.textContent)); }
     ok('and none of it changed the page’s copy', JSON.stringify([DOC.playlists, DOC.media]) === had);
+  });
+  // One way for every change (remoteChange). The app is played by hand: what it answers, and that nothing here changes before.
+  await run('A change goes one way', async () => {
+    const sock = REMOTE.socket, real = sock.send.bind(sock), got = [], hint = () => (q('#hint') || {}).textContent || '';
+    sock.send = text => { const m = JSON.parse(text); if (m.type !== 'command' || m.args[0] !== 'trial') return real(text); got.push(m); };
+    const reply = async (n, r) => { remoteTake({ type: 'reply', id: got[n].id, reply: r }); await wait(5); };
+    try {
+      const v = REMOTE.version; let one = remoteChange(['trial', 'one'], ['playlists']);
+      ok('it says which state it counts on, and when it was pressed', got.length === 1 && got[0].expect.version === v && got[0].expect.epoch === REMOTE.epoch && got[0].expect.parts.join() === 'playlists' && (REMOTE.clock === null || Number.isInteger(got[0].sent)));
+      let r0 = refusals; const two = await remoteChange(['trial', 'two']);
+      ok('another pressed before the answer isn’t sent, and says why', got.length === 1 && two.busy && refusals === r0 + 1 && hint() === NO_ANSWER_SAID);
+      const moved = 'That changed since this page last showed it. Look again, then try.', n0 = NOTES.length; r0 = refusals;
+      await reply(0, { ok: false, code: 'changed', text: moved, data: { moved: ['playlists'] } });
+      ok('changed by somebody else meanwhile: the app’s own words say so, once', !(await one).ok && refusals === r0 + 1 && hint() === moved && NOTES.length === n0);
+      const asked = 'Delete the choir’s list? 3 people use it.', ask = { ok: false, text: asked, data: { ask: { question: asked, yes: 'Delete It', token: 'tok7' } } }; r0 = refusals;
+      one = remoteChange(['trial', 'three'], ['playlists']); const v3 = got[1].expect.version; await reply(1, ask);
+      ok('the app’s question is this page’s sheet, with the app’s own yes, and not a refusal', !!state.sheet && q('#sheet .ui-sh b').textContent === 'Delete the choir’s list?' && /3 people use it/.test(q('#sheet .ui-sb').textContent) && q('#sheet .btn.primary').textContent === 'Delete It' && refusals === r0);
+      REMOTE.version++; click(q('#sheet .btn.primary')); await wait(5);
+      ok('the yes sends the same again with the app’s token, counting on the same state as the question', got.length === 3 && got[2].args.join(' ') === 'trial three' && got[2].ask === 'tok7' && got[2].expect.version === v3 && !state.sheet);
+      await reply(2, { ok: true, text: 'Deleted the choir’s list.' }); ok('and its answer is the change’s', (await one).ok && NOTES.length === n0);
+      one = remoteChange(['trial', 'four']); await reply(3, ask); closeSheet(); const no = await one;
+      ok('a question closed or cancelled sends nothing more', no.no === true && got.length === 4 && !got[3].expect);
+      one = remoteChangeSaid(['trial', 'five']); await reply(4, { ok: true, text: 'Added River to Friday.' }); await one;
+      ok('what can’t be seen here is told in the notices, in the app’s words, once it is done', NOTES.length === n0 + 1 && NOTES[0].text === 'Added River to Friday.');
+      one = remoteChange(['trial', 'six']); const v6 = got.length; await reply(5, { ok: true, text: '', warnings: [{ text: 'Not saved over its file.' }] }); await one;
+      ok('a change that went through with something to see to says it', v6 === 6 && hint() === 'Not saved over its file.');
+      NOTES.shift(); renderNote();
+    } finally { delete sock.send; if (state.sheet) closeSheet(); }
   });
   await run('Disconnected', async () => {
     REMOTE.socket.close(4000); await wait(60);
@@ -1020,7 +1049,7 @@
       click([...q('#sheet').querySelectorAll('button')].find(b => b.textContent === 'Delete'));
       ok('the yes sends it again with the app’s token, changing nothing here', await until(() => got.length === 2) && got[1].ask === 'tok1' && DOC.media.some(m => m.id === 'sentsky'));
       remoteTake({ type: 'reply', id: got[1].id, reply: { ok: true, text: 'Deleted Sky.png from the media bin, and its file from this computer.' } });
-      const r0 = refusals; del('sentsky'); remoteTake({ type: 'reply', id: got[2].id, reply: { ok: false, text: '“Sky.png” is on the screens now. Take it off first, then delete it.' } });
+      await wait(5); const r0 = refusals; del('sentsky'); remoteTake({ type: 'reply', id: got[2].id, reply: { ok: false, text: '“Sky.png” is on the screens now. Take it off first, then delete it.' } });
       ok('one on the screens is refused in the app’s words, with no question', await until(() => refusals === r0 + 1) && !state.sheet);
     } finally { delete sock.send; }
     let i = REMOTE.sent.length;
