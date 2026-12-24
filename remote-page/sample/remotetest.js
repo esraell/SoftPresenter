@@ -265,11 +265,13 @@
   });
   // The Bible page's look-ups, answered here as the app answers bible text (docs/cli.md): `answer` gives a reply, or a promise of one.
   const B_VERSE = (v, group) => ({ group: group || `John 3:${v}`, slide: 1, words: `Also ${v} / For ${v} / Johannes 3:${v} / John 3:${v}` });
-  const B_FOUND = (passage, slides) => ({ ok: true, text: '', data: { bibles: ['lut1912', 'kjv'], passage, slides: slides || [B_VERSE(16), B_VERSE(17)] } });
+  const B_FOUND = (passage, slides) => ({ ok: true, text: '', data: { bibles: ['lut1912', 'kjv'], passage, slides: slides || [B_VERSE(16), B_VERSE(17)], mark: `mark:${passage}` } });
   const phoneBible = async f => {
     if (!(document.body.classList.contains('ph2') && matchMedia(PH_QUERY).matches)) return;      // the phone view only
     const orig = window.remoteSend, live = REMOTE.parts.live, p = { answer: args => B_FOUND(args[2]) };
-    window.remoteSend = (args, quiet, at) => args[0] === 'bible' && args[1] === 'text' ? (REMOTE.sent.push(args), Promise.resolve(p.answer(args))) : orig(args, quiet, at);
+    // `shown` answers Show in the same way, in place of the stand-in; a refusal is said as remoteSend says one
+    window.remoteSend = (args, quiet, at) => args[0] === 'bible' && args[1] === 'text' ? (REMOTE.sent.push(args), Promise.resolve(p.answer(args)))
+      : p.shown && args[0] === 'bible' && args.includes('--show') ? (REMOTE.sent.push(args), Promise.resolve(p.shown(args)).then(r => { if (!r.ok) refuse(r.text); return r; })) : orig(args, quiet, at);
     p.type = async t => { const el = q('#phBRef'); el.value = t; el.dispatchEvent(new Event('input', { bubbles: true })); await wait(); };
     p.look = async t => { await p.type(t); click('#phBible [data-a="phBLook"]'); await wait(60); };
     p.show = () => q('#phBible [data-a="phBShow"]');
@@ -293,7 +295,7 @@
     q('#phBible').scrollTop = 200; q('#phBible').dispatchEvent(new Event('scroll')); click('#phBible .ph-b-v'); await wait();
     ok('scrolling and tapping a verse send no --show', shows(i).length === 0);
     const j = REMOTE.sent.length; click('#phBible [data-a="phBShow"]'); await wait();
-    ok('Show sends the passage with --show, once', sentSince(j).join('|') === 'bible Johannes 3,16-17 --show');
+    ok('Show sends the passage with --show and the mark it came with, once', sentSince(j).join('|') === 'bible Johannes 3,16-17 --show --expect mark:Johannes 3,16-17');
     // the app says the passage is on (as it would after Show): Next and Prev go on through it, aimed at no song of the playlist
     const verseOn = n => p.live({ ...REMOTE.parts.live.live, id: null, item: null, song: 'Johannes 3,16-17', kind: 'passage', number: null, slide: n, slides: 2, words: 'Also hat Gott die Welt geliebt' });
     await verseOn(1);
@@ -309,6 +311,8 @@
     ok('another reference typed takes Show away, and the verses stay', !p.show() && all('#phBible .ph-b-v').length === 2);
     { const i = REMOTE.sent.length; A.phBShow([]); ok('and nothing else can show it', sentSince(i).length === 0); }
     if (q('[data-a="phBAgain"]')) click('phBAgain'); await wait();
+    { const back = () => (q('#phBible [data-a="phBBack"] .ph-b-back') || { textContent: '' }).textContent; const en = back(); await UI.set('de'); await wait(60); const de = back(); await UI.set('en'); await wait(60);
+      ok('Back has its word, in the page’s language', en === 'Back' && de === 'Zurück' && back() === 'Back'); }
     ok('Open Again puts its name back, and Show with it', q('#phBRef').value === 'John 3:16-17' && !!p.show());
     let give; p.answer = () => new Promise(r => { give = r; }); await p.look('Psalm 23');
     ok('while another passage is looked up there is no Show', !p.show() && /Looking/.test(q('#phBible [data-a="phBLook"]').textContent));
@@ -326,6 +330,56 @@
     document.body.classList.add('rm-away'); const grey = getComputedStyle(q('#phBible')).filter; document.body.classList.remove('rm-away');
     ok('without the app the page goes grey', grey.includes('grayscale'));
   }));
+  await run('The phone’s Bible: Show never puts up another passage than the one read here', () => phoneBible(async p => {
+    // Псалом 22 is Russian and Ukrainian alike: Ukrainian typed at the computer since makes it another psalm (docs/remote-api.md)
+    const psalm = n => { const f = B_FOUND(`Псалтирь ${n}:1-2`, [B_VERSE(1, `Псалтирь ${n}:1`), B_VERSE(2, `Псалтирь ${n}:2`)]); f.data.mark = `PSA.${n}`; return f; }, WHY = 'The Bible page at the computer has changed.';
+    p.answer = () => psalm(22); await p.look('Псалом 22');
+    p.shown = () => ({ ok: false, text: WHY, data: { changed: true } }); p.answer = () => psalm(21);
+    const i = REMOTE.sent.length; click(p.show()); await wait(80);
+    ok('refused, it is looked up again, and nothing else is sent', sentSince(i).join('|') === 'bible Псалом 22 --show --expect PSA.22|bible text Псалом 22');
+    ok('the page says why, and shows what the words now name', q('#phBible .ph-b-why') && q('#phBible .ph-b-why').textContent === WHY && q('#phBRef').value === 'Псалтирь 21:1-2' && /Псалтирь 21:1-2/.test(q('#phBible .ph-b-up b').textContent));
+    { const k = REMOTE.sent.length; A.phBShow([]); ok('the second tap of a double tap doesn’t put that up', !p.show() && sentSince(k).length === 0); }
+    ok('Show comes back a moment later', await until(() => !!p.show()) && /Псалтирь 21:1-2/.test(p.show().textContent));
+    p.shown = () => ({ ok: true, text: '' }); const j = REMOTE.sent.length; click(p.show()); await wait();
+    ok('and sends the new mark', sentSince(j).join('|') === 'bible Псалом 22 --show --expect PSA.21' && !q('#phBible .ph-b-why'));
+    click('#phBible [data-a="phBBack"]'); await wait();
+    ok('Looked up has the words once, by what they name now', all('#phBible .ph-b-recent button').filter(b => /Псалтирь/.test(b.textContent)).map(b => b.textContent.trim()).join('|') === 'Псалтирь 21:1-2');
+    // the field changed before the refusal came: what is typed there stays
+    p.answer = () => psalm(22); await p.look('Псалом 22'); let give; p.shown = () => new Promise(r => { give = r; }); click(p.show()); await wait(); await p.type('Joh'); const k = REMOTE.sent.length;
+    give({ ok: false, text: WHY, data: { changed: true } }); await wait(60);
+    ok('nothing is looked up over a reference being typed', sentSince(k).length === 0 && q('#phBRef').value === 'Joh');
+  }));
+  await run('The phone’s Bible: a Show the app refuses changes nothing here', () => phoneBible(async p => {
+    await p.look('John 3:16-17'); const was = [state.openItem, REMOTE.lined, REMOTE.away];
+    p.shown = () => ({ ok: false, text: 'A Bible slide is open in the Edit view at the computer.' }); const i = REMOTE.sent.length, r0 = refusals; click(p.show()); await wait(60);
+    ok('it says why, and isn’t looked up again', refusals === r0 + 1 && sentSince(i).length === 1);
+    ok('no verse is marked as on screen, and nothing is said of Next', !all('#phBible .ph-b-v.live').length && !q('#phBible .ph-b-next'));
+    ok('the passage and Show stay, to try again', !!p.show() && all('#phBible .ph-b-v').length === 2);
+    ok('and Next is aimed as before', [state.openItem, REMOTE.lined, REMOTE.away].join() === was.join() && !REMOTE.away);
+  }));
+  await run('The phone’s Bible: Next right after Show is the passage’s', () => phoneBible(async p => {
+    await p.look('John 3:16-17'); let give; const press = async () => { await stepped(); REMOTE.lastStep = 0; const i = REMOTE.sent.length; click('step:1'); await wait(); return sentSince(i).join('|'); };
+    p.shown = () => new Promise(r => { give = r; }); click(p.show()); await wait();
+    ok('before the app answers, Next is sent with no aim at the song before', await press() === 'next');
+    await stepped(); give({ ok: false, text: 'Not now.' }); await wait(60);
+    ok('refused, Next is aimed at the open item again', /^next --aim /.test(await press())); await stepped();
+  }));
+  await run('The phone’s Bible keeps no room for a video’s row it doesn’t show', () => phoneBible(async p => {
+    const vid = 'aaaaaaaa-0000-4000-8000-000000000003', kept = { bin: REMOTE.parts.bin, media: REMOTE.parts.media }, over = (a, b) => a && b && b.top - a.bottom >= 0 && b.top - a.bottom < 24;
+    await p.look('John 3:16-17');
+    remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { bin: { ...kept.bin, items: [...kept.bin.items, { id: vid, kind: 'video', name: 'Morning light.mp4', number: 2, fit: 'fill', loop: false }] },
+      media: { announcements: null, media_playlist: null, showing: { id: vid }, video: { playing: false, position_ms: 20000, duration_ms: 120000, starts_at: 0, ends_at: 120, end_action: 'stop', loop: false, mute: false, volume: 80 } } } });
+    try {
+      ok('a video is on', await until(() => !!q('#pgFoot > .pg-ctx .lv-vid')));
+      const fits = say => { ok(say + 'its row isn’t drawn', !q('#pgFoot > .pg-ctx').getClientRects().length); ok(say + 'the page goes down to the bar', over(box('#phBible'), box('.mobilebar'))); ok(say + 'and Show is on it', !!p.show() && box(p.show()).bottom <= box('.mobilebar').top); };
+      fits('upright: ');
+      for (const low of [false, true]) await sideways(low, async () => fits(low ? 'sideways with little height: ' : 'sideways: '));
+    } finally { remoteTake({ type: 'change', version: REMOTE.version + 1, parts: kept }); await wait(); }
+  }));
+  await run('The phone sideways: the menus and the room’s notice keep clear of the notch', async () => {
+    const side = [...document.styleSheets].flatMap(sh => { try { return [...sh.cssRules]; } catch { return []; } }).filter(r => r.media && r.media.mediaText.includes('orientation: landscape') && !/720px|640px|340px/.test(r.media.mediaText)).flatMap(r => [...r.cssRules]);      // no screen here has a notch, so what is written is read
+    for (const [what, sel] of [['a menu', '#menu'], ['the room’s notice', '.ph-roomband']]) ok(what, side.some(r => r.selectorText && r.selectorText.endsWith(sel) && /safe-area-inset-left/.test(r.style.left) && /safe-area-inset-right/.test(r.style.right)));
+  });
   await run('The phone’s Bible: a look-up without an answer ends', () => phoneBible(async p => {
     const wasTimeout = window.setTimeout; let late = null, give; p.answer = () => new Promise(r => { give = r; });
     window.setTimeout = (f, ms, ...x) => ms === NO_ANSWER ? (late = f, 0) : wasTimeout(f, ms, ...x);

@@ -6288,6 +6288,7 @@ const REMOTE_WORDS = {
    "Next item": "Nächster Eintrag",
    "Looking…": "Suche …",
    "Open Again": "Wieder öffnen",
+   "Back": "Zurück",
    "Next goes on through the chapter:": "„Weiter“ geht im Kapitel weiter:",
    "Next:": "Weiter:",
    "This is the end: Next changes nothing.": "Das ist das Ende: „Weiter“ ändert nichts.",
@@ -7068,6 +7069,7 @@ const REMOTE_WORDS = {
    "Next item": "Siguiente elemento",
    "Looking…": "Buscando…",
    "Open Again": "Abrir de nuevo",
+   "Back": "Atrás",
    "Next goes on through the chapter:": "«Siguiente» sigue por el capítulo:",
    "Next:": "Siguiente:",
    "This is the end: Next changes nothing.": "Este es el final: «Siguiente» no cambia nada.",
@@ -7848,6 +7850,7 @@ const REMOTE_WORDS = {
    "Next item": "Следующий пункт",
    "Looking…": "Поиск…",
    "Open Again": "Открыть снова",
+   "Back": "Назад",
    "Next goes on through the chapter:": "«Далее» ведёт дальше по главе:",
    "Next:": "Далее:",
    "This is the end: Next changes nothing.": "Это конец: «Далее» ничего не меняет.",
@@ -8628,6 +8631,7 @@ const REMOTE_WORDS = {
    "Next item": "Наступний пункт",
    "Looking…": "Пошук…",
    "Open Again": "Відкрити знову",
+   "Back": "Назад",
    "Next goes on through the chapter:": "«Далі» веде далі по розділу:",
    "Next:": "Далі:",
    "This is the end: Next changes nothing.": "Це кінець: «Далі» нічого не змінює.",
@@ -9725,18 +9729,22 @@ A.phBible = () => { phGo('bible'); phBibleDraw(); };
 // PROPOSED, 21 December (the owner: "Yes, please build this ... Put it inside Service, as a key with the word Bible"): the Bible
 // on the remote page. A reference typed in any of the app's languages (John 3:16, Johannes 3,16, Иоанна 3:16) is looked up with
 // bible text alone, which leaves the Bible page at the computer as it is; its verses are listed in the translations the computer
-// has chosen, and nothing reaches the screens until Show (bible … --show, sent from that key only). The translations are not
-// listed apart: bible rows is refused to a phone, and the reply names the ones it used.
+// has chosen, and nothing reaches the screens until Show (bible … --show, sent from that key only). Show sends back the mark that
+// came with the passage (--expect): what the same words name can change at the computer meanwhile, and the app then puts nothing up.
+// The translations are not listed apart: bible rows is refused to a phone, and the reply names the ones it used.
 const phBRemote = () => typeof REMOTE !== 'undefined' && REMOTE.on;
 // found: the passage open here. want: the one being looked up, until its answer comes or NO_ANSWER has passed. wire: a look-up
 // the app hasn't answered. Only one is ever sent at a time, or look-ups given up on would take the places Next needs (remoteSend).
-const phBR = () => state.phBR || (state.phBR = { recent: [], found: null, want: null, wire: false, why: '' });
+// hold: a passage this page looked up again by itself has just come, and may be another: Show waits PH_B_HOLD, so that the second
+// tap of a double tap on the Show before it can't put it up unread.
+const phBR = () => state.phBR || (state.phBR = { recent: [], found: null, want: null, wire: false, hold: false, why: '' }), PH_B_HOLD = 1000;
 const phBTyped = () => (($('phBRef') || {}).value || '').trim();
 // Show is there only for the passage the field names, and never while one is looked up: no answer can change it under a thumb.
-const phBReady = () => { const m = phBR(); return !!m.found && !m.want && phBTyped() === m.found.passage; };
+const phBReady = () => { const m = phBR(); return !!m.found && !m.want && !m.hold && phBTyped() === m.found.passage; };
 const phBSay = (m, why) => { m.why = why; m.off = REMOTE.status !== 'on'; };      // off: said for want of a connection, so it goes once there is one
-function phBAsk(ref) {
-  const m = phBR(), f = $('phBRef'), w = m.want = { ref }; m.why = ''; f.value = ref; f.blur(); phBibleDraw();
+// again: why the page looks it up by itself, said beside what comes
+function phBAsk(ref, again = '') {
+  const m = phBR(), f = $('phBRef'), w = m.want = { ref, again }; m.why = ''; f.value = ref; f.blur(); phBibleDraw();
   setTimeout(() => { if (m.want !== w) return; m.want = null; phBSay(m, NO_ANSWER_SAID); phBibleDraw(); }, NO_ANSWER);
   phBSend(m);
 }
@@ -9748,12 +9756,17 @@ function phBSend(m) {
     m.want = null; const d = r.ok && r.data;
     if (d && Array.isArray(d.slides) && d.slides.length) { const passage = d.passage || w.ref;
       if (phBTyped() === w.ref) $('phBRef').value = passage;      // unless something else is being typed
-      m.found = { ref: w.ref, passage, bibles: d.bibles || [], slides: d.slides }; m.recent = [{ ref: w.ref, passage }, ...m.recent.filter(x => x.passage !== passage)].slice(0, 5); }
+      m.found = { ref: w.ref, mark: d.mark, passage, bibles: d.bibles || [], slides: d.slides }; m.recent = [{ ref: w.ref, passage }, ...m.recent.filter(x => x.passage !== passage && x.ref !== w.ref)].slice(0, 5);
+      if (w.again) { m.why = w.again; m.hold = true; setTimeout(() => { m.hold = false; phBibleDraw(); }, PH_B_HOLD); } }
     else phBSay(m, !r.ok && r.text ? r.text : `Nothing was found for “${w.ref}”. Type a book, a chapter and a verse.`);      // the passage open stays open
     phBibleDraw(); $('phBible').scrollTop = 0; });
 }
 A.phBLook = ([n]) => { const past = n ? phBR().recent[+n] : null, ref = past ? past.ref : phBTyped(); if (ref) phBAsk(ref); };
-A.phBShow = () => { if (phBReady()) remoteSend(['bible', phBR().found.ref, '--show']); };      // the one key that sends --show
+// The one key that sends --show. As with a slide tapped (go, in remote.js), a Next pressed before the app answers already means the
+// passage, and is aimed as before if it wasn't put up.
+A.phBShow = () => { if (!phBReady()) return; const m = phBR(), f = m.found; m.why = ''; phBibleDraw(); state.cue = null; remoteOpen('shown');
+  return remoteSend(['bible', f.ref, '--show', '--expect', f.mark]).then(r => { if (r.ok) return; remoteOpen('');
+    if (r.data && r.data.changed && m.found === f && phBReady()) phBAsk(f.ref, r.text); }); };      // the words now name something else: it is shown here, never put up
 A.phBAgain = () => { const m = phBR(); m.want = null; m.why = ''; $('phBRef').value = m.found.passage; phBibleDraw(); };
 A.phBBack = () => { const m = phBR(); m.found = null; m.why = ''; phBibleDraw(); };
 // What Next does while a passage is on screen, from what the app says of it (`next` in the live part). Shown from here, a
@@ -9783,7 +9796,7 @@ function phBibleRemoteDraw() {
   const other = !!f && phBTyped() !== f.passage;
   phBPart('phBHead', [m.why, f && [f.passage, f.bibles], other], () => [m.why ? html`<p class="ph-b-why" role="status">${m.why}</p>` : '',
     f ? other ? html`<button class="ph-b-up" data-a="phBAgain"><b class="rm-content">${f.passage}</b><span>Open Again</span></button>`
-      : html`<button class="ph-b-up" data-a="phBBack">${I.prev}<b class="rm-content">${f.passage}</b><span class="rm-content">${f.bibles.map(b => String(b).toUpperCase()).join(' · ')}</span></button>` : '']);
+      : html`<button class="ph-b-up" data-a="phBBack">${I.prev}<span class="ph-b-back">Back</span><span class="ph-b-name"><b class="rm-content">${f.passage}</b><span class="rm-content">${f.bibles.map(b => String(b).toUpperCase()).join(' · ')}</span></span></button>` : '']);
   const on = (REMOTE.parts.live || {}).live, up = on && on.kind === 'passage' ? on.words : null;
   phBPart('phBMid', f ? [f.slides, up] : m.recent, () => f
     ? html`<div class="ph-b-vs">${f.slides.map(sl => html`<div class="ph-b-v ph-b-v-read ${up && sl.words === up ? 'live' : ''}"><i class="rm-content">${phBVerseOf(sl.group)}</i><span class="rm-content">${String(sl.words || '').split(' / ').map(t => html`<span class="ph-b-line ${phBIsRef(t) ? 'ref' : ''}">${t}</span>`)}</span></div>`)}</div>`

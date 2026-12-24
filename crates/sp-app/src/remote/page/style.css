@@ -3919,6 +3919,7 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
   /* the Bible */
   body.ph2[data-ph="bible"] .left, body.ph2[data-ph="bible"] .center, body.ph2[data-ph="bible"] .right { display: none !important; }
   body.ph2[data-ph="bible"] .main { display: flex; flex-direction: column; }
+  body.ph2[data-ph="bible"] { --ph-vid-room: 0px; }      /* a playing video's row isn't drawn here, so no room is kept for it */
   body.ph2[data-ph="bible"] .ph-bible { display: flex; flex-direction: column; gap: 8px; flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; padding-bottom: 20px; }
   body.ph2.ph-three[data-ph="bible"]:not(:has(.findwrap:focus-within)) .ph-back.ph-back-svc { display: block !important; }
   body.ph2[data-ph="bible"] .top-mid .findwrap { display: none; }
@@ -3950,6 +3951,8 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
   body.ph2 .ph-b-why { color: var(--ink); }
   body.ph2 .ph-b-recent { display: grid; gap: 6px; } body.ph2 .ph-b-recent .cap { margin: 6px 2px 0; }
   body.ph2 .ph-b-up span { overflow-wrap: anywhere; text-align: right; }
+  body.ph2 .ph-b-up .ph-b-back { flex: none; font-size: 16px; font-weight: 600; color: var(--ink); }
+  body.ph2 .ph-b-up .ph-b-name { flex: 1; min-width: 0; display: grid; gap: 4px; padding: 6px 0; } body.ph2 .ph-b-up .ph-b-name > * { overflow-wrap: anywhere; text-align: right; }
   /* the remote page's Bible: a verse's number, or a whole range on one slide; a slide's own references smaller, under its words */
   body.ph2 .ph-bible.ph-b-rm { padding-bottom: 0; } body.ph2 .ph-b-rm > :empty { display: none; }
   body.ph2 .ph-b-rm > div:not(.ph-b-find) { display: grid; gap: 8px; }
@@ -4193,6 +4196,8 @@ html { touch-action: manipulation; }
   body.ph2 .ph-back { left: calc(10px + env(safe-area-inset-left)); }
   body.ph2 .found { left: calc(10px + env(safe-area-inset-left)); right: calc(10px + env(safe-area-inset-right)); }
   body.ph2 #sheet { left: env(safe-area-inset-left); right: env(safe-area-inset-right); }
+  body.ph2 #menu { left: calc(8px + env(safe-area-inset-left)) !important; right: calc(8px + env(safe-area-inset-right)); }
+  body.ph2.role-room:not([data-room=""]) .ph-roomband { left: calc(10px + env(safe-area-inset-left)); right: calc(10px + env(safe-area-inset-right)); }
   body.ph2 .mobilebar { grid-template-columns: minmax(280px, 1.4fr) minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: auto; gap: 8px; align-items: stretch;
     padding: 6px calc(10px + env(safe-area-inset-right)) calc(6px + env(safe-area-inset-bottom)) calc(10px + env(safe-area-inset-left)); }
   body.ph2 .mobilebar > .ph-nav { grid-column: 1; grid-row: 1; margin: 0; height: 52px; align-self: center; }
