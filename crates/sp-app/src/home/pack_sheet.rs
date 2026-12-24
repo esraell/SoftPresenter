@@ -42,7 +42,8 @@ const KEY: egui::Vec2 = vec2(96.0, 32.0);
 
 /// A song pack opened, waiting for an answer.
 pub(crate) struct Bringing {
-    pub(crate) opened: Box<Opened>,
+    /// `None` while a thread compares it again.
+    pub(crate) opened: Option<Box<Opened>>,
     pub(crate) look: Look,
     pub(crate) library: Option<Uuid>,
     pub(crate) job: u64,
@@ -52,6 +53,10 @@ pub(crate) struct Bringing {
     pub(crate) answer: Option<bool>,
     /// Its window is open; otherwise it waits in the notices.
     pub(crate) open: bool,
+    /// Its window was asked for (Look Inside), and opens as soon as it may.
+    wanted: bool,
+    /// What there is to tell wasn't in a window: it is told once the pack is in.
+    pub(crate) tells: bool,
     told: Vec<String>,
     /// The songs that are different here, and the one shown.
     different: Vec<Different>,
@@ -66,28 +71,52 @@ struct Different {
     kept_as: String,
 }
 
+/// The songs of a pack that are different here.
+fn different(look: &Look) -> Vec<Different> {
+    let different = look.songs.iter().filter_map(|song| match &song.found {
+        Found::Differs(differs) => {
+            Some(Different { id: song.id, title: song.title.clone(), kept_as: crate::pack::shown(&differs.kept_as) })
+        }
+        _ => None,
+    });
+    different.collect()
+}
+
 impl Bringing {
     pub(crate) fn new(opened: Opened, look: Look, library: Option<Uuid>, job: u64) -> Bringing {
-        let different = look.songs.iter().filter_map(|song| match &song.found {
-            Found::Differs(differs) => Some(Different {
-                id: song.id,
-                title: song.title.clone(),
-                kept_as: crate::pack::shown(&differs.kept_as),
-            }),
-            _ => None,
-        });
         Bringing {
-            different: different.collect(),
+            different: different(&look),
             told: look.told(),
-            opened: Box::new(opened),
+            opened: Some(Box::new(opened)),
             look,
             library,
             job,
             picked: HashMap::new(),
             answer: None,
             open: false,
+            wanted: false,
+            tells: false,
             at: 0,
             seen: None,
+        }
+    }
+
+    /// The pack compared again, as songs came in since it was. What was chosen for a song stays; both
+    /// are kept of one that is different only now, and that is told if the window was answered.
+    pub(crate) fn looked_again(&mut self, opened: Box<Opened>, look: Look) {
+        (self.different, self.told) = (different(&look), look.told());
+        (self.opened, self.look) = (Some(opened), look);
+        (self.at, self.seen) = (0, None);
+        self.tells |= self.answer == Some(true);
+    }
+
+    /// Whether what was answered can be done now, with the library as `stands` says
+    /// (`App::library_stands`). A pack comes in only as it was compared with the library as it is.
+    pub(crate) fn is_settled(&self, stands: Option<u64>) -> bool {
+        match self.answer {
+            None => false,
+            Some(false) => true,
+            Some(true) => self.opened.is_some() && stands == Some(self.look.stood),
         }
     }
 
@@ -148,31 +177,44 @@ impl HomeState {
             || self.question_open()
     }
 
-    /// Opens the window of the first pack that waits, unless something was on the screens `lately`
-    /// (they are empty between two songs too), a field or another control has the keyboard, or
+    /// Whether a pack's window may open by itself. Not when something was on the screens `lately` (they
+    /// are empty between two songs too), when a field or another control has the keyboard, nor when
     /// Settings, the editor or another window or menu is open: a window that comes by itself then
     /// would take the clicks and some of the keys from under the operator's hands. The pack waits in
     /// the notices.
-    pub(crate) fn open_a_pack_waiting(&mut self, ctx: &egui::Context, lately: bool) {
-        if !lately
+    pub(crate) fn may_open_a_pack(&self, ctx: &egui::Context, lately: bool) -> bool {
+        !lately
             && crate::enter_key_is_free(self, ctx)
             && !self.other_window_open()
             && !self.show_view_overlay_open()
             && self.version_sheet.is_none()
-            && let Some(first) = self.packs_to_bring.front_mut()
-        {
-            first.open = true;
-        }
     }
 
-    /// Look Inside: opens the window of the pack with this job, in place of another's. False if it
-    /// waits no more.
-    pub(crate) fn look_in_pack(&mut self, job: u64) -> bool {
-        let waits = self.packs_to_bring.iter().any(|pack| pack.job == job);
-        if waits {
-            self.packs_to_bring.iter_mut().for_each(|pack| pack.open = pack.job == job);
+    /// The place of the pack to go on with: one that is to come in, else the one whose window was asked
+    /// for, else, when a window may open by itself (`pack_offered`), the first that waits.
+    pub(crate) fn next_pack(&self) -> Option<usize> {
+        let first = |which: &dyn Fn(&Bringing) -> bool| self.packs_to_bring.iter().position(which);
+        first(&|pack| pack.answer == Some(true))
+            .or_else(|| first(&|pack| pack.answer.is_none() && pack.wanted))
+            .or_else(|| first(&|pack| pack.answer.is_none() && self.pack_offered))
+    }
+
+    /// Look Inside: the window of the pack with this job is to open, in place of another's. What the
+    /// pack is called; `None` if it waits no more.
+    pub(crate) fn want_pack(&mut self, job: u64) -> Option<String> {
+        let waits = |pack: &&Bringing| pack.job == job && pack.answer.is_none();
+        let name = self.packs_to_bring.iter().find(waits)?.look.file.clone();
+        self.packs_to_bring.iter_mut().for_each(|pack| pack.wanted = pack.job == job);
+        Some(name)
+    }
+
+    /// Opens the window of the pack at this place, and shuts another's.
+    pub(crate) fn open_pack_window(&mut self, at: usize) {
+        self.pack_offered = false;
+        for (n, pack) in self.packs_to_bring.iter_mut().enumerate() {
+            pack.open = n == at;
+            pack.wanted &= n != at;
         }
-        waits
     }
 
     /// The pack whose window is open.
@@ -602,35 +644,65 @@ mod tests {
             let title = |drawn: &[(String, Rect)]| drawn.iter().any(|(said, _)| said == "BRING IN SUNDAY.SPPACK");
             let mut state = HomeState::default();
             state.packs_to_bring.extend([waiting(1), waiting(2)]);
-            state.open_a_pack_waiting(&ctx, true);
+            state.pack_offered = state.may_open_a_pack(&ctx, true);
+            assert_eq!(state.next_pack(), None);
             assert!(!title(&settled(&ctx, &mut state)), "it waits in the notices");
             // Look Inside, for the one asked for.
-            assert!(state.look_in_pack(2) && !state.look_in_pack(3));
+            assert_eq!(state.want_pack(3), None);
+            assert_eq!(state.want_pack(2).as_deref(), Some("Sunday.sppack"));
+            assert_eq!(state.next_pack(), Some(1));
+            state.open_pack_window(1);
             assert!(title(&settled(&ctx, &mut state)));
             assert_eq!(state.pack_looked_in().map(|pack| pack.job), Some(2));
+            assert_eq!(state.next_pack(), None, "opened once");
             // With nothing on the screens the first comes by itself, but never over another window.
             let mut state = HomeState::default();
             state.packs_to_bring.extend([waiting(1), waiting(2)]);
             state.choosing_input = Some(crate::video_inputs::Choosing { item: None });
-            state.open_a_pack_waiting(&ctx, false);
-            assert!(!state.pack_sheet_open());
+            assert!(!state.may_open_a_pack(&ctx, false));
             state.choosing_input = None;
             // Nor over Settings, the editor, or a field being typed in.
             state.preferences_open = true;
-            state.open_a_pack_waiting(&ctx, false);
-            assert!(!state.pack_sheet_open(), "Settings is open");
+            assert!(!state.may_open_a_pack(&ctx, false), "Settings is open");
             state.preferences_open = false;
             state.props_editor_open = true;
-            state.open_a_pack_waiting(&ctx, false);
-            assert!(!state.pack_sheet_open(), "the editor is open");
+            assert!(!state.may_open_a_pack(&ctx, false), "the editor is open");
             state.props_editor_open = false;
             let field = egui::Id::unique("a field");
             ctx.memory_mut(|memory| memory.request_focus(field));
-            state.open_a_pack_waiting(&ctx, false);
-            assert!(!state.pack_sheet_open(), "a field has the keyboard");
+            assert!(!state.may_open_a_pack(&ctx, false), "a field has the keyboard");
             ctx.memory_mut(|memory| memory.surrender_focus(field));
-            state.open_a_pack_waiting(&ctx, false);
+            state.pack_offered = state.may_open_a_pack(&ctx, false);
+            assert_eq!(state.next_pack(), Some(0));
+            state.open_pack_window(0);
             assert_eq!(state.pack_looked_in().map(|pack| pack.job), Some(1));
+        });
+    }
+
+    #[test]
+    fn a_pack_comes_in_only_as_it_was_compared_with_the_library_as_it_is() {
+        with_language(Language::English, || {
+            let mut pack = Bringing::sample(1);
+            let kept = pack.look.songs[0].id;
+            assert!(!pack.is_settled(Some(0)), "not answered");
+            pack.picked.insert(kept, Same::Replace);
+            pack.answer = Some(true);
+            assert!(pack.is_settled(Some(0)));
+            assert!(!pack.is_settled(None) && !pack.is_settled(Some(1)), "songs are coming in, or came");
+            let opened = pack.opened.take().unwrap();
+            assert!(!pack.is_settled(Some(0)), "it is being compared");
+            // Another song of it is different now: both are kept of that one, and it is told.
+            let mut look = pack.look.clone();
+            look.songs.extend(Bringing::sample(1).look.songs);
+            let new = look.songs[1].id;
+            look.stood = 1;
+            pack.looked_again(opened, look);
+            assert!(pack.is_settled(Some(1)) && pack.tells);
+            let how = crate::pack_look::How::Each(pack.look.choices(&pack.picked));
+            assert_eq!((how.of(kept), how.of(new)), (Same::Replace, Same::KeepBoth));
+            // Cancel needs nothing compared.
+            pack.answer = Some(false);
+            assert!(pack.is_settled(None));
         });
     }
 
@@ -642,9 +714,8 @@ mod tests {
             let look = Here::default().look(&opened);
             let mut state = HomeState::default();
             state.packs_to_bring.push_back(Bringing::new(opened, look, None, 1));
-            let ctx = ctx();
-            state.open_a_pack_waiting(&ctx, false);
-            let drawn = settled(&ctx, &mut state);
+            state.open_pack_window(0);
+            let drawn = settled(&ctx(), &mut state);
             let has = |words: &str| drawn.iter().any(|(said, _)| said == words);
             assert!(has("BRING IN SUNDAY.SPPACK") && has("1 song is new.") && has("BRING IT IN"), "{drawn:?}");
             assert!(!has("Keep Both"), "{drawn:?}");

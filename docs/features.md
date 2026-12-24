@@ -249,7 +249,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   nothing has been on the screens for ten minutes its window opens by itself. It doesn't during a
   service (between two songs neither), while a field is being typed in, or with Settings, the editor or
   another window open, so that it never comes over the show: Look Inside… in the notice opens it when
-  the person wants it. Once it is open the page behind it takes no clicks, and Escape, Return, Space,
+  the person wants it. With two packs, the second waits until the first is in, and is compared with
+  the library again, so a song that is in both comes in once. Once it is open the page behind it takes no clicks, and Escape, Return, Space,
   ← and → are the window's own (Escape closes it), while a clicker's Page Down and Page Up, the F rows
   and the Clear keys do what they always do. In the window nothing comes in before **Bring It In**: the window
   says what is new, the same, different and missing here, and shows each song that is different

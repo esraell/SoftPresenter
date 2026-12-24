@@ -49,6 +49,7 @@
   "pack.in.bring_rest": "Den Rest hereinholen",
   "pack.in.asks": "{name} ist bereit. Hereinholen?",
   "pack.in.look": "Ansehen…",
+  "pack.in.after": "Es kommen gerade Lieder herein. Das Fenster von {name} öffnet sich, sobald sie da sind.",
   "pack.in.closed": "Aus {name} kam nichts herein.",
   "pack.in.previous": "Voriges Lied",
   "pack.in.next": "Nächstes Lied",

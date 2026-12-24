@@ -706,6 +706,8 @@ pub struct HomeState {
     /// Song packs opened and waiting for an answer, the one asked about first
     /// (`home/pack_sheet.rs`).
     pub(crate) packs_to_bring: std::collections::VecDeque<pack_sheet::Bringing>,
+    /// The window of the first of them may open by itself (`HomeState::may_open_a_pack`).
+    pub(crate) pack_offered: bool,
     /// The song pack being made, while its window is open.
     pub(crate) pack_to_take: Option<pack_sheet::Taking>,
     /// On a Mac, the offer to move the app into the Applications folder, while it waits for an
@@ -2893,6 +2895,7 @@ impl Default for HomeState {
             backdrop_request: None,
             backdrop_choosing: None,
             packs_to_bring: std::collections::VecDeque::new(),
+            pack_offered: false,
             pack_to_take: None,
             backdrop_small: None,
             backdrop_texture: None,

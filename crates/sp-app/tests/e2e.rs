@@ -26479,6 +26479,27 @@ fn a_song_changed_while_a_pack_comes_in_is_copied_first_and_a_quit_leaves_whole_
     copy.quit().assert_clean(&run);
 }
 
+/// Two packs with the same songs, brought in together: the second is compared with what the first
+/// brought, so a song new in both, or different here in both, comes in once.
+#[test]
+fn a_song_in_two_packs_brought_in_together_comes_in_once() {
+    let Some(run) = Run::new("a_song_in_two_packs_brought_in_together_comes_in_once") else { return };
+    let folder = songs_in(&run, "Lamp", 2);
+    let copy = run.start(&[]);
+    copy.ok(&["song", "import", &folder]);
+    let packs = ["One", "Two"].map(|name| run.file(&format!("{name}.sppack")).to_string_lossy().into_owned());
+    for pack in &packs {
+        copy.ok(&["song", "export", "Lamp 0000", "Lamp 0001", "--to", pack]);
+    }
+    copy.ok(&["song", "words", "Lamp 0000", "[Verse 1]\nA lamp at church"]);
+    copy.ok(&["song", "delete", "Lamp 0001", "--yes"]);
+    copy.ok(&["song", "import", &packs[0], &packs[1], "--keep-different"]);
+    let mut came: Vec<String> = titles(&copy).into_iter().filter(|title| title.starts_with("Lamp")).collect();
+    came.sort();
+    assert_eq!(came, ["Lamp 0000", "Lamp 0000 (from home)", "Lamp 0001"], "{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
 /// A quit while a pack is being opened, and while it waits for its answer: the next start names it.
 #[test]
 fn a_pack_not_begun_as_the_app_quits_is_named_at_the_next_start() {

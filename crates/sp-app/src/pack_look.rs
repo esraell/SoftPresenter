@@ -1,13 +1,14 @@
 //! What a song pack brings, against what this computer has, looked at before any of it comes in.
 //!
 //! The thread that opens the pack looks ([`Here::look`]), at the library as it was when the
-//! opening was asked for ([`App::pack_here`]): the contents count, not the ids alone. A song is
-//! new here, the same (an export names each picture anew, so pictures and videos are compared by
-//! what is in them), or different, and then what comes of it is chosen song by song: both are
-//! kept unless it is said otherwise, the one from home as "Amazing Grace (from home)". So for a
-//! theme and a media playlist that is different here: the one here stays, and the one from home
-//! comes in beside it, for what the pack brings. What the pack needs and this computer hasn't
-//! got is named ([`Look::told`]).
+//! opening was asked for ([`App::pack_here`]). When songs came in since, it is looked at again
+//! before the pack's window opens and before it comes in ([`App::answer_packs`]). The contents
+//! count, not the ids alone. A song is new here, the same (an export names each picture anew, so
+//! pictures and videos are compared by what is in them), or different, and then what comes of it is
+//! chosen song by song: both are kept unless it is said otherwise, the one from home as "Amazing
+//! Grace (from home)". So for a theme and a media playlist that is different here: the one here
+//! stays, and the one from home comes in beside it, for what the pack brings. What the pack needs
+//! and this computer hasn't got is named ([`Look::told`]).
 //!
 //! When it can't be told whether two are the same, they are different: a song taken for the same
 //! would show the wrong words, and one kept twice shows nothing wrong.
@@ -149,6 +150,8 @@ pub(crate) struct Here {
     pub(crate) bibles: Vec<String>,
     /// The messages, props, timers and macros.
     pub(crate) things: HashSet<Uuid>,
+    /// How many imports had come in by then (`App::library_stands`).
+    pub(crate) stood: u64,
 }
 
 /// What a pack's song is to this computer.
@@ -225,6 +228,8 @@ pub(crate) struct Look {
     pub(crate) acts: usize,
     /// What of it couldn't be read, or isn't known.
     pub(crate) damaged: Vec<String>,
+    /// How many imports had come in to the library it was compared with ([`Here::stood`]).
+    pub(crate) stood: u64,
 }
 
 /// Who says what comes of a pack's songs that are here already.
@@ -887,6 +892,7 @@ impl Here {
             lists,
             videos,
             damaged: opened.ignored.iter().map(|name| clean(name)).collect(),
+            stood: self.stood,
             ..Look::default()
         };
         self.needs(&mut look, opened, items);
@@ -1034,25 +1040,50 @@ impl App {
     }
 
     /// Asks about a pack just opened, in the notices, and in its window where that is in nobody's way
-    /// (`HomeState::open_a_pack_waiting`). Nothing of it comes in before the answer.
+    /// (`HomeState::may_open_a_pack`). Nothing of it comes in before the answer.
     pub(crate) fn ask_about_pack(&mut self, opened: Opened, look: Look, library: Option<Uuid>, job: u64) {
-        let lately = self.on_screen_lately();
         let Some(running) = self.running.as_mut() else { return };
         let state = &mut running.home_state;
         let asked = tf("pack.in.asks", "{name} is ready. Bring it in?", &[("name", &look.file)]);
         state.notices.ask_about_pack(job, asked);
         state.packs_to_bring.push_back(Bringing::new(opened, look, library, job));
-        state.open_a_pack_waiting(&running.egui_ctx, lately);
+        state.pack_offered = true;
         running.home_window.request_redraw();
+        self.answer_packs();
     }
 
-    /// Look Inside, in a pack's notice: its window opens, whatever is on the screens.
+    /// Brings in a pack nobody is asked about: both are kept of what is different, and what there is to
+    /// tell is told once it is in.
+    pub(crate) fn keep_both_of_pack(&mut self, opened: Opened, look: Look, library: Option<Uuid>, job: u64) {
+        let Some(running) = self.running.as_mut() else { return };
+        let mut bringing = Bringing::new(opened, look, library, job);
+        (bringing.answer, bringing.tells) = (Some(true), true);
+        running.home_state.packs_to_bring.push_back(bringing);
+        self.answer_packs();
+    }
+
+    /// What the library is known by, for a pack compared with it: how many imports have come in. `None`
+    /// while one is coming in.
+    fn library_stands(&self) -> Option<u64> {
+        (self.coming_in.is_empty() && self.packs_copying.is_empty()).then_some(self.imports_in)
+    }
+
+    /// Look Inside, in a pack's notice: its window opens, whatever is on the screens; first the pack is
+    /// compared again, if songs came in since it was.
     pub(crate) fn look_in_pack(&mut self, job: u64) {
-        if let Some(running) = self.running.as_mut()
-            && running.home_state.look_in_pack(job)
-        {
-            running.home_window.request_redraw();
+        let coming = self.library_stands().is_none();
+        let Some(running) = self.running.as_mut() else { return };
+        let state = &mut running.home_state;
+        let Some(name) = state.want_pack(job) else { return };
+        if coming {
+            state.notices.info(tf(
+                "pack.in.after",
+                "Songs are coming in. The window of {name} opens once they are in.",
+                &[("name", &name)],
+            ));
         }
+        running.home_window.request_redraw();
+        self.answer_packs();
     }
 
     /// The answer to a pack's question given in the notices, or by `sp`, with the choices its
@@ -1066,16 +1097,27 @@ impl App {
         self.answer_packs();
     }
 
-    /// Does what the packs' windows were answered.
+    /// Does what the packs' windows were answered, and opens the next window. Songs that came in since
+    /// a pack was compared with the library (another pack's, say) may be its own, or have the names its
+    /// songs were to have: then it is compared again first, on a thread.
     pub(crate) fn answer_packs(&mut self) {
+        let mut stands = self.library_stands();
         let Some(running) = self.running.as_mut() else { return };
         let state = &mut running.home_state;
-        let mut answered = Vec::new();
-        while let Some(at) = state.packs_to_bring.iter().position(|asked| asked.answer.is_some()) {
-            answered.extend(state.packs_to_bring.remove(at));
-        }
-        for asked in &answered {
+        for asked in state.packs_to_bring.iter_mut().filter(|asked| asked.answer.is_some()) {
+            // (Answered once, though it may wait.)
+            asked.open = false;
             state.notices.settle(Waiting::Pack(asked.job));
+        }
+        let mut answered = Vec::new();
+        while let Some(at) = state.packs_to_bring.iter().position(|asked| asked.is_settled(stands)) {
+            if let Some(asked) = state.packs_to_bring.remove(at) {
+                // One comes in at a time: the next is compared with what it brought.
+                if asked.answer == Some(true) {
+                    stands = None;
+                }
+                answered.push(asked);
+            }
         }
         if let Some(taking) = state.pack_to_take.take_if(|taking| taking.answer.is_some())
             && taking.answer == Some(true)
@@ -1089,9 +1131,11 @@ impl App {
         let closed = !answered.is_empty();
         for asked in answered {
             if asked.answer == Some(true) {
+                let Some(opened) = asked.opened else { continue };
                 let how = How::Each(asked.look.choices(&asked.picked));
-                // (What there was to tell was in the window.)
-                let step = self.bring_in_pack(*asked.opened, how, None, asked.library, Some(asked.job));
+                // (What there was to tell was in the window, unless it was compared again since.)
+                let look = asked.tells.then_some(asked.look);
+                let step = self.bring_in_pack(*opened, how, look, asked.library, Some(asked.job));
                 if let Step::Done(result) = step {
                     self.pack_finished(Some(asked.job), result, None);
                 }
@@ -1100,16 +1144,71 @@ impl App {
             let said = tf("pack.in.closed", "Nothing came in from {name}.", &[("name", &asked.look.file)]);
             crate::applog::event("pack", &said);
             self.finish_job(Some(asked.job), Err(said));
-            throw_away(asked.opened.staging);
-        }
-        // The next one that waits.
-        if closed {
-            let lately = self.on_screen_lately();
-            if let Some(running) = self.running.as_mut() {
-                running.home_state.open_a_pack_waiting(&running.egui_ctx, lately);
-                running.home_window.request_redraw();
+            if let Some(opened) = asked.opened {
+                throw_away(opened.staging);
             }
         }
+        if closed && let Some(running) = self.running.as_mut() {
+            running.home_state.pack_offered = true;
+            running.home_window.request_redraw();
+        }
+        self.open_next_pack();
+    }
+
+    /// Goes on with the first pack that is to come in, whose window was asked for, or whose window may
+    /// open by itself: compared again, if the library isn't as it was; otherwise its window opens.
+    fn open_next_pack(&mut self) {
+        let waits = |running: &crate::Running| !running.home_state.packs_to_bring.is_empty();
+        if !self.running.as_ref().is_some_and(waits) {
+            return;
+        }
+        let lately = self.on_screen_lately();
+        let stands = self.library_stands();
+        let Some(running) = self.running.as_mut() else { return };
+        let state = &mut running.home_state;
+        state.pack_offered = state.pack_offered && state.may_open_a_pack(&running.egui_ctx, lately);
+        let Some(stands) = stands else { return };
+        let Some(at) = state.next_pack() else { return };
+        let asked = &mut state.packs_to_bring[at];
+        if asked.look.stood == stands {
+            if asked.answer.is_none() {
+                state.open_pack_window(at);
+                running.home_window.request_redraw();
+            }
+            return;
+        }
+        let job = asked.job;
+        // (Being compared already.)
+        let Some(opened) = asked.opened.take() else { return };
+        let here = crate::bible_store::data_dir().and_then(|folder| self.pack_here(&folder));
+        let Some(here) = here else {
+            // No library folder any more: bringing it in says so.
+            let bringing = self.running.as_mut().and_then(|running| running.home_state.packs_to_bring.get_mut(at));
+            if let Some(asked) = bringing {
+                (asked.opened, asked.look.stood) = (Some(opened), stands);
+            }
+            return;
+        };
+        let (tx, waker) = (self.pack_tx.clone(), self.waker.clone());
+        std::thread::spawn(move || {
+            let look = Box::new(here.look(&opened));
+            let _ = tx.send(crate::PackJob::LookedAgain { job, opened, look });
+            if let Some(waker) = waker {
+                let _ = waker.send_event(crate::AppEvent::PackDone);
+            }
+        });
+    }
+
+    /// A pack is compared again with the library as it is now: it goes on from there.
+    pub(crate) fn pack_looked_again(&mut self, job: u64, opened: Box<Opened>, look: Look) {
+        crate::applog::event("pack", &format!("compared again: {}", look.told().join(" ")));
+        let packs = self.running.as_mut().map(|running| &mut running.home_state.packs_to_bring);
+        match packs.and_then(|packs| packs.iter_mut().find(|asked| asked.job == job)) {
+            Some(asked) => asked.looked_again(opened, look),
+            // Cancelled meanwhile.
+            None => throw_away(opened.staging),
+        }
+        self.answer_packs();
     }
 
     /// Go to It: the playlist a pack brought is opened in the left column. Nothing goes on screen.
@@ -1199,6 +1298,7 @@ impl App {
             fonts: state.fonts.clone(),
             bibles: state.bible.shelf.bibles.iter().map(|bible| bible.id.clone()).collect(),
             things: things.collect(),
+            stood: self.imports_in,
         })
     }
 }
@@ -1329,6 +1429,29 @@ mod tests {
         let look = in_english(|| church(vec![here, copy], Vec::new()).look(&opened));
         let Found::Differs(differs) = &look.songs[0].found else { panic!("{:?}", look.songs) };
         assert_eq!(differs.kept_as, "River Song (from home 2)");
+    }
+
+    #[test]
+    fn a_second_pack_with_the_same_song_is_compared_with_what_the_first_brought() {
+        in_english(|| {
+            let dir = TestDir::new("look-second");
+            let (river, other) = (song("River Song"), song("Dawn Song"));
+            let second = packed(&dir.0, vec![river.clone(), other], &[], Vec::new());
+            // New in both packs: once the first is in, it is the same.
+            let here = Here { stood: 1, ..church(vec![river.clone()], Vec::new()) };
+            let look = here.look(&second);
+            assert_eq!(look.songs[0].found, Found::Same(river.id));
+            assert_eq!((&look.songs[1].found, look.stood), (&Found::New, 1));
+            // Different in both: the copy the first brought is the second's too, and another gets its
+            // own name.
+            let at_church = reworded(&river);
+            let copy = Presentation { id: Uuid::new_v4(), title: "River Song (from home)".to_owned(), ..river };
+            let look = church(vec![at_church.clone(), copy.clone()], Vec::new()).look(&second);
+            assert_eq!(look.songs[0].found, Found::Same(copy.id));
+            let look = church(vec![at_church, reworded(&copy)], Vec::new()).look(&second);
+            let Found::Differs(differs) = &look.songs[0].found else { panic!("{:?}", look.songs) };
+            assert_eq!(differs.kept_as, "River Song (from home 2)");
+        });
     }
 
     #[test]

@@ -254,7 +254,10 @@ impl App {
     pub(crate) fn stop_packs(&mut self) -> Vec<String> {
         let mut lost = Vec::new();
         for asked in self.running.iter_mut().flat_map(|running| running.home_state.packs_to_bring.drain(..)) {
-            let _ = std::fs::remove_dir_all(&asked.opened.staging);
+            // (One being compared again is taken away at the next start, as one being opened is.)
+            if let Some(opened) = asked.opened {
+                let _ = std::fs::remove_dir_all(&opened.staging);
+            }
         }
         for (job, name) in std::mem::take(&mut self.packs_under_way) {
             let copying = self.packs_copying.iter().find(|copying| copying.job == Some(job));

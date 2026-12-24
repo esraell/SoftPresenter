@@ -1849,6 +1849,12 @@ enum PackJob {
         asked: pack_look::Asked,
         library: Option<Uuid>,
     },
+    /// A pack compared again, as songs came in since it was opened (`App::answer_packs`).
+    LookedAgain {
+        job: u64,
+        opened: Box<pack::Opened>,
+        look: Box<pack_look::Look>,
+    },
     /// The songs a pack is to go over are copied (`pack_keep`): it can come in.
     Kept(Box<pack_keep::Waiting>),
 }
@@ -4619,6 +4625,8 @@ struct App {
     pack_rx: std::sync::mpsc::Receiver<PackJob>,
     /// Packs whose songs are being copied before they are gone over.
     packs_copying: Vec<pack_keep::Copying>,
+    /// How many imports have come in since the start (`App::library_stands`).
+    imports_in: u64,
     /// Every song pack opened whose job hasn't ended, with the file's name.
     packs_under_way: Vec<(u64, String)>,
     /// Bible files read and installed on threads of their own report here.
@@ -13673,9 +13681,6 @@ impl App {
                 PackJob::Opened { job, result, asked, library } => match *result {
                     Ok((opened, look)) => {
                         applog::event("pack", &format!("opened: {}", look.told().join(" ")));
-                        let each = |look: &pack_look::Look| {
-                            pack_look::How::Each(look.choices(&std::collections::HashMap::new()))
-                        };
                         let how = match asked {
                             pack_look::Asked::Look => {
                                 pack_look::throw_away(opened.staging);
@@ -13687,7 +13692,10 @@ impl App {
                                 continue;
                             }
                             // Nobody to ask: both are kept of what is different, and it is told.
-                            pack_look::Asked::Window | pack_look::Asked::Different => each(&look),
+                            pack_look::Asked::Window | pack_look::Asked::Different => {
+                                self.keep_both_of_pack(opened, look, library, job);
+                                continue;
+                            }
                             pack_look::Asked::All(same) => pack_look::How::All(same),
                         };
                         match self.bring_in_pack(opened, how, Some(look), library, Some(job)) {
@@ -13697,6 +13705,10 @@ impl App {
                     }
                     Err(problem) => (job, Err(problem)),
                 },
+                PackJob::LookedAgain { job, opened, look } => {
+                    self.pack_looked_again(job, opened, *look);
+                    continue;
+                }
                 PackJob::Kept(waiting) => {
                     if let Some((job, result)) = self.pack_songs_copied(*waiting) {
                         self.pack_finished(job, result, None);
@@ -21930,6 +21942,7 @@ fn main() -> ExitCode {
         pack_tx,
         pack_rx,
         packs_copying: Vec::new(),
+        imports_in: 0,
         packs_under_way: Vec::new(),
         bible_tx,
         bible_rx,
@@ -27015,7 +27028,8 @@ mod tests {
         let mut state = home::HomeState::default();
         state.packs_to_bring.push_back(bringing);
         // Something is on a screen: the pack stays in the notices.
-        state.open_a_pack_waiting(&egui::Context::default(), true);
+        state.pack_offered = state.may_open_a_pack(&egui::Context::default(), true);
+        assert_eq!(state.next_pack(), None);
         assert!(!state.pack_sheet_open() && !state.alert_open());
         let mut keyboard = Keyboard::new(state);
         keyboard.press(Key::Named(N::Space));
@@ -27025,7 +27039,9 @@ mod tests {
         keyboard.draw();
         assert_eq!(keyboard.live(), Some((0, 2)), "and so did the arrow");
         // Its window, opened by the person: a Clear key goes on clearing, and Escape closes it.
-        assert!(keyboard.state.look_in_pack(1));
+        assert!(keyboard.state.want_pack(1).is_some());
+        assert_eq!(keyboard.state.next_pack(), Some(0));
+        keyboard.state.open_pack_window(0);
         keyboard.draw();
         keyboard.press(Key::Character(".".into()));
         keyboard.draw();
