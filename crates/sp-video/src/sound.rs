@@ -1547,7 +1547,8 @@ pub(crate) mod tests {
         open: Vec<FakeOpen>,
         opened: Vec<(u32, Instant)>,
         closed: Vec<u32>,
-        heard: Vec<(u32, [f32; 2])>,
+        /// Each frame played: on which output, the frame, and in which opening (its serial).
+        heard: Vec<(u32, [f32; 2], usize)>,
     }
 
     struct FakeOpen {
@@ -1633,7 +1634,8 @@ pub(crate) mod tests {
                     let due = (open.at.elapsed().as_secs_f64() * f64::from(open.form.rate)) as u64;
                     let Some(reader) = open.reader.as_mut() else { continue };
                     for _ in open.frames..due {
-                        heard.push((open.device, [reader.next().unwrap_or(0.0), reader.next().unwrap_or(0.0)]));
+                        let frame = [reader.next().unwrap_or(0.0), reader.next().unwrap_or(0.0)];
+                        heard.push((open.device, frame, open.serial));
                     }
                     open.frames = due;
                 }
@@ -1645,7 +1647,7 @@ pub(crate) mod tests {
 
         /// How many frames an output has played.
         pub(crate) fn played(&self, device: u32) -> usize {
-            self.0.lock().unwrap().heard.iter().filter(|(on, _)| *on == device).count()
+            self.0.lock().unwrap().heard.iter().filter(|(on, ..)| *on == device).count()
         }
 
         /// The outputs change; `gone` takes no more sound and tells of one error, as Windows does.
@@ -1749,17 +1751,22 @@ pub(crate) mod tests {
     }
 
     /// The frames heard, each with its output and loudness, and that no two next to each other
-    /// on one output differ by more in loudness than a fade does (nothing clicks).
-    fn frames_heard(fake: &Fake) -> Vec<(u32, u64, f32)> {
+    /// in one opening of an output differ by more in loudness than a fade of all `sources`
+    /// playing together does (nothing clicks).
+    fn frames_heard(fake: &Fake, sources: u8) -> Vec<(u32, u64, f32)> {
         let outputs = fake.0.lock().unwrap();
-        for device in [1, 2] {
-            let loud: Vec<f32> = outputs.heard.iter().filter(|(on, _)| *on == device).map(|(_, f)| f[1]).collect();
-            let begins = loud.iter().position(|loud| *loud > 0.0).unwrap_or(0) + 1;
-            let step = 1.5 / (FADE.as_secs_f32() * RATE as f32);
-            assert!(loud[begins..].windows(2).all(|two| (two[1] - two[0]).abs() <= step), "output {device} clicks");
+        let step = f32::from(sources) * 1.5 / (FADE.as_secs_f32() * RATE as f32);
+        for opening in 1..=outputs.opened.len() {
+            let heard = outputs.heard.iter().filter(|(.., serial)| *serial == opening);
+            let loud: Vec<f32> = heard.map(|(_, frame, _)| frame[1]).collect();
+            // From the first frame with sound in it: a source's own beginning, on the first
+            // output opened, is no click. Every later opening has to come in from silence.
+            let Some(begins) = loud.iter().position(|loud| *loud > 0.0) else { continue };
+            assert!(opening == 1 || loud[begins] <= step, "opening {opening} comes in with a click");
+            assert!(loud[begins..].windows(2).all(|two| (two[1] - two[0]).abs() <= step), "opening {opening} clicks");
         }
-        let heard = outputs.heard.iter().filter(|(_, frame)| frame[1] > 0.0);
-        heard.map(|(on, frame)| (*on, f64::from(frame[0] / frame[1]).round() as u64, frame[1])).collect()
+        let heard = outputs.heard.iter().filter(|(_, frame, _)| frame[1] > 0.0);
+        heard.map(|(on, frame, _)| (*on, f64::from(frame[0] / frame[1]).round() as u64, frame[1])).collect()
     }
 
     /// The computer sends its sound to another output (a TV switched on after the app): what
@@ -1777,7 +1784,7 @@ pub(crate) mod tests {
             some_time();
             assert_eq!(gone_for(gone), None, "never without one");
         });
-        let heard = frames_heard(&fake);
+        let heard = frames_heard(&fake, 1);
         let moved = heard.iter().position(|(on, ..)| *on == 2).expect("heard on the new output");
         assert!(moved > 10_000 && heard.len() - moved > 10_000, "{moved} of {}", heard.len());
         assert!(heard[moved..].iter().all(|(on, ..)| *on == 2), "only on the new one from then on");
@@ -1797,8 +1804,11 @@ pub(crate) mod tests {
         with_keeper(&fake, |mixer, gone| {
             let (track, video) = (Counted::new(false), Counted::new(true));
             let (track_at, frame, began) = (track.frame.clone(), video.frame.clone(), video.began.clone());
+            // Both at once, between two frames: one that joined the other would be a step.
+            let outputs = fake.0.lock().unwrap();
             mixer.add(track);
             mixer.add(video);
+            drop(outputs);
             some_time();
             fake.change(None, Some(1));
             until("the output is known to be gone", || gone_for(gone).is_some());
@@ -1825,7 +1835,7 @@ pub(crate) mod tests {
             }
             assert!(track_at.load(Ordering::Relaxed) > held + 10_000, "the track goes on");
         });
-        assert!(frames_heard(&fake).iter().any(|(on, ..)| *on == 2));
+        assert!(frames_heard(&fake, 3).iter().any(|(on, ..)| *on == 2));
     }
 
     /// A track alone goes on from the very frame it stopped at.
@@ -1839,7 +1849,7 @@ pub(crate) mod tests {
             // Unplugged, and Windows chooses another at once.
             fake.change(Some(2), Some(1));
             until("it plays on the other", || {
-                fake.0.lock().unwrap().heard.iter().any(|(on, f)| *on == 2 && f[1] > 0.5)
+                fake.0.lock().unwrap().heard.iter().any(|(on, f, _)| *on == 2 && f[1] > 0.5)
             });
             assert_eq!(gone_for(gone), None);
             // Plugged in again, chosen again: it goes back.
@@ -1847,7 +1857,7 @@ pub(crate) mod tests {
             until("it goes back", || fake.0.lock().unwrap().closed == [1, 2]);
             some_time();
         });
-        let heard = frames_heard(&fake);
+        let heard = frames_heard(&fake, 1);
         assert!(heard.windows(2).all(|two| (1..=2).contains(&(two[1].1 - two[0].1))), "in order, none missing");
         assert_eq!(heard.last().map(|(on, ..)| *on), Some(1));
     }
@@ -1862,10 +1872,10 @@ pub(crate) mod tests {
             mixer.add(Counted::new(false));
             some_time();
             fake.change(Some(2), None);
-            until("it plays", || fake.0.lock().unwrap().heard.iter().any(|(_, frame)| frame[1] > 0.5));
+            until("it plays", || fake.0.lock().unwrap().heard.iter().any(|(_, frame, _)| frame[1] > 0.5));
             assert_eq!(gone_for(gone), None);
         });
-        assert!(frames_heard(&fake).iter().take(3).any(|(_, frame, _)| *frame <= 1), "from its beginning");
+        assert!(frames_heard(&fake, 1).iter().take(3).any(|(_, frame, _)| *frame <= 1), "from its beginning");
     }
 
     /// A new output that refuses to open costs nothing: the one in use plays on, and the new one
@@ -1888,7 +1898,7 @@ pub(crate) mod tests {
         });
         let opened = fake.0.lock().unwrap().opened.clone();
         assert!(opened[2].1 - opened[1].1 >= OPENED_AGAIN_APART, "{:?} apart", opened[2].1 - opened[1].1);
-        let heard = frames_heard(&fake);
+        let heard = frames_heard(&fake, 1);
         assert!(heard.windows(2).all(|two| (1..=2).contains(&(two[1].1 - two[0].1))), "in order, none missing");
     }
 
