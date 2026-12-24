@@ -2831,6 +2831,9 @@ struct Target {
     close_shown: Option<crate::close_button::Drawn>,
     /// How many times the X as it is now couldn't be shown (see `CLOSE_TRIES`).
     close_tries: u8,
+    /// The window said it has no size, as a minimised one does on Windows (`Output::resize`):
+    /// until it says a real one it is shown nothing and owes nothing, as a covered window.
+    minimised: bool,
     /// Testing aid: SOFTPRESENTER_OUTPUT_PANIC's `present` (see `PretendPanic`): the thread
     /// panics with this window's next picture in hand.
     pretend_panic: bool,
@@ -5703,6 +5706,7 @@ impl Output {
             close: None,
             close_shown: None,
             close_tries: 0,
+            minimised: false,
         });
     }
 
@@ -5867,7 +5871,7 @@ impl Output {
         fresh.adapter = self.adapter.take();
         // The windows: each surface as it is, with the thread that asks for its pictures.
         for (window, (tools, texture)) in std::mem::take(&mut self.targets).into_iter().zip(made) {
-            let Target { id, name, onto, config, passed_over, passed_over_said, close, .. } = window;
+            let Target { id, name, onto, config, passed_over, passed_over_said, close, minimised, .. } = window;
             #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
             let mut onto = match (onto, tools) {
                 (Onto::Window(InWindow { next, .. }), Some((blitter, close_mark))) => {
@@ -5899,6 +5903,7 @@ impl Output {
                 close,
                 close_shown: None,
                 close_tries: 0,
+                minimised,
             });
         }
         // A video behind the slide lends the picture it shows now once more: its texture was
@@ -5919,7 +5924,13 @@ impl Output {
         if w == 0 || h == 0 {
             // Said with its time, to set beside a pass held then: nothing is done for it here.
             crate::applog::event("output", &minimised_words(&target.name, (target.config.width, target.config.height)));
+            target.minimised = true;
             return;
+        }
+        // It has a size again: what it was given meanwhile never reached it, and it is drawn, now
+        // or once a fade under way has ended, whatever else this message has drawn.
+        if std::mem::take(&mut target.minimised) {
+            target.debt.owe(Why::Uncovered, Instant::now());
         }
         if w == target.config.width && h == target.config.height {
             return;
@@ -9970,6 +9981,16 @@ fn show_in_window(
     held: &mut Held,
     until: Option<Instant>,
 ) -> Handed {
+    // A minimised window is shown nothing, and paced as a hidden one: its pictures are drawn again
+    // when it has a size (`Output::resize`). Asked, Windows gives it none, or one nobody sees.
+    if target.minimised {
+        crate::reports::stats::bump(NotShown::Covered.count());
+        held.window_shown(false);
+        let pausing = Instant::now();
+        std::thread::sleep(Duration::from_millis(8));
+        held.since(Part::Pause, For::Window(target.id), pausing);
+        return Handed::Covered;
+    }
     #[cfg(test)]
     if let Onto::Aid(display) = &mut target.onto {
         return display.pop_front().unwrap_or(Handed::Shown);
@@ -11794,6 +11815,7 @@ mod tests {
             close: None,
             close_shown: None,
             close_tries: 0,
+            minimised: false,
             pretend_panic: false,
             picture_in_hand: false,
         }
@@ -12048,6 +12070,29 @@ mod tests {
         output.targets[0].debt.owe(Why::Refused, Instant::now());
         output.draw_with(false, Which::Moving);
         assert_eq!(refusals_left(&output, 0), MANY - 2);
+    }
+
+    /// A minimised window (no size) is asked for nothing and the operator told nothing, however
+    /// long; with a size again it is drawn, by that alone.
+    #[test]
+    fn a_minimised_window_owes_nothing_and_is_drawn_when_it_has_a_size_again() {
+        let test = "a_minimised_window_owes_nothing_and_is_drawn_when_it_has_a_size_again";
+        let Some((mut output, device)) = with_no_screens(test) else { return };
+        output.targets = vec![screen_that_refuses(&device, "Minimised", [Why::NoPicture])];
+        let id = output.targets[0].id;
+        output.resize(id, 0, 0);
+        output.draw(true);
+        for _ in 0..3 {
+            output.draw(false);
+        }
+        assert_eq!(refusals_left(&output, 0), 1, "its window is asked for no picture");
+        assert!(!output.targets[0].debt.owes() && output.targets[0].debt.told().is_none());
+        assert!(!output.draw_again_if_due(), "nor tried in a loop");
+        output.resize(id, 64, 36);
+        assert!(output.targets[0].debt.owes() && !output.targets[0].up_to_date());
+        // The first try is refused, as a window just restored may be: it is tried again.
+        assert_eq!(pay(&mut output, Duration::from_secs(5)), 2);
+        assert!(output.targets[0].up_to_date());
     }
 
     /// A key's window that wasn't given its picture owes it itself, though its fill shows its own.
