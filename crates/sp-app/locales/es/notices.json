@@ -162,6 +162,7 @@
   "notices.pack.saved": "Se guardó {file}: {list}.",
   "notices.pack.videos_left_out": ["Se dejó fuera {n} vídeo.", "Se dejaron fuera {n} vídeos."],
   "notices.pack.voxlive_left_out": ["Se dejó fuera {n} pantalla en directo de VoxLive: conecta VoxLive en el otro ordenador.", "Se dejaron fuera {n} pantallas en directo de VoxLive: conecta VoxLive en el otro ordenador."],
+  "notices.pack.airplay_left_out": "Se dejó fuera AirPlay de {names}: muestra el dispositivo que duplica su pantalla en este ordenador. Vuelve a añadirlo en el otro ordenador.",
   "notices.pack.missing_one": "Una imagen o un vídeo que nombran las canciones no pudo entrar (no está en este ordenador o no es una imagen ni un vídeo).",
   "notices.pack.missing_many": "{n} imágenes o vídeos que nombran las canciones no pudieron entrar (no están en este ordenador o no son imágenes ni vídeos).",
   "notices.pack.no_name": "(una entrada sin nombre)",

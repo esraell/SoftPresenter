@@ -162,6 +162,7 @@
   "notices.pack.saved": "{file} gespeichert: {list}.",
   "notices.pack.videos_left_out": ["{n} Video weggelassen.", "{n} Videos weggelassen."],
   "notices.pack.voxlive_left_out": ["{n} VoxLive-Liveanzeige weggelassen: Verbinde VoxLive auf dem anderen Computer.", "{n} VoxLive-Liveanzeigen weggelassen: Verbinde VoxLive auf dem anderen Computer."],
+  "notices.pack.airplay_left_out": "AirPlay wurde weggelassen bei {names}: Es zeigt das Gerät, das seinen Bildschirm gerade auf diesen Computer überträgt. Füge es auf dem anderen Computer wieder hinzu.",
   "notices.pack.missing_one": "Ein Bild oder Video, auf das die Lieder verweisen, konnte nicht aufgenommen werden (nicht auf diesem Computer oder kein Bild oder Video).",
   "notices.pack.missing_many": "{n} Bilder oder Videos, auf die die Lieder verweisen, konnten nicht aufgenommen werden (nicht auf diesem Computer oder keine Bilder oder Videos).",
   "notices.pack.no_name": "(ein Eintrag ohne Namen)",

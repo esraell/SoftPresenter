@@ -13666,12 +13666,14 @@ impl App {
         if songs.is_empty() && playlist_file.is_none() {
             return Err(crate::i18n::t("notices.pack.no_songs", "No songs to pack.").to_owned());
         }
-        let media_of = |id: Uuid| self.show.media().iter().find(|item| item.id == id && item.ndi.is_none()).cloned();
+        // (Of the live items only AirPlay, which is told to stay here.)
+        let known = |item: &sp_model::MediaItem| item.ndi.is_none() || pack::airplay_tile(item);
+        let media_of = |id: Uuid| self.show.media().iter().find(|item| item.id == id && known(item)).cloned();
         // A media playlist, with the bin items in it, in its order.
         let media_playlist_of = |id: Uuid| {
             state.media_playlists.iter().find(|playlist| playlist.id == id).map(|playlist| {
                 let members = playlist.files.iter().filter_map(|file| {
-                    let item = self.show.media().iter().find(|item| &item.path == file && item.ndi.is_none());
+                    let item = self.show.media().iter().find(|item| &item.path == file && known(item));
                     item.map(|item| (item.id, file.as_path()))
                 });
                 pack::MediaPlaylistEntry::of(playlist, members)
@@ -13747,7 +13749,8 @@ impl App {
             pack::ENDING
         );
         let left_out = self.not_in_pack(&export);
-        if playlist.is_none() && export.videos.is_empty() && left_out.is_empty() {
+        let nothing_to_tell = left_out.is_empty() && export.airplay_left_out.is_empty();
+        if playlist.is_none() && export.videos.is_empty() && nothing_to_tell {
             return self.ask_where_to_save(Box::new(export), file);
         }
         let mut told = vec![export.holds()];
