@@ -2665,41 +2665,24 @@ impl crate::App {
             || self.running.as_ref().is_some_and(|r| r.home_state.remote.wrong != wrong)
         {
             self.remote_pages_seen = pages;
-            let (on, port, address, address_ip, fingerprint) = (
-                self.remote.is_on(),
-                self.remote.port(),
-                self.remote.address(),
-                self.remote.address_by_ip(),
-                self.remote.fingerprint().map(str::to_owned),
-            );
-            let (has_password, hashing, devices, pages) =
-                (self.remote.has_password(), self.remote.hashing(), self.remote.devices(), self.remote.pages());
-            let password_short = self.remote.password_short();
-            let overlays = self.remote.overlays_view();
-            if let Some(running) = self.running.as_mut() {
-                let view = &mut running.home_state.remote;
-                let changed = view.on != on
-                    || view.pages != pages
-                    || view.devices != devices
-                    || view.wrong != wrong
-                    || view.overlays != overlays;
-                view.overlays = overlays;
-                view.wrong = wrong;
-                view.on = on;
-                if view.port.is_empty() || changed {
-                    view.port = port.to_string();
-                }
-                view.address_ip = address_ip.filter(|ip| address.as_ref() != Some(ip));
-                view.address = address;
-                view.fingerprint = fingerprint;
-                view.has_password = has_password;
-                view.password_short = password_short;
-                view.hashing = hashing;
-                view.devices = devices;
-                view.pages = pages;
-                if changed {
-                    running.home_window.request_redraw();
-                }
+            let now = Now {
+                on: self.remote.is_on(),
+                port: self.remote.port(),
+                address: self.remote.address(),
+                address_ip: self.remote.address_by_ip(),
+                fingerprint: self.remote.fingerprint().map(str::to_owned),
+                has_password: self.remote.has_password(),
+                password_short: self.remote.password_short(),
+                hashing: self.remote.hashing(),
+                devices: self.remote.devices(),
+                pages: self.remote.pages(),
+                wrong,
+                overlays: self.remote.overlays_view(),
+            };
+            if let Some(running) = self.running.as_mut()
+                && running.home_state.remote.take_in(now)
+            {
+                running.home_window.request_redraw();
             }
         }
         // Devices not seen for half a year are forgotten, while on, every ten minutes too.
@@ -2761,6 +2744,60 @@ pub struct View {
     pub overlays: overlays::CardView,
 }
 
+/// What there is to show of Remote Control at one look ([`View::take_in`]).
+#[derive(Clone, Default)]
+struct Now {
+    on: bool,
+    port: u16,
+    address: Option<String>,
+    address_ip: Option<String>,
+    fingerprint: Option<String>,
+    has_password: bool,
+    password_short: bool,
+    hashing: bool,
+    devices: Vec<auth::Device>,
+    pages: Vec<server::Page>,
+    wrong: usize,
+    overlays: overlays::CardView,
+}
+
+impl View {
+    /// Takes in how Remote Control stands now; true when anything the page shows is different,
+    /// so the window is to be drawn again.
+    fn take_in(&mut self, now: Now) -> bool {
+        let address_ip = now.address_ip.filter(|ip| now.address.as_ref() != Some(ip));
+        let changed = self.on != now.on
+            || self.pages != now.pages
+            || self.devices != now.devices
+            || self.wrong != now.wrong
+            || self.overlays != now.overlays;
+        // The port is a field somebody may be typing in: not written over because the network
+        // gave the computer another address, or a password was set.
+        if self.port.is_empty() || changed {
+            self.port = now.port.to_string();
+        }
+        let changed = changed
+            || self.address != now.address
+            || self.address_ip != address_ip
+            || self.fingerprint != now.fingerprint
+            || self.has_password != now.has_password
+            || self.password_short != now.password_short
+            || self.hashing != now.hashing;
+        self.on = now.on;
+        self.address = now.address;
+        self.address_ip = address_ip;
+        self.fingerprint = now.fingerprint;
+        self.has_password = now.has_password;
+        self.password_short = now.password_short;
+        self.hashing = now.hashing;
+        self.devices = now.devices;
+        self.pages = now.pages;
+        self.wrong = now.wrong;
+        self.overlays = now.overlays;
+        changed
+    }
+}
+
 /// What Settings › Remote Control asks of the app.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
@@ -2778,6 +2815,35 @@ pub enum Request {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Settings › Remote Control is drawn again for each thing it shows that changes, once; an
+    /// address that changes leaves a port being typed alone.
+    #[test]
+    fn whatever_changes_on_remote_controls_page_has_it_drawn_again_once() {
+        let mut view = View::default();
+        let mut now = Now { on: true, port: 4316, ..Now::default() };
+        assert!(view.take_in(now.clone()), "switched on");
+        assert!(!view.take_in(now.clone()), "nothing new");
+        view.port = "43".to_owned();
+        let changes: [(&str, fn(&mut Now)); 6] = [
+            ("the address", |now| now.address = Some("https://192.0.2.7:4316".to_owned())),
+            ("the address as figures", |now| now.address_ip = Some("https://192.0.2.8:4316".to_owned())),
+            ("the fingerprint", |now| now.fingerprint = Some("AB:CD".to_owned())),
+            ("a password", |now| now.has_password = true),
+            ("a short password", |now| now.password_short = true),
+            ("a password being set", |now| now.hashing = true),
+        ];
+        for (what, change) in changes {
+            change(&mut now);
+            assert!(view.take_in(now.clone()), "{what}");
+            assert!(!view.take_in(now.clone()), "{what}: once");
+        }
+        assert_eq!(view.port, "43", "the port being typed");
+        // The figures say nothing the address doesn't: not shown twice, and nothing new.
+        now.address_ip = now.address.clone();
+        assert!(view.take_in(now.clone()) && view.address_ip.is_none());
+        assert!(!view.take_in(now));
+    }
 
     /// A page's `output add` naming this computer is refused before the app sees it, whatever
     /// name it is given by; one naming another computer, and any other command, reaches the app.
