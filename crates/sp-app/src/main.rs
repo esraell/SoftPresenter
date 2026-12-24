@@ -13210,7 +13210,7 @@ impl App {
             return;
         }
         if let outside::Waiting::Import(id) = what {
-            self.stop_import(id);
+            self.stop_reading(id);
             return;
         }
         // An AI assistant's command waiting on the person's yes: Allow or Don't Allow.

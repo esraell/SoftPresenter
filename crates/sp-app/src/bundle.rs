@@ -1094,7 +1094,7 @@ pub(crate) mod tests {
         let dir = TempDir::new("several");
         let bundle = dir.0.join("Service.proBundle");
         several_songs(&bundle);
-        let opened = open(&bundle, &dir.0.join("staging")).unwrap();
+        let opened = open(&bundle, &dir.0.join("staging"), &|| false).unwrap();
         // Named by their entries' file names, in the bundle's order; an import's tidying then
         // takes the endings off.
         let titles: Vec<&str> = opened.songs.iter().map(|song| song.song.title.as_str()).collect();
@@ -1205,12 +1205,14 @@ pub(crate) mod tests {
         // None that can be read: the bundle is refused, saying why for each.
         let broken = dir.0.join("Broken.proBundle");
         zip_of(&broken, &[("A.pro", b"not a song"), ("B.pro", b"nor this")]);
-        let problem = open(&broken, &dir.0.join("s3")).unwrap_err().said;
+        let problem = open(&broken, &dir.0.join("s3"), &|| false).unwrap_err().said;
         assert!(problem.starts_with("None of the songs in Broken.proBundle could be read: A.pro (could not be read: "));
         // A bundle of one keeps saying what it said.
         let one = dir.0.join("One.proBundle");
         zip_of(&one, &[("A.pro", b"not a song")]);
-        assert!(open(&one, &dir.0.join("s4")).unwrap_err().said.starts_with("One.proBundle could not be read ("));
+        assert!(
+            open(&one, &dir.0.join("s4"), &|| false).unwrap_err().said.starts_with("One.proBundle could not be read (")
+        );
         let small = Limits { song: 10, ..Limits::NORMAL };
         zip_of(&one, &[("One.pro", &songs[0])]);
         assert_eq!(
@@ -1240,7 +1242,7 @@ pub(crate) mod tests {
         );
         assert!(names_in(&bundle)[0].starts_with('/'), "the entry keeps its leading slash");
         let staging = dir.0.join(".opening-pack-1");
-        let opened = open(&bundle, &staging).unwrap();
+        let opened = open(&bundle, &staging, &|| false).unwrap();
         assert_eq!(opened.songs[0].song.title, "Harbour Lights");
         assert_eq!(opened.songs[0].song.slide_count(), 4);
         assert_eq!(opened.files.len(), 2, "{:?}", opened.files);
@@ -1264,7 +1266,7 @@ pub(crate) mod tests {
         let song = song_showing(&[("Sky.png", "Sky.png", None), ("Sky.png", "Sky.png", None)]);
         let bundle = dir.0.join("Harbour Lights.probundle");
         zip_of(&bundle, &[("Sky.png", &picture), ("Harbour Lights.pro", &song)]);
-        let opened = open(&bundle, &dir.0.join("staging")).unwrap();
+        let opened = open(&bundle, &dir.0.join("staging"), &|| false).unwrap();
         assert_eq!((opened.files.len(), opened.songs[0].slides.len()), (1, 2));
         let mut song = opened.songs[0].song.clone();
         // Brought into the library: the picture is moved into its Media folder under a new
@@ -1300,7 +1302,7 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(showing, vec![Some(item), Some(item), None]);
         // The same bundle again finds the picture in the library already: nothing is added.
-        let again = open(&bundle, &dir.0.join("staging-2")).unwrap();
+        let again = open(&bundle, &dir.0.join("staging-2"), &|| false).unwrap();
         let mut brought = pack::Brought::default();
         bring_first(&mut again.songs[0].song.clone(), &again, &library, &mut brought, |path, _| {
             assert_eq!(path, placed);
@@ -1314,7 +1316,7 @@ pub(crate) mod tests {
             &other_sky,
             &[("Sky.png", b"another picture's bytes"), ("Harbour Lights.pro", &song_showing(&[("Sky.png", "", None)]))],
         );
-        let other = open(&other_sky, &dir.0.join("staging-4")).unwrap();
+        let other = open(&other_sky, &dir.0.join("staging-4"), &|| false).unwrap();
         let mut named = Vec::new();
         bring_first(&mut other.songs[0].song.clone(), &other, &library, &mut pack::Brought::default(), |path, _| {
             named.push(path.to_path_buf());
@@ -1324,7 +1326,7 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read(library.join("Media").join("Sky.png")).unwrap(), picture);
         // A picture the bin can't read is not left behind in a library it was copied into, and
         // its slides show nothing.
-        let other = open(&bundle, &dir.0.join("staging-3")).unwrap();
+        let other = open(&bundle, &dir.0.join("staging-3"), &|| false).unwrap();
         let fresh = dir.0.join("fresh library");
         let mut brought = pack::Brought::default();
         let mut song = other.songs[0].song.clone();
@@ -1343,7 +1345,7 @@ pub(crate) mod tests {
         ]);
         let bundle = dir.0.join("Harbour Lights.proBundle");
         zip_of(&bundle, &[("Harbour Lights.pro", &song)]);
-        let opened = open(&bundle, &dir.0.join("staging")).unwrap();
+        let opened = open(&bundle, &dir.0.join("staging"), &|| false).unwrap();
         assert_eq!(opened.songs[0].song.slide_count(), 3);
         assert!(opened.files.is_empty() && opened.songs[0].slides.is_empty());
         assert_eq!(opened.songs[0].missing, vec!["Sky Blue.png", "Clip.mp4"]);
@@ -1352,10 +1354,10 @@ pub(crate) mod tests {
         // No song in it at all, or not a zip file: said plainly.
         let empty = dir.0.join("Empty.proBundle");
         zip_of(&empty, &[("Sky.png", &picture())]);
-        assert!(open(&empty, &dir.0.join("s2")).unwrap_err().said.contains("has no song in it"));
+        assert!(open(&empty, &dir.0.join("s2"), &|| false).unwrap_err().said.contains("has no song in it"));
         let text = dir.0.join("Text.proBundle");
         std::fs::write(&text, b"just words").unwrap();
-        assert!(open(&text, &dir.0.join("s3")).unwrap_err().said.contains("isn't a song bundle"));
+        assert!(open(&text, &dir.0.join("s3"), &|| false).unwrap_err().said.contains("isn't a song bundle"));
     }
 
     #[test]
@@ -1379,7 +1381,7 @@ pub(crate) mod tests {
         .concat();
         let bundle = dir.0.join("Harbour Lights.proBundle");
         zip_of(&bundle, &[("Sky.png", &picture()), ("Waves.mov", b"made-up bytes"), ("Harbour Lights.pro", &song)]);
-        let opened = open(&bundle, &dir.0.join("staging")).unwrap();
+        let opened = open(&bundle, &dir.0.join("staging"), &|| false).unwrap();
         assert_eq!(opened.songs[0].slides.len(), 2, "each slide shows its own");
         let files: Vec<(&str, bool, bool)> =
             opened.files.iter().map(|file| (file.name.as_str(), file.video, file.looping)).collect();
@@ -1417,7 +1419,7 @@ pub(crate) mod tests {
                 ("Badge Only.pro", &badge),
             ],
         );
-        let opened = open(&bundle, &dir.0.join("staging")).unwrap();
+        let opened = open(&bundle, &dir.0.join("staging"), &|| false).unwrap();
         assert_eq!(opened.songs.len(), 1);
         assert_eq!(opened.songs[0].slides.len(), 2, "each slide shows the picture filling it, behind it");
         let names: Vec<&str> = opened.files.iter().map(|file| file.name.as_str()).collect();
@@ -1440,7 +1442,7 @@ pub(crate) mod tests {
         let song = [field(3, b"Harbour"), field(12, &group("g", "", &["a"])), field(13, &slide)].concat();
         let bundle = dir.0.join("Harbour.proBundle");
         zip_of(&bundle, &[("Sky.png", &picture()), ("Sea.png", &picture()), ("Harbour.pro", &song)]);
-        let opened = open(&bundle, &dir.0.join("staging")).unwrap();
+        let opened = open(&bundle, &dir.0.join("staging"), &|| false).unwrap();
         let slide = &opened.songs[0].song.groups[0].slides[0];
         assert_eq!(slide.objects.last().and_then(|o| o.as_text()), Some("Sung by the choir"));
         assert_eq!(slide.check.as_deref(), Some("1 more text box came in at its own place"));
@@ -1728,7 +1730,7 @@ pub(crate) mod tests {
         std::fs::write(&bundle, zip_with_utf8_flags_and_folders(&entries)).unwrap();
         // The shape is what it is meant to be: a plain zip reader sees six entries.
         assert_eq!(names_in(&bundle).len(), names.len() + 2);
-        let opened = open(&bundle, &dir.0.join("staging")).unwrap();
+        let opened = open(&bundle, &dir.0.join("staging"), &|| false).unwrap();
         let titles: Vec<&str> = opened.songs.iter().map(|song| song.song.title.as_str()).collect();
         assert_eq!(titles, names);
         assert!(opened.left_out.is_empty(), "{:?}", opened.left_out);
@@ -1821,7 +1823,7 @@ pub(crate) mod tests {
             );
             let bundle = dir.0.join(format!("Shifted {shift}.proBundle"));
             std::fs::write(&bundle, &wrong).unwrap();
-            let opened = open(&bundle, &dir.0.join(format!("staging {shift}"))).unwrap();
+            let opened = open(&bundle, &dir.0.join(format!("staging {shift}")), &|| false).unwrap();
             assert_eq!(opened.songs[0].song.title, "Harbour Lights");
             assert_eq!(std::fs::read(&opened.files[0].file).unwrap(), picture);
         }
