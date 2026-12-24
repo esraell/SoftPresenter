@@ -1,5 +1,5 @@
 {
-  "_note": "Ukrainian; see topbar.json and docs/translating.md. The notices list (Сповіщення: its button, Очистити все, Перечитати and Залишити мою, the strip under a song changed outside), and everything put in a notice or a refusal cue: imports, song packs and bundles (both пакет пісень, as the import menu says), presentations, themes and versions, the library's moves and saves, errors shown in the window, the Settings and Screens windows' titles. The language names (notices.catalog.lang.*) are only ever said as «пісні {language}», so they are written in the instrumental (українською, англійською). Counts given by tf (no plural form) are put after a colon or in brackets («пісень: 12»), which reads right for any number. The Trash is Смітник, as on a Mac; System Settings pages use Apple's Ukrainian names.",
+  "_note": "Ukrainian; see topbar.json and docs/translating.md. The notices list (Сповіщення: its button, Очистити все, Перечитати and Залишити мою, the strip under a song changed outside), and everything put in a notice or a refusal cue: imports, song packs and bundles (both пакет пісень, as the import menu says), presentations, themes and versions, the library's moves and saves, errors shown in the window, the Settings and Screens windows' titles. The language names (notices.catalog.lang.*) are only ever said as «пісні {language}», so they are written in the instrumental (українською, англійською). Counts given by tf (no plural form) are put after a colon or in brackets («пісень: 12»), which reads right for any number. The Trash is Смітник, as on a Mac; System Settings pages use Apple's Ukrainian names. Not yet read by a native speaker: notices.images.not_read_yet.",
   "notices.ask.reload": "Перечитати",
   "notices.ask.keep_mine": "Залишити мою",
   "notices.button.question": "Чекає запитання: клацніть, щоб відповісти",
@@ -56,6 +56,7 @@
   "notices.images.no_folder": "Не вдалося створити папку зображень: {error}",
   "notices.images.not_picture": "{name}: це не зображення, яке може відкрити SoftPresenter ({error}).",
   "notices.images.not_copied": "Не вдалося скопіювати {name}: {error}",
+  "notices.images.not_read_yet": "{name}: зображення ще не прочитано. Спробуйте ще раз за мить.",
   "notices.find.bible_tag": "БІБЛІЯ",
   "notices.find.bible_tag.from": "БІБЛІЯ · {bible}",
   "notices.find.nothing_in": "У перекладі {bible} немає цих слів.",

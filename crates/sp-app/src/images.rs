@@ -124,6 +124,36 @@ pub fn import_from_bin(item: &sp_model::MediaItem) -> Result<Imported, String> {
     import_into(&item.path, Some(&item.name), folder)
 }
 
+/// An item of the media bin for the slide in the editor. A video stays where it is and takes the
+/// shape of its `still`, read when it came into the bin, so nothing of it is read now (that would
+/// start FFmpeg while the window and Clear wait); `why` says why it has none. A picture is brought
+/// in ([`import_from_bin`]).
+pub fn for_the_editor(
+    item: &sp_model::MediaItem,
+    still: Option<&sp_render::Picture>,
+    why: impl FnOnce() -> Option<String>,
+) -> Result<Imported, String> {
+    if !crate::media::is_video(&item.path) {
+        return import_from_bin(item);
+    }
+    let still = still.ok_or_else(|| {
+        why().unwrap_or_else(|| {
+            tf(
+                "notices.images.not_read_yet",
+                "{name}: its picture hasn\u{2019}t been read yet. Try again in a moment.",
+                &[("name", &item.name)],
+            )
+        })
+    })?;
+    Ok(Imported {
+        file: item.path.to_string_lossy().into_owned(),
+        name: item.name.clone(),
+        file_name: Some(item.name.clone()),
+        width: still.width(),
+        height: still.height(),
+    })
+}
+
 /// The name of a bin picture already kept in the library, either by path or by contents.
 fn kept_picture(path: &Path, images: &Path) -> Option<String> {
     let media = images.parent()?.join("Media");
@@ -218,6 +248,22 @@ pub fn copy_into(path: &Path, folder: &Path, file: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A video of the bin goes on the slide by its still: its file, which isn't even there, is
+    /// never opened, so the window waits for no FFmpeg.
+    #[test]
+    fn a_bin_video_goes_on_the_slide_without_its_file_being_read() {
+        let path = PathBuf::from("/nowhere/Waves.mp4");
+        let item = sp_model::MediaItem::new("Waves".to_owned(), path.clone());
+        let still = sp_render::Picture::from_rgba(64, 36, vec![255; 64 * 36 * 4]).unwrap();
+        let video = for_the_editor(&item, Some(&still), || None).expect("nothing of it is read");
+        assert_eq!((video.file.as_str(), video.name.as_str()), (path.to_str().unwrap(), "Waves"));
+        assert_eq!((video.width, video.height, video.file_name.as_deref()), (64, 36, Some("Waves")));
+        // With no still there is no shape to give it: said, with why when that is known.
+        let known = for_the_editor(&item, None, || Some("Waves can't be read.".to_owned()));
+        assert_eq!(known.unwrap_err(), "Waves can't be read.");
+        assert!(for_the_editor(&item, None, || None).unwrap_err().starts_with("Waves: "));
+    }
 
     #[test]
     fn imports_keep_source_and_bin_names_separate_from_storage() {

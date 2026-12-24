@@ -10356,7 +10356,8 @@ impl App {
             && state.editing.is_some()
             && let Some(item) = self.show.media().iter().find(|item| item.id == id)
         {
-            match images::import_from_bin(item) {
+            let still = self.bin_pictures.small(id);
+            match images::for_the_editor(item, still, || media_refusal(state, item)) {
                 Ok(picture) => state.picture_to_add.push(picture),
                 Err(problem) => state.notices.trouble(problem),
             }

@@ -1,5 +1,5 @@
 {
-  "_note": "German (du, lower case; German capitalisation; „…“ for quotation marks), not yet reviewed by a German speaker. The glossary is in docs/translating.md. The notices list (Meldungen: Alle entfernen, Neu laden, Meine behalten) and everything said in a notice or a refusal: imports, song packs and bundles, presentations, themes and versions (Designvarianten), the library's moves and saves, errors shown in the window, window titles and a slide's Check reasons; reasons that fill another sentence start in lower case and have no full stop.",
+  "_note": "German (du, lower case; German capitalisation; „…“ for quotation marks), not yet reviewed by a German speaker. The glossary is in docs/translating.md. The notices list (Meldungen: Alle entfernen, Neu laden, Meine behalten) and everything said in a notice or a refusal: imports, song packs and bundles, presentations, themes and versions (Designvarianten), the library's moves and saves, errors shown in the window, window titles and a slide's Check reasons; reasons that fill another sentence start in lower case and have no full stop. Not yet read by a native speaker: notices.images.not_read_yet.",
   "notices.ask.reload": "Neu laden",
   "notices.ask.keep_mine": "Meine behalten",
   "notices.button.question": "Eine Frage wartet: Klicke, um sie zu beantworten",
@@ -56,6 +56,7 @@
   "notices.images.no_folder": "Der Ordner Images konnte nicht angelegt werden: {error}",
   "notices.images.not_picture": "{name}: kein Bild, das SoftPresenter öffnen kann ({error}).",
   "notices.images.not_copied": "{name} konnte nicht kopiert werden: {error}",
+  "notices.images.not_read_yet": "{name}: Das Bild wurde noch nicht gelesen. Versuch es gleich noch einmal.",
   "notices.find.bible_tag": "BIBEL",
   "notices.find.bible_tag.from": "BIBEL · {bible}",
   "notices.find.nothing_in": "In der Übersetzung {bible} kommen diese Wörter nicht vor.",
