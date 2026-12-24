@@ -5,7 +5,8 @@
 //!
 //! When a check was made last (by itself or asked for) is kept in the updates folder, so a copy
 //! started every Sunday doesn't check at each start. A check that couldn't be made is tried
-//! again an hour later; nothing about it is said but in the Updates row.
+//! again an hour later; nothing about it is said but in the Updates row. A version said yes to
+//! that the last run didn't put in is looked for without waiting out the day.
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -36,6 +37,12 @@ pub struct Daily {
 }
 
 impl Daily {
+    /// As a run starts, with the last check an earlier one made. With a version said yes to still
+    /// to go in (`yes_waits`), that check counts for nothing.
+    fn at_start(last: Option<Last>, yes_waits: bool) -> Daily {
+        Daily { clear_since: None, last: last.filter(|_| !yes_waits) }
+    }
+
     /// Looked at each time the window's loop comes round (`now` in seconds since 1970, `live`:
     /// something is on the screens): whether to check now. A check begun is counted at once, so
     /// it isn't begun again while it runs.
@@ -75,9 +82,12 @@ fn file() -> Option<PathBuf> {
 /// The window's loop came round: whether a check by itself is to begin now.
 pub fn tick(now: i64, live: bool) -> bool {
     let mut daily = DAILY.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let daily = daily.get_or_insert_with(|| Daily {
-        clear_since: None,
-        last: file().and_then(|file| std::fs::read(file).ok()).and_then(|bytes| serde_json::from_slice(&bytes).ok()),
+    let daily = daily.get_or_insert_with(|| {
+        let last = file().and_then(|file| std::fs::read(file).ok());
+        Daily::at_start(
+            last.and_then(|bytes| serde_json::from_slice(&bytes).ok()),
+            super::fetch::yes_waiting().is_some(),
+        )
     });
     daily.tick(now, live)
 }
@@ -144,6 +154,15 @@ mod tests {
         // Due for hours, but something has been on screen all along.
         let mut daily = Daily { clear_since: None, last: Some(Last { at: START - 3 * DAY, ok: true }) };
         assert!(run(&mut daily, START, 300, |_| true).is_empty());
+    }
+
+    #[test]
+    fn a_version_said_yes_to_is_looked_for_the_same_day_but_never_with_anything_on_the_screens() {
+        let last = Some(Last { at: START - 3600, ok: true });
+        assert!(run(&mut Daily::at_start(last, false), START, 180, |_| false).is_empty(), "the day isn't over");
+        // On screen for the first two hours, then clear.
+        let mut daily = Daily::at_start(last, true);
+        assert_eq!(run(&mut daily, START, 24 * 60, |minute| minute < 120), [130], "once, ten minutes after");
     }
 
     #[test]
