@@ -7456,7 +7456,8 @@ impl App {
         // A media playlist playing goes on to its next item from one that never started
         // (`tick_media_cycle`, straight after): the screens go there, not to its still first.
         let goes_on = change == video_wait::Change::GaveUp && self.cycle_goes_on_from_video(true);
-        if fitted || kept && !goes_on && (change != video_wait::Change::Nothing || self.video_wait.is_none()) {
+        let settled = kept && (change != video_wait::Change::Nothing || self.video_wait.is_none());
+        if video_wait::tells_screens(fitted, settled, goes_on) {
             self.refresh_output();
         }
         // Looked at again by the end of the wait at the latest; once it is over with no picture
