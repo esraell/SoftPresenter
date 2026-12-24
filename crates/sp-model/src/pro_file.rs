@@ -34,9 +34,11 @@ use crate::{
 };
 
 mod left_out;
+mod playlists;
 
 use left_out::Part;
 pub use left_out::{ProKind, ProLeftOut};
+pub use playlists::{ProListsOf, ProPlaylists, ProSongKnown, ProSongsMatched, match_pro_songs, read_pro_playlists};
 
 /// The largest document read. A song is far smaller; anything bigger is refused unread.
 pub const LARGEST_PRO_FILE: usize = 64 * 1024 * 1024;

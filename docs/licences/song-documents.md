@@ -55,6 +55,20 @@ the tests make their own bundles, in every layout, with words written for them. 
 takes out only the songs and the pictures and videos they show, names everything else it leaves
 out, and puts the one wrong number right as it reads.
 
+## Playlists
+
+`crates/sp-model/src/pro_file/playlists.rs` reads the file a library keeps its playlists in, and the
+ones it keeps its lists of pictures and videos and of sounds in, for a church bringing its whole
+library across (the owner's decision, 23 December 2026). The field numbers are from the same
+definitions, looked up that day in the files `playlist`, `propresenter`, `planningCenter`, `cue` and
+`url` of the folder `Proto 19beta` on the project's main branch, whose last commit was 0307b58; for
+playlists `Proto 7.16` has the same numbers and lacks only the name of the order an item asks for.
+They were read through a tool that sums a page up, not yet compared with the files letter by letter.
+That the three files hold the same outer message is from pro-crud's notes (MIT); that an exported
+playlist's list was seen without that message, and that its songs give the order's name, from
+propresenter7-php-lib's (MIT). The two differ on the first, so both forms are read. Facts only: no
+code or text was copied, and the tests make their own files. No real file has been tried.
+
 ## Which library is there
 
 Find songs on this computer also says which ProPresenter libraries a computer or a folder holds
@@ -81,9 +95,9 @@ the work. It is reproduced in [NOTICE.md](../../NOTICE.md).
 [AGENTS.md](../../AGENTS.md) otherwise forbids file formats taken from other products. The
 owner agreed this one exception on 2026-11-19, for reading a church's own songs only, through
 the definitions above. It does not extend to writing the format, to other files of that
-program, or to any other product. Reading the bundles songs are exported in (the same song
-documents in a zip file, with their pictures and videos) was asked for by the owner on
-2026-11-21, and bringing in the pictures, videos and web pages a church's documents show, as the
+program than those named on this page, or to any other product. Reading the bundles songs are
+exported in (the same song documents in a zip file, with their pictures and videos) was asked for
+by the owner on 2026-11-21, and bringing in the pictures, videos and web pages a church's documents show, as the
 program shows them (documents with no words among them), in December 2026.
 
 ## SoftProjector song databases and songbooks

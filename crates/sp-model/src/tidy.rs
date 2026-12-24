@@ -348,7 +348,7 @@ fn title_line(line: &str) -> String {
 
 /// Text in Unicode's NFC: a letter and a combining mark that make one letter written as that
 /// letter.
-fn nfc(text: &str) -> Cow<'_, str> {
+pub(crate) fn nfc(text: &str) -> Cow<'_, str> {
     icu_normalizer::ComposingNormalizerBorrowed::new_nfc().normalize(text)
 }
 
