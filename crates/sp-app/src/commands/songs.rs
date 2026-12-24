@@ -28,7 +28,7 @@ use super::perform::{Outcome, Plan, Refusal, Run, Step};
 use super::resolve::Parsed;
 use crate::home::HomeState;
 use crate::i18n::{t, tf, tn};
-use crate::removed::GoneSongs;
+use crate::removed::{Gone, GoneSongs};
 use crate::service_cli::{chooser_destination, parse_transition, split_at_word, transition_words};
 
 /// The song and library rows' two halves.

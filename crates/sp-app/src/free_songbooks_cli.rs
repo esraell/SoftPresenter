@@ -22,6 +22,7 @@ use crate::free_songbooks::{self, Ask, Offered};
 use crate::home::HomeState;
 use crate::i18n::{t, tf, tn};
 use crate::outside::{self, Stamp};
+use crate::removed::Gone;
 use crate::writer::Guard;
 
 /// How often songs waiting for the screens to clear are looked at again.
@@ -472,7 +473,7 @@ impl crate::App {
             // Their items stay in the playlists.
             let mut places = songs.places_in(&running.home_state.services);
             places.iter_mut().for_each(|list| list.at.clear());
-            self.history.forget_songs(&songs, &places);
+            self.history.forget_gone(&songs, &places);
         }
         self.keep_as_own(&kept, looked, &outside);
         let Some(running) = self.running.as_mut() else { return };
