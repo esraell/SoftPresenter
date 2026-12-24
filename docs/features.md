@@ -4712,7 +4712,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   chapter, as a page or as slides. There is no Show key here: with Settings › Keys' Show a slide with on
   One Click, a click on a verse puts it on screen. With A Double-Click, the first click only puts a ring round
   the verse, also while that passage is on screen, and the next click on the same verse puts it up, soon or
-  late; a click on another verse moves the ring, and one on the verse on screen does nothing more. The verse with the ring and the one on screen, in orange, look
+  late; a click on another verse moves the ring, and one on the verse on screen does nothing more, unless its words are hidden or announcements play over it: then two clicks
+  bring it back into sight. The verse with the ring and the one on screen, in orange, look
   different and can be two verses at once. The verse is looked up first and goes up by the mark of that look-up, and
   only if it still reads as it did under the pointer; if not, it is opened to be read. Only a plain click
   counts, or a tap, which may wobble more than a mouse may (16 pixels, not 6): a drag, a press held longer than 0.8 seconds, a click with ⌘ or Control, one that closes a menu or brings the
