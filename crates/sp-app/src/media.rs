@@ -377,8 +377,17 @@ pub struct FailedRound {
     stopped: bool,
     /// Its files, each as it was when last looked at.
     files: Vec<(PathBuf, Option<crate::outside::Stamp>)>,
-    look: Option<std::sync::mpsc::Receiver<Vec<(PathBuf, Option<crate::outside::Stamp>)>>>,
+    /// The look under way. A drive that doesn't answer can keep it waiting for minutes, so nothing lets
+    /// go of it but its answer: there is never more than one for each layer.
+    look: Option<FilesLook>,
     looked: Option<Instant>,
+}
+
+#[derive(Debug)]
+struct FilesLook {
+    answer: std::sync::mpsc::Receiver<Vec<(PathBuf, Option<crate::outside::Stamp>)>>,
+    /// Asked for a playlist started before the one on the layer now: its answer tells nothing.
+    of_another: bool,
 }
 
 /// What [`FailedRound::done`] answers.
@@ -392,11 +401,20 @@ pub enum AfterItem {
 }
 
 impl FailedRound {
+    /// A playlist is started on the layer: nothing is counted yet, nor known of its files.
+    pub fn start_over(&mut self) {
+        (self.in_a_row, self.stopped, self.looked) = (0, false, None);
+        self.files.clear();
+        if let Some(look) = &mut self.look {
+            look.of_another = true;
+        }
+    }
+
     /// The item shown is done with; `wont_play` when it is a video, on in the playlist, that wouldn't
     /// play. The playlist has `items` that are on.
     pub fn done(&mut self, wont_play: bool, items: usize) -> AfterItem {
         if !wont_play {
-            *self = FailedRound::default();
+            (self.in_a_row, self.stopped) = (0, false);
             return AfterItem::GoesOn;
         }
         if self.stopped {
@@ -423,13 +441,22 @@ impl FailedRound {
     /// long time), whether the playlist's files that are on are still those that wouldn't play. Says
     /// when to look again, and which files are others than they were.
     pub fn look(&mut self, files: impl FnOnce() -> Vec<PathBuf>) -> (Instant, Vec<PathBuf>) {
+        self.look_with(files, crate::outside::stamp)
+    }
+
+    /// The same, with what says how a file is now.
+    fn look_with(
+        &mut self,
+        files: impl FnOnce() -> Vec<PathBuf>,
+        stamp: impl Fn(&Path) -> Option<crate::outside::Stamp> + Send + 'static,
+    ) -> (Instant, Vec<PathBuf>) {
         use std::sync::mpsc::TryRecvError;
         let now = Instant::now();
         let soon = now + Duration::from_secs(1);
-        let changed = match self.look.as_ref().map(std::sync::mpsc::Receiver::try_recv) {
-            Some(Err(TryRecvError::Empty)) => return (soon, Vec::new()),
-            Some(Ok(found)) => self.found(found),
-            Some(Err(TryRecvError::Disconnected)) | None => Vec::new(),
+        let changed = match self.look.as_ref().map(|look| (look.answer.try_recv(), look.of_another)) {
+            Some((Err(TryRecvError::Empty), _)) => return (soon, Vec::new()),
+            Some((Ok(found), false)) => self.found(found),
+            Some((Ok(_), true) | (Err(TryRecvError::Disconnected), _)) | None => Vec::new(),
         };
         self.look = None;
         if let Some(due) = self.looked.map(|at| at + MISSING_LOOK_EVERY).filter(|due| now < *due) {
@@ -437,15 +464,15 @@ impl FailedRound {
         }
         self.looked = Some(now);
         let files = files();
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (tx, answer) = std::sync::mpsc::channel();
         let started = std::thread::Builder::new().name("videos that won't play".to_owned()).spawn(move || {
             let stamped = |path: PathBuf| {
-                let stamp = crate::outside::stamp(&path);
+                let stamp = stamp(&path);
                 (path, stamp)
             };
             let _ = tx.send(files.into_iter().map(stamped).collect());
         });
-        self.look = started.is_ok().then_some(rx);
+        self.look = started.is_ok().then_some(FilesLook { answer, of_another: false });
         (soon, changed)
     }
 
@@ -1324,6 +1351,50 @@ mod tests {
         assert_eq!(round.done(true, 2), AfterItem::Stops);
         round.found(vec![file("a.mp4", 1), file("c.mp4", 2)]);
         assert!(!round.has_stopped(), "another file, as many as before");
+    }
+
+    /// A drive that doesn't answer has one look waiting for it, however many items that play come in
+    /// between and however often a playlist is started; and what it answers in the end says nothing of
+    /// the playlist started since.
+    #[test]
+    fn a_drive_that_doesnt_answer_has_one_look_waiting_for_it() {
+        use std::sync::{Arc, Mutex, mpsc::channel};
+        let (let_go, held) = channel::<()>();
+        let held = Arc::new(Mutex::new(held));
+        let asked = std::cell::Cell::new(0);
+        let mut round = FailedRound::default();
+        let look = |round: &mut FailedRound, file: &str| {
+            let held = held.clone();
+            let files = || {
+                asked.set(asked.get() + 1);
+                vec![PathBuf::from(file)]
+            };
+            // Each file takes until it is let go, or the test is over (a minute at most).
+            let stamp = move |_: &Path| {
+                let _ = held.lock().ok()?.recv_timeout(Duration::from_secs(60));
+                Some(crate::outside::Stamp::new(SystemTime::UNIX_EPOCH, 1))
+            };
+            round.look_with(files, stamp).1
+        };
+        look(&mut round, "a.mp4");
+        assert_eq!(round.done(true, 3), AfterItem::GoesOn);
+        assert_eq!(round.done(false, 3), AfterItem::GoesOn, "one that plays");
+        look(&mut round, "a.mp4");
+        assert_eq!(asked.get(), 1, "the look under way is waited for");
+        round.start_over();
+        look(&mut round, "b.mp4");
+        assert_eq!(asked.get(), 1, "for another playlist too");
+        assert!(!round.has_stopped() && round.would_go_on(2), "counted anew");
+
+        let_go.send(()).expect("the look under way");
+        let began = Instant::now();
+        while asked.get() == 1 {
+            assert!(began.elapsed() < Duration::from_secs(60), "the look never ended");
+            std::thread::sleep(Duration::from_millis(10));
+            assert_eq!(look(&mut round, "b.mp4"), Vec::<PathBuf>::new());
+        }
+        assert!(round.files.is_empty(), "nothing was taken from the other playlist's");
+        assert_eq!(asked.get(), 2, "once it has ended, the next is made");
     }
 
     /// A playlist goes on from a video that ended at once, and from one that won't play (never

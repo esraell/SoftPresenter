@@ -4513,9 +4513,9 @@ struct App {
     /// picture came in time, by their media bin item and that playlist: each layer may play one of its
     /// own. Taken back once the item plays there, or has left the playlist.
     skipped_videos: HashMap<(Uuid, Uuid), String>,
-    /// The videos in a row the playing media playlist has gone on from as they wouldn't play: a whole
-    /// round of them, and it stops going round.
-    cycle_failed: media::FailedRound,
+    /// For each of those layers, the videos in a row the media playlist on it has gone on from as they
+    /// wouldn't play: a whole round of them, and it stops going round.
+    rounds_failed: [media::FailedRound; 2],
     /// The media playlists read at the start, handed to the window's state once it is made.
     media_playlists: Vec<media::Playlist>,
     /// The settings files the start couldn't read, kept aside (`whole_file`): told in the notices
@@ -5520,7 +5520,7 @@ impl App {
             }
             return Err(why);
         };
-        self.cycle_failed = media::FailedRound::default();
+        self.rounds_failed[followed::OnLayer::Media as usize].start_over();
         if let Some(running) = self.running.as_mut() {
             running.home_state.media_playing = Some(id);
             running.home_window.request_redraw();
@@ -6152,20 +6152,20 @@ impl App {
     /// wouldn't play (where the playlist stops going round instead, `say_none_would_play`). With
     /// `now`, only once the video has been up as long as a picture, when it goes on at once.
     fn playlist_goes_on_from_video(&self, layer: followed::OnLayer, now: bool) -> bool {
-        let (playlist, at, shown, since, failed) = match layer {
+        let (playlist, at, shown, since) = match layer {
             followed::OnLayer::Media => {
                 let Some(cycle) = self.media_cycle.as_ref() else { return false };
                 if self.show.live_media() != Some(cycle.shown) {
                     return false;
                 }
-                (cycle.playlist, cycle.at, cycle.shown, cycle.since, &self.cycle_failed)
+                (cycle.playlist, cycle.at, cycle.shown, cycle.since)
             }
             followed::OnLayer::Announcements => {
                 let Some(on) = self.announcing.as_ref() else { return false };
                 let announcements::Announce::MediaPlaylist(playlist) = on.what else { return false };
                 let shown = on.item.and_then(|item| self.show.media().iter().position(|have| have.id == item));
                 let Some(shown) = shown else { return false };
-                (playlist, on.at, shown, on.since, &on.failed)
+                (playlist, on.at, shown, on.since)
             }
         };
         let (items, all) = match layer {
@@ -6178,7 +6178,7 @@ impl App {
         // One switched off while it is up isn't counted, so it never ends the round.
         self.show.media().get(shown).is_some_and(|item| media::is_video(&item.path))
             && round.others()
-            && (!round.counts_toward_round() || failed.would_go_on(items.len()))
+            && (!round.counts_toward_round() || self.rounds_failed[layer as usize].would_go_on(items.len()))
             && (!now || since.elapsed() >= Duration::from_secs_f32(PICTURE_SECONDS))
     }
 
@@ -6323,7 +6323,7 @@ impl App {
     /// told once.
     fn none_would_play(&mut self, playlist: Uuid) {
         self.stop_media_playlist();
-        self.cycle_failed = media::FailedRound::default();
+        self.rounds_failed[followed::OnLayer::Media as usize].start_over();
         self.say_none_would_play("media", playlist);
     }
 
@@ -6450,7 +6450,8 @@ impl App {
             // them, and says so once. A video switched off while it is up is no longer in the
             // round: it isn't counted, so the playlist goes on to those that are on.
             let failed = wont_play && round.counts_toward_round();
-            if self.cycle_failed.done(failed, items.len()) != media::AfterItem::GoesOn {
+            let counted = &mut self.rounds_failed[followed::OnLayer::Media as usize];
+            if counted.done(failed, items.len()) != media::AfterItem::GoesOn {
                 self.none_would_play(id);
                 return None;
             }
@@ -21988,7 +21989,7 @@ fn main() -> ExitCode {
         lined_up_wait: Default::default(),
         videos_behind: std::collections::HashSet::new(),
         skipped_videos: HashMap::new(),
-        cycle_failed: media::FailedRound::default(),
+        rounds_failed: Default::default(),
         unsaved_since: None,
         was_editing: false,
         theme: Arc::new(themes[songs_theme].clone()),

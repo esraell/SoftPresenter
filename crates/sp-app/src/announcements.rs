@@ -284,8 +284,6 @@ pub struct Announcing {
     pub on_slide_screens: bool,
     /// How long the video has played toward a time of its own in its media playlist.
     pub video_time: crate::media::VideoTime,
-    /// The videos of its media playlist gone on from in a row as they wouldn't play.
-    pub failed: crate::media::FailedRound,
 }
 
 /// The picture or video the layer shows, as the window shows it.
@@ -560,6 +558,7 @@ impl crate::App {
                 }
                 // A fresh start, so it is over the slides again.
                 self.announcing = None;
+                self.rounds_failed[OnLayer::Announcements as usize].start_over();
                 self.forget_failures_gone();
                 match what {
                     Announce::Song(song) => self.show_announcement_slide(song, first),
@@ -683,7 +682,6 @@ impl crate::App {
             took_over: false,
             relend_ahead: RELEND_AHEAD,
             video_time: crate::media::VideoTime::default(),
-            failed: crate::media::FailedRound::default(),
         });
         self.refresh_preview(false);
     }
@@ -763,7 +761,6 @@ impl crate::App {
             took_over: false,
             relend_ahead: RELEND_AHEAD,
             video_time: crate::media::VideoTime::default(),
-            failed: crate::media::FailedRound::default(),
         });
         // The one that was up is tried again at its next turn; this one's failure is kept while it is up.
         self.forget_failures_gone();
@@ -776,21 +773,18 @@ impl crate::App {
 
     /// Opens the layer's video again once the failure to play its file has been let go of (it was asked
     /// for, read anew or changed, or FFmpeg has come), as `sync_video` does the Media layer's. How long
-    /// the item has been up, and what its playlist has counted, go on as they were.
+    /// the item has been up goes on as it was.
     pub(crate) fn sync_announcement_video(&mut self) {
-        let Some(item) = self.announcing.as_ref().filter(|on| on.video.is_none()).and_then(|on| on.item) else {
-            return;
-        };
-        let Some(index) = self.show.media().iter().position(|have| have.id == item) else { return };
+        let Some(on) = self.announcing.as_ref().filter(|on| on.video.is_none()) else { return };
+        let (what, at, item, since) = (on.what, on.at, on.item, on.since);
+        let Some(index) = self.show.media().iter().position(|have| Some(have.id) == item) else { return };
         let path = &self.show.media()[index].path;
         if !crate::media::is_video(path) || self.failed_to_play(path) {
             return;
         }
-        let Some(on) = self.announcing.as_mut() else { return };
-        let (what, at, since, failed) = (on.what, on.at, on.since, std::mem::take(&mut on.failed));
         self.show_media_announcement(what, at, index);
         if let Some(on) = self.announcing.as_mut() {
-            (on.since, on.failed) = (since, failed);
+            on.since = since;
         }
     }
 
@@ -1010,7 +1004,7 @@ impl crate::App {
                     let playlist = playlists.and_then(|playlists| playlists.iter().find(|p| p.id == id));
                     playlist.map(|playlist| playlist.files_on().cloned().collect::<Vec<_>>()).unwrap_or_default()
                 };
-                let looked = self.announcing.as_mut().filter(|_| wont_play).map(|on| on.failed.look(files));
+                let looked = wont_play.then(|| self.rounds_failed[layer as usize].look(files));
                 let (look_due, changed) = looked.unzip();
                 if self.failed_files_changed(&changed.unwrap_or_default()) {
                     return Some(Instant::now() + Duration::from_millis(50));
@@ -1027,20 +1021,16 @@ impl crate::App {
                 };
                 // A whole round of videos that wouldn't play: it stays on the last of them, and says so.
                 let counts = wont_play && round.is_some_and(|round| round.counts_toward_round());
-                let after = self.announcing.as_mut().filter(|_| done).map(|on| on.failed.done(counts, items.len()));
+                let after = done.then(|| self.rounds_failed[layer as usize].done(counts, items.len()));
                 if after == Some(AfterItem::Stops) {
                     self.say_none_would_play("announcements", id);
                 }
                 if after == Some(AfterItem::GoesOn) {
-                    let failed = self.announcing.as_mut().map(|on| std::mem::take(&mut on.failed));
                     // After the one shown, wherever it is now (the playlist may have been
                     // reordered while it played); if it was switched off, the next that is on;
                     // if it was taken out, the one in its place.
                     let next_at = round.map_or(at % items.len(), |round| round.next());
                     self.show_media_announcement(what, next_at, items[next_at]);
-                    if let (Some(on), Some(failed)) = (self.announcing.as_mut(), failed) {
-                        on.failed = failed;
-                    }
                     return Some(Instant::now() + Duration::from_millis(50));
                 }
                 // A video loops while nothing else in the playlist is on, and plays to its end
@@ -1054,8 +1044,9 @@ impl crate::App {
                 // A video with a time of its own is looked at often enough to count it.
                 let timed_due = video_seconds.filter(|_| others).map(|_| Instant::now() + Duration::from_millis(200));
                 // One with no player is gone on from in its time, unless the playlist has stopped on it.
-                let no_player = |on: &Announcing| is_video && others && on.video.is_none() && !on.failed.has_stopped();
-                let failed_due = self.announcing.as_ref().is_some_and(no_player).then(|| since + dwell);
+                let no_player = self.announcing.as_ref().is_some_and(|on| on.video.is_none());
+                let waits = is_video && others && no_player && !self.rounds_failed[layer as usize].has_stopped();
+                let failed_due = waits.then(|| since + dwell);
                 [video_due, picture_due, timed_due, failed_due, look_due].into_iter().flatten().min()
             }
         }

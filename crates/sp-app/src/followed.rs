@@ -434,6 +434,7 @@ impl crate::App {
                     Some(what @ Announce::MediaPlaylist(_)) => what,
                     _ => Announce::Media(item.id),
                 };
+                self.rounds_failed[layer as usize].start_over();
                 self.show_media_announcement(what, if from.round { at } else { 0 }, index);
             }
         }
