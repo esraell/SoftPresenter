@@ -190,7 +190,7 @@ impl<'a> Gather<'a> {
         }
         let ndi = &self.state.ndi;
         let name = if name.trim().is_empty() { crate::ndi_in::menu_name(source) } else { name.to_owned() };
-        if crate::ndi_in::is_capture(source) && self.facts.camera.is_none() {
+        if crate::ndi_in::is_device(source) && self.facts.camera.is_none() {
             self.facts.camera = Some((name.clone(), goto));
         }
         let why = ndi.why(source);
