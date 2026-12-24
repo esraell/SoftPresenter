@@ -2948,8 +2948,9 @@ impl Direct {
             // behind the sound to be put out, and whether that was said to the pace.
             let mut stands: Option<f64> = None;
             let mut stood_said = false;
-            // How long it has stood, and when that was last looked at. A look counts for no more than
-            // a second: between two that lie further apart, the computer slept.
+            // How long it has stood, with the stands shortly before, and when that was last looked at.
+            // A look counts for no more than a second: between two that lie further apart, the computer
+            // slept.
             let mut stood = (0.0, 0.0);
             // The last picture that came and was not put out, with its time, until one is.
             let mut held: Option<(Vec<u8>, f64)> = None;
@@ -3058,7 +3059,7 @@ impl Direct {
                         }
                     }
                     let took = start.took.filter(|_| !start.trial).map(|took| took.as_secs_f64());
-                    behind.started_again(start.light, start.due, now, took);
+                    behind.started_again(start.light, took);
                     (over, once_more) = (false, true);
                     room = Some(std::mem::replace(&mut bytes, first));
                     (out, given, begins, next_pass, started_again) = (next, 0, start.due, start.next_pass, true);
@@ -3097,7 +3098,7 @@ impl Direct {
                             && let Some(next) = again(light, start.place, false)
                         {
                             behind.gave_none(light, now);
-                            behind.started_again(light, start.due, now, None);
+                            behind.started_again(light, None);
                             lighter.store(light.step(), Ordering::Relaxed);
                             (out, given, begins, next_pass, over) = (next, 0, start.due, start.next_pass, false);
                             room = Some(bytes);
@@ -3350,7 +3351,10 @@ impl Direct {
                 if !may {
                     if stands.is_none() {
                         let since = *stands.insert(now.unwrap_or(due));
-                        stood = (0.0, since);
+                        if since - stood.1 > crate::pace::STOOD_APART {
+                            (stood.0, stood_said) = (0.0, false);
+                        }
+                        stood.1 = since;
                         if tracing() {
                             trace(format!(
                                 "sync the last picture stands from clock {since:.3}s: the next was for {due:.3}s"
@@ -3362,7 +3366,6 @@ impl Direct {
                 }
                 held = None;
                 if let Some(since) = stands.take() {
-                    stood_said = false;
                     if tracing() {
                         let now = now.unwrap_or(due);
                         trace(format!("sync the last picture stood for {:.3}s, to clock {now:.3}s", now - since));

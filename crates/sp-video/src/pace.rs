@@ -102,6 +102,8 @@ const LOOKS: u32 = 2;
 /// is said that the video fell behind (see [`Pace::stood`]): longer than it takes to start its
 /// pictures again after a hold-up (a computer waking from sleep), which any video can need.
 pub(crate) const STOOD: f64 = 5.0;
+/// Two stands less than this many seconds apart count together.
+pub(crate) const STOOD_APART: f64 = 15.0;
 /// It falls behind when the screens showed fewer than this part of the pictures the eye takes for
 /// smooth ([`SMOOTH`], or the video's own if fewer): a 30 fps video is down to 20 pictures a second.
 const ENOUGH: f64 = 2.0 / 3.0;

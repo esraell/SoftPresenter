@@ -1115,13 +1115,14 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   shown, however late, are a video's first picture and its last. A video without sound has nothing
   to be behind of, and none of its pictures are held back. Paused, a video comes to the
   picture of the time it is paused at. The operator is told that the computer can't keep up with
-  the video once a picture has stood for five seconds. No picture is shown that belongs before the
+  the video once pictures have stood for five seconds, stands less than fifteen seconds apart
+  counted together. No picture is shown that belongs before the
   one on the screens, except after a seek or a loop's turn.
   Pictures 40 ms late or more (at under 25 a second, one picture's time) are behind;
   less is not seen. Only once they have been behind for a second are those left out, but for
   five a second. Pictures that stay behind for a second are started again where the sound will be,
   by a second FFmpeg that runs beside the first and takes over when its first picture is ready:
-  two seconds on at first, and after that as long as the last start took (one to four seconds).
+  two seconds on at first, and after that as long as the last start took (one to eight seconds).
   Until then the screens show the first FFmpeg's pictures, for as long as they are near enough to
   the sound; after that it waits, which leaves the computer to the second. A second FFmpeg that
   gives no picture within fifteen seconds is ended, and one is tried again later. If the pictures came no
