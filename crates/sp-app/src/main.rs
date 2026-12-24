@@ -14884,7 +14884,7 @@ impl App {
             return Some(due);
         }
         // (Where the screens are on planes the kernel says when a display comes or goes, so
-        // nothing looks on a clock: only when a display let go is to be taken again.)
+        // nothing looks on a clock: only when a display is to be taken again.)
         #[cfg(target_os = "linux")]
         let every = if self.planes.is_some() { Duration::from_secs(24 * 3600) } else { DISPLAYS_LOOK_EVERY };
         #[cfg(not(target_os = "linux"))]
@@ -15228,7 +15228,7 @@ impl App {
         // On planes: each screen that fills a display is given it, and the rest let go. (The
         // steps for windows below then find none to open: nothing opens one here.)
         #[cfg(target_os = "linux")]
-        let mut look_again = false;
+        let mut look_again: Option<Duration> = None;
         #[cfg(target_os = "linux")]
         if let Some(planes) = self.planes.as_mut() {
             let fills: Vec<planes::Wanted<'_>> = list
@@ -15510,11 +15510,11 @@ impl App {
             window.focus_window();
         }
         let Some(running) = self.running.as_mut() else { return };
-        // A display let go is free once the screens' thread has let it go: looked at again in a
-        // moment, for a screen that is to have it.
+        // A display let go is free once the screens' thread has let it go, and one that could not
+        // be taken may be soon: looked at again in a moment, for a screen that is to have it.
         #[cfg(target_os = "linux")]
-        if look_again {
-            running.displays_look_at = Instant::now() + Duration::from_millis(300);
+        if let Some(wait) = look_again {
+            running.displays_look_at = Instant::now() + wait;
         }
         let Running {
             output,

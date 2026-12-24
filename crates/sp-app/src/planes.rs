@@ -21,8 +21,9 @@ use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use sp_kms::plan::LOOK_SOON;
 use sp_model::Uuid;
 use winit::event::StartCause;
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
@@ -486,8 +487,10 @@ pub(crate) struct Planes {
     formats: Vec<(String, sp_kms::plan::Format)>,
     /// The displays whose formats the log has listed.
     listed: Vec<String>,
-    /// A display that could not be taken for a screen: said once while it lasts.
+    /// A display that could not be taken for a screen: said once while it lasts, and tried
+    /// again (`not_taken`) until it is.
     trouble: applog::Lasting,
+    not_taken: sp_kms::plan::NotTaken,
     /// The screens set to a window of their own, as last said: none is opened here.
     windowed: String,
     /// The display the sound was last said to follow (none: ALSA's default), whether only keys
@@ -523,6 +526,7 @@ impl Planes {
             formats: Vec::new(),
             listed: Vec::new(),
             trouble: applog::Lasting::default(),
+            not_taken: sp_kms::plan::NotTaken::default(),
             windowed: String::new(),
             sound: None,
             keys: Vec::new(),
@@ -728,10 +732,11 @@ impl Planes {
     /// is given its display. Each display is driven at the format its screen chooses, a key's
     /// at its fill's. A fill and its key on two displays are opened as one
     /// (`sp_kms::Screen::open_pair`), so both change in the same commit; where that can't be,
-    /// each is opened by itself and the reason kept for [`Planes::road`]. True when the caller
-    /// should look again in a moment: a screen was let go (its display is free once the
-    /// screens' thread has let it go), or a pair turned out to be two.
-    pub(crate) fn sync(&mut self, wanted: &[Wanted<'_>], output: &OutputHandle) -> bool {
+    /// each is opened by itself and the reason kept for [`Planes::road`]. How soon the caller
+    /// should look again, if it should: a screen was let go (its display is free once the
+    /// screens' thread has let it go), a pair turned out to be two, or a display could not be
+    /// taken, which nothing else would try again.
+    pub(crate) fn sync(&mut self, wanted: &[Wanted<'_>], output: &OutputHandle) -> Option<Duration> {
         let mut found = self.found.lock().unwrap_or_else(PoisonError::into_inner);
         // The screens whose displays are there, and the fills and keys among them.
         let there: Vec<&Wanted<'_>> = wanted.iter().filter(|screen| found.0.get(screen.index).is_some()).collect();
@@ -803,7 +808,11 @@ impl Planes {
             }
             keep
         });
-        let mut again = let_go;
+        let connected: Vec<&str> = found.0.iter().map(|display| display.name.as_str()).collect();
+        self.not_taken.only(&connected);
+        let mut again = let_go.then_some(LOOK_SOON);
+        let sooner =
+            |again: &mut Option<Duration>, wait: Duration| *again = Some(again.map_or(wait, |set| set.min(wait)));
         for (screen, key) in should {
             let Some(display) = display_of(screen) else { continue };
             if self.shown.iter().any(|on| on.id == screen.id) {
@@ -827,7 +836,15 @@ impl Planes {
                         // A display a screen was let go from a moment ago is free once the
                         // screens' thread has let it go: the two are tried again then.
                         Err(e) if e.kind() == std::io::ErrorKind::ResourceBusy => {
-                            again = true;
+                            let (wait, say) = self.not_taken.again(&display.name, true);
+                            sooner(&mut again, wait);
+                            let message = format!(
+                                "{} and its key {}: {} and {} could not be taken together: {e}",
+                                screen.name, key.name, display.name, key_display.name
+                            );
+                            if say && self.trouble.is_news(&message) {
+                                applog::problem("screens", &message);
+                            }
                             continue;
                         }
                         Err(e) => Err(e.to_string()),
@@ -863,7 +880,7 @@ impl Planes {
                         let displays = (display.clone(), key_display.clone());
                         self.unpaired.push(Unpaired { fill: screen.id, key: key.id, displays, why });
                         // (The key is opened by itself at the next look.)
-                        again = true;
+                        sooner(&mut again, LOOK_SOON);
                     }
                 }
             }
@@ -892,13 +909,17 @@ impl Planes {
                     let name = screen.name.to_owned();
                     output.send(OutputMsg::AddPlanes { id: screen.id, name, screen: Box::new(opened) });
                     self.shown.push(OnDisplay { id: screen.id, display: display.clone(), key, planes });
-                    if let Some(more) = self.trouble.over() {
-                        applog::event("screens", &format!("The display was taken, after {more} more tries"));
+                    let times = self.not_taken.taken(&display.name);
+                    if self.trouble.over().is_some() {
+                        applog::event("screens", &format!("{} was taken, after {times} tries", display.name));
                     }
                 }
                 Err(e) => {
+                    let busy = e.kind() == std::io::ErrorKind::ResourceBusy;
+                    let (wait, say) = self.not_taken.again(&display.name, busy);
+                    sooner(&mut again, wait);
                     let message = format!("{}: {} could not be taken: {e}", screen.name, display.name);
-                    if self.trouble.is_news(&message) {
+                    if say && self.trouble.is_news(&message) {
                         applog::problem("screens", &message);
                     }
                 }
