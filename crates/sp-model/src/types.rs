@@ -1602,6 +1602,22 @@ impl Presentation {
         None
     }
 
+    /// Where the slide with this id is, by its place in the whole song: `near` when that place has
+    /// it (a file made elsewhere can have two slides of one id), else the first that does.
+    pub fn place_of_slide(&self, id: Uuid, near: usize) -> Option<usize> {
+        let has = |(_, slide): (&Group, &Slide)| slide.id == id;
+        if self.slide(near).is_some_and(has) {
+            return Some(near);
+        }
+        self.slides().position(has)
+    }
+
+    /// Whether two versions of a song have any slide in common, by its id.
+    pub fn shares_slides(&self, other: &Presentation) -> bool {
+        let ids: std::collections::HashSet<Uuid> = self.slides().map(|(_, slide)| slide.id).collect();
+        other.slides().any(|(_, slide)| ids.contains(&slide.id))
+    }
+
     /// The group a slide is in, and where in that group, by its place in the whole song.
     fn locate(&self, index: usize) -> Option<(usize, usize)> {
         let mut remaining = index;

@@ -975,3 +975,15 @@ fn a_song_let_go_of_is_neither_chosen_nor_gone_on_in() {
     s.let_go_of(1);
     assert_eq!((s.live(), s.cursor()), (at(1, 0), at(1, 0)));
 }
+
+#[test]
+fn two_slides_of_one_id_stay_apart_when_their_song_changes() {
+    // A file made elsewhere can have the same slide twice.
+    let mut song = parse_song_text("Twice", "One\n\nTwo\n\nThree\n");
+    song.groups[0].slides[2].id = song.groups[0].slides[0].id;
+    let mut s = Show::new(vec![Arc::new(song.clone())]);
+    s.apply(Command::GoTo(SlideRef { presentation: 0, slide: 2 }));
+    song.title = "Twice over".to_owned();
+    s.put_presentation(0, Arc::new(song));
+    assert_eq!((s.live(), s.cursor()), (at(0, 2), at(0, 2)));
+}

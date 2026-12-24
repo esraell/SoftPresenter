@@ -488,11 +488,23 @@ impl Show {
                 self.held_live = self.presentations.get(index).map(|song| (song.clone(), at.slide));
             }
         }
-        let mut changes = self.replace_presentation(index, presentation);
+        let mut changes = self.put_presentation(index, presentation);
         if !live_edit && self.live.is_some() {
             changes.slides = false;
         }
         changes
+    }
+
+    /// Puts a changed presentation in place, what is live and the cursor staying on their slides by
+    /// id ([`Show::replace_presentation_following`]). A version made anew, whose slides all have
+    /// ids of their own, keeps them by place ([`Show::replace_presentation`]): no slide in it is
+    /// known to be the same.
+    pub fn put_presentation(&mut self, index: usize, presentation: Arc<Presentation>) -> Changes {
+        if self.presentations.get(index).is_some_and(|now| now.shares_slides(&presentation)) {
+            self.replace_presentation_following(index, presentation)
+        } else {
+            self.replace_presentation(index, presentation)
+        }
     }
 
     /// Puts an edited presentation in place of the one at `index`. A live slide stays live if
@@ -532,13 +544,10 @@ impl Show {
         let id_at = |place: Option<SlideRef>| {
             place
                 .filter(|here| here.presentation == index)
-                .and_then(|here| old.slide(here.slide))
-                .map(|(_, slide)| slide.id)
+                .and_then(|here| old.slide(here.slide).map(|(_, slide)| (slide.id, here.slide)))
         };
         let (live_id, cursor_id) = (id_at(self.live), id_at(self.cursor));
-        let place_of = |id: sp_model::Uuid| {
-            presentation.groups.iter().flat_map(|group| &group.slides).position(|slide| slide.id == id)
-        };
+        let place_of = |(id, was): (sp_model::Uuid, usize)| presentation.place_of_slide(id, was);
         let (live_at, cursor_at) = (live_id.map(place_of), cursor_id.map(place_of));
         let was = self.cursor_occurrence(index);
         let words_hidden = self.words_hidden;
