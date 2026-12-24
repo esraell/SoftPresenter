@@ -147,6 +147,9 @@ pub struct Deck {
     returned: SyncSender<Arc<Shared>>,
     controls: Arc<Controls>,
     rate: u32,
+    /// It plays live sound, which goes on while there is no sound output: held back, it would
+    /// come that much after its pictures once there is one.
+    pub live: bool,
     current: Option<Voice>,
     /// A track asked to play, waiting for its first frames.
     waiting: Option<(Arc<Shared>, Duration)>,
@@ -172,6 +175,7 @@ impl Deck {
             returned,
             controls,
             rate: rate.max(1),
+            live: false,
             current: None,
             waiting: None,
             then: None,
@@ -278,7 +282,7 @@ impl Deck {
     fn fill(&mut self) {
         self.obey();
         self.block = [[0.0; 2]; BLOCK];
-        if sp_video::sound::unheard() {
+        if sp_video::sound::unheard() && !self.live {
             // No sound output just now: the tracks wait where they are, and come in from
             // silence once there is one.
             self.unpaused = 0.0;

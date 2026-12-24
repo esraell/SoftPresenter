@@ -29,7 +29,8 @@ impl LiveDeck {
     fn new(rate: u32) -> (Self, Deck) {
         let (orders, receive) = sync_channel(32);
         let (returned_out, returned) = sync_channel(64);
-        let deck = Deck::new(rate, receive, returned_out, Arc::new(Controls::default()));
+        let mut deck = Deck::new(rate, receive, returned_out, Arc::new(Controls::default()));
+        deck.live = true;
         (Self { rate, orders, returned }, deck)
     }
 }
@@ -252,6 +253,31 @@ mod tests {
 
     /// 10 ms at 48 kHz, as many senders send.
     const PACKET: usize = 480;
+
+    /// The sound output goes for a second, and live sound goes by unheard as it comes: heard on
+    /// the next output, it is no further behind what comes than it was before.
+    #[test]
+    fn live_sound_is_no_older_after_a_second_with_no_sound_output() {
+        let (mut live, mut deck) = rig(48_000);
+        let mut writer = live.start().unwrap().expect("open");
+        // Each packet is a little louder than the one before, which tells which is heard.
+        let mut packet = 0;
+        let mut step = |heard: bool| {
+            packet += 1;
+            writer.push(48_000, std::iter::once(&[packet as f32 / 1000.0; PACKET][..]), Instant::now());
+            let mut taken = || take(&mut deck, PACKET);
+            let frames = if heard { taken() } else { sp_video::sound::while_unheard(taken) };
+            packet - (frames[PACKET - 1][0] * 1000.0).round() as i32
+        };
+        let before = (0..50).map(|_| step(true)).last().unwrap();
+        assert!((0..10).contains(&before), "{before} packets behind to begin with");
+        for _ in 0..100 {
+            step(false);
+        }
+        // Past the fade it may come in with.
+        let after = (0..5).map(|_| step(true)).last().unwrap();
+        assert!(after <= before, "{after} packets behind after it, {before} before");
+    }
 
     /// Plays `steps` of 10 ms: before each, the packets due then arrive (`due` says how many),
     /// each 10 ms of a steady 0.5; then the card plays 10 ms. Returns what it played.
