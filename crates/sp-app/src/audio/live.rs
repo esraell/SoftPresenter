@@ -520,6 +520,30 @@ mod tests {
         }
     }
 
+    /// An output that takes its sound in parts of 120 ms asks for nothing between them, and hasn't
+    /// stopped: nothing is let go.
+    #[test]
+    fn an_output_that_takes_large_parts_is_not_one_that_stopped() {
+        let (mut live, mut deck) = rig(48_000);
+        let mut writer = live.start().unwrap().expect("open");
+        let mut frames = 0;
+        let mut heard = Vec::new();
+        for part in 0..20 {
+            // Four packets more at first, which wait from then on.
+            for _ in 0..if part == 0 { 16 } else { 12 } {
+                let packet: Vec<f32> = (1..=PACKET).map(|at| (frames + at) as f32).collect();
+                frames += PACKET;
+                writer.push(48_000, std::iter::once(&packet[..]), Instant::now(), None);
+            }
+            super::super::deck::TIME.set(super::super::deck::TIME.get() + Duration::from_millis(120));
+            heard.extend(take(&mut deck, 12 * PACKET));
+        }
+        // Past its fade in.
+        let steady = &heard[2 * PACKET..];
+        let lost = steady.windows(2).filter(|two| two[1][0] - two[0][0] != 1.0).count();
+        assert_eq!(lost, 0, "sound was let go, or silent, {lost} times");
+    }
+
     /// Plays `steps` of 10 ms: before each, the packets due then arrive (`due` says how many),
     /// each 10 ms of a steady 0.5; then the card plays 10 ms. Returns what it played.
     fn play(writer: &mut Writer, deck: &mut Deck, steps: usize, due: impl Fn(usize) -> usize) -> Vec<Frame> {

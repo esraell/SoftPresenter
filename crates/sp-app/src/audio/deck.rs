@@ -24,9 +24,14 @@ pub const BLOCK: usize = 256;
 /// How long a fade that only keeps a change from clicking lasts: 10 ms.
 const DECLICK: Duration = Duration::from_millis(10);
 
-/// A sound output that asks for nothing for this long (a display with the speakers in it asleep)
-/// has stopped, and isn't only taking its sound in large parts.
+/// A sound output that asks for nothing for this long, and for as long as this many of the parts
+/// it takes its sound in, has stopped (a display with the speakers in it asleep). Most take parts
+/// of 10 ms or so, but how large they are is the system's and the output's own choice.
 const STOPPED: Duration = Duration::from_millis(100);
+const STOPPED_PARTS: u32 = 3;
+
+/// Blocks made closer together than this are of one part.
+const ONE_PART: Duration = Duration::from_millis(2);
 
 #[cfg(not(test))]
 fn now() -> Instant {
@@ -174,6 +179,9 @@ pub struct Deck {
     pub live: bool,
     /// When the block before was made.
     filled: Option<Instant>,
+    /// The blocks in the part being taken, and in the one before.
+    part: u32,
+    part_before: u32,
     /// The frames the track playing had waiting then.
     waited: usize,
     current: Option<Voice>,
@@ -203,6 +211,8 @@ impl Deck {
             rate: rate.max(1),
             live: false,
             filled: None,
+            part: 0,
+            part_before: 0,
             waited: 0,
             current: None,
             waiting: None,
@@ -330,9 +340,14 @@ impl Deck {
         self.block = [[0.0; 2]; BLOCK];
         let now = now();
         let since = self.filled.replace(now).map_or(Duration::ZERO, |before| now.duration_since(before));
-        if self.live && since >= STOPPED && !sp_video::sound::unheard() {
+        let part = Duration::from_secs_f64(BLOCK as f64 / f64::from(self.rate)) * self.part.max(self.part_before);
+        if self.live && since >= STOPPED.max(part * STOPPED_PARTS) && !sp_video::sound::unheard() {
             self.catch_up(since);
         }
+        if since >= ONE_PART {
+            (self.part_before, self.part) = (self.part, 0);
+        }
+        self.part += 1;
         self.waited = self.current.as_ref().map_or(0, |current| current.stream.ring.len());
         if sp_video::sound::unheard() && !self.live {
             // No sound output just now: the tracks wait where they are, and come in from
