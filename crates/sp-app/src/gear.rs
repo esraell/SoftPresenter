@@ -142,11 +142,16 @@ impl Gear {
     /// What the notices say, once, of gear set up with this library that nobody has connected at
     /// this computer.
     pub fn take_elsewhere(&mut self) -> Vec<&'static str> {
-        let mixer = self.mixer.take_elsewhere().then(|| {
-            t(
+        let rules = !self.mixer.settings.follow.is_empty();
+        let mixer = self.mixer.take_elsewhere().then(|| match rules {
+            true => t(
+                "notices.mixer.not_here_rules",
+                "This library has a mixer set up, but nobody has connected to it at this computer, so SoftPresenter leaves it alone here. To connect to it from this computer too, open Settings › Integrations › Mixer. The rule that opens and closes microphones with the cameras is off here too: turn on Mixer automations there.",
+            ),
+            false => t(
                 "notices.mixer.not_here",
                 "This library has a mixer set up, but nobody has connected to it at this computer, so SoftPresenter leaves it alone here. To connect to it from this computer too, open Settings › Integrations › Mixer.",
-            )
+            ),
         });
         let atem = self.atem.take_elsewhere().then(|| {
             t(
@@ -880,7 +885,9 @@ mod tests {
         // nothing touches the gear, there or at its next start, whatever is set there.
         for (start, said) in [("the first", 2), ("the next", 0)] {
             let mut gear = open_at("office");
-            assert_eq!(gear.take_elsewhere().len(), said, "{start}: told once");
+            let told = gear.take_elsewhere();
+            assert_eq!(told.len(), said, "{start}: told once");
+            assert_eq!(told.iter().any(|told| told.contains("Mixer automations")), said > 0, "{start}: {told:?}");
             gear.start();
             assert_eq!(gear.tick().again, None, "{start}: nothing runs");
             assert!(!gear.mixer.armed, "{start}: no rule acts");

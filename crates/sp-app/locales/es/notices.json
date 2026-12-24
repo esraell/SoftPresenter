@@ -290,6 +290,7 @@
   "notices.mixer.not_muted": "La mesa de sonido no silenció {strip}: sigue abierto.",
   "notices.mixer.not_unmuted": "La mesa de sonido no quitó el silencio de {strip}: sigue silenciado.",
   "notices.mixer.not_here": "Esta biblioteca tiene configurada una mesa de sonido, pero nadie la ha conectado en este ordenador, así que aquí SoftPresenter no la toca. Para conectarla también desde este ordenador, abre Ajustes › Integraciones › Mesa de mezclas.",
+  "notices.mixer.not_here_rules": "Esta biblioteca tiene configurada una mesa de sonido, pero nadie la ha conectado en este ordenador, así que aquí SoftPresenter no la toca. Para conectarla también desde este ordenador, abre Ajustes › Integraciones › Mesa de mezclas. La regla que abre y cierra micrófonos con las cámaras también está desactivada aquí: activa allí Automatizaciones de la mesa.",
   "notices.atem.not_here": "Esta biblioteca tiene configurado un ATEM, pero nadie lo ha conectado en este ordenador, así que aquí SoftPresenter no lo toca. Para conectarlo también desde este ordenador, abre Ajustes › Integraciones › ATEM.",
   "notices.atem.cut_missed": "La cámara cambió mientras el ATEM estaba desconectado, así que los micrófonos no la siguieron: compruébalos en la mesa de mezclas. Volverán a seguirla desde el próximo corte.",
   "notices.macro.in": " de la macro {macro}",

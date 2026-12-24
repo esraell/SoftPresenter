@@ -290,6 +290,7 @@
   "notices.mixer.not_muted": "Das Mischpult hat {strip} nicht stummgeschaltet: der Kanal ist noch an.",
   "notices.mixer.not_unmuted": "Das Mischpult hat die Stummschaltung von {strip} nicht aufgehoben: der Kanal ist noch stumm.",
   "notices.mixer.not_here": "Zu dieser Bibliothek ist ein Mischpult eingerichtet, aber an diesem Computer hat es noch niemand verbunden. Deshalb lässt SoftPresenter es hier in Ruhe. Um es auch von diesem Computer aus zu verbinden, öffne Einstellungen › Integrationen › Mischpult.",
+  "notices.mixer.not_here_rules": "Zu dieser Bibliothek ist ein Mischpult eingerichtet, aber an diesem Computer hat es noch niemand verbunden. Deshalb lässt SoftPresenter es hier in Ruhe. Um es auch von diesem Computer aus zu verbinden, öffne Einstellungen › Integrationen › Mischpult. Die Regel, die Mikrofone mit den Kameras öffnet und schließt, ist hier auch aus: Schalte dort die Mischpult-Automatik ein.",
   "notices.atem.not_here": "Zu dieser Bibliothek ist ein ATEM eingerichtet, aber an diesem Computer hat ihn noch niemand verbunden. Deshalb lässt SoftPresenter ihn hier in Ruhe. Um ihn auch von diesem Computer aus zu verbinden, öffne Einstellungen › Integrationen › ATEM.",
   "notices.atem.cut_missed": "Die Kamera hat gewechselt, während der ATEM nicht verbunden war. Die Mikrofone sind ihr deshalb nicht gefolgt: Prüfe sie am Mischpult. Ab dem nächsten Schnitt folgen sie wieder.",
   "notices.macro.in": " im Makro {macro}",
