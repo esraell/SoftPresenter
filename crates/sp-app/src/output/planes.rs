@@ -63,7 +63,8 @@ use sp_model::Uuid;
 use sp_render::{Solid, SolidPass, target_texture, wgpu};
 
 use super::{
-    Draw, For, Frame, Held, KeptBelow, Onto, Output, OverVideo, Part, Steady, Target, Why, copies_preview, into_texture,
+    Draw, For, Frame, Held, KeptBelow, Onto, Output, OverVideo, Part, PreviewPixels, Steady, Target, Why,
+    copies_preview, into_texture,
 };
 
 /// A display's planes, as a screen is shown on them.
@@ -348,6 +349,7 @@ impl Output {
             debt: super::Debt::default(),
             passed_over: None,
             passed_over_said: false,
+            minimised: false,
             pretend_panic: false,
             picture_in_hand: false,
             close: None,
