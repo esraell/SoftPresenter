@@ -392,7 +392,11 @@ process, and nextest gives each test a process of its own). One test alone:
   the changelog may name it only where they describe that layout (Show a slide with, which
   follows it, too) or an import. SoftProjector
   is an open-source program (GPL-3.0), not one of the products the rule above
-  keeps out, and none of its code, wording or artwork is used. A third, agreed by the owner on 2026-11-24: `softpresenter-mirror`
+  keeps out, and none of its code, wording or artwork is used. The same goes, agreed by the
+  owner on 2026-12-23, for the song files of OpenLP, Quelea and FreeShow, three more open-source
+  programs (GPL-3.0): their layouts may be learnt from their public source, none of their code
+  is used, and they may be named only where the importers say what they read, in the docs that
+  describe an import and in the changelog. A third, agreed by the owner on 2026-11-24: `softpresenter-mirror`
   (`crates/sp-mirror`), the separate program that receives an iPhone, iPad or Mac screen,
   follows UxPlay's `lib/` (LGPL-2.1-or-later) and carries a Rust port of playfair (GPL-3.0),
   whose tables came from someone else's study of Apple's own program; it may name Apple,
