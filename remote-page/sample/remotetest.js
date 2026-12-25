@@ -214,9 +214,9 @@
     box.scrollTop = box.scrollHeight; await wait(60); const end = box.scrollTop; render(); ok(`at its end too, drawn anew (${end} · ${box.scrollTop})`, end > top && near(box.scrollTop, end));
     // the slide on screen brings the next one into view once, and whoever scrolls back after that stays there
     if (phone) { const at = n => q(`[data-a="go:ru${app.uid('A')},${n}"]`), foot = async n => { at(n).scrollIntoView({ block: 'end' }); box.scrollTop += 4; await wait(60); return box.scrollTop; };
-      state.openItem = 'ru' + app.uid('A'); render(); let from = await foot(10); app.up('A', 11); await wait(80); ok(`a slide put on screen brings the next one into view (${from} · ${box.scrollTop})`, box.scrollTop > from + 2);
+      state.openItem = 'ru' + app.uid('A'); render(); let from = await foot(10); app.up('A', 11); await until(() => box.scrollTop > from + 2); ok(`a slide put on screen brings the next one into view (${from} · ${box.scrollTop})`, box.scrollTop > from + 2);
       from = await foot(10); render(); await wait(80); const drawn = box.scrollTop; app.library(); await app.read('A'); await app.read('B'); await wait(80); ok(`scrolled back, it stays there however often the page is drawn anew (${from} · ${drawn} · ${box.scrollTop})`, near(drawn, from) && near(box.scrollTop, from));
-      from = await foot(11); app.up('A', 12); await wait(80); ok(`and the next slide put on screen does it again (${from} · ${box.scrollTop})`, box.scrollTop > from + 2); }
+      from = await foot(11); app.up('A', 12); await until(() => box.scrollTop > from + 2); ok(`and the next slide put on screen does it again (${from} · ${box.scrollTop})`, box.scrollTop > from + 2); }
     box.scrollTop = 0; if (phone) click('phTab:' + was);
   }));
   await run('The slide on screen is marked where it is, also when another is switched off', () => atComputer(async app => {
@@ -474,6 +474,21 @@
     // a passage has no slides while it is read again: it is gone back to
     { app.kinds.E = 'passage'; app.songs.E = Array.from({ length: 24 }, (_, i) => ({ group: `John 3:${i + 1}`, words: `E ${i + 1}` })); app.take({ passages: { split: 1 } }); app.put(['A', 'E', 'D']); for (const k of 'AED') await app.read(k); tile('E', 12).scrollIntoView({ block: 'center' }); await wait(60); const t = at('E', 12); app.held = []; app.take({ passages: { split: 2 } }); await until(() => app.held.length > 0); await wait(60); const gone = !tile('E', 12); app.release(); await app.read('E'); ok(`a passage read again comes back where it was (${t} · ${at('E', 12)})`, gone && near(at('E', 12), t)); delete app.kinds.E; app.take({ passages: null }); }
     box.scrollTop = 0; if (phone) click('phTab:' + was);
+  }));
+  if (matchMedia(PH_QUERY).matches) await run('The next slide is brought into view once nobody is tapping', () => atComputer(async app => {
+    const was = state.phTab, box = $('slides'), id = n => `41${String(n + 10).padStart(6, '0')}-0000-4000-8000-000000000000`, tile = n => q(`#slides [data-a="go:ru${app.uid('A')},${n}"]`), go = n => `go --aim ${app.uid('A')} #${id(n)}`, foot = () => box.getBoundingClientRect().bottom;
+    app.songs.A = Array.from({ length: 40 }, (_, n) => ({ id: id(n), group: `Verse ${n + 1}`, words: `A ${n + 1}` })); app.put(['A', 'B']); await app.read('A'); await app.read('B'); click('phTab:slides'); state.openItem = 'ru' + app.uid('A'); render();
+    // slide n whole at the foot of the list, the one after it cut
+    const cut = async n => { app.up('A', 1); await wait(60); tile(n).scrollIntoView({ block: 'end' }); box.scrollTop += 14; await wait(60); return box.scrollTop; }, middle = n => { const r = tile(n).getBoundingClientRect(); return [r.left + r.width / 2, Math.min(r.top + r.height / 2, foot() - 4)]; };
+    let lifted = 0; const tap = ([x, y]) => app.sends(async () => { const e = { bubbles: true, cancelable: true, button: 0, pointerId: 33, pointerType: 'touch', clientX: x, clientY: y, detail: 1 }, el = document.elementFromPoint(x, y); el.dispatchEvent(new PointerEvent('pointerdown', e)); await wait(60); el.dispatchEvent(new PointerEvent('pointerup', e)); lifted = performance.now(); el.dispatchEvent(new MouseEvent('click', e)); });
+    const moves = async (from, ms) => { while (performance.now() - lifted < ms) { if (Math.abs(box.scrollTop - from) > 1) return performance.now() - lifted; await wait(10); } return 0; };
+    await wait(1600); let from = await cut(10); const blind = middle(11); let sent = await tap(middle(10)); app.up('A', 11); let moved = await moves(from, 1000); ok(`after a tap the list stands still for a second (${sent} · ${moved})`, sent === go(10) && !moved);
+    sent = await tap(blind); ok(`the next one, pressed where it stood before the last tap, goes up (${sent})`, sent === go(11)); app.up('A', 12); moved = await moves(from, 2600); await wait(30); ok(`then, with no tap, the one after it comes into view (${Math.round(moved)} ms · ${tile(12).getBoundingClientRect().bottom - foot()})`, moved >= 1400 && moved < 2300 && tile(12).getBoundingClientRect().bottom <= foot());
+    await wait(1600); from = await cut(10); app.up('A', 11); lifted = performance.now(); moved = await moves(from, 600); ok(`put up by Next or at the computer, it comes at once (${Math.round(moved)} ms)`, moved > 0 && moved < 400);
+    sent = await tap(middle(12)); ok(`a tap just as the list has moved shows nothing (${sent})`, !sent); await wait(350); sent = await tap(middle(12)); ok(`and the one after it does (${sent})`, sent === go(12));
+    await wait(1600); from = await cut(10); await tap(middle(10)); app.up('A', 11); await wait(100); box.dispatchEvent(new Event('touchmove', { bubbles: true })); box.scrollTop -= 120; await wait(100); from = box.scrollTop; moved = await moves(from, 2300); ok(`scrolled by hand meanwhile, it stays there (${moved})`, !moved);
+    from = await cut(10); await tap(middle(10)); for (const n of [11, 12, 13, 14, 15]) { app.up('A', n); await wait(100); } await moves(from, 2300); await wait(60); ok(`gone on past the foot meanwhile, the one on screen and the next are both in view (${tile(15).getBoundingClientRect().bottom - foot()})`, tile(15).getBoundingClientRect().bottom <= foot() && tile(14).getBoundingClientRect().top > box.getBoundingClientRect().top);
+    box.scrollTop = 0; click('phTab:' + was);
   }));
   // A passage's slides change in number when the theme does, or when its split comes late: they are read again, and a tap says
   // what it was counted in, so the app never answers it with another verse.

@@ -49,6 +49,7 @@ function clicked(e) {
   if (el.disabled) return;
   if (pressed && !samePress(pressed, el)) { pressed = null; return render(); }      // nothing goes up, and the next tap finds the page as it is
   const now = pressedNow(el); if (!now || now.el.disabled || (pressed && !samePress(pressed, now.el))) { pressed = null; return; }
+  if (pressed && pressed.early && now.el.matches(TILE)) { pressed = null; return; }      // the page has just moved the list: the finger was on its way to what stood there (as with a verse: phBTap)
   act(now.a, now.el, e); pressed = null;
   flushRender();
 }
@@ -59,12 +60,14 @@ function clicked(e) {
 // press: let go on the key it began on, it gets its click from here (letGo), and one of the browser's own after that is the same press again. Where the long press opened a menu
 // of the page's, began a drag, or the finger went elsewhere, there is none.
 const CLICK_COMES = 400;
+// Presses on the list of slides, as the page may move it only when none is about to come (phFollow, below): one is down, when the last one was over, and when the page moved the list
+const slidePress = { on: false, at: 0, moved: 0 };
 let given = null, lifted = 0, rests = 0, pointerId = null;      // the timers that run from the release on, and from the press (PRESS_HOLDS); and whose press it is: a second finger neither takes nor ends the first one's
 // The keyboard doesn't stay on what was pressed, or Enter would press that again and not show the slide chosen. A key reached with Tab keeps it; and Next, Previous and
 // the Clear keys once clicked, as pressing them again does no harm, until a slide is marked for Enter (chosen, in core.js).
-const pointerGone = clicked => { let key = pointerEl && pointerEl.closest && pointerEl.closest('button, summary, a, [role="button"]'); if (key && clicked === true && key.matches(STEP_KEYS)) key = null; clearTimeout(lifted); clearTimeout(rests); lifted = 0; pointerHeld = false; pointerEl = null;
+const pointerGone = clicked => { let key = pointerEl && pointerEl.closest && pointerEl.closest('button, summary, a, [role="button"]'); if (key && clicked === true && key.matches(STEP_KEYS)) key = null; clearTimeout(lifted); clearTimeout(rests); lifted = 0; pointerHeld = false; pointerEl = null; if (slidePress.on) Object.assign(slidePress, { on: false, at: Date.now() });
   setTimeout(() => { if (key && document.activeElement === key) key.blur(); flushRender(); }, 0); };
-document.addEventListener('pointerdown', e => { if (dragging) dragOver(); if (e.button > 0 || (pointerHeld && !lifted && e.pointerId !== pointerId && !e.isPrimary)) return; pointerId = e.pointerId; given = null; pressOf(e); clearTimeout(lifted); clearTimeout(rests); lifted = 0; pointerHeld = pressHolds = true; pointerEl = e.target;
+document.addEventListener('pointerdown', e => { if (dragging) dragOver(); if (e.button > 0 || (pointerHeld && !lifted && e.pointerId !== pointerId && !e.isPrimary)) return; pointerId = e.pointerId; given = null; pressOf(e); slidePress.on = !!(e.target.closest && e.target.closest('#slides')); pressed.early = Date.now() - slidePress.moved < PH_B_SHIFT; clearTimeout(lifted); clearTimeout(rests); lifted = 0; pointerHeld = pressHolds = true; pointerEl = e.target;
   rests = setTimeout(() => { pressHolds = false; flushRender(); }, PRESS_HOLDS); }, true);
 document.addEventListener('pointerup', e => { if (e.pointerId !== pointerId) return; if (pressed) pressed.up = e.timeStamp; clearTimeout(lifted); lifted = setTimeout(pointerGone, e.pointerType === 'touch' || e.pointerType === 'pen' ? CLICK_COMES : 0); }, true);
 document.addEventListener('click', e => { if (given && e !== given && e.detail && e.timeStamp - given.timeStamp < 1000) { e.stopImmediatePropagation(); return e.preventDefault(); } if (lifted && e.detail) pointerGone(true); }, true);      // before the click does anything: what it changes is drawn at once
@@ -583,13 +586,25 @@ const phView = v => { document.body.classList.toggle('ph-grid', v === 'grid'); t
   { const b = document.createElement('button'); b.textContent = 'Edit'; b.dataset.a = 'phWords'; b.className = 'ph-edkey' + (state.phWords ? ' on' : ''); b.setAttribute('aria-pressed', String(!!state.phWords)); box.append(b); } };
 A.phView = ([v]) => phView(v);
 // On the phone the slide Next goes to is marked, so the key's result is seen before it is pressed: the slide after the one on screen, in the order shown.
-{ let due = false, seen = ''; const mark = () => { due = false; if (!document.body.classList.contains('ph2')) return; const all = [...document.querySelectorAll('#slides .slide[data-a^="go"]')], at = all.findIndex(e => e.classList.contains('live')), next = at >= 0 ? all[at + 1] : null;
+// Once for each slide that goes on screen the one after it is brought into view too, as far as the one on screen stays in view. A tap on a slide may be followed by the next at once, aimed
+// where the list stood: so the list waits until no press on it has come for FOLLOW_REST. Next and the computer don't touch the list, and it goes along with them at once.
+// Whoever scrolls the list meanwhile has chosen its place.
+const FOLLOW_REST = 1500;
+const phTiles = () => { const all = [...document.querySelectorAll('#slides .slide[data-a^="go"]')], at = all.findIndex(e => e.classList.contains('live')); return { at, live: all[at], next: at >= 0 ? all[at + 1] : null }; };
+let followFrom = 0, followLater = 0;      // since when a slide on screen waits for it
+function phFollow() {
+  clearTimeout(followLater); if (!followFrom) return; if (brNow.scrolled > followFrom) { followFrom = 0; return; }
+  const rest = slidePress.on ? FOLLOW_REST : slidePress.at + FOLLOW_REST - Date.now(); if (rest > 0) { followLater = setTimeout(phFollow, rest); return; }
+  followFrom = 0; const box = $('slides'), { live, next } = phTiles(); if (!live || !box.clientHeight || !matchMedia(PH_QUERY).matches) return;
+  const b = box.getBoundingClientRect(), by = Math.min((next || live).getBoundingClientRect().bottom - b.bottom + 12, live.getBoundingClientRect().top - b.top - 60), was = box.scrollTop;
+  if (by > 0 && by <= b.height) { box.scrollTop += by; if (Math.abs(box.scrollTop - was) > 1) slidePress.moved = Date.now(); }
+}
+{ let due = false, seen = ''; const mark = () => { due = false; if (!document.body.classList.contains('ph2')) return; const { at, live, next } = phTiles();
     try { phRemoteDraw(); } catch (e) { console.error(e); }
     for (const e of document.querySelectorAll('#slides .ph-next')) if (e !== next) e.classList.remove('ph-next'); if (next && !next.classList.contains('ph-next')) next.classList.add('ph-next');
     const d = state.on && state.live, up = d ? `${d.deck.startsWith('lib-') ? state.on.title : d.deck},${state.on.n}` : '', fresh = up !== seen; if (!up || (at >= 0 && $('slides').clientHeight)) seen = up;      // by what it is: its tile is another at each redraw
-    if (fresh && next && matchMedia(PH_QUERY).matches && at >= 0) {      // once for each slide that goes on screen: bring the one after it into view too, as far as the one on screen stays in view
-      const box = $('slides'), b = box.getBoundingClientRect(), n = next.getBoundingClientRect(), l = all[at].getBoundingClientRect(), by = Math.min(n.bottom - b.bottom + 12, l.top - b.top - 60);
-      if (l.top >= b.top && l.bottom <= b.bottom && by > 0) box.scrollTop += by; } };
+    if (fresh && live) { const b = $('slides').getBoundingClientRect(), l = live.getBoundingClientRect(); if (l.top >= b.top && l.bottom <= b.bottom) followFrom = followFrom || Date.now(); }      // by its own place, or it is waited for since one before it
+    if (fresh) phFollow(); };
   addEventListener('DOMContentLoaded', () => { new MutationObserver(() => { if (!due) { due = true; requestAnimationFrame(mark); } }).observe($('slides'), { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] }); mark(); }); if (document.readyState !== 'loading') dispatchEvent(new Event('DOMContentLoaded')); }
 // A tap on the phone's small picture of what is on screen makes it wide.
 const PH_NARROW = matchMedia(PH_QUERY); PH_NARROW.addEventListener('change', () => { if (!phBRemote()) return; if (state.mode === 'bible') render(); else if (!phApp() && document.body.dataset.ph === 'bible') A.mode(['bible']); });      // the Bible stays open as the window goes from one page to the other
