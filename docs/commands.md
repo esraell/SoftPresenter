@@ -477,8 +477,8 @@ its number but not its name, say, or, for a phone away from a Room box, a transi
 | `reports show` | `reports show` | The next regular report, as it stands now. | Computer | Nothing |
 | `reports` | `reports on` | Switch anonymous reports on or off; off deletes what was waiting. | Computer | A setting |
 | `reports reset-id` | `reports reset-id` | A new random anonymous id. | Computer | A setting; nothing takes it back |
-| `mirror` | `mirror` | AirPlay: on or off, the name devices see, who is showing a screen, who waits. | Computer | Nothing |
-| `mirror` | `mirror on` | Start receiving screens, or stop. | Computer | A setting |
+| `mirror` | `mirror` | AirPlay: on or off, the name devices see, who is showing a screen, who waits. | Computer, Admin (at a Room box) | Nothing |
+| `mirror` | `mirror on` | Start receiving screens, or stop. | Computer, Admin (at a Room box) | A setting |
 | `mirror name` | `mirror name Sanctuary` | The name devices see. | Computer | A setting |
 | `mirror ask` | `mirror ask on` | Ask before each device is let in, or not. | Computer | A setting |
 | `mirror allow` | `mirror allow` | Let a device that is waiting in. | Computer | A setting |

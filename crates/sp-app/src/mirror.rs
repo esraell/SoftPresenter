@@ -19,8 +19,8 @@
 //!
 //! In the media bin it is one of the video inputs (`ndi_in`, `sp_model::AIRPLAY_SOURCE`): its
 //! tile, the Media layer and the thumbnails take what [`Shared`] has. Adding the tile switches
-//! this on for whoever may ([`Saved::tile_switches_on`]: at a Room box its admin alone, never a
-//! room phone), and deleting the last one switches it off when no box is left for it either.
+//! this on, and deleting the last one switches it off when no box is left for it either; at a Room
+//! box a tile never does either, only the switch itself, which is its admin's.
 //!
 //! A device can never put itself on a screen: its picture shows only where the operator has put
 //! a box and taken the slide live, or has clicked the tile while that device was showing its
@@ -167,17 +167,12 @@ impl Saved {
     }
 
     /// Whether a tile just added switches AirPlay on, by who adds it: the one place that says
-    /// so. At a Room box (`room_box`) its admin's does, added there or on a page signed in with
-    /// the password, and nobody else's (the owner, 24 Dec 2026): never a room phone's, a paired
-    /// program's or a Stream Deck key's. At any other computer a page or a phone does only while
-    /// each device is asked about, so that nobody gets in without a question because of it, and
-    /// never what was switched off at the computer.
-    fn tile_switches_on(&self, asked: crate::outputs::Asked, room_box: bool) -> bool {
+    /// so. A page or a phone does only while each device is asked about, so that nobody gets in
+    /// without a question because of it, and never what was switched off at the computer.
+    fn tile_switches_on(&self, asked: crate::outputs::Asked) -> bool {
         use crate::outputs::Asked;
         match asked {
             Asked::Computer => true,
-            Asked::Page if room_box => true,
-            Asked::Device if room_box => false,
             Asked::Page | Asked::Device => self.ask && self.switch != Switch::SwitchedOff,
             Asked::Assistant => false,
         }
@@ -2021,14 +2016,14 @@ impl crate::App {
 
     /// Switches AirPlay on for a tile just made (or given this input), when there was none
     /// (`had`), if whoever makes it may ([`Saved::tile_switches_on`]): one switched off with its
-    /// tile there is switched on again only as it is switched off, not by another tile. (At a Room
-    /// box also by its admin adding AirPlay again: a phone may have made the tile, and the box has
-    /// no window with the switch.) [`App::airplay_still_off`] says it when it stays off.
+    /// tile there is switched on again only as it is switched off, not by another tile. At a Room
+    /// box no tile does, whoever makes it: only its admin's `mirror on` (the owner, 24 Dec 2026).
+    /// [`App::airplay_still_off`] says it when it stays off.
     pub(crate) fn airplay_for_tile(&mut self, had: bool) {
-        let room_box = crate::screens_only::on();
-        if (had && !room_box)
+        if had
+            || crate::screens_only::on()
             || self.mirror.saved.is_on()
-            || !self.mirror.saved.tile_switches_on(self.asked_by(), room_box)
+            || !self.mirror.saved.tile_switches_on(self.asked_by())
         {
             return;
         }
@@ -2042,13 +2037,20 @@ impl crate::App {
     /// Said of a tile just made (or given this input) while AirPlay is off: who switches it on.
     /// `None` when it is on.
     pub(crate) fn airplay_still_off(&self) -> Option<&'static str> {
+        use crate::outputs::Asked;
         if self.mirror.saved.is_on() {
             None
         } else if crate::screens_only::on() {
-            Some(t(
-                "mirror.still_off.room",
-                "AirPlay is off for this room. Only the room\u{2019}s admin can switch it on: by signing in with the password and adding AirPlay again, or at the room\u{2019}s computer.",
-            ))
+            Some(match self.asked_by() {
+                Asked::Computer | Asked::Page => t(
+                    "mirror.still_off.admin",
+                    "AirPlay is off for this room. Switch it on with the command \u{201c}mirror on\u{201d}.",
+                ),
+                Asked::Device | Asked::Assistant => t(
+                    "mirror.still_off.room",
+                    "AirPlay is off for this room. Only the room\u{2019}s admin can switch it on: signed in with the password, or at the room\u{2019}s computer.",
+                ),
+            })
         } else {
             Some(t("mirror.still_off", "AirPlay is still switched off. It has to be switched on at the computer."))
         }
@@ -2102,6 +2104,7 @@ impl crate::App {
         if std::mem::replace(&mut self.mirror.tile, tile)
             && !tile
             && self.mirror.saved.is_on()
+            && !crate::screens_only::on()
             && !self.airplay_box_anywhere()
         {
             let _ = self.mirror_switch(Switch::Resting);
@@ -2431,25 +2434,19 @@ fn retry_after(failures: u32) -> Duration {
 mod tests {
     use super::*;
 
-    /// The computer's tile switches it on whatever was before, and an assistant's never does. At a
-    /// Room box the admin's page does as the computer, and no phone, paired program or deck key
-    /// ever; elsewhere these and a page only while each device is asked about and nobody switched
-    /// it off.
+    /// The computer's tile switches it on whatever was before, an assistant's never does, and a
+    /// page's or a phone's only while each device is asked about and nobody switched it off.
     #[test]
     fn a_tile_switches_airplay_on_only_for_who_may() {
         use crate::outputs::Asked;
         for switch in [Switch::Resting, Switch::SwitchedOff] {
             for ask in [true, false] {
                 let saved = Saved { switch, ask, ..Saved::default() };
-                for room_box in [false, true] {
-                    assert!(saved.tile_switches_on(Asked::Computer, room_box), "{saved:?}");
-                    assert!(!saved.tile_switches_on(Asked::Assistant, room_box), "{saved:?}");
-                }
-                assert!(saved.tile_switches_on(Asked::Page, true), "the box's admin, {saved:?}");
-                assert!(!saved.tile_switches_on(Asked::Device, true), "a room phone, {saved:?}");
+                assert!(saved.tile_switches_on(Asked::Computer), "{saved:?}");
+                assert!(!saved.tile_switches_on(Asked::Assistant), "{saved:?}");
                 for from in [Asked::Page, Asked::Device] {
                     let may = ask && switch == Switch::Resting;
-                    assert_eq!(saved.tile_switches_on(from, false), may, "{from:?}, {saved:?}");
+                    assert_eq!(saved.tile_switches_on(from), may, "{from:?}, {saved:?}");
                 }
             }
         }
@@ -2462,7 +2459,7 @@ mod tests {
         for old in [r#"{"on":false,"ask":false}"#, r#"{"on":false,"ask":true,"name":"Hall"}"#, "{}", "not json", ""] {
             let saved = Saved::read(Some(old));
             assert_eq!(saved.switch, Switch::SwitchedOff, "{old}");
-            assert!(!saved.tile_switches_on(crate::outputs::Asked::Device, false), "{old}");
+            assert!(!saved.tile_switches_on(crate::outputs::Asked::Device), "{old}");
         }
         assert_eq!(Saved::read(Some(r#"{"on":true}"#)).switch, Switch::On);
         assert_eq!(Saved::read(None), Saved::default(), "never set up here");

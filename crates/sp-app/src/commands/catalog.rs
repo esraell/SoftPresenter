@@ -147,7 +147,7 @@ pub struct Opens {
     pub read: bool,
     /// Only a page signed in with the password (the admin) may send it, never a paired device or
     /// a Stream Deck key: it sets up where song words and notices are sent off the computer, or
-    /// says whether a Room box follows its main computer.
+    /// says whether a Room box follows its main computer, or receives AirPlay.
     pub password: bool,
     /// A device paired to run the show gives it by number only (`playlist 2`): a name might be
     /// one of the command's own words.
@@ -4373,15 +4373,20 @@ pub const CATALOG: &[Spec] = &[
         .says("At a Room box: let it follow its main computer again.")
         .ex(&["room main connect"])
         .seen(Seen::Always),
-    // AirPlay.
-    row("mirror", Settings, &["mirror"], Read, Admin)
+    // AirPlay. Who may show a screen is decided at the computer; at a Room box, where nobody
+    // sits, its admin's page may switch it on and off too (and so read it), and nobody else's.
+    row("mirror", Settings, &["mirror"], Read, NotButtons)
+        .only_at_a_box()
+        .password()
         .says("AirPlay: on or off, the name devices see, who is showing a screen, who waits.")
         .ex(&["mirror", "mirror status"]),
-    row("mirror.switch", Settings, &["mirror"], Configure, Computer)
+    row("mirror.switch", Settings, &["mirror"], Configure, NotButtons)
+        .only_at_a_box()
+        .password()
         .params(&[ON_OFF])
         .finishes(Connection)
         .says("Start receiving screens, or stop.")
-        .ex(&["mirror on", "mirror off"]),
+        .ex(&["mirror on", "mirror off"]).seen(Seen::Always),
     row("mirror.name", Settings, &["mirror", "name"], Configure, Admin)
         .runs(&SETTINGS_ROWS)
         .params(&[TITLE])

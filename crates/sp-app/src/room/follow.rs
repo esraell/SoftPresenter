@@ -1294,6 +1294,7 @@ mod tests {
         "room.detach",
         "room.main-disconnect",
         "room.main-connect",
+        "mirror.switch",
     ];
 
     /// The rows that change how a theme looks, all of them.
