@@ -18,6 +18,7 @@
   const aimText = (n, rev) => HARB().uid ? `--aim ${HARB().uid}` + (n != null ? ` ${n}` : '') : `--aim ${HARB().num}` + (n != null ? ` ${n}` : '') + ` --rev ${rev}`;
   // The page in another role: the sample page takes it from its address, the served one from the app
   const asRole = (role, f) => { const you = REMOTE.you, here = location.pathname + location.search + location.hash; REMOTE.you = { ...(you || {}), role }; history.replaceState(null, '', location.pathname + (location.search ? location.search + '&' : '?') + 'role=' + role + location.hash); try { return f(); } finally { REMOTE.you = you; history.replaceState(null, '', here); } };
+  const asRoleFor = async (role, f) => { let done; asRole(role, () => { done = [REMOTE.you, location.pathname + location.search + location.hash]; }); const you = REMOTE.you, here = location.pathname + location.search + location.hash; REMOTE.you = done[0]; history.replaceState(null, '', done[1]); try { return await f(); } finally { REMOTE.you = you; history.replaceState(null, '', here); } };      // the same, for checks that wait
   const run = async (name, fn) => { area = name; try { await fn(); } catch (e) { fails.push(`${name}: threw after ${n} checks: ${e.message}`); } };
 
   await run('Connecting', async () => {
@@ -396,12 +397,80 @@
     p.look = async t => { await p.type(t); click('#phBible [data-a="phBLook"]'); await wait(60); };
     p.show = () => q('#phBible [data-a="phBShow"]');
     p.live = async (on, more) => { remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { live: { ...live, live_item: null, next_item: null, next: null, ...more, live: on } } }); await wait(60); };
-    p.up = more => p.live({ ...live.live, id: null, item: null, number: null, kind: 'passage', song: 'John 3:1-36', slide: 16, slides: 36, words: B_VERSE(16).words }, more);
-    state.openItem = HK(); remoteOpen('opened');      // the song on screen is the open item, so nothing is lined up
+    p.up = (more, v = 16) => p.live({ ...live.live, id: null, item: null, number: null, kind: 'passage', song: 'John 3:1-36', slide: v, slides: 36, words: B_VERSE(v).words }, more);
+    p.clicks = async how => { const { slide_click, ...rest } = REMOTE.parts.app; remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { app: how ? { ...rest, slide_click: how } : rest } }); await wait(); };
+    // John 3 has 20 verses, and a verse of it asked for is that verse alone
+    p.chapter = args => { const m = /^John 3:(\d+)$/.exec(args[2]); return m ? B_FOUND(args[2], [B_VERSE(+m[1])]) : B_FOUND('John 3:1-20', Array.from({ length: 20 }, (_, n) => B_VERSE(n + 1))); };
+    p.key = v => q(`#phBible [data-a="phBTap:${v - 1}"]`);
+    // A finger's tap on a verse: `moved` slides it (px), `scrolls` moves the list under it, `swipe` is a list still running on when the finger comes down, `held` holds it (ms), `bare` is a click no finger made
+    p.tap = async (v, o = {}) => { const el = p.key(v), at = { bubbles: true, cancelable: true, button: 0, pointerType: 'touch', clientX: 200, clientY: 300 + (o.y || 0) }, list = $('phBible'), rolls = () => list.dispatchEvent(new Event('scroll'));
+      if (o.swipe) { el.dispatchEvent(new Event('touchmove', { bubbles: true })); rolls(); await wait(o.swipe); }
+      if (!o.bare) { el.dispatchEvent(new PointerEvent('pointerdown', at)); if (o.moved) el.dispatchEvent(new PointerEvent('pointermove', { ...at, clientY: 300 + o.moved })); if (o.scrolls) { await wait(20); el.dispatchEvent(new Event('touchmove', { bubbles: true })); rolls(); }
+        if (o.held) await wait(o.held); if (o.under) await o.under(); (el.isConnected ? el : document.body).dispatchEvent(new PointerEvent('pointerup', at)); }
+      if (el.isConnected) el.dispatchEvent(new MouseEvent('click', { ...at, clientY: 300 + (o.moved || 0) + (o.y || 0) })); await wait(o.after == null ? 80 : o.after); };
+    p.ring = () => all('#phBible .ph-b-v.cued').map(e => e.querySelector('i').textContent).join();
+    p.onScreen = () => all('#phBible .ph-b-v.live').map(e => e.querySelector('i').textContent).join();
+    const app = REMOTE.parts.app; state.openItem = HK(); remoteOpen('opened');      // the song on screen is the open item, so nothing is lined up
     try { click('phTab:playlist'); await wait(); click('.ph-svc [data-a="phBible"]'); await wait(); if (state.phBR) state.phBR.found = null; await f(p); }
-    finally { window.remoteSend = orig; remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { live } }); click('phTab:remote'); await wait(); }
+    finally { window.remoteSend = orig; brNow.showed = null; remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { live, app } }); click('phTab:remote'); await wait(); }
   };
-  await run('The phone: the Bible looks up with bible text, and only Show puts it on screen', () => phoneBible(async p => {
+  const putUp = v => `bible text John 3:${v}|bible John 3:${v} --show --expect mark:John 3:${v}`, ups = i => sentSince(i).filter(x => /--show/.test(x));
+  await run('The phone’s Bible: a tap on a verse shows it, and nothing less does', () => phoneBible(async p => {
+    p.answer = p.chapter; p.shown = () => ({ ok: true, text: '' }); await p.clicks('one'); await p.look('John 3'); await p.live(null);
+    const list = $('phBible'), says = () => q('#phBNext').textContent, fresh = () => wait(560);
+    ok('every verse is a key of 44 px or more, and the page says what a tap does', all('#phBible button.ph-b-v').length === 20 && all('#phBible .ph-b-v').every(e => box(e).height >= 44) && /Tap a verse to show it\./.test(says()));
+    ok('with nothing of it on the screens Show is there for the whole of it', !!p.show() && /John 3:1-20/.test(p.show().textContent));
+    list.scrollTop = 300; await wait(200); const top = list.scrollTop;
+    for (const [name, o] of [['a finger that slides on it', { moved: 40 }], ['one that scrolls the list a little', { scrolls: true }], ['one that only stops the list as it runs on from a swipe', { swipe: 40 }], ['one held down', { held: 900 }], ['a click no finger made', { bare: true }]]) {
+      const i = REMOTE.sent.length; await p.tap(16, o); ok(`${name} shows nothing, and asks for nothing`, !sentSince(i).length); await wait(200); }
+    let i = REMOTE.sent.length; await p.tap(16, { swipe: 260 }); ok(`a tap once the list has come to rest shows the verse, by the mark of its own look-up (${sentSince(i).join('|')})`, sentSince(i).join('|') === putUp(16));
+    ok('the passage, its name and the place in the list stay', q('#phBRef').value === 'John 3:1-20' && all('#phBible .ph-b-v').length === 20 && !q('[data-a="phBAgain"]') && Math.abs(list.scrollTop - top) < 2);
+    ok('and it isn’t marked as on screen before the app says so', !p.onScreen());
+    await p.up({ next: { kind: 'slide', title: 'John 3:1-36', group: 'John 3:17', words: 'For' } }); ok('up, it is marked, Next goes on from it through the chapter, and Show has gone', p.onScreen() === '16' && /through the chapter: John 3:17/.test(says()) && !p.show());
+    await fresh(); REMOTE.lastStep = 0; i = REMOTE.sent.length; click('step:1'); await wait(20); ok('Next goes on in it, aimed at no song', sentSince(i).join('|') === 'next --going-on'); await stepped(); await p.up();
+    i = REMOTE.sent.length; await p.tap(18, { after: 20 }); await p.tap(18); ok('a double tap shows it once', ups(i).join('|') === putUp(18).split('|')[1]); await fresh();
+    i = REMOTE.sent.length; await p.tap(5, { after: 0 }); await p.tap(7, { y: 90 }); ok('of two verses tapped one after the other the last one goes up last', ups(i).pop() === putUp(7).split('|')[1]); await fresh();
+    ok('nothing typed or opened is lost: Looked up holds only what was looked up', !phBR().recent.some(x => /3:(5|7|16|18)$/.test(x.ref)));
+    // a change from the app while the finger is down doesn’t take the verse from under it
+    await p.live(null); i = REMOTE.sent.length; await p.tap(12, { under: () => p.up() }); ok('a change from the app under the finger doesn’t lose the tap', ups(i).join('|') === putUp(12).split('|')[1]); await fresh();
+  }));
+  await run('The phone’s Bible: with Show a slide with set to A Double-Click', () => phoneBible(async p => {
+    p.answer = p.chapter; p.shown = () => ({ ok: true, text: '' }); await p.clicks('double'); await p.look('John 3'); await p.live(null); const fresh = () => wait(560);
+    ok('the page says that it takes two taps', /Tap a verse, then tap it again to show it\./.test(q('#phBNext').textContent));
+    let i = REMOTE.sent.length; await p.tap(16); const line = getComputedStyle(p.key(16)).boxShadow; ok('the first tap lights its border and sends nothing', !sentSince(i).length && p.ring() === '16' && line !== 'none' && line !== getComputedStyle(p.key(15)).boxShadow); await fresh();
+    await p.tap(17); ok('another verse tapped takes it over', !sentSince(i).length && p.ring() === '17');
+    await p.tap(17, { moved: 40 }); await p.tap(17, { scrolls: true }); await wait(200); ok('a finger that scrolls isn’t the second tap', !sentSince(i).length && p.ring() === '17');
+    await p.tap(17); ok('the second tap shows it, and the border goes', sentSince(i).join('|') === putUp(17) && !p.ring()); await p.tap(17); ok('a third right after does nothing', ups(i).length === 1 && !p.ring()); await fresh();
+    await p.up(); await p.tap(16); ok('the verse on the screens takes two taps as well', p.ring() === '16' && p.onScreen() === '16' && ups(i).length === 1);
+    await p.tap(20); await p.up({}, 20); ok('a verse come on the screens from anywhere has no border left', !p.ring() && p.onScreen() === '20');
+    await p.clicks(null); i = REMOTE.sent.length; await p.tap(15); ok('not told which it is, one tap only lights the border', !sentSince(i).length && p.ring() === '15');
+  }));
+  await run('The phone’s Bible: a verse tapped goes up only as it was read', () => phoneBible(async p => {
+    p.answer = p.chapter; await p.clicks('one'); await p.look('John 3'); await p.live(null); const list = $('phBible'), fresh = () => wait(560);
+    p.answer = args => args[2] === 'John 3' ? p.chapter(args) : B_FOUND(args[2], [{ ...B_VERSE(16), words: 'Other words / John 3:16' }]); let i = REMOTE.sent.length; list.scrollTop = 300; await wait(200); await p.tap(16);
+    ok('one that reads otherwise by now is not shown: the passage is looked up again, with why', !ups(i).length && sentSince(i).join('|') === 'bible text John 3:16|bible text John 3' && /has changed/.test(q('#phBHead').textContent) && list.scrollTop === 0); await wait(1000);
+    p.answer = p.chapter; p.shown = () => ({ ok: false, code: 'changed', text: 'The Bible page at the computer has changed.' }); i = REMOTE.sent.length; await p.tap(16); await wait(60);
+    ok('nor when the app itself says it has changed', sentSince(i).join('|') === putUp(16) + '|bible text John 3' && !p.onScreen()); await wait(1000);
+    p.answer = args => args[2] === 'John 3' ? p.chapter(args) : { ok: false, text: 'Not now.' }; let r0 = refusals; i = REMOTE.sent.length; await p.tap(16); ok('a look-up refused says why, and shows nothing', refusals === r0 + 1 && !ups(i).length && all('#phBible .ph-b-v').length === 20); await fresh();
+    let give; p.answer = () => new Promise(f => { give = f; }); p.shown = () => ({ ok: true, text: '' }); i = REMOTE.sent.length; await p.tap(16); ok('while it is looked up the page stands still', !!p.show() && !q('[data-a="phBLook"]').disabled && !/Looking/.test(q('[data-a="phBLook"]').textContent));
+    A.clear(['all']); await wait(); give(p.chapter(['', '', 'John 3:16'])); await wait(80); ok('a Clear pressed meanwhile keeps it off', !ups(i).length); await fresh();
+    // whoever may not change the screens now reads the verses, and has no key that does nothing
+    const was = state.roomState; p.answer = p.chapter;
+    await asRoleFor('room', async () => { state.roomState = 'desk'; render(); await wait(60); ok('while the main desk has the room the verses are there to read, with no keys', !q('#phBible button.ph-b-v') && all('#phBible .ph-b-v').length === 20 && !p.show() && !/Tap a verse/.test(q('#phBNext').textContent) && +getComputedStyle(q('#phBible .ph-b-v')).opacity === 1);
+      state.roomState = ''; render(); await wait(60); ok('and the keys come back with the room', all('#phBible button.ph-b-v').length === 20 && !!p.show()); });
+    state.roomState = was; render(); await wait();
+    await asRoleFor('buttons', async () => { render(); await wait(60); i = REMOTE.sent.length; await p.tap(16); ok('a phone that runs the show shows a verse as well', ups(i).length === 1); }); render(); await wait();
+    for (const l of ['de', 'es', 'ru', 'uk']) { const said = []; for (const how of ['one', 'double']) { await p.clicks(how); await UI.set(l); await wait(60); said.push(q('#phBNext').textContent); } ok(`what a tap does is said in the page’s language (${l}: ${said.join(' / ')})`, said.every(t => t.length > 10 && !/verse|Next/.test(t)) && said[0] !== said[1]); }
+    await UI.set('en'); await wait(60);
+  }));
+  await run('A verse long enough for two slides is one key', () => phoneBible(async p => {
+    const two = [{ group: 'John 3:16', slide: 1, words: 'For God so loved the world, / Also hat Gott' }, { group: 'John 3:16', slide: 2, words: 'that he gave his only begotten Son / die Welt geliebt / John 3:16' }, B_VERSE(17)];
+    p.answer = args => B_FOUND(args[2], args[2] === 'John 3:16' ? two.slice(0, 2) : two); p.shown = () => ({ ok: true, text: '' }); await p.clicks('one'); await p.look('John 3:16-17'); await p.live(null);
+    ok('with its words read on, a translation’s after the other', all('#phBible .ph-b-v').length === 2 && [...p.key(16 - 15).querySelectorAll('.ph-b-line')].map(e => e.textContent).join('|') === 'For God so loved the world, that he gave his only begotten Son|Also hat Gott die Welt geliebt|John 3:16');
+    const i = REMOTE.sent.length; await p.tap(1); ok('and a tap shows it from its start', ups(i).join('|') === 'bible John 3:16 --show --expect mark:John 3:16');
+    await p.live({ ...REMOTE_FIXTURE.snapshot.parts.live.live, id: null, item: null, kind: 'passage', song: 'John 3:1-36', slide: 17, slides: 37, words: two[1].words }); ok('and it is marked while either is on the screens', p.onScreen() === '16');
+  }));
+  await run('The phone: the Bible looks up with bible text, and Show puts the passage on screen', () => phoneBible(async p => {
     const shows = i => sentSince(i).filter(x => /--show/.test(x)), i = REMOTE.sent.length;
     click('phTab:playlist'); await wait();
     ok('Service has a key with the word Bible', !!q('.ph-svc [data-a="phBible"]') && q('.ph-svc [data-a="phBible"]').offsetParent !== null && /Bible/.test(q('.ph-svc [data-a="phBible"]').textContent));
@@ -412,8 +481,8 @@
     click('#phBible [data-a="phBLook"]'); await wait(60);
     ok('Look Up sends bible text, and only that', sentSince(i).join('|') === 'bible text Johannes 3,16-17');
     ok('its verses are listed, in both translations', q('#phBible').querySelectorAll('.ph-b-v').length === 2 && /Also 16/.test(q('#phBible').textContent) && /For 16/.test(q('#phBible').textContent));
-    q('#phBible').scrollTop = 200; q('#phBible').dispatchEvent(new Event('scroll')); click('#phBible .ph-b-v'); await wait();
-    ok('scrolling and tapping a verse send no --show', shows(i).length === 0);
+    q('#phBible').scrollTop = 200; q('#phBible').dispatchEvent(new Event('scroll')); await wait();
+    ok('scrolling the verses sends no --show', shows(i).length === 0);
     const j = REMOTE.sent.length; click('#phBible [data-a="phBShow"]'); await wait();
     ok('Show sends the passage with --show and the mark it came with, once', sentSince(j).join('|') === 'bible Johannes 3,16-17 --show --expect mark:Johannes 3,16-17');
     // the app says the passage is on (as it would after Show): Next and Prev go on through it, aimed at no song of the playlist
@@ -452,7 +521,7 @@
     p.answer = () => ({ ok: false, text: 'There is no book like that.' }); await p.look('Jhn 99');
     ok('a look-up that fails says why and leaves the passage open', /There is no book like that/.test(q('#phBible').textContent) && all('#phBible .ph-b-v').length === 2 && !p.show() && !!q('[data-a="phBAgain"]'));
     p.answer = args => B_FOUND(args[2]); await p.look('John 3:16-17');
-    const show = p.show(), field = q('#phBRef'); remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { live: { ...REMOTE.parts.live, message: 'Parking' } } }); await wait(80); await p.up({ next: { kind: 'slide', title: 'John 3:1-36', group: 'John 3:17', words: 'For' } });
+    const show = p.show(), field = q('#phBRef'); remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { live: { ...REMOTE.parts.live, message: 'Parking' } } }); await wait(80); await p.up({ next: { kind: 'slide', title: 'John 3:1-36', group: 'John 3:31', words: 'For' } }, 30);
     ok('a change from the app, or in what Next brings, doesn’t replace Show or the field under a finger', !!show && p.show() === show && q('#phBRef') === field);
     const refs = all('#phBible .ph-b-up b, #phBible .ph-b-v i, #phBible .ph-b-show span'); ok('every reference is the app’s words, never put in another language here', refs.length >= 4 && refs.every(e => e.closest('.rm-content')));
     document.body.classList.add('rm-away'); const grey = getComputedStyle(q('#phBible')).filter; document.body.classList.remove('rm-away');
@@ -556,7 +625,9 @@
   }));
   await run('All slides leads to what is on the screens', () => phoneBible(async p => {
     const open = async () => { click('phTab:remote'); await wait(); const i = REMOTE.sent.length; click('#phRemote .phr-item'); await wait(80); return sentSince(i).filter(x => !/^slides /.test(x)).join('|'); };
-    await p.up();
+    const says = () => q('#phRemote .phr-item > span').textContent.trim(); ok('with a song on the screens the key says All slides', says() === 'All slides'); await p.up(); click('phTab:remote'); await wait(); ok('and with a passage from outside the service All verses', says() === 'All verses');
+    for (const l of ['de', 'es', 'ru', 'uk']) { await UI.set(l); await wait(60); ok(`in the page’s language too (${l})`, says().length > 4 && !/verses/.test(says())); } await UI.set('en'); await wait(60);
+    { p.answer = p.chapter; await p.up({}, 18); await open(); await wait(60); const on = q('#phBible .ph-b-v.live'), r = on && box(on), foot = box('#phBFoot'); ok('it opens at the verse on the screens', !!on && r.top >= box('#phBible').top - 1 && r.bottom <= foot.top + 1); p.answer = args => B_FOUND(args[2]); await p.up(); }
     ok('a passage that isn’t in the service opens on the Bible page, at its chapter, and nothing is shown', await open() === 'bible text John 3' && document.body.dataset.ph === 'bible' && all('#phBible .ph-b-v').length === 2);
     await p.up({}); await p.live({ ...REMOTE.parts.live.live, song: 'Johannes 3,36-4,2' });
     ok('one over two chapters opens the first, named as it is on the screens', await open() === 'bible text Johannes 3' && document.body.dataset.ph === 'bible');
@@ -643,6 +714,10 @@
     ok('it isn’t marked as on screen before the app says so', !all('#brBody .live').length); await p.fresh();
     i = REMOTE.sent.length; await p.verse(18); ok('the verse open already goes up by the mark it has', sentSince(i).join('|') === putsUp(18)); await p.fresh();
     i = REMOTE.sent.length; await p.verse(19, { after: 0 }); await p.verse(19); ok('a double-click is one show', shown(i).join('|') === putsUp(19)); await p.fresh();
+    // on a tablet: a finger that only stops the page as it runs on from a swipe, then the same tap once it has come to rest
+    { const swipe = async rest => { q('#brBody .verse').dispatchEvent(new Event('touchmove', { bubbles: true })); $('slides').dispatchEvent(new Event('scroll')); await wait(rest); };
+      await swipe(40); i = REMOTE.sent.length; await p.verse(12, { pointerType: 'touch' }); ok('a finger that only stops the page as it scrolls shows nothing', !shown(i).length); await p.fresh();
+      await swipe(260); i = REMOTE.sent.length; await p.verse(12, { pointerType: 'touch' }); ok('once it has come to rest the same tap shows the verse', shown(i).join('|') === putsUp(12)); await p.fresh(); }
     await p.look('Johannes 3,16'); i = REMOTE.sent.length; await p.verse(17); ok('in the language and form it was typed in', sentSince(i).join('|') === 'bible text Johannes 3,17|bible Johannes 3,17 --show --expect mark:Johannes 3,17'); await p.fresh();
     click('bibleView:slides'); await wait(80); await p.look('John 3:16'); i = REMOTE.sent.length; await p.verse(20); ok('a slide clicked too', sentSince(i).join('|') === `${asked(20)}|${putsUp(20)}`);
   }));
@@ -931,6 +1006,30 @@
       ok('and a tag still follows a short one', tag.querySelector('.tt .sh-slot').textContent === 'changed' && tag.querySelector('.tt').dataset.full === 'Short');
       fitTitles(box); ok('fitted again it stays the same', two.title === long && tag.querySelectorAll('.sh-slot').length === 1);
     } finally { box.remove(); }
+  });
+  await run('Find a Song, on the phone’s Service page', async () => {
+    const find = q('#find'), left = $('left'), key = () => q('#left [data-a="phFind"]'), back = () => q('.ph-back-svc button'), seen = e => !!e && e.getClientRects().length > 0, front = DOC.playlists.find(p => p.front).id;
+    if (!phApp()) return ok('a wide page has the search box in its top row, with its words, and no second key', !seen(key()) && seen(find) && find.placeholder.length > 10);
+    const type = async t => { find.value = t; find.dispatchEvent(new Event('input', { bubbles: true })); await wait(); }, at = () => JSON.stringify([state.src, state.openItem, document.body.dataset.ph, left.scrollTop]);
+    try {
+      A.src(['pl', front]); click('phTab:playlist'); await wait();
+      const k = box(key()); ok('it is a key with words, right under the playlist’s name and over the list', seen(key()) && key().textContent.trim() === 'Find a Song' && k.height >= 44 && k.top >= box('#left .plbtn').bottom && k.bottom <= box('#left .item').top && box('.ph-svc [data-a="phTab:media"]').top > box('#left .item').bottom);
+      for (const l of ['de', 'es', 'ru', 'uk']) { await UI.set(l); await wait(60); ok(`in the page’s language, whole on its line (${l})`, !/Find/.test(key().textContent) && key().scrollWidth <= key().clientWidth && box(key()).height < 60);
+        click(key()); await wait(); const b = box(back()), f = box('.findwrap'); ok(`the way back and the box are beside each other (${l})`, seen(back()) && b.left >= 0 && b.right <= f.left && f.right <= innerWidth && f.width >= 160); click(back()); await wait(); } await UI.set('en'); await wait(60);
+      left.style.maxHeight = '300px'; left.scrollTop = 40; await wait(); const was = at(), i = REMOTE.sent.length; ok('(the list is scrolled)', left.scrollTop > 0);
+      click(key()); ok('it opens the search with the keyboard up, within the tap', document.activeElement === find); await wait();
+      ok('and the way back says Service', seen(back()) && back().textContent.trim() === 'Service' && box(back()).height >= 44);
+      { const e = new MouseEvent('mousedown', { bubbles: true, cancelable: true }); back().dispatchEvent(e); ok('pressed, it doesn’t go with the keyboard', e.defaultPrevented); }
+      click(back()); await wait(); ok('Back leaves the search where it was opened, and sends nothing', document.activeElement !== find && at() === was && !seen(back()) && !sentSince(i).length);
+      click(key()); await type('harbour'); ok('what is typed is looked for', !q('#found').hidden && !!q('#found [data-a^="findSong:"]')); find.blur(); await wait(60); back().dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); ok('with words in it and the keyboard put away the way back is there still', seen(back())); document.body.dispatchEvent(new PointerEvent('pointerup', { bubbles: true })); click(back()); await wait(); ok('and Back takes the words away', find.value === '' && q('#found').hidden && at() === was);
+      // a song that isn’t in the service opens in All Songs: Back is the service again
+      const id = '00000000-0000-4000-8000-000000000077'; click(key()); REMOTE.find = { songs: [{ id, num: 7, title: 'Moon over Water', at: 0 }] }; const up = REMOTE.parts.live; A.findLib([id, 0]); await wait(80);
+      ok('a song found opens on its slides, and shows nothing', document.body.dataset.ph === 'slides' && state.src.type === 'lib' && REMOTE.parts.live === up); click(back()); await wait(60);
+      ok('and Back from it is the service, at the same place', at() === was);
+      click(key()); A.findLib([id, 0]); await wait(80); A.src(['lib', 'all']); click('phTab:playlist'); await wait(); ok('a list chosen meanwhile stays', state.src.type === 'lib'); A.src(['pl', front]); await wait();
+      A.phEdit(); await wait(); ok('while items are reordered the key isn’t there', !state.phEdit || !seen(key())); if (state.phEdit) A.phEdit(); await wait();
+      state.srcMenu = true; render(); await wait(); ok('nor between the playlist’s name and the list of playlists', !seen(key())); state.srcMenu = false; render(); await wait(); ok('and it is back after', seen(key()));
+    } finally { left.style.maxHeight = ''; REMOTE.find = null; REMOTE.library = REMOTE.found = null; find.value = ''; renderFind(); find.blur(); state.cue = null; A.src(['pl', front]); state.openItem = HK(); remoteOpen('opened'); click('phTab:remote'); render(); await wait(); }
   });
   await run('The search box finds songs of the whole library', async () => {
     const find = q('#find'), orig = window.remoteSend, asked = [], was = { src: { ...state.src }, item: state.openItem, song: state.openSong, tab: document.body.dataset.ph }, onPhone = phApp();
@@ -1822,9 +1921,9 @@ r0 = refusals; s = await since(() => asRole('buttons', () => { const is = pageRo
         const asked = sends.filter(m => m.type === 'beat');
         ok('a connection that lives is asked once each time, with something that changes nothing, and kept', asked.length === 2 && asked.every(m => m.id > 0) && REMOTE.socket === ws && !made.length && REMOTE.status === 'on'); }
       for (const type of ['visibilitychange', 'online', 'pageshow']) { await until(() => !REMOTE.waiting.size); await wait(100); const ws = dead(); REMOTE.lastBeat = Date.now(); wake(type); const t = await took(() => back(ws), 2600);
-        ok(`a connection that died is noticed in a second and a half (${type})`, t > 1200 && t < 2300 && ws.readyState === 3 && one()); }
+        ok(`a connection that died is noticed in a second and a half (${type})`, t > 1200 && t < 2300 && ws.readyState === 3 && one()); await until(() => back(ws)); }      // one noticed late is red here, and not in what comes after
       { // the app stands still: the connection answers, a Next sent does not
-        const ws = REMOTE.socket; let said = null; ws.send = text => { if (JSON.parse(text).type === 'beat') Real.prototype.send.call(ws, text); };
+        await until(() => !REMOTE.waiting.size); await wait(100); const ws = REMOTE.socket; let said = null; ws.send = text => { if (JSON.parse(text).type === 'beat') Real.prototype.send.call(ws, text); };
         remoteSend(['next'], true).then(r => { said = r; }); wake(); await wait(3300);
         ok('an app that stands still keeps its phones, and a Next sent isn’t said to have failed', REMOTE.socket === ws && !made.some(x => x.shutOut) && said === null && REMOTE.status === 'on');
         delete ws.send; for (const [id, done] of REMOTE.waiting) { done({ ok: true, text: 'Done.' }); REMOTE.waiting.delete(id); } }

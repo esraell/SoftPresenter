@@ -127,7 +127,7 @@ A.freeSongbooks = () => { state.srcMenu = false; state.mode = 'settings'; state.
 A.songOrder = ([o]) => { state.songOrder = o; renderShowLeft(); };
 A.emptyAdd = ([what]) => { const it = M.addItem().find(x => x.t.startsWith({ song: 'A song', passage: 'A Bible', header: 'A header' }[what])); if (it) it.f(); };
 A.src = ([type, id]) => {
-  state.src = { type, id }; state.srcMenu = false; state.filter = ''; state.picked = { deck: null, set: [] };
+  state.phFrom = null; state.src = { type, id }; state.srcMenu = false; state.filter = ''; state.picked = { deck: null, set: [] };
   deckCache = null;
   if (type === 'pl') state.openItem = (decks().find(d => d.slides && d.slides.length) || {}).key || null;
   if (type === 'lib' && !librarySongs().some(s => s.id === state.openSong)) state.openSong = (librarySongs()[0] || {}).id || null;
