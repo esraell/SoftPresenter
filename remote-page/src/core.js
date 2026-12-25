@@ -647,7 +647,7 @@ function aimed(dir = 1) {
 // nothing is on screen until Enter, Space or Right puts it there. Before then the arrows move it; afterwards they move what is live.
 function setCue(key, q, s) {
   const d = deckByKey(key); if (!d || !d.slides || !d.seq.length) { state.cue = null; return; }
-  if (q == null || q < 0) q = d.seq.indexOf(s); if (q < 0) q = 0; enterFrom = 0; state.cue = { deck: key, q, s: d.seq[q], read: d.slides[d.seq[q]] };
+  if (q == null || q < 0) q = d.seq.indexOf(s); if (q < 0) q = 0; chosen(); state.cue = { deck: key, q, s: d.seq[q], read: d.slides[d.seq[q]] };
 }
 const cueIsLive = () => !!state.cue && !!state.live && !!state.on && state.live.deck === state.cue.deck && state.live.q === state.cue.q;
 // a cue belongs to the view it was made in: a verse in Bible, a slide in Service
@@ -656,7 +656,7 @@ const isCued = (key, q, s) => !!state.cue && !cueIsLive() && state.cue.deck === 
 function moveCue(dir) {
   const c = state.cue, d = c && deckByKey(c.deck); if (!d) return;
   const q = c.q + dir; if (q < 0 || q >= d.seq.length) return;      // at either end nothing moves and nothing is said (the owner: those notices are not needed)
-  state.cue = { deck: c.deck, q, s: d.seq[q], read: d.slides[d.seq[q]] }; render(); followLive('.cued');
+  chosen(); state.cue = { deck: c.deck, q, s: d.seq[q], read: d.slides[d.seq[q]] }; render(); followLive('.cued');
 }
 // The id the app finds a song's slide by, wherever it stands by now; '' for one it can't: a passage's slides are made anew, ids and all, each
 // time it is read, and a song's file changed by hand can have one id twice.
@@ -667,7 +667,8 @@ const slideNow = (d, r, s) => { const at = d.slides.flatMap((x, i) => x.id === r
   return at.length ? at.reduce((a, b) => Math.abs(b - s) < Math.abs(a - s) ? b : a) : !slideId(d, r) && x && x.group === r.group && slideWords(x) === slideWords(r) ? s : -1; };
 // The slides cued and picked stay the same slides when their song changes at the computer. Of one that has gone the mark goes, and for a
 // second Enter puts nothing up: meant for that slide, it would show the open item's first.
-let enterFrom = 0;
+let enterFrom = 0, tabbed = false, tileOn = null;      // tabbed, tileOn: the slide the keyboard was moved to (keepTile, in show.js)
+const chosen = () => { enterFrom = 0; tabbed = false; tileOn = null; };      // something is chosen for Enter in another way
 function followMarks() {
   if (!onApp()) return;
   const c = state.cue, p = state.picked, was = p.set.length, unread = d => d && (!d.song || !d.song.loaded);
@@ -679,7 +680,7 @@ function followMarks() {
   }
   if (gone) enterFrom = Date.now() + 1000;
 }
-const enterWaits = () => { followMarks(); return Date.now() < enterFrom; };
+const enterWaits = () => { followMarks(); return Date.now() < enterFrom || (!!tileOn && beingRead(tileOn.deck)); };
 const beingRead = key => { const d = deckByKey(key); return onApp() && !!d && !!d.song && !d.song.loaded; };      // a mark there waits as well
 // Until the app has said it is up, and for a second after it says no, Enter waits too
 function goMarked(key, q, s) {

@@ -130,6 +130,20 @@
     click('src:lib,all'); await until(() => !!REMOTE.library && librarySongs().length === 2); const y = librarySongs().find(s => s.title === 'Y'), read = () => until(() => decks()[0] && decks()[0].song.loaded && !REMOTE.waiting.size);
     click(`openSong:${y.id}`); await read(); setCue('lib-' + y.id, 2); render(); app.library(); await read(); await wait(40); const sent = await app.enter(); ok(`one cued in All Songs is still the one after the library has changed (${sent})`, sent === `go ${app.sid('Y')} #${app.slide('Y', 3)}`);
   }));
+  await run('The keyboard stays on the slide it was on, never on its place', () => matchMedia(PH_QUERY).matches ? null : atComputer(async app => {      // a phone shows the open item's slides alone, and has no Tab
+    const song = app.songs.A, more = [{ id: app.slide('A', 0), group: 'Intro', words: 'A 0' }, ...song], put = async slides => { app.songs.A = slides; app.library(); await app.read('A'); await app.read('B'); };
+    const name = (k, n) => `go:ru${app.uid(k)},${n}`, on = () => document.activeElement.dataset.a || '', tab = (k, n) => { key('Tab'); q(`[data-a="${name(k, n)}"]`).focus(); };
+    const enter = () => app.sends(() => { const el = document.activeElement; if (el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })) && el.matches('button')) el.click(); });      // a key that has the keyboard is pressed by Enter
+    app.put(['A', 'B']); await app.read('A'); await app.read('B'); state.openItem = 'ru' + app.uid('B'); render();
+    tab('A', 1); render(); ok(`the slides drawn anew, it is where it was (${on()})`, on() === name('A', 1));
+    await put(more); ok(`a slide put in before it: it goes along (${on()})`, on() === name('A', 2)); let sent = await enter(); ok(`and Enter shows it (${sent})`, sent === app.go('A', 2));
+    await put(song); ok(`and back (${on()})`, on() === name('A', 1)); app.put(['B', 'A']); await app.read('A'); ok(`and with its item moved (${on()})`, on() === name('A', 1)); app.put(['A', 'B']); await app.read('A'); await app.read('B');
+    app.held = []; app.library(); await until(() => app.held.length === 2); await wait(20); app.answer(app.held.splice(app.held.findIndex(m => +m.args[2] === 2), 1)[0]); await wait(20); sent = await enter(); ok(`while its song is read again Enter does nothing, though the open one is there (${sent})`, app.deck('B').song.loaded && !app.deck('A').song.loaded && !sent);
+    app.release(); await app.read('A'); ok(`read, it has the keyboard again (${on()})`, on() === name('A', 1));
+    await put([song[0], song[2]]); sent = await enter(); ok(`deleted, it goes to no other slide, and Enter shows none (${on()} ${sent})`, !on() && !sent); await put(song);
+    tab('A', 1); click(`openItem:ru${app.uid('B')}`); sent = await enter(); ok(`another item opened since: Enter is for that one (${sent})`, sent === app.go('B', 1));
+    const t = q(`[data-a="${name('A', 1)}"]`); t.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); t.dispatchEvent(new PointerEvent('pointercancel', { bubbles: true })); t.focus(); render(); ok(`a slide pressed with a finger or a mouse doesn’t keep it (${on()})`, !on());
+  }));
   await run('A switch somebody else has just switched is left as it is', () => atComputer(async app => {
     const L = () => REMOTE.parts.live, at = { bubbles: true, cancelable: true, button: 0, detail: 1 }, tab = state.tab;
     app.take({ props: [{ name: 'Logo', clears_after: null, showing: false }] }); const M = REMOTE.parts.messages.find(m => !m.quick).name, T = REMOTE.parts.timers[0], P = 'Logo';
