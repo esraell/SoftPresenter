@@ -15,6 +15,11 @@
 //! A plain HTTP request is one exchange: its header and body (by its Content-Length, or its
 //! chunks) go to the destination it names, and a second request on the same connection is
 //! never sent there; the connection closes instead, and the browser asks again on a new one.
+//!
+//! No read or write goes on after a limit in time of the system's (`SO_RCVTIMEO`,
+//! `SO_SNDTIMEO`) has run out: on Windows the system may still finish it afterwards, into memory
+//! used for something else by then, and what it carried is lost. A connection that reached such
+//! a limit closes. What passes waits without one, and a thread beside it looks when it must end.
 
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
@@ -32,6 +37,7 @@ const CONNECTION_LIMIT: usize = 256;
 const DEADLINE: Duration = Duration::from_secs(10);
 const IDLE: Duration = Duration::from_secs(600);
 const LOG_INTERVAL: Duration = Duration::from_secs(60);
+/// How often a connection is looked at for whether it may go on, and how long a reply may take.
 const POLL: Duration = Duration::from_millis(200);
 
 /// The web box's current permission to reach local destinations.
@@ -266,7 +272,7 @@ impl State {
     fn serve(&self, mut client: TcpStream, accepted: Instant) -> io::Result<()> {
         client.set_nonblocking(false)?;
         client.set_write_timeout(Some(POLL))?;
-        let Some((bytes, end)) = self.read_header(&mut client, accepted) else {
+        let Some((bytes, end)) = self.read_header(&mut client, accepted)? else {
             return reject(client, "400 Bad Request", "Invalid proxy request.\n");
         };
         let Some(request) = Request::parse(&bytes[..end - 4]) else {
@@ -295,8 +301,8 @@ impl State {
             return reject(client, "403 Forbidden", "Local addresses are blocked.\n");
         }
         for stream in [&client, &upstream] {
-            stream.set_read_timeout(Some(POLL))?;
-            stream.set_write_timeout(Some(POLL))?;
+            stream.set_read_timeout(None)?;
+            stream.set_write_timeout(Some(IDLE))?;
         }
         if let Some(header) = &request.forward {
             upstream.write_all(header)?;
@@ -309,15 +315,17 @@ impl State {
         Ok(())
     }
 
-    fn read_header(&self, client: &mut TcpStream, accepted: Instant) -> Option<(Vec<u8>, usize)> {
+    /// The bytes read and where the header in them ends; `None` when it isn't one. An error, a
+    /// header that took too long among them, closes the connection without a reply.
+    fn read_header(&self, client: &mut TcpStream, accepted: Instant) -> io::Result<Option<(Vec<u8>, usize)>> {
         let mut bytes = Vec::new();
         let mut buffer = [0; 4096];
         while !self.stopped() && bytes.len() < HEADER_LIMIT {
-            let left = DEADLINE.checked_sub(self.now().duration_since(accepted))?;
+            let left = DEADLINE.saturating_sub(self.now().duration_since(accepted));
             if left.is_zero() {
                 break;
             }
-            client.set_read_timeout(Some(left.min(POLL))).ok()?;
+            client.set_read_timeout(Some(left))?;
             let size = buffer.len().min(HEADER_LIMIT - bytes.len());
             match client.read(&mut buffer[..size]) {
                 Ok(0) => break,
@@ -325,14 +333,15 @@ impl State {
                     let start = bytes.len().saturating_sub(3);
                     bytes.extend_from_slice(&buffer[..count]);
                     if let Some(end) = bytes[start..].windows(4).position(|four| four == b"\r\n\r\n") {
-                        return (self.now().duration_since(accepted) < DEADLINE).then_some((bytes, start + end + 4));
+                        let in_time = self.now().duration_since(accepted) < DEADLINE;
+                        return Ok(in_time.then_some((bytes, start + end + 4)));
                     }
                 }
-                Err(error) if retry(&error) => {}
-                Err(_) => break,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
             }
         }
-        None
+        Ok(None)
     }
 
     fn destination(&self, request: &Request<'_>) -> Result<(TcpStream, Reach), DestinationError> {
@@ -442,6 +451,8 @@ impl State {
             let _ = client.shutdown(Shutdown::Both);
             let _ = upstream.shutdown(Shutdown::Both);
         };
+        // Never sent on: it hangs up when the download has ended.
+        let (downloading, ended) = mpsc::channel::<()>();
         thread::scope(|scope| {
             let upload = thread::Builder::new().name("web proxy upload".into()).spawn_scoped(scope, || {
                 let end = one_request.map(BodyEnd::new);
@@ -452,9 +463,16 @@ impl State {
                     close();
                 }
             });
-            if upload.is_ok() {
+            let download = thread::Builder::new().name("web proxy download".into()).spawn_scoped(scope, || {
+                let _downloading = downloading;
                 let _ = self.copy(upstream, client, &[], &active, reach, None);
-            }
+            });
+            // The reads wait without a limit: closing is what ends them.
+            while upload.is_ok()
+                && download.is_ok()
+                && ended.recv_timeout(POLL) == Err(mpsc::RecvTimeoutError::Timeout)
+                && self.relay_active(&active, reach)
+            {}
             close();
         });
     }
@@ -474,7 +492,7 @@ impl State {
             match from.read(&mut buffer) {
                 Ok(0) => return Ok(()),
                 Ok(count) => self.pass(to, &buffer[..count], active, reach, &mut end)?,
-                Err(error) if retry(&error) => {}
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error) => return Err(error),
             }
         }
@@ -512,7 +530,7 @@ impl State {
                     pending = &pending[count..];
                     *active.lock().unwrap() = self.now();
                 }
-                Err(error) if retry(&error) => {}
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error) => return Err(error),
             }
         }
@@ -530,10 +548,6 @@ enum DestinationError {
     Local,
     Port,
     Unavailable,
-}
-
-fn retry(error: &io::Error) -> bool {
-    matches!(error.kind(), io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut)
 }
 
 fn reply(client: &mut TcpStream, status: &str, body: &str) -> io::Result<()> {
@@ -1231,6 +1245,33 @@ mod tests {
         refused(client(&proxy), "503");
         echo(&mut stream, &mut upstream);
         drop(held);
+    }
+
+    /// A page that stops reading for a while gets all of it once it reads on, and a tunnel quiet
+    /// for longer than a look at it carries on.
+    #[test]
+    fn a_slow_reader_and_a_quiet_tunnel_lose_nothing() {
+        const BLOCKS: usize = 512;
+        let (_, proxy) = proxy(Opening::Local);
+        let destination = listener();
+        let mut stream = connect(&proxy, "127.0.0.1", &destination);
+        let mut upstream = tunnel(&mut stream, &destination);
+        thread::sleep(POLL * 3);
+        echo(&mut stream, &mut upstream);
+        let block = |n: usize| (0..32 * 1024).map(|at| (at * 7 + n * 13) as u8).collect::<Vec<u8>>();
+        let sender = thread::spawn(move || {
+            upstream.set_write_timeout(None).unwrap();
+            for n in 0..BLOCKS {
+                upstream.write_all(&block(n)).unwrap();
+            }
+        });
+        thread::sleep(POLL * 4);
+        let mut got = vec![0; 32 * 1024];
+        for n in 0..BLOCKS {
+            stream.read_exact(&mut got).unwrap();
+            assert!(got == block(n), "block {n} came as it was sent");
+        }
+        sender.join().unwrap();
     }
 
     #[test]
