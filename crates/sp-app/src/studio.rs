@@ -6554,7 +6554,8 @@ fn playlist_items(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, command
         carry_out_item_ask(show, state, commands, ask);
     }
 }
-/// Room for the tab keys and the top of the open tab while the video controls are open.
+/// How tall the tools are, at least, while the box under the preview is open: the tab keys and the
+/// top of the open tab. Where it leaves them less they scroll.
 const LEAST_BODY_WITH_VIDEO_CONTROLS: f32 = 150.0;
 /// The height kept under the preview's readout for its last line (see [`next_line`]), always, so
 /// nothing moves when it says nothing.
@@ -6786,14 +6787,14 @@ pub fn right_column(
     // Only as wide as what stands in it needs (`small_window::right_width`).
     let shape = right_shape(ui, state.screens.len());
     let shown = right_panel(shape.width).show(ui, |ui| {
-        let viewport = ui.max_rect();
+        let column = ui.max_rect();
         // In a short window the keys are less tall and the picture gives up some height, by the
         // window's height alone (`small_window`). It is worked out with the fold closed.
         let window_tall = ui.ctx().content_rect().height();
         // In a small window with the height for it: the narrow form, as decided with the width.
-        let narrow = shape.narrow.then(|| right_form_narrow(ui, viewport.height())).flatten();
+        let narrow = shape.narrow.then(|| right_form_narrow(ui, column.height())).flatten();
         let form = narrow.unwrap_or_else(|| {
-            crate::small_window::right_column(window_tall, viewport.height(), PREVIEW_HEIGHT + NEXT_LINE)
+            crate::small_window::right_column(window_tall, column.height(), PREVIEW_HEIGHT + NEXT_LINE)
         });
         let (key_tall, clear_tall, above_tabs) = (form.key, form.clear, form.over_tabs);
         // Three layer keys in a row, in two rows; in the narrow form two, in three rows.
@@ -6801,228 +6802,197 @@ pub fn right_column(
         let key_rows = 6 / in_a_row;
         // The picture fills the column's width where it has the height to, and the block is as
         // much lower as it then needs less height.
-        let mut pictured = crate::small_window::preview(viewport.width(), &form);
-        // The open box under a video's row: in a window with room for it, it moves what is under
-        // it down by its full height. In a smaller one the picture, then the tools, make way for
-        // it, so that Clear All and the layer keys stay in sight (`small_window::with_box`).
-        let makes_way = crate::small_window::box_makes_way(ui.ctx());
-        let wide = viewport.width() - 2.0 * RIGHT_INSET - VIDEO_ROWS_IN;
-        let mut fold = video_fold_room(ui, state, wide, makes_way);
-        if makes_way && fold > 0.0 {
-            let body = form.body + pictured.less;
-            let given = crate::small_window::with_box(body, pictured.picture, fold, VIDEO_FOLD_LEAST);
-            pictured.picture -= given.picture_less;
-            pictured.less += given.picture_less;
-            fold = given.fold;
-        }
+        let pictured = crate::small_window::preview(column.width(), &form);
+        // The open box under a video's row moves the keys under it down by its height, and nothing
+        // over it: the tools make way for it, so that Clear All and the layer keys stay in sight
+        // (`small_window::box_room`).
+        let wide = column.width() - 2.0 * RIGHT_INSET - VIDEO_ROWS_IN;
+        let wants = video_fold_room(ui, state, wide);
+        let fold = crate::small_window::box_room(form.body + pictured.less, wants, VIDEO_FOLD_LEAST);
         note_fold(ui, fold);
-        let contents = |ui: &mut egui::Ui, column: Rect| {
-            ui.allocate_rect(column, Sense::hover());
-            const SIDE: f32 = RIGHT_INSET;
-            let left = column.min.x + SIDE;
-            let width = column.width() - 2.0 * SIDE;
-            let block = Rect::from_min_size(
-                pos2(left, column.min.y + 10.0),
-                vec2(width, PREVIEW_HEIGHT + NEXT_LINE - form.picture_less - form.rows_less - pictured.less),
-            );
-            // What shows, layer by layer. The screens show five of the layers; the sixth is heard.
-            // A slide whose words are hidden (Hide the Words) is still held, to show again: its
-            // key is dark, as the audience sees no words, and still clears it.
-            let slide = show.live().is_some();
-            let slide_lit = slide && !show.words_hidden();
-            let media = show.live_media().is_some();
-            let props = !state.props_live.is_empty();
-            let message = state.message_live.is_some();
-            let audio = state.audio_playing.track.is_some();
-            let announcing = state.announcement_live.is_some();
-            let on_screen = on_audience_screens(show, state);
-            // The screens' lamps follow the transition in use: a layer takes that long to come or
-            // go, and its lamp with it (at once with a cut, never slower than two seconds).
-            let with_slides = kit::Pace::screens(crate::slide_transition(show, state.transition).duration());
-            let with_media = kit::Pace::screens(state.media_transition.duration());
-            let room = PreviewRoom {
-                block,
-                rows_less: form.rows_less,
-                picture: pictured.picture,
-                narrow: narrow.is_some(),
-                fold: Some(fold),
-                makes_way,
-            };
-            preview_block(ui, show, state, preview, room, on_screen, with_slides);
-
-            // The six layer keys: each is lit while its layer shows, and clears that layer alone. They
-            // stand in the order the screens stack the layers, from the back: the media, the slide,
-            // the announcements, the props, the message on top; then the audio, which is heard.
-            let keys_top = block.max.y + fold + form.over_keys;
-            let each = (width - (in_a_row - 1) as f32 * LAYER_BETWEEN) / in_a_row as f32;
-            // Each key's hint names the keys that clear its layer now, as Settings › Keys has them.
-            let table = state.keys.clone();
-            use crate::key_table::KeyAction;
-            let hint = |what: &str, action: KeyAction| crate::keys::action_hint(&table, what, action);
-            let layers = [
-                (
-                    LAYER_NAMES[0],
-                    Layer::Media,
-                    media,
-                    hint(
-                        t("right.layer.media.clear", "Clear the media: take the picture or video off the screens"),
-                        KeyAction::ClearMedia,
-                    ),
-                ),
-                (
-                    LAYER_NAMES[1],
-                    Layer::Slides,
-                    slide,
-                    hint(
-                        t("right.layer.slide.clear", "Clear the slide: take the words off the screens"),
-                        KeyAction::ClearSlide,
-                    ),
-                ),
-                (
-                    LAYER_NAMES[2],
-                    Layer::Announcements,
-                    announcing,
-                    t("right.layer.announce.clear", "Clear the announcements: take them off the screens").to_owned(),
-                ),
-                (
-                    LAYER_NAMES[3],
-                    Layer::Props,
-                    props,
-                    hint(
-                        t("right.layer.props.clear", "Clear the props: take them off the screens"),
-                        KeyAction::ClearProps,
-                    ),
-                ),
-                (
-                    LAYER_NAMES[4],
-                    Layer::Messages,
-                    message,
-                    hint(
-                        t("right.layer.messages.clear", "Clear the message: take it off the screens"),
-                        KeyAction::ClearMessages,
-                    ),
-                ),
-                (
-                    LAYER_NAMES[5],
-                    Layer::Audio,
-                    audio,
-                    hint(t("right.layer.audio.clear", "Clear the audio: stop it playing"), KeyAction::ClearAudio),
-                ),
-            ];
-            let mut keys: ColumnKeys = [(Rect::NOTHING, Command::ClearAll); 7];
-            for (place, ((name_key, name_english), layer, held, hint)) in layers.into_iter().enumerate() {
-                // Lit while its layer shows; a layer with something on it has something to clear.
-                let lit = if layer == Layer::Slides { slide_lit } else { held };
-                let row = keys_top + (key_tall + form.between_keys) * (place / in_a_row) as f32;
-                let rect = Rect::from_min_size(
-                    pos2(left + (each + LAYER_BETWEEN) * (place % in_a_row) as f32, row),
-                    vec2(each, key_tall),
-                );
-                let id = egui::Id::unique(("layer key", place));
-                let pace = match layer {
-                    Layer::Media => with_media,
-                    // Heard, not seen: its lamp lights as any other lamp does.
-                    Layer::Audio => kit::Pace::Lamp,
-                    _ => with_slides,
-                };
-                // Lit: the orange mixed into the face and the edge, a faint orange glow inside, and
-                // the lamp at the left.
-                let amount = kit::lit_amount(ui.ctx(), id, lit, pace);
-                let look = kit::Key::layer()
-                    .coloured(kit::mixed(KEY_LIT, BUTTON, amount), kit::mixed(KEY_LIT_EDGE, KEY_EDGE, amount))
-                    .glowing((amount > 0.0).then(|| TALLY.gamma_multiply(amount)));
-                let (response, face) = kit::key(ui, rect, id, &look);
-                keys[place] = (response.rect, Command::Clear(layer));
-                // The lamp shows the amount the face has: one value under the key's id, read once.
-                kit::paint_lamp(ui.painter(), pos2(face.min.x + 12.5, face.center().y), 7.0, TALLY, amount);
-                let ink = kit::mixed(TEXT, TEXT_FAINT, amount);
-                let at = pos2(face.min.x + LAYER_NAME_AT, face.center().y);
-                let room = face.max.x - LAYER_NAME_AFTER - at.x;
-                let usual_width = column.width() >= RIGHT_WIDTH - 0.01;
-                let (name, size) = layer_name(ui, name_key, name_english, room, usual_width);
-                paint_spaced(ui, at, Align2::LEFT_CENTER, &name, fixed_bold(size), ink, 0.6);
-                // Only the pointer's click clears: never Return or Space on a key that has the
-                // keyboard (its own key, Settings › Keys has it, still clears).
-                let pressed =
-                    response.hint_or_greyed(hint.as_str(), (!held).then_some(t("right.layer.idle", "Nothing showing")));
-                if clicked_by_pointer(&pressed) {
-                    commands.push(Command::Clear(layer));
-                }
-                pressed.context_menu(|ui| {
-                    if ui.button(t("menubar.screens.configure", "Configure Screens…")).clicked() {
-                        let selected =
-                            state.preview_screen.and_then(|id| state.screens.iter().position(|screen| screen.id == id));
-                        state.configure_screens(selected);
-                        ui.close();
-                    }
-                });
-            }
-
-            // Clear All: the one orange key, orange while anything shows or plays (a message on the
-            // stage screens too, which it takes off with the rest), a plain grey key when nothing
-            // does, always in its place. Pressed, what is left of its edge keeps its own colour:
-            // grey when it is grey, dark orange when it is orange.
-            let any_live = on_screen || audio || state.stage_message_live;
-            let rect = Rect::from_min_size(
-                pos2(
-                    left,
-                    keys_top + key_rows as f32 * key_tall + (key_rows - 1) as f32 * form.between_keys + form.over_clear,
-                ),
-                vec2(width, clear_tall),
-            );
-            let id = egui::Id::unique("clear all");
-            let amount = kit::lit_amount(ui.ctx(), id, any_live, with_slides);
-            let (response, face) = kit::key(ui, rect, id, &clear_all_look(amount));
-            keys[6] = (response.rect, Command::ClearAll);
-            let ink = kit::mixed(Color32::WHITE, TEXT_FAINT, amount);
-            ui.painter().text(face.center(), Align2::CENTER_CENTER, t("right.clear_all", "Clear All"), bold(15.0), ink);
-            let pressed = response.hint(hint(
-                t("right.clear_all.hint", "Clear All: take everything off the screens"),
-                KeyAction::ClearAll,
-            ));
-            if clicked_by_pointer(&pressed) {
-                commands.push(Command::ClearAll);
-            }
-            crate::home::point_out(ui, state, crate::ready::Control::ClearAll, rect, 11.0);
-
-            // Under Clear All: the tabs and the open one's contents.
-            let under =
-                Rect::from_min_max(pos2(left, rect.max.y + above_tabs), pos2(left + width, column.max.y - SIDE));
-            if makes_way && fold > 0.0 && under.height() < LEAST_BODY_WITH_VIDEO_CONTROLS {
-                // What the open box left them is less than the tools need: they scroll under
-                // Clear All, and nothing over them moves.
-                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(under));
-                egui::ScrollArea::vertical()
-                    .id_salt("tools under an open box")
-                    .auto_shrink([false, false])
-                    .min_scrolled_height(0.0)
-                    .show_viewport(&mut child, |ui, seen| {
-                        let size = vec2(under.width(), LEAST_BODY_WITH_VIDEO_CONTROLS);
-                        let whole = Rect::from_min_size(under.min - seen.min.to_vec2(), size);
-                        ui.allocate_rect(whole, Sense::hover());
-                        column_body(ui, whole, state, body);
-                    });
-            } else {
-                column_body(ui, under, state, body);
-            }
-            // (After the tools, so it is over them.)
-            keys_moved_catch(ui, column.with_min_y(rect.max.y + above_tabs), fold, &keys, commands);
+        ui.allocate_rect(column, Sense::hover());
+        const SIDE: f32 = RIGHT_INSET;
+        let left = column.min.x + SIDE;
+        let width = column.width() - 2.0 * SIDE;
+        let block = Rect::from_min_size(
+            pos2(left, column.min.y + 10.0),
+            vec2(width, PREVIEW_HEIGHT + NEXT_LINE - form.picture_less - form.rows_less - pictured.less),
+        );
+        // What shows, layer by layer. The screens show five of the layers; the sixth is heard.
+        // A slide whose words are hidden (Hide the Words) is still held, to show again: its
+        // key is dark, as the audience sees no words, and still clears it.
+        let slide = show.live().is_some();
+        let slide_lit = slide && !show.words_hidden();
+        let media = show.live_media().is_some();
+        let props = !state.props_live.is_empty();
+        let message = state.message_live.is_some();
+        let audio = state.audio_playing.track.is_some();
+        let announcing = state.announcement_live.is_some();
+        let on_screen = on_audience_screens(show, state);
+        // The screens' lamps follow the transition in use: a layer takes that long to come or
+        // go, and its lamp with it (at once with a cut, never slower than two seconds).
+        let with_slides = kit::Pace::screens(crate::slide_transition(show, state.transition).duration());
+        let with_media = kit::Pace::screens(state.media_transition.duration());
+        let room = PreviewRoom {
+            block,
+            rows_less: form.rows_less,
+            picture: pictured.picture,
+            narrow: narrow.is_some(),
+            fold: Some(fold),
         };
-        let overflow = LEAST_BODY_WITH_VIDEO_CONTROLS - (form.body + pictured.less - fold);
-        if !makes_way && fold > 0.0 && overflow > 0.0 {
-            // Scroll the whole column only when the open controls leave too little room for
-            // the tools. The scroll offset shifts the preview and the layer keys together. (In a
-            // window this large Clear All is in sight with nothing scrolled.)
+        preview_block(ui, show, state, preview, room, on_screen, with_slides);
+
+        // The six layer keys: each is lit while its layer shows, and clears that layer alone. They
+        // stand in the order the screens stack the layers, from the back: the media, the slide,
+        // the announcements, the props, the message on top; then the audio, which is heard.
+        let keys_top = block.max.y + fold + form.over_keys;
+        let each = (width - (in_a_row - 1) as f32 * LAYER_BETWEEN) / in_a_row as f32;
+        // Each key's hint names the keys that clear its layer now, as Settings › Keys has them.
+        let table = state.keys.clone();
+        use crate::key_table::KeyAction;
+        let hint = |what: &str, action: KeyAction| crate::keys::action_hint(&table, what, action);
+        let layers = [
+            (
+                LAYER_NAMES[0],
+                Layer::Media,
+                media,
+                hint(
+                    t("right.layer.media.clear", "Clear the media: take the picture or video off the screens"),
+                    KeyAction::ClearMedia,
+                ),
+            ),
+            (
+                LAYER_NAMES[1],
+                Layer::Slides,
+                slide,
+                hint(
+                    t("right.layer.slide.clear", "Clear the slide: take the words off the screens"),
+                    KeyAction::ClearSlide,
+                ),
+            ),
+            (
+                LAYER_NAMES[2],
+                Layer::Announcements,
+                announcing,
+                t("right.layer.announce.clear", "Clear the announcements: take them off the screens").to_owned(),
+            ),
+            (
+                LAYER_NAMES[3],
+                Layer::Props,
+                props,
+                hint(t("right.layer.props.clear", "Clear the props: take them off the screens"), KeyAction::ClearProps),
+            ),
+            (
+                LAYER_NAMES[4],
+                Layer::Messages,
+                message,
+                hint(
+                    t("right.layer.messages.clear", "Clear the message: take it off the screens"),
+                    KeyAction::ClearMessages,
+                ),
+            ),
+            (
+                LAYER_NAMES[5],
+                Layer::Audio,
+                audio,
+                hint(t("right.layer.audio.clear", "Clear the audio: stop it playing"), KeyAction::ClearAudio),
+            ),
+        ];
+        let mut keys: ColumnKeys = [(Rect::NOTHING, Command::ClearAll); 7];
+        for (place, ((name_key, name_english), layer, held, hint)) in layers.into_iter().enumerate() {
+            // Lit while its layer shows; a layer with something on it has something to clear.
+            let lit = if layer == Layer::Slides { slide_lit } else { held };
+            let row = keys_top + (key_tall + form.between_keys) * (place / in_a_row) as f32;
+            let rect = Rect::from_min_size(
+                pos2(left + (each + LAYER_BETWEEN) * (place % in_a_row) as f32, row),
+                vec2(each, key_tall),
+            );
+            let id = egui::Id::unique(("layer key", place));
+            let pace = match layer {
+                Layer::Media => with_media,
+                // Heard, not seen: its lamp lights as any other lamp does.
+                Layer::Audio => kit::Pace::Lamp,
+                _ => with_slides,
+            };
+            // Lit: the orange mixed into the face and the edge, a faint orange glow inside, and
+            // the lamp at the left.
+            let amount = kit::lit_amount(ui.ctx(), id, lit, pace);
+            let look = kit::Key::layer()
+                .coloured(kit::mixed(KEY_LIT, BUTTON, amount), kit::mixed(KEY_LIT_EDGE, KEY_EDGE, amount))
+                .glowing((amount > 0.0).then(|| TALLY.gamma_multiply(amount)));
+            let (response, face) = kit::key(ui, rect, id, &look);
+            keys[place] = (response.rect, Command::Clear(layer));
+            // The lamp shows the amount the face has: one value under the key's id, read once.
+            kit::paint_lamp(ui.painter(), pos2(face.min.x + 12.5, face.center().y), 7.0, TALLY, amount);
+            let ink = kit::mixed(TEXT, TEXT_FAINT, amount);
+            let at = pos2(face.min.x + LAYER_NAME_AT, face.center().y);
+            let room = face.max.x - LAYER_NAME_AFTER - at.x;
+            let usual_width = column.width() >= RIGHT_WIDTH - 0.01;
+            let (name, size) = layer_name(ui, name_key, name_english, room, usual_width);
+            paint_spaced(ui, at, Align2::LEFT_CENTER, &name, fixed_bold(size), ink, 0.6);
+            // Only the pointer's click clears: never Return or Space on a key that has the
+            // keyboard (its own key, Settings › Keys has it, still clears).
+            let pressed =
+                response.hint_or_greyed(hint.as_str(), (!held).then_some(t("right.layer.idle", "Nothing showing")));
+            if clicked_by_pointer(&pressed) {
+                commands.push(Command::Clear(layer));
+            }
+            pressed.context_menu(|ui| {
+                if ui.button(t("menubar.screens.configure", "Configure Screens…")).clicked() {
+                    let selected =
+                        state.preview_screen.and_then(|id| state.screens.iter().position(|screen| screen.id == id));
+                    state.configure_screens(selected);
+                    ui.close();
+                }
+            });
+        }
+
+        // Clear All: the one orange key, orange while anything shows or plays (a message on the
+        // stage screens too, which it takes off with the rest), a plain grey key when nothing
+        // does, always in its place. Pressed, what is left of its edge keeps its own colour:
+        // grey when it is grey, dark orange when it is orange.
+        let any_live = on_screen || audio || state.stage_message_live;
+        let rect = Rect::from_min_size(
+            pos2(
+                left,
+                keys_top + key_rows as f32 * key_tall + (key_rows - 1) as f32 * form.between_keys + form.over_clear,
+            ),
+            vec2(width, clear_tall),
+        );
+        let id = egui::Id::unique("clear all");
+        let amount = kit::lit_amount(ui.ctx(), id, any_live, with_slides);
+        let (response, face) = kit::key(ui, rect, id, &clear_all_look(amount));
+        keys[6] = (response.rect, Command::ClearAll);
+        let ink = kit::mixed(Color32::WHITE, TEXT_FAINT, amount);
+        ui.painter().text(face.center(), Align2::CENTER_CENTER, t("right.clear_all", "Clear All"), bold(15.0), ink);
+        let pressed = response
+            .hint(hint(t("right.clear_all.hint", "Clear All: take everything off the screens"), KeyAction::ClearAll));
+        if clicked_by_pointer(&pressed) {
+            commands.push(Command::ClearAll);
+        }
+        crate::home::point_out(ui, state, crate::ready::Control::ClearAll, rect, 11.0);
+
+        // Under Clear All: the tabs and the open one's contents.
+        let under = Rect::from_min_max(pos2(left, rect.max.y + above_tabs), pos2(left + width, column.max.y - SIDE));
+        if fold > 0.0 && under.height() < LEAST_BODY_WITH_VIDEO_CONTROLS {
+            // What the open box left them is less than the tools need: they scroll under
+            // Clear All, and nothing over them moves.
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(under));
             egui::ScrollArea::vertical()
-                .id_salt("right column with video controls")
+                .id_salt("tools under an open box")
                 .auto_shrink([false, false])
-                .show_viewport(ui, |ui, visible| {
-                    let column = viewport.translate(-visible.min.to_vec2());
-                    contents(ui, column.with_max_y(column.max.y + overflow));
+                .min_scrolled_height(0.0)
+                .show_viewport(&mut child, |ui, seen| {
+                    let size = vec2(under.width(), LEAST_BODY_WITH_VIDEO_CONTROLS);
+                    let whole = Rect::from_min_size(under.min - seen.min.to_vec2(), size);
+                    ui.allocate_rect(whole, Sense::hover());
+                    column_body(ui, whole, state, body);
                 });
         } else {
-            contents(ui, viewport);
+            column_body(ui, under, state, body);
         }
+        // (After the tools, so it is over them.)
+        keys_moved_catch(ui, column.with_min_y(rect.max.y + above_tabs), fold, &keys, commands);
     });
     round_corners(ui, column_panel(shown.response.rect, Column::Right));
 }
@@ -7078,8 +7048,7 @@ fn next_line(ui: &egui::Ui, state: &mut HomeState, room: Rect, rect: Rect, words
 /// without (none but in a low window), how tall its picture is (`small_window::preview`), and
 /// whether it has its narrow form: the head with its switch alone, and the readout's lines
 /// under one another (`small_window::narrow_column`). And the room its open box has under it
-/// (`fold`, all it wants when `None`), and whether the rest of the column makes way for that
-/// (`small_window::box_makes_way`).
+/// (`fold`, all it wants when `None`).
 #[derive(Clone, Copy)]
 struct PreviewRoom {
     block: Rect,
@@ -7087,7 +7056,6 @@ struct PreviewRoom {
     picture: f32,
     narrow: bool,
     fold: Option<f32>,
-    makes_way: bool,
 }
 
 impl PreviewRoom {
@@ -7095,7 +7063,7 @@ impl PreviewRoom {
     #[cfg(test)]
     fn whole(block: Rect) -> Self {
         let picture = block.height() - (PREVIEW_HEIGHT + NEXT_LINE - crate::small_window::PICTURE);
-        Self { block, rows_less: 0.0, picture, narrow: false, fold: None, makes_way: false }
+        Self { block, rows_less: 0.0, picture, narrow: false, fold: None }
     }
 }
 
@@ -7120,10 +7088,10 @@ fn preview_block(
     anything_shows: bool,
     pace: kit::Pace,
 ) {
-    let PreviewRoom { block, rows_less, picture: picture_tall, narrow, fold, makes_way } = room;
+    let PreviewRoom { block, rows_less, picture: picture_tall, narrow, fold } = room;
     let on = show.output_enabled();
     let on_screen = anything_shows && on;
-    let fold = fold.unwrap_or_else(|| video_fold_room(ui, state, block.width() - VIDEO_ROWS_IN, makes_way));
+    let fold = fold.unwrap_or_else(|| video_fold_room(ui, state, block.width() - VIDEO_ROWS_IN));
     ui.painter().rect_filled(block.with_max_y(block.max.y + fold), 13.0, Color32::BLACK);
     let inner = block.shrink(10.0);
 
@@ -7276,7 +7244,7 @@ fn preview_block(
         }
         let top = block.max.y - 10.0 - VIDEO_ROOM;
         let row = Rect::from_min_max(pos2(inner.min.x + 2.0, top), pos2(inner.max.x - 2.0, top + VIDEO_ROW));
-        preview_rows(ui, show, state, row, fold, makes_way);
+        preview_rows(ui, show, state, row, fold, true);
         return;
     }
     let at = show.live();
@@ -7418,7 +7386,7 @@ fn preview_block(
         let go_live = t("right.preview.go_live", "Go to the slide on screen");
         let go = ui.interact(readout, id, Sense::click());
         let go = go.full_name_and_hint(go_live, whole.as_deref()).on_hover_cursor(egui::CursorIcon::PointingHand);
-        if go.clicked() && !(makes_way && box_just_turned(ui)) {
+        if go.clicked() && !(rows_less > 0.0 && box_just_turned(ui)) {
             state.menu_asked = Some(crate::menubar::Action::ShowLiveSong);
         }
     } else if let Some(whole) = whole {
@@ -7450,7 +7418,7 @@ fn preview_block(
         pos2(inner.min.x + 2.0, readout.max.y + NEXT_LINE + 6.0),
         pos2(inner.max.x - 2.0, readout.max.y + NEXT_LINE + 6.0 + VIDEO_ROW),
     );
-    preview_rows(ui, show, state, row, fold, makes_way);
+    preview_rows(ui, show, state, row, fold, false);
 }
 
 /// Whether the preview block's two rows under its readout have anything in them: Identify, a
@@ -7467,12 +7435,13 @@ fn rows_in_use(show: &Show, state: &HomeState) -> bool {
 /// hangs from the handle, `fold` tall, when it is open; less tall than the box, the box scrolls
 /// inside itself.
 ///
-/// Where the picture gives its height to the box (`makes_way`) the rows move as it opens and
-/// closes, so another part of the block is under the pointer then: for a moment after it a click
-/// there does nothing ([`box_just_turned`]), so the second click of a double-click on the handle
-/// can't pause or move what plays.
-fn preview_rows(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, row: Rect, fold: f32, makes_way: bool) {
-    let just_turned = makes_way && box_just_turned(ui);
+/// The rows stay where they are as the box opens and closes. The box itself comes where other
+/// keys were, and with a video that starts while it is open so do the rows in a low window, where
+/// they take the readout's place (`over_readout`): for a moment after it a click there does
+/// nothing ([`box_just_turned`]).
+fn preview_rows(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, row: Rect, fold: f32, over_readout: bool) {
+    let just_turned = box_just_turned(ui);
+    let rows_just_came = over_readout && just_turned;
     // Identify first: it covers every screen the room sees, so it can be stopped from here
     // whatever else plays, however it was started.
     if state.identify {
@@ -7490,8 +7459,8 @@ fn preview_rows(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, row: Rect
     } else if let Some((of, video)) = row_video(state) {
         let handle = Rect::from_min_size(pos2(row.min.x, row.max.y + VIDEO_GAP), vec2(row.width(), VIDEO_HANDLE));
         let open = fold > 0.0;
-        let mut asked = video_row(ui, video, row);
-        let form = video_box_form(ui, row.width(), makes_way);
+        let mut asked = video_row(ui, video, row).filter(|_| !rows_just_came);
+        let form = video_box_form(ui, row.width());
         let toggled = video_handle(ui, video, of.then(video.end_action), video_shown_at(ui, video), handle, open);
         if open {
             let panel = Rect::from_min_size(handle.left_bottom(), vec2(handle.width(), fold - VIDEO_FOLD_BELOW));
@@ -7499,13 +7468,14 @@ fn preview_rows(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, row: Rect
             asked = in_box(ui, panel, video_fold_height(video, form), just_turned, |ui, whole| {
                 video_controls(ui, video, level, whole, form)
             })
+            .filter(|_| !just_turned)
             .or(asked);
         }
         if toggled {
             state.video_controls_open = !state.video_controls_open;
             ui.ctx().request_repaint();
         }
-        if let Some(asked) = asked.filter(|_| !just_turned) {
+        if let Some(asked) = asked {
             of.ask(state, asked);
         }
     } else if let Some(live) = state.input_live.clone().filter(|_| state.test_picture().is_none()) {
@@ -7513,7 +7483,7 @@ fn preview_rows(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, row: Rect
         // SOUND key, then the bar its stats hang from.
         let handle = Rect::from_min_size(pos2(row.min.x, row.max.y + VIDEO_GAP), vec2(row.width(), VIDEO_HANDLE));
         let open = fold > 0.0;
-        if crate::video_inputs::row(ui, &live, row) && !just_turned {
+        if crate::video_inputs::row(ui, &live, row) && !rows_just_came {
             state.media_request = Some(crate::home::MediaRequest::NdiMute(live.item, !live.muted));
         }
         if crate::video_inputs::handle(ui, &live, handle, open) {
@@ -7855,9 +7825,9 @@ const VIDEO_FOLD_HEIGHT: f32 = 2.0 * VIDEO_FOLD_PADDING
 /// its own over its keys, and START HERE and END HERE have a row each ([`VideoBoxForm`]).
 const VIDEO_CAPTION_ROW: f32 = 12.0;
 const VIDEO_CAPTION_OVER: f32 = VIDEO_CAPTION_ROW + 3.0;
-/// The least room for the open box where the column makes way for it: its first row of keys, and
-/// the room under the box.
-const VIDEO_FOLD_LEAST: f32 = 2.0 * VIDEO_FOLD_PADDING + VIDEO_KEYS_ROW + VIDEO_FOLD_BELOW;
+/// The least room for the open box, however little the tools have to give: its first two lines,
+/// FILE and GONE, and the room under the box.
+const VIDEO_FOLD_LEAST: f32 = VIDEO_FOLD_PADDING + VIDEO_FILE_ROW + VIDEO_FOLD_GAP + VIDEO_GONE_ROW + VIDEO_FOLD_BELOW;
 /// The least room a key of the box leaves either side of its words before its row changes form.
 const VIDEO_KEY_CLEAR: f32 = 3.0;
 /// How much narrower the video's rows and its box are than the preview block: its inset and 2
@@ -7876,13 +7846,11 @@ const VIDEO_KEY_EDGE: Color32 = Color32::from_rgb(0x1a, 0x1a, 0x1a);
 const FADER_LIT: Color32 = Color32::from_rgb(0xc4, 0xc4, 0xbe);
 const FADER_LIT_OFF: Color32 = Color32::from_rgb(0x5a, 0x5a, 0x57);
 
-/// How the box's rows stand.
+/// How the box's rows stand, in the design's order in every form.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct VideoBoxForm {
-    /// The rows in the order they are needed in a service, JUMP's keys first and across the whole
-    /// box, for a narrower column and for a window where the box may have to scroll: JUMP, AT THE
-    /// END, VOLUME, the points, and then what is only read. The design's order otherwise.
-    jump_first: bool,
+    /// JUMP's keys across the whole box, without its caption: they say themselves what they do.
+    jump_alone: bool,
     /// AT THE END's caption over its keys instead of beside them.
     end_over: bool,
     /// START HERE and END HERE on a row each.
@@ -7892,7 +7860,7 @@ struct VideoBoxForm {
 impl VideoBoxForm {
     /// As the design has it.
     #[cfg(test)]
-    const DESIGN: VideoBoxForm = VideoBoxForm { jump_first: false, end_over: false, points_apart: false };
+    const DESIGN: VideoBoxForm = VideoBoxForm { jump_alone: false, end_over: false, points_apart: false };
 }
 
 /// How tall the box is for `video` in this form: without AT THE END while a media playlist
@@ -7937,38 +7905,38 @@ fn video_point_words() -> ([&'static str; 2], [&'static str; 2]) {
     )
 }
 
-/// The form of the video's box, `wide` across; `makes_way`, in a window where the column makes way
-/// for it and it may scroll. A row changes its form where any key in it would have less than
-/// [`VIDEO_KEY_CLEAR`] either side of its words. By the window, the width and the language alone
-/// (as if the points' × and AT THE END were always there), so a video starting, ending or changing
-/// never changes the box's form.
-fn video_box_form(ui: &egui::Ui, wide: f32, makes_way: bool) -> VideoBoxForm {
+/// The form of the video's box, `wide` across. A row changes its form where any key in it would
+/// have less than [`VIDEO_KEY_CLEAR`] either side of its words. By the width and the language
+/// alone (as if the points' × and AT THE END were always there), so a video starting, ending or
+/// changing never changes the box's form.
+fn video_box_form(ui: &egui::Ui, wide: f32) -> VideoBoxForm {
     if wide >= RIGHT_WIDTH - 2.0 * RIGHT_INSET - VIDEO_ROWS_IN - 0.01 {
-        return VideoBoxForm { jump_first: makes_way, end_over: false, points_apart: false };
+        return VideoBoxForm { jump_alone: false, end_over: false, points_apart: false };
     }
     let keys = |words: &[&str]| -> f32 {
         words.iter().map(|words| video_key_words(ui, words, TEXT).size().x + 2.0 * VIDEO_KEY_CLEAR).sum()
     };
     let (end, end_keys) = video_end_words();
+    let (jump, jump_keys) = video_jump_words();
     let (points, point_keys) = video_point_words();
-    let beside = video_caption_words(ui, end).size().x.max(kit::CAPTION) + 6.0;
+    let beside = |caption: &str| video_caption_words(ui, caption).size().x.max(kit::CAPTION) + 6.0;
     // A point is as wide as its caption, or as a time of the usual length under it.
     let time = spaced(ui, "00:00", fixed(13.0), TEXT, 0.0).size().x;
     let points: f32 = points.iter().map(|caption| video_point_caption(ui, caption).size().x.max(time)).sum();
     let inside = wide - 2.0 * VIDEO_FOLD_PADDING;
     VideoBoxForm {
-        jump_first: true,
-        end_over: inside < beside + keys(&end_keys) + 3.0 * VIDEO_END_KEYS.0,
+        jump_alone: inside < beside(jump) + keys(&jump_keys) + 4.0 * VIDEO_JUMP_KEYS.0,
+        end_over: inside < beside(end) + keys(&end_keys) + 3.0 * VIDEO_END_KEYS.0,
         points_apart: inside < points + 5.0 * VIDEO_POINT_GAP + VIDEO_POINT_RESET + keys(&point_keys),
     }
 }
 
 /// How much room the open box wants under the preview: the box whole, `wide` across, and the
-/// room under it (`makes_way` as for [`video_box_form`]).
-fn video_fold_room(ui: &egui::Ui, state: &HomeState, wide: f32, makes_way: bool) -> f32 {
+/// room under it.
+fn video_fold_room(ui: &egui::Ui, state: &HomeState, wide: f32) -> f32 {
     match (row_video(state), &state.input_live) {
         (Some((_, video)), _) if state.video_controls_open && !state.identify => {
-            video_fold_height(video, video_box_form(ui, wide, makes_way)) + VIDEO_FOLD_BELOW
+            video_fold_height(video, video_box_form(ui, wide)) + VIDEO_FOLD_BELOW
         }
         // A video input's stats box, in the same place.
         (None, Some(live)) if state.input_stats_open && !state.identify && state.test_picture().is_none() => {
@@ -8320,22 +8288,13 @@ fn video_box_rows(panel: Rect, at_the_end: bool, form: VideoBoxForm) -> VideoBox
         row
     };
     let end = VIDEO_KEYS_ROW + if form.end_over { VIDEO_CAPTION_OVER } else { 0.0 };
-    if form.jump_first {
-        let jump = next(VIDEO_KEYS_ROW);
-        let at_the_end = at_the_end.then(|| next(end));
-        let volume = next(VIDEO_VOLUME_ROW);
-        let starts = next(VIDEO_KEYS_ROW);
-        let points = [starts, if form.points_apart { next(VIDEO_KEYS_ROW) } else { starts }];
-        let gone = next(VIDEO_GONE_ROW);
-        let file = next(VIDEO_FILE_ROW);
-        return VideoBoxRows { file, gone, at_the_end, jump, volume, points };
-    }
     let file = next(VIDEO_FILE_ROW);
     let gone = next(VIDEO_GONE_ROW);
     let at_the_end = at_the_end.then(|| next(end));
     let jump = next(VIDEO_KEYS_ROW);
     let volume = next(VIDEO_VOLUME_ROW);
-    let points = [next(VIDEO_KEYS_ROW); 2];
+    let starts = next(VIDEO_KEYS_ROW);
+    let points = [starts, if form.points_apart { next(VIDEO_KEYS_ROW) } else { starts }];
     VideoBoxRows { file, gone, at_the_end, jump, volume, points }
 }
 
@@ -8451,8 +8410,7 @@ fn video_controls(
     // JUMP: START a little wider than the steps, never past the points.
     let (caption, [restart, back_ten, back_one, ahead_one, ahead_ten]) = video_jump_words();
     let about = t("videocontrols.jump.hint", "Move back or forward in the video");
-    // Right under the place bar its keys say themselves what they do, and need all the width.
-    let field = if form.jump_first {
+    let field = if form.jump_alone {
         rows.jump
     } else {
         rows.jump.with_min_x(video_caption_about(ui, rows.jump, id, caption, about))
@@ -8462,7 +8420,7 @@ fn video_controls(
         ui,
         field,
         id,
-        if form.jump_first { (4.0, VIDEO_JUMP_KEYS.1) } else { VIDEO_JUMP_KEYS },
+        if form.jump_alone { (4.0, VIDEO_JUMP_KEYS.1) } else { VIDEO_JUMP_KEYS },
         &[
             (restart, VideoRequest::Restart, t("videocontrols.start.hint", "Back to where the video starts"), 1.2),
             (back_ten, skip(-10.0), t("videocontrols.back_ten.hint", "Back 10 seconds"), 1.0),
@@ -15458,7 +15416,7 @@ pub mod tests {
                             };
                             let output = ctx.run_ui(raw, |ui| {
                                 video_row(ui, video, row);
-                                form = video_box_form(ui, wide, false);
+                                form = video_box_form(ui, wide);
                                 let tall = video_fold_height(video, form);
                                 panel = Rect::from_min_size(pos2(20.0, 60.0), vec2(wide, tall));
                                 video_controls(ui, video, 100, panel, form);
@@ -15527,8 +15485,8 @@ pub mod tests {
     /// Clear All and the six layer keys are whole and inside the window without scrolling, with a
     /// video's box open as with it closed: in every language, in the windows people have and in
     /// the least the app allows (1056 × 600 as it is laid out, at 80, 90 and 100%), with six tabs
-    /// and with VoxLive's. The box's first keys (JUMP's) are in sight too, and opening it moves
-    /// the layer keys no further than the box is high.
+    /// and with VoxLive's. The box's first line (FILE) is in sight too, and opening it moves the
+    /// layer keys no further than the box is high.
     #[test]
     fn clear_all_and_the_layer_keys_are_in_sight_with_the_video_box_open_in_every_window() {
         use crate::i18n::{Language, with_language};
@@ -15603,17 +15561,22 @@ pub mod tests {
                                 }
                                 let handle = response(egui::Id::unique("video controls")).rect;
                                 assert!(handle.max.y <= first.min.y, "{what}: {handle:?} over {first:?}");
-                                if open && size.y < 900.0 {
-                                    let start = video_jump_words().1[0].to_uppercase();
+                                if open {
+                                    let file = t("videocontrols.file", "FILE").to_uppercase();
                                     let seen = drawn.iter().any(|(said, at)| {
-                                        *said == start && at.min.y >= handle.max.y && at.max.y <= first.min.y
+                                        *said == file && at.min.y >= handle.max.y && at.max.y <= first.min.y
                                     });
-                                    assert!(seen, "{what}: {start} in sight under the handle: {drawn:?}");
+                                    assert!(seen, "{what}: {file} in sight under the handle: {drawn:?}");
                                 }
                                 tops.push(first.min.y);
                             }
                             let moved = tops[1] - tops[0];
-                            let room = if size.y < 900.0 { size.y / 5.0 } else { VIDEO_FOLD_HEIGHT + VIDEO_FOLD_BELOW };
+                            // (With AT THE END's caption over its keys, and a row for each point.)
+                            let room = VIDEO_FOLD_HEIGHT
+                                + VIDEO_CAPTION_OVER
+                                + VIDEO_KEYS_ROW
+                                + VIDEO_FOLD_GAP
+                                + VIDEO_FOLD_BELOW;
                             assert!((-0.01..=room + 0.01).contains(&moved), "{language:?} {size:?}: moved {moved}");
                             opened.push(tops[1]);
                         }
@@ -15624,10 +15587,168 @@ pub mod tests {
         }
     }
 
-    /// The second click of a double-click on the bar that opens the box, or closes it, falls on
-    /// whatever has come under the pointer: it asks nothing of the video.
+    /// The box under a video's bar, or a video input's, opens and closes with the preview's picture
+    /// and the bar where they were and as large, at any size of the window; the layer keys and
+    /// Clear All stay whole in it; the tools give their room before the box does, down to their
+    /// tab keys; and each line of the box can be scrolled into sight, which moves nothing else.
     #[test]
-    fn a_double_click_on_the_video_boxs_bar_never_reaches_what_comes_under_the_pointer() {
+    fn the_preview_and_the_bar_stand_still_as_the_box_opens_at_every_window_size() {
+        use crate::i18n::{Language, with_language};
+        /// What a frame drew: the picture, the box whole and the part of it in sight, and the
+        /// box's words with whether each is in sight.
+        #[derive(Default)]
+        struct Drawn {
+            picture: Option<Rect>,
+            sheet: Option<(Rect, Rect)>,
+            words: Vec<(String, bool)>,
+        }
+        fn frame(
+            ctx: &egui::Context,
+            show: &Show,
+            state: &mut HomeState,
+            size: egui::Vec2,
+            events: Vec<Event>,
+        ) -> Drawn {
+            let raw = RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), size)),
+                time: Some(ctx.input(|input| input.time) + 0.1),
+                events,
+                ..RawInput::default()
+            };
+            let output = ctx.run_ui(raw, |ui| {
+                let mut commands = Vec::new();
+                toolbar(ui, show, state, &mut commands);
+                let preview = crate::home::Preview { amount: 1.0, ..Default::default() };
+                right_column(ui, show, state, preview, &mut commands, |ui, state| {
+                    crate::live_tabs::live_tabs(ui, show, state, &mut |_| None);
+                });
+            });
+            let (mut drawn, mut clip) = (Drawn::default(), Rect::NOTHING);
+            for clipped in &output.shapes {
+                match &clipped.shape {
+                    egui::Shape::Rect(rect) if rect.stroke.color == Color32::from_rgb(0x2a, 0x2a, 0x2a) => {
+                        drawn.picture = Some(rect.rect);
+                    }
+                    egui::Shape::Rect(rect)
+                        if rect.fill == Color32::from_gray(16) && rect.stroke.color == VIDEO_EDGE =>
+                    {
+                        drawn.sheet = Some((rect.rect, rect.rect.intersect(clipped.clip_rect)));
+                        clip = clipped.clip_rect;
+                    }
+                    egui::Shape::Text(text) => {
+                        let at = text.visual_bounding_rect();
+                        let in_box = drawn.sheet.is_some_and(|(whole, _)| whole.contains_rect(at));
+                        if in_box && clipped.clip_rect == clip {
+                            let words = text.galley.rows.iter().map(|row| row.text()).collect();
+                            drawn.words.push((words, clipped.clip_rect.contains_rect(at)));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            output.drop_without_applying_deltas();
+            drawn
+        }
+        let show = Show::new(vec![Arc::new(sp_model::parse_song_text("Song", "One\n\nTwo\n"))]);
+        let input = crate::video_inputs::Live {
+            item: sp_model::Uuid::new_v4(),
+            source: "STREAM-PC (Camera 1)".to_owned(),
+            muted: false,
+            signal: crate::video_inputs::Signal::Live,
+            since: None,
+            seconds: 3,
+            stream: crate::ndi_in::Stream::default(),
+            meter: crate::ndi_in::Meter::default(),
+        };
+        // The least window (1056 × 600 as it is laid out, at 90%), the small ones people have, and
+        // every height from there to a large window's.
+        let mut windows: Vec<(f32, egui::Vec2)> =
+            [vec2(1056.0, 600.0), vec2(1171.0, 600.0), vec2(1369.0, 667.0)].map(|size| (0.9, size)).into();
+        for wide in [1100.0, 1280.0, 1440.0, 1920.0] {
+            windows.extend((0..=16).map(|step| (1.0, vec2(wide, 700.0 + 31.0 * step as f32))));
+            windows.extend([768.0, 800.0, 848.0, 900.0].map(|tall| (1.0, vec2(wide, tall))));
+        }
+        let (mut scrolled, mut whole_boxes) = (0, 0);
+        for language in [Language::English, Language::German, Language::Russian] {
+            with_language(language, || {
+                for (zoom, size) in &windows {
+                    for of_input in [false, true] {
+                        let ctx = styled();
+                        ctx.options_mut(|options| options.zoom_factor = *zoom);
+                        let mut state = HomeState::default();
+                        if of_input {
+                            state.input_live = Some(input.clone());
+                        } else {
+                            state.video_live = Some(announced_video("Walk-in.mp4"));
+                        }
+                        let bar = egui::Id::unique(if of_input { "input stats" } else { "video controls" });
+                        let place = |id: egui::Id| ctx.read_response(id).expect("drawn").rect;
+                        let mut look = |open: bool, events: Vec<Event>| {
+                            state.video_controls_open = open;
+                            state.input_stats_open = open;
+                            let mut drawn = frame(&ctx, &show, &mut state, *size, events);
+                            for _ in 0..8 {
+                                drawn = frame(&ctx, &show, &mut state, *size, vec![]);
+                            }
+                            drawn
+                        };
+                        let what = format!("{language:?} {size:?} at {zoom}, an input: {of_input}");
+                        let closed = look(false, vec![]);
+                        let (picture, at) = (closed.picture.expect("the picture"), place(bar));
+                        assert!(closed.sheet.is_none(), "{what}");
+                        let mut drawn = look(true, vec![]);
+                        assert_eq!((drawn.picture, place(bar)), (Some(picture), at), "{what}: open");
+                        let (whole, seen) = drawn.sheet.expect("the box");
+                        let tabs: Vec<Rect> =
+                            (0..6usize).map(|tab| place(egui::Id::unique(("live tab key", tab)))).collect();
+                        // (The tab keys' faces; the edge they stand on may be cut.)
+                        let keys = tabs[5].max.y - kit::Key::tab(false).depth - tabs[0].min.y;
+                        let tools = size.y - GAP - RIGHT_INSET - tabs[0].min.y;
+                        assert!(tools >= keys - 0.01, "{what}: the tab keys have {tools}");
+                        if seen.height() < whole.height() - 0.01 {
+                            scrolled += 1;
+                            assert!(tools <= keys + 0.01, "{what}: the box gives way before the tools: {tools}");
+                        } else {
+                            whole_boxes += 1;
+                        }
+                        // Each line of the box comes into sight, with nothing but the box moving.
+                        let all: Vec<String> = drawn.words.iter().map(|(words, _)| words.clone()).collect();
+                        let mut read = std::collections::HashSet::new();
+                        for _ in 0..12 {
+                            read.extend(drawn.words.iter().filter(|(_, seen)| *seen).map(|(words, _)| words.clone()));
+                            let wheel = Event::MouseWheel {
+                                unit: egui::MouseWheelUnit::Point,
+                                delta: vec2(0.0, -20.0),
+                                modifiers: Modifiers::NONE,
+                                phase: egui::TouchPhase::Move,
+                                source: egui::MouseWheelSource::Wheel,
+                            };
+                            drawn = look(true, vec![Event::PointerMoved(seen.center()), wheel]);
+                            assert_eq!((drawn.picture, place(bar)), (Some(picture), at), "{what}: scrolled");
+                        }
+                        assert!(all.iter().all(|words| read.contains(words)), "{what}: {all:?}, read {read:?}");
+                        for id in (0..6usize)
+                            .map(|key| egui::Id::unique(("layer key", key)))
+                            .chain([egui::Id::unique("clear all")])
+                        {
+                            let key = ctx.read_response(id).expect("drawn");
+                            let inside = Rect::from_min_max(pos2(0.0, TOP_BAR), pos2(size.x, size.y - GAP));
+                            assert!(inside.contains_rect(key.rect), "{what}: {:?}", key.rect);
+                            assert!(key.interact_rect.expand(0.01).contains_rect(key.rect), "{what}: cut");
+                        }
+                        let closed = look(false, vec![]);
+                        assert_eq!((closed.picture, place(bar)), (Some(picture), at), "{what}: closed again");
+                    }
+                }
+            });
+        }
+        assert!(scrolled > 0 && whole_boxes > 0, "{scrolled} scroll, {whole_boxes} are whole");
+    }
+
+    /// The second click of a double-click on the bar that opens the box, or closes it, falls on the
+    /// bar again, which stays where it is: it asks nothing of the video.
+    #[test]
+    fn a_double_click_on_the_video_boxs_bar_asks_nothing_of_the_video() {
         let mut show = Show::new(vec![Arc::new(sp_model::parse_song_text("Song", "One\n\nTwo\n"))]);
         show.apply(Command::GoTo(SlideRef { presentation: 0, slide: 0 }));
         for size in [vec2(1056.0, 600.0), vec2(1280.0, 800.0), vec2(1366.0, 768.0)] {
@@ -15754,9 +15875,8 @@ pub mod tests {
                 assert!(column.state.video_live.is_none(), "{size:?}");
                 column.wait(1);
                 let up = at.y - column.key(id).y;
-                // The picture gives the box only part of its room in the small windows, and none in the
-                // large one (`small_window::with_box`): a tool comes to stand where Clear All was. (Half of
-                // Clear All, and the room over the tools, take 43 at most.)
+                // A tool comes to stand where Clear All was. (Half of Clear All, and the room over the
+                // tools, take 43 at most.)
                 assert!(up > 44.0, "{size:?}: the keys moved up by {up}: no tool stands where Clear All was");
                 column.click(at);
                 assert_eq!((column.commands, column.tools), (vec![command; 2], 0), "{size:?}: {command:?} twice");
