@@ -211,6 +211,9 @@ pub struct Screen {
     /// passages are split into words that row can read ([`letters_needed`]).
     #[serde(default, deserialize_with = "read_last_row", skip_serializing_if = "is_no_last_row")]
     pub last_row: Option<LastRow>,
+    /// How large its display or window was when last seen, while it has those measures.
+    #[serde(default, deserialize_with = "read_seen", skip_serializing_if = "Option::is_none")]
+    pub seen: Option<Seen>,
     /// For an audience screen, the theme its slides are drawn with, by its id: the same words
     /// laid out another way (a lower third for the stream, say). `None` uses the main theme, or
     /// a song's own.
@@ -240,6 +243,23 @@ pub struct Screen {
     /// keeps the mode the system gave it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format: Option<String>,
+}
+
+/// How many pixels wide and high a screen's display or window was when last seen. Kept with the
+/// screen, so that one switched on after a passage was opened has it split no other way.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Seen {
+    /// Where the screen went then: sent somewhere else, it has another size.
+    on: Output,
+    wide: u32,
+    high: u32,
+}
+
+impl Seen {
+    /// Whether a display can have this size. A file changed by hand may hold any.
+    fn is_real(&self) -> bool {
+        [self.wide, self.high].iter().all(|pixels| (1..=part::LARGEST).contains(pixels))
+    }
 }
 
 /// How many pictures a second a screen sent over NDI sends: the rate the equipment that shows it
@@ -307,6 +327,12 @@ fn is_on(on: &bool) -> bool {
 fn read_last_row<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<LastRow>, D::Error> {
     let written = serde_json::Value::deserialize(from)?;
     Ok(serde_json::from_value(written).ok().filter(LastRow::is_real))
+}
+
+/// A size no display can have, and anything that isn't one, count as none seen.
+fn read_seen<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<Seen>, D::Error> {
+    let written = serde_json::Value::deserialize(from)?;
+    Ok(serde_json::from_value(written).ok().filter(Seen::is_real))
 }
 
 fn is_no_last_row(last_row: &Option<LastRow>) -> bool {
@@ -518,43 +544,40 @@ pub fn room_screen(screens: &[Screen]) -> Option<&Screen> {
     screens.iter().find(|screen| screen.kind == Kind::Audience && screen.look.key_of.is_none() && !screen.is_off())
 }
 
-/// How many pixels wide and high each screen's display or window was when last seen. A display
-/// that isn't connected keeps its shape, so one that goes for a moment has no passage split anew.
-#[derive(Debug, Default)]
-pub struct Shapes(Vec<(Uuid, Output, (u32, u32))>);
-
-impl Shapes {
-    /// Takes in the displays connected now, and the `sizes` of the screens' own windows.
-    pub fn note(&mut self, screens: &[Screen], sizes: &[Option<(u32, u32)>], displays: &[DisplayInfo]) {
-        self.0.retain(|(id, output, _)| screens.iter().any(|screen| screen.id == *id && screen.output == *output));
-        for (at, screen) in screens.iter().enumerate() {
-            let size = match &screen.output {
-                Output::Display(name) => displays.iter().find(|d| d.is_named(name)).map(|d| (d.w, d.h)),
-                // With no display at all it has a window only until one is back.
-                Output::Automatic if displays.is_empty() => None,
-                Output::Automatic | Output::Window => sizes.get(at).copied().flatten(),
-                Output::Ndi(_) | Output::DeckLink(_) | Output::Off => None,
-            };
-            let Some(size) = size.filter(|(wide, high)| *wide > 0 && *high > 0) else { continue };
-            match self.0.iter_mut().find(|(id, ..)| *id == screen.id) {
-                Some((.., known)) => *known = size,
-                None => self.0.push((screen.id, screen.output.clone(), size)),
-            }
+/// Keeps how large the displays and windows of the screens with measures are ([`Seen`]), from the
+/// displays connected now and the `sizes` of the screens' own windows, and says whether any
+/// changed (to be saved). While `held`, a passage being on the screens, one seen first or with
+/// another size waits, as its slides would be cut anew; a screen sent somewhere else doesn't.
+pub fn note_seen(screens: &mut [Screen], sizes: &[Option<(u32, u32)>], displays: &[DisplayInfo], held: bool) -> bool {
+    let mut changed = false;
+    for (at, screen) in screens.iter_mut().enumerate() {
+        let before = screen.seen.clone();
+        let measured = screen.last_row.as_ref().is_some_and(LastRow::is_real);
+        let size = match &screen.output {
+            Output::Display(name) => displays.iter().find(|d| d.is_named(name)).map(|d| (d.w, d.h)),
+            // With no display at all it has a window only until one is back.
+            Output::Automatic if displays.is_empty() => None,
+            Output::Automatic | Output::Window => sizes.get(at).copied().flatten(),
+            Output::Ndi(_) | Output::DeckLink(_) | Output::Off => None,
+        };
+        let now = size.map(|(wide, high)| Seen { on: screen.output.clone(), wide, high }).filter(Seen::is_real);
+        let elsewhere = before.as_ref().is_some_and(|seen| seen.on != screen.output);
+        if !measured || elsewhere {
+            screen.seen = None;
         }
+        if measured && now.is_some() && (elsewhere || !held) {
+            screen.seen = now;
+        }
+        changed |= screen.seen != before;
     }
-
-    /// The shape of a screen's picture. One never seen is taken to be as a slide is.
-    fn of(&self, screen: &Screen) -> Option<(u32, u32)> {
-        let seen = self.0.iter().find(|(id, output, _)| *id == screen.id && *output == screen.output);
-        screen.picture_size(Some(seen.map_or((SLIDE_WIDTH as u32, SLIDE_HEIGHT as u32), |(.., size)| *size)))
-    }
+    changed
 }
 
 /// How high the small letters of a Bible slide must be, in slide units, for the last row to read
 /// them on every screen: what the screen that needs the largest asks for. `None` while no screen
 /// asks. One that is switched off asks too, or switching it on would split a passage anew; one
 /// with a theme of its own (`own_theme`) shows words of other sizes, and doesn't.
-pub fn letters_needed(screens: &[Screen], shapes: &Shapes, own_theme: impl Fn(Uuid) -> bool) -> Option<f32> {
+pub fn letters_needed(screens: &[Screen], own_theme: impl Fn(Uuid) -> bool) -> Option<f32> {
     let asks = |screen: &&Screen| {
         screen.kind == Kind::Audience
             && matches!(screen.output, Output::Automatic | Output::Display(_) | Output::Window)
@@ -563,7 +586,7 @@ pub fn letters_needed(screens: &[Screen], shapes: &Shapes, own_theme: impl Fn(Uu
             && !screen.theme.is_some_and(&own_theme)
     };
     (screens.iter().filter(asks))
-        .filter_map(|screen| screen.last_row?.letter_height(shapes.of(screen)?, screen.picture))
+        .filter_map(|screen| screen.last_row?.letter_height(screen.shape(), screen.picture))
         .reduce(f32::max)
 }
 
@@ -670,6 +693,17 @@ impl Screen {
         Some((wide, high))
     }
 
+    /// The size of its picture on its display or window as last seen. On one never seen, a part has
+    /// the size it was given, and the whole is taken to be as a slide is.
+    fn shape(&self) -> (u32, u32) {
+        let seen = self.seen.as_ref().filter(|seen| seen.on == self.output).map(|seen| (seen.wide, seen.high));
+        let given = || {
+            let [_, _, wide, high] = self.used_part()?.on((part::LARGEST, part::LARGEST));
+            Some((wide, high))
+        };
+        self.picture_size(seen).or_else(given).unwrap_or((SLIDE_WIDTH as u32, SLIDE_HEIGHT as u32))
+    }
+
     /// The part of its display it uses and how the slide is shown there, for a list of the
     /// screens: nothing where all is as usual.
     pub fn picture_words(&self, size: Option<(u32, u32)>) -> Option<String> {
@@ -699,6 +733,7 @@ impl Screen {
             picture: Placing::Whole,
             part: None,
             last_row: None,
+            seen: None,
             theme: None,
             sound: true,
             rate: NdiRate::default(),
@@ -875,7 +910,13 @@ pub fn settle(screens: &mut [Screen], displays: &[DisplayInfo], operator: &[usiz
             _ => None,
         };
         if let Some(name) = now {
-            screens[at].output = Output::Display(name);
+            let screen = &mut screens[at];
+            let now = Output::Display(name);
+            // The shape last seen counts until this display's own is taken in (`note_seen`).
+            if let Some(seen) = screen.seen.as_mut().filter(|seen| seen.on == screen.output) {
+                seen.on = now.clone();
+            }
+            screen.output = now;
             changed = true;
         }
     }
@@ -1758,6 +1799,11 @@ mod tests {
         Screen { last_row: Some(last_row), ..Screen::new(name.to_owned(), Output::Display(name.to_owned())) }
     }
 
+    /// The letters one screen asks for.
+    fn needed(screen: &Screen) -> f32 {
+        letters_needed(std::slice::from_ref(screen), |_| false).expect("measured")
+    }
+
     fn display(name: &str, (w, h): (u32, u32)) -> DisplayInfo {
         DisplayInfo { name: name.to_owned(), w, h, ..DisplayInfo::default() }
     }
@@ -1797,13 +1843,13 @@ mod tests {
         // Nor does one that got into a screen some other way spoil the file it is saved in.
         let saved = to_json(&[tv("Hall", f32::NAN)]);
         assert!(!saved.contains("last_row"), "{saved}");
-        assert_eq!(letters_needed(&[tv("Hall", f32::NAN)], &Shapes::default(), |_| false), None);
+        assert_eq!(letters_needed(&[tv("Hall", f32::NAN)], |_| false), None);
     }
 
     #[test]
     fn the_screen_that_needs_the_largest_words_decides_of_those_that_show_the_main_theme() {
         let (main, stream) = (Uuid::from_u128(1), Uuid::from_u128(2));
-        let needed = |screens: &[Screen]| letters_needed(screens, &Shapes::default(), |id| id == stream);
+        let needed = |screens: &[Screen]| letters_needed(screens, |id| id == stream);
         let alone = |distance| needed(&[tv("Hall", distance)]).expect("measured");
         assert_eq!(needed(&[Screen::new("Hall".to_owned(), Output::Window)]), None);
         assert_eq!(needed(&[tv("Near", 6.0), tv("Far", 15.0), tv("Hall", 10.0)]), Some(alone(15.0)));
@@ -1835,26 +1881,24 @@ mod tests {
 
     #[test]
     fn a_display_that_goes_and_comes_back_leaves_the_letters_needed_as_they_were() {
-        let screens = [tv("Hall", 10.0)];
-        let mut shapes = Shapes::default();
-        let needed = |shapes: &Shapes| letters_needed(&screens, shapes, |_| false).expect("measured");
-        let unseen = needed(&shapes);
-        shapes.note(&screens, &[None], &[display("Hall", (1920, 1080))]);
-        assert_eq!(needed(&shapes), unseen, "never seen, it is taken to be as a slide is");
+        let mut screens = [tv("Hall", 10.0)];
+        let unseen = needed(&screens[0]);
+        note_seen(&mut screens, &[None], &[display("Hall", (1920, 1080))], false);
+        assert_eq!(needed(&screens[0]), unseen, "never seen, it is taken to be as a slide is");
         // Of the same diagonal, a 4:3 picture is narrower, and so is the slide on it.
-        shapes.note(&screens, &[None], &[display("Hall", (1024, 768))]);
-        let seen = needed(&shapes);
+        note_seen(&mut screens, &[None], &[display("Hall", (1024, 768))], false);
+        let seen = needed(&screens[0]);
         assert!(seen > unseen * 1.05, "{seen} {unseen}");
         for (sizes, displays) in [(None, vec![]), (Some((960, 540)), vec![display("Desk", (2560, 1440))])] {
-            shapes.note(&screens, &[sizes], &displays);
-            assert_eq!(needed(&shapes), seen, "gone");
+            assert!(!note_seen(&mut screens, &[sizes], &displays, false));
+            assert_eq!(needed(&screens[0]), seen, "gone");
         }
-        shapes.note(&screens, &[None], &[display("Hall", (1920, 1080))]);
-        assert_eq!(needed(&shapes), unseen, "another in its place");
+        note_seen(&mut screens, &[None], &[display("Hall", (1920, 1080))], false);
+        assert_eq!(needed(&screens[0]), unseen, "another in its place");
         // Sent to another display, it is that one's.
-        shapes.note(&screens, &[None], &[display("Hall", (1024, 768))]);
-        let moved = [Screen { output: Output::Display("Lobby".to_owned()), ..screens[0].clone() }];
-        assert_eq!(letters_needed(&moved, &shapes, |_| false), Some(unseen));
+        note_seen(&mut screens, &[None], &[display("Hall", (1024, 768))], false);
+        screens[0].output = Output::Display("Lobby".to_owned());
+        assert_eq!(needed(&screens[0]), unseen);
     }
 
     /// The width given is that of the part that is lit.
@@ -1864,13 +1908,98 @@ mod tests {
         let part = Part { used: true, wide: 1920, high: 384, left: 0, top: 348 };
         let wall = Screen { last_row: Some(last_row), part: Some(part), ..tv("Wall", 10.0) };
         let whole = Screen { part: None, ..wall.clone() };
-        let needed = |screen: &Screen| {
-            letters_needed(std::slice::from_ref(screen), &Shapes::default(), |_| false).expect("measured")
-        };
         // The slide is 384 pixels high there and not 1080, on a picture as wide.
         assert!((needed(&wall) / needed(&whole) - 1080.0 / 384.0).abs() < 0.01);
         let filled = Screen { picture: Placing::Fill(sp_model::Keep::Middle), ..wall };
         assert!((needed(&filled) / needed(&whole) - 1.0).abs() < 0.01);
+        // One larger than a slide, on a display not seen yet, is as it was given; seen, it is what
+        // is drawn there.
+        let tall = Part { used: true, wide: 1280, high: 2880, left: 1280, top: 0 };
+        let mut tall = [Screen { part: Some(tall), ..whole }];
+        assert_eq!(tall[0].shape(), (1280, 2880));
+        note_seen(&mut tall, &[None], &[display("Wall", (3840, 2160))], false);
+        assert_eq!(tall[0].shape(), (1280, 2160));
+    }
+
+    /// A screen left to choose has a window until there is a display for it, and is then the
+    /// display's; a window is as large as it is made.
+    #[test]
+    fn a_window_and_a_screen_left_to_choose_have_the_shape_they_are_seen_in() {
+        let desk = || display("Desk", (2560, 1440));
+        for output in [Output::Window, Output::Automatic] {
+            let mut screens = [Screen { output, ..tv("Hall", 10.0) }];
+            let unseen = needed(&screens[0]);
+            assert!(note_seen(&mut screens, &[Some((800, 600))], &[desk()], false));
+            let window = needed(&screens[0]);
+            assert!(window > unseen * 1.05, "{window} {unseen}");
+            assert!(note_seen(&mut screens, &[Some((1600, 900))], &[desk()], false));
+            assert!((needed(&screens[0]) / unseen - 1.0).abs() < 0.01);
+        }
+        let mut screens = [Screen { output: Output::Automatic, ..tv("Hall", 10.0) }];
+        note_seen(&mut screens, &[Some((800, 600))], &[desk()], false);
+        let window = needed(&screens[0]);
+        let displays = [desk(), DisplayInfo { index: 1, ..display("TV", (1920, 1080)) }];
+        assert!(settle(&mut screens, &displays, &[0]));
+        assert_eq!(needed(&screens[0]), window, "the display isn't looked at yet");
+        assert!(!note_seen(&mut screens, &[None], &displays, true), "nor while a passage is up");
+        assert!(note_seen(&mut screens, &[None], &displays, false));
+        assert!(needed(&screens[0]) < window);
+    }
+
+    /// Slides on the screens are never cut anew for a display that is switched on or changes.
+    #[test]
+    fn a_shape_seen_while_a_passage_is_up_counts_once_it_has_gone() {
+        let mut screens = [tv("Hall", 10.0)];
+        let unseen = needed(&screens[0]);
+        for displays in [[display("Hall", (1024, 768))], [display("Hall", (1280, 1024))]] {
+            let before = needed(&screens[0]);
+            assert!(!note_seen(&mut screens, &[None], &displays, true));
+            assert_eq!(needed(&screens[0]), before);
+            assert!(note_seen(&mut screens, &[None], &displays, false));
+            assert!(needed(&screens[0]) > before, "{displays:?}");
+        }
+        // Sent to another display by the operator, it is that one's at once.
+        screens[0].output = Output::Display("Lobby".to_owned());
+        assert!(note_seen(&mut screens, &[None], &[display("Lobby", (1920, 1080))], true));
+        assert_eq!(needed(&screens[0]), unseen);
+    }
+
+    /// Kept with the measures, so that after a start the display needn't be on for its shape to be
+    /// known; nothing is written for a screen without them.
+    #[test]
+    fn the_shape_last_seen_survives_the_file_and_goes_with_the_measures() {
+        let displays = [display("Hall", (1024, 768)), display("Lobby", (1024, 768))];
+        let plain = Screen::new("Lobby".to_owned(), Output::Display("Lobby".to_owned()));
+        let mut screens = vec![tv("Hall", 10.0), plain];
+        assert!(!to_json(&screens).contains("seen"));
+        assert!(note_seen(&mut screens, &[None, None], &displays, false));
+        assert!(!note_seen(&mut screens, &[None, None], &displays, false), "saved once");
+        assert_eq!(screens[1].seen, None);
+        let mut back = from_json(&to_json(&screens)).expect("read");
+        assert_eq!(back, screens);
+        assert!(!note_seen(&mut back, &[None, None], &[], false), "switched off");
+        assert_eq!(needed(&back[0]), needed(&screens[0]));
+        for nonsense in [r#""wide":0"#, r#""wide":4000000000"#, r#""wide":-5"#, r#""broad":5"#] {
+            let text = to_json(&screens);
+            let spoilt = text.replace(r#""wide": 1024"#, nonsense).replace(r#""wide":1024"#, nonsense);
+            assert_ne!(spoilt, text);
+            let read = from_json(&spoilt).unwrap_or_else(|why| panic!("{nonsense}: {why}"));
+            assert_eq!((read[0].last_row, &read[0].seen), (screens[0].last_row, &None), "{nonsense}");
+        }
+        screens[0].last_row = None;
+        assert!(note_seen(&mut screens, &[None, None], &displays, true));
+        assert!(!to_json(&screens).contains("seen"));
+    }
+
+    /// The system's new name for a display leaves its shape as it was.
+    #[test]
+    fn a_display_with_a_new_name_keeps_the_shape_seen() {
+        let mut screens = [tv("Monitor #0", 10.0)];
+        note_seen(&mut screens, &[None], &[display("Monitor #0", (1024, 768))], false);
+        let seen = needed(&screens[0]);
+        let renamed = DisplayInfo { old_name: "Monitor #0".to_owned(), ..display("3DTV", (1024, 768)) };
+        assert!(settle(&mut screens, &[renamed], &[]));
+        assert_eq!((needed(&screens[0]), &screens[0].output), (seen, &Output::Display("3DTV".to_owned())));
     }
 
     #[test]

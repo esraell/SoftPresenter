@@ -10190,7 +10190,7 @@ impl App {
         let state = &self.running.as_ref()?.home_state;
         let main = self.theme_for_bible.id;
         let own = |id: Uuid| id != main && self.theme_arcs.iter().any(|theme| theme.id == id);
-        screens::letters_needed(&state.screens, &state.screen_shapes, own)
+        screens::letters_needed(&state.screens, own)
     }
 
     /// Splits the Bible passages in their places again where that has come to be due
@@ -17400,7 +17400,12 @@ impl App {
                 Placed::Nothing(_) => None,
             })
             .collect();
-        home_state.screen_shapes.note(&list, &home_state.screen_sizes, &displays);
+        // Another shape may split passages another way: the window's next pass sees to it.
+        let passage_up = self.show.live().is_some_and(|live| self.bible_slots.contains(&live.presentation));
+        if screens::note_seen(&mut home_state.screens, &home_state.screen_sizes, &displays, passage_up) {
+            home_state.screens_changed = true;
+            running.home_window.request_redraw();
+        }
         // A screen switched off on NDI or a DeckLink output sends black: it isn't going out.
         for (screen, (doing, shown)) in list.iter().zip(home_state.screen_status.iter_mut()) {
             if screen.sends_while_off() && *shown {
