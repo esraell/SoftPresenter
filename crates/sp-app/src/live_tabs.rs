@@ -312,10 +312,31 @@ fn words_whole(ui: &egui::Ui, name: &str, font: &FontId, width: f32) -> bool {
 
 /// A card's name in `width`, in at most `rows` rows, which part between its words only. With a word
 /// too long for a row it is one row, cut short with "…"; whatever is cut, the card says whole on
-/// hover (`Hint::full_name_and_hint`).
+/// hover (`Hint::full_name_and_hint`). The second row begins with a word, never with the space before it.
 fn card_name(ui: &egui::Ui, name: &str, font: FontId, width: f32, rows: usize) -> Arc<egui::Galley> {
     let rows = if rows == 1 || words_whole(ui, name, &font, width) { rows } else { 1 };
-    fitted(ui, name, font, TEXT, width, rows)
+    let room = if rows == 1 { width } else { first_row_room(ui, name, &font, width) };
+    fitted(ui, name, font, TEXT, room, rows)
+}
+
+/// The width to lay `name` out in, in two rows `width` wide: as wide as the words of the first and the
+/// space after them, where that space alone doesn't fit. (egui would begin the second row with it.) The
+/// next word doesn't fit there either, so nothing seen of the first row is past `width`.
+fn first_row_room(ui: &egui::Ui, name: &str, font: &FontId, width: f32) -> f32 {
+    let wide = |words: &str| spaced(ui, words, font.clone(), TEXT, 0.0).size().x;
+    if wide(name) <= width {
+        return width;
+    }
+    let row = name
+        .char_indices()
+        .filter(|(at, letter)| letter.is_whitespace() && !name[..*at].ends_with(char::is_whitespace))
+        .map(|(at, _)| at)
+        .take_while(|at| wide(&name[..*at]) <= width)
+        .last();
+    row.map_or(width, |at| {
+        let next = name.len() - name[at..].trim_start().len();
+        width.max(wide(&name[..next]) + 0.5)
+    })
 }
 
 /// How tall a card grows for a second line of words (a message's, a Translation screen's), and
@@ -4527,6 +4548,7 @@ mod tests {
             for two in rows.windows(2) {
                 let (over, under) = (two[0].trim_end(), two[1].trim_start().trim_end_matches('\u{2026}'));
                 assert!(name.contains(&format!("{over} {under}")), "{what}: broken inside a word");
+                assert!(!two[1].starts_with(char::is_whitespace), "{what}: a row begins with a space");
             }
             assert_eq!(said.elided, too_long == Some(*name), "{what}");
             assert!(!said.elided || (rows.len() == 1 && rows[0].ends_with('\u{2026}')), "{what}: cut in one row");
@@ -4581,6 +4603,76 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// No row of a card's name begins with a space, in any width: also where the first row's words fill it
+    /// and the space after them has no room. Nothing seen of a row is past the width. (Every tab's cards
+    /// have their names from the same function; a timer's and a Translation screen's may take two rows.)
+    #[test]
+    fn no_row_of_a_cards_name_begins_with_a_space() {
+        let names = [
+            "Service starts",
+            "Sermon",
+            "Offering",
+            "Kids check-in",
+            "Announcements",
+            "Baptism",
+            "Communion",
+            "Closing song",
+            "Coffee",
+            "Second service",
+            "Gottesdienst beginnt",
+            "Predigt",
+            "Kollekte",
+            "Kinderbetreuung",
+            "Ankündigungen",
+            "Taufe",
+            "Abendmahl",
+            "Schlusslied",
+            "Kirchenkaffee",
+            "Zweiter Gottesdienst",
+            "Начало служения",
+            "Проповедь",
+            "Пожертвование",
+            "Детское служение",
+            "Объявления",
+            "Крещение",
+            "Причастие",
+            "Заключительная песня",
+            "Чай",
+            "Второе служение",
+            "Предупреждение",
+            "Donaudampfschifffahrtsgesellschaftskapitän",
+            "Start",
+            "Kids",
+            "Song",
+            "Tea",
+            "Prayer",
+            "Choir",
+            "Kids check-in downstairs",
+        ];
+        let ctx = crate::studio::tests::styled();
+        crate::studio::tests::drawn(&ctx, vec![], |ui| {
+            let mut in_two = 0;
+            for name in names {
+                for size in [11.0, 12.0, NAME_SIZE] {
+                    for (half_points, rows) in (80..400).flat_map(|wide| [(wide, 1), (wide, 2)]) {
+                        let width = half_points as f32 / 2.0;
+                        let said = card_name(ui, name, semibold(size), width, rows);
+                        let what = format!("{name}, {size} points, {width} wide, at most {rows} rows");
+                        assert!(said.rows.len() <= rows, "{what}: {}", said.rows.len());
+                        in_two += usize::from(said.rows.len() == 2);
+                        for row in &said.rows {
+                            assert!(!row.text().starts_with(char::is_whitespace), "{what}: {:?}", row.text());
+                            let seen = row.glyphs.iter().rfind(|glyph| !glyph.chr.is_whitespace()).expect("a word");
+                            assert!(said.elided || seen.max_x() <= width + 0.5, "{what}: {:?}", row.text());
+                        }
+                    }
+                }
+            }
+            assert!(in_two > 500, "{in_two} names in two rows");
+        })
+        .drop_without_applying_deltas();
     }
 
     /// The timers' cards keep their shape while a longer name is typed in a timer's field, and while
@@ -4659,6 +4751,7 @@ mod tests {
                 for two in rows.windows(2) {
                     let (over, under) = (two[0].trim_end(), two[1].trim_start().trim_end_matches('\u{2026}'));
                     assert!(said.text().contains(&format!("{over} {under}")), "{wide} wide: {rows:?}");
+                    assert!(!two[1].starts_with(char::is_whitespace), "{wide} wide: {rows:?}");
                 }
             }
         }
