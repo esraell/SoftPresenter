@@ -15582,8 +15582,8 @@ pub mod tests {
     /// Clear All and the six layer keys are whole and inside the window without scrolling, with a
     /// video's box open as with it closed: in every language, in the windows people have and in
     /// the least the app allows (1056 × 600 as it is laid out, at 80, 90 and 100%), with six tabs
-    /// and with VoxLive's. The box's first line (FILE) is in sight too, and opening it moves the
-    /// layer keys no further than the box is high.
+    /// and with VoxLive's. The keys have moved down by the box's first two lines at least, and its
+    /// first (FILE) is in sight over them.
     #[test]
     fn clear_all_and_the_layer_keys_are_in_sight_with_the_video_box_open_in_every_window() {
         use crate::i18n::{Language, with_language};
@@ -15668,13 +15668,7 @@ pub mod tests {
                                 tops.push(first.min.y);
                             }
                             let moved = tops[1] - tops[0];
-                            // (With AT THE END's caption over its keys, and a row for each point.)
-                            let room = VIDEO_FOLD_HEIGHT
-                                + VIDEO_CAPTION_OVER
-                                + VIDEO_KEYS_ROW
-                                + VIDEO_FOLD_GAP
-                                + VIDEO_FOLD_BELOW;
-                            assert!((-0.01..=room + 0.01).contains(&moved), "{language:?} {size:?}: moved {moved}");
+                            assert!(moved >= VIDEO_FOLD_LEAST - 0.01, "{language:?} {size:?}: moved {moved}");
                             opened.push(tops[1]);
                         }
                         assert_eq!(opened[0], opened[1], "{language:?} {size:?}: the seventh tab moves nothing");
@@ -15687,7 +15681,7 @@ pub mod tests {
     /// The box under a video's bar, or a video input's, opens and closes with the preview's picture
     /// and the bar where they were and as large, at any size of the window; the layer keys and
     /// Clear All stay whole in it; the tools give their room before the box does, down to their
-    /// tab keys; and each line of the box can be scrolled into sight, which moves nothing else.
+    /// tab keys (in the lowest windows a little more, for the box's first two lines); and each line of the box can be scrolled into sight, which moves nothing else.
     #[test]
     fn the_preview_and_the_bar_stand_still_as_the_box_opens_at_every_window_size() {
         use crate::i18n::{Language, with_language};
@@ -15747,28 +15741,35 @@ pub mod tests {
             drawn
         }
         let show = Show::new(vec![Arc::new(sp_model::parse_song_text("Song", "One\n\nTwo\n"))]);
-        let input = crate::video_inputs::Live {
-            item: sp_model::Uuid::new_v4(),
-            source: "STREAM-PC (Camera 1)".to_owned(),
-            muted: false,
-            signal: crate::video_inputs::Signal::Live,
-            since: None,
-            seconds: 3,
-            stream: crate::ndi_in::Stream::default(),
-            meter: crate::ndi_in::Meter::default(),
+        // With all five of its stats' rows, and VOLUME under them.
+        let stream = crate::ndi_in::Stream {
+            size: Some((1920, 1080)),
+            rate: Some((60000, 1001)),
+            pictures: Some((1234, 5)),
+            sound: Some((2, 48000)),
+            format: None,
         };
-        // The least window (1056 × 600 as it is laid out, at 90%), the small ones people have, and
-        // every height from there to a large window's.
+        let input = crate::video_inputs::Live { stream, ..a_video_input() };
+        assert_eq!(crate::video_inputs::stat_rows(&input).len(), 5);
+        // The least window (1056 × 600 as it is laid out, at 90%), the lower ones of a display with
+        // less room than that, the small ones people have, and every height from there to a large
+        // window's: those between the ones people have in English alone, for the time it takes.
         let mut windows: Vec<(f32, egui::Vec2)> =
-            [vec2(1056.0, 600.0), vec2(1171.0, 600.0), vec2(1369.0, 667.0)].map(|size| (0.9, size)).into();
+            [vec2(1056.0, 600.0), vec2(889.0, 533.0), vec2(1022.0, 476.0), vec2(1171.0, 600.0), vec2(1369.0, 667.0)]
+                .map(|size| (0.9, size))
+                .into();
         for wide in [1100.0, 1280.0, 1440.0, 1920.0] {
-            windows.extend((0..=16).map(|step| (1.0, vec2(wide, 700.0 + 31.0 * step as f32))));
-            windows.extend([768.0, 800.0, 848.0, 900.0].map(|tall| (1.0, vec2(wide, tall))));
+            windows.extend([700.0, 768.0, 800.0, 848.0, 900.0, 1010.0].map(|tall| (1.0, vec2(wide, tall))));
+        }
+        let of_people = windows.len();
+        for wide in [1100.0, 1280.0, 1440.0, 1920.0] {
+            windows.extend((1..=16).map(|step| (1.0, vec2(wide, 700.0 + 31.0 * step as f32))));
         }
         let (mut scrolled, mut whole_boxes) = (0, 0);
-        for language in [Language::English, Language::German, Language::Russian] {
+        for language in Language::ALL {
             with_language(language, || {
-                for (zoom, size) in &windows {
+                let windows = if language == Language::English { &windows[..] } else { &windows[..of_people] };
+                for (zoom, size) in windows {
                     for of_input in [false, true] {
                         let ctx = styled();
                         ctx.options_mut(|options| options.zoom_factor = *zoom);
@@ -15801,7 +15802,11 @@ pub mod tests {
                         // (The tab keys' faces; the edge they stand on may be cut.)
                         let keys = tabs[5].max.y - kit::Key::tab(false).depth - tabs[0].min.y;
                         let tools = size.y - GAP - RIGHT_INSET - tabs[0].min.y;
-                        assert!(tools >= keys - 0.01, "{what}: the tab keys have {tools}");
+                        // (Lower than the least window, the box's first two lines come first.)
+                        let two_lines = seen.height() + VIDEO_FOLD_BELOW <= VIDEO_FOLD_LEAST + 0.01;
+                        let enough = tools >= keys - 0.01 || (size.y < 600.0 && two_lines);
+                        assert!(enough, "{what}: the tab keys have {tools}, the box {seen:?}");
+                        assert!(seen.height() + VIDEO_FOLD_BELOW >= VIDEO_FOLD_LEAST - 0.01, "{what}: {seen:?}");
                         if seen.height() < whole.height() - 0.01 {
                             scrolled += 1;
                             assert!(tools <= keys + 0.01, "{what}: the box gives way before the tools: {tools}");
