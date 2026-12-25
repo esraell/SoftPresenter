@@ -459,15 +459,33 @@ fn a_long_passage_is_measured_as_it_is_split_and_told_what_a_passage_can_do() {
     assert!(before != facts.basis());
     let larger = slides(&checked(facts, well()));
     assert!(larger > split, "{larger} {split}");
-    let began = Instant::now();
-    let window = loop {
-        let (made, missed) = state.bible.item_made(&saved, true).expect("made");
-        if !missed {
-            break made.slides.slide_count();
+    let window = |state: &mut crate::home::HomeState| {
+        let began = Instant::now();
+        loop {
+            let (made, missed) = state.bible.item_made(&saved, true).expect("made");
+            if !missed {
+                break made.slides;
+            }
+            assert!(began.elapsed() < Duration::from_secs(60), "the split never came");
         }
-        assert!(began.elapsed() < Duration::from_secs(60), "the split never came");
     };
-    assert_eq!(larger, window);
+    assert_eq!(larger, window(&mut state).slide_count());
+
+    // So are they, word for word, where the last row needs less than the full size: a 75-inch TV
+    // at 10 m.
+    let picture = sp_model::PictureSize::Diagonal(75.0 * 0.0254);
+    let hall = sp_model::LastRow { picture, distance: 10.0 };
+    state.bible.splits.set_letters(hall.letter_height((1920, 1080), sp_model::Placing::Whole));
+    let to_make = state.bible.passage_to_make(&saved);
+    let (mut fonts, mut go_on) = (sp_render::Fonts::new(), || true);
+    let by = to_make.splitting_by.as_ref().expect("split");
+    let mut asking = crate::passage_split::Asking::measuring_while(&mut fonts, by, &mut go_on);
+    let check = to_make.make(&mut Default::default(), &mut asking).expect("made");
+    let said = |deck: &sp_model::Presentation| -> Vec<(String, Option<String>)> {
+        let words = |slide: &sp_model::Slide| slide.text_for(&sp_model::Role::primary()).map(str::to_owned);
+        deck.slides().map(|(group, slide)| (group.name.clone(), words(slide))).collect()
+    };
+    assert_eq!(said(&check), said(&window(&mut state)));
     state.bible.splits.set_letters(None);
 
     // A screen with a theme of its own, and the stage, show those same slides.
