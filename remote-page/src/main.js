@@ -60,9 +60,9 @@ function clicked(e) {
 // press: let go on the key it began on, it gets its click from here (letGo), and one of the browser's own after that is the same press again. Where the long press opened a menu
 // of the page's, began a drag, or the finger went elsewhere, there is none.
 const CLICK_COMES = 400;
-// Presses on the list of slides, as the page may move it only when none is about to come (phFollow, below): one is down, a finger is on it (one that scrolls is no press any more),
+// Presses on the list of slides, as the page may move it only when none is about to come (phFollow, below): one is down, which fingers are on it (one that scrolls is no press any more),
 // when the last one was over, when it began and how long after the one before it, that this one showed nothing and is made again, and when the page moved the list
-const slidePress = { on: false, touch: false, at: 0, began: 0, gap: 0, again: false, moved: 0 };
+const slidePress = { on: false, fingers: new Set(), at: 0, began: 0, gap: 0, again: false, moved: 0 };
 let given = null, lifted = 0, rests = 0, pointerId = null;      // the timers that run from the release on, and from the press (PRESS_HOLDS); and whose press it is: a second finger neither takes nor ends the first one's
 // The keyboard doesn't stay on what was pressed, or Enter would press that again and not show the slide chosen. A key reached with Tab keeps it; and Next, Previous and
 // the Clear keys once clicked, as pressing them again does no harm, until a slide is marked for Enter (chosen, in core.js).
@@ -72,9 +72,10 @@ document.addEventListener('pointerdown', e => { if (dragging) dragOver(); if (e.
   rests = setTimeout(() => { pressHolds = false; flushRender(); }, PRESS_HOLDS); }, true);
 document.addEventListener('pointerup', e => { if (e.pointerId !== pointerId) return; if (pressed) pressed.up = e.timeStamp; clearTimeout(lifted); lifted = setTimeout(pointerGone, e.pointerType === 'touch' || e.pointerType === 'pen' ? CLICK_COMES : 0); }, true);
 document.addEventListener('click', e => { if (given && e !== given && e.detail && e.timeStamp - given.timeStamp < 1000) { e.stopImmediatePropagation(); return e.preventDefault(); } if (lifted && e.detail) pointerGone(true); }, true);      // before the click does anything: what it changes is drawn at once
-// (the finger's end is told to what it came down on, which may be out of the page by then)
-document.addEventListener('touchstart', e => { const el = e.target; if (!el.closest || !el.closest('#slides')) return; slidePress.touch = true;
-  const gone = ev => { if ([...(ev.touches || [])].some(t => t.target === el)) return; for (const how of ['touchend', 'touchcancel']) el.removeEventListener(how, gone); Object.assign(slidePress, { touch: false, at: Date.now() }); }; for (const how of ['touchend', 'touchcancel']) el.addEventListener(how, gone); }, { capture: true, passive: true });
+// The end of a touch is told to what the finger came down on, which may be out of the page by then; and it can be lost: a finger that comes down alone, anywhere, is the only one there is.
+const fingerUp = e => { for (const t of e.changedTouches) slidePress.fingers.delete(t.identifier); if (!slidePress.fingers.size) slidePress.at = Date.now(); };
+document.addEventListener('touchstart', e => { if (e.touches.length === 1) slidePress.fingers.clear(); if (!e.target.closest || !e.target.closest('#slides')) return;
+  for (const t of e.changedTouches) slidePress.fingers.add(t.identifier); for (const how of ['touchend', 'touchcancel']) e.target.addEventListener(how, fingerUp); }, { capture: true, passive: true });
 const pressEnds = () => { pressed = null; pointerGone(); };
 const byFinger = () => !!pressed && (pressed.by === 'touch' || pressed.by === 'pen');
 const longPress = e => { const el = e.target.closest && e.target.closest('[data-a]'); return !!el && byFinger() && pressed.a === el.dataset.a && pointerHeld && !lifted && e.button !== 2 && !e.target.closest('input, textarea, select'); };
@@ -83,7 +84,7 @@ const letGo = e => { if (dragging) dragOver(); if (e.pointerId !== pointerId || 
   if (el && el.dataset.a === pressed.a) { given = new MouseEvent('click', { bubbles: true, cancelable: true, view: window, detail: 1, clientX: e.clientX, clientY: e.clientY }); el.dispatchEvent(given); } };
 window.addEventListener('pointerup', letGo);      // after all that the release itself does, as a click is
 document.addEventListener('pointercancel', e => { if (e.pointerId === pointerId) pressEnds(); }, true); document.addEventListener('contextmenu', e => { if (longPress(e)) { pressed.long = true; return e.preventDefault(); } if (e.button === 2 && !pointerEl) pointerEl = e.target; pressEnds(); }, true);      // a right-click leaves the keyboard on a key too
-document.addEventListener('visibilitychange', () => { if (document.hidden) { pressEnds(); slidePress.touch = false; } }); window.addEventListener('blur', pointerGone);
+document.addEventListener('visibilitychange', () => { if (document.hidden) { pressEnds(); slidePress.fingers.clear(); } }); window.addEventListener('blur', pointerGone);
 document.addEventListener('contextmenu', e => {
   const el = e.target.closest('[data-m]'); if (!el) return;
   e.preventDefault();
@@ -601,7 +602,7 @@ const phTiles = () => { const all = [...document.querySelectorAll('#slides .slid
 let followFrom = 0, followLater = 0;      // since when a slide on screen waits for it
 function phFollow() {
   clearTimeout(followLater); if (!followFrom) return; if (brNow.scrolled > followFrom) { followFrom = 0; return; }
-  const rest = slidePress.on || slidePress.touch ? FOLLOW_LEAST : Math.max(slidePress.at, brNow.scrolled) + followRest() - Date.now(); if (rest > 0) { followLater = setTimeout(phFollow, rest); return; }
+  const rest = slidePress.on || slidePress.fingers.size ? FOLLOW_LEAST : Math.max(slidePress.at, brNow.scrolled) + followRest() - Date.now(); if (rest > 0) { followLater = setTimeout(phFollow, rest); return; }
   followFrom = 0; const box = $('slides'), { live, next } = phTiles(); if (!live || !box.clientHeight || !matchMedia(PH_QUERY).matches) return;
   const b = box.getBoundingClientRect(), by = Math.min((next || live).getBoundingClientRect().bottom - b.bottom + 12, live.getBoundingClientRect().top - b.top - 60), was = box.scrollTop;
   if (by > 0 && by <= b.height) { box.scrollTop += by; if (Math.abs(box.scrollTop - was) > 1) slidePress.moved = Date.now(); }
