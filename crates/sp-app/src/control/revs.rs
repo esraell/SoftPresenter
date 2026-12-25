@@ -103,6 +103,15 @@ pub(crate) fn rev_of<T: serde::Serialize + ?Sized>(saved: &T) -> String {
     format!("{:016x}", super::hash_of(&serde_json::to_string(saved).unwrap_or_default()))
 }
 
+/// A screen's revision: from what it is set to, without the size its display was last seen in.
+pub(crate) fn screen_rev(screen: &crate::screens::Screen) -> String {
+    rev_of(&as_set(screen))
+}
+
+fn as_set(screen: &crate::screens::Screen) -> crate::screens::Screen {
+    crate::screens::Screen { seen: None, ..screen.clone() }
+}
+
 thread_local! {
     /// Each song's revision as last worked out, by the song's id, with the version of the song it
     /// is for. The weak pointer keeps that version's place in memory taken while it is kept, so a
@@ -195,7 +204,8 @@ pub(crate) fn playlists_changed(before: &[crate::service::Service], after: &[cra
 
 /// The same of the screens, each by its id: a dry run's preview names them the same way.
 pub(crate) fn screens_changed(before: &[crate::screens::Screen], after: &[crate::screens::Screen]) -> Vec<Value> {
-    compared(Kind::Screen, before, after, |screen| screen.id.to_string(), |screen| &screen.name, rev_of)
+    let [before, after] = [before, after].map(|screens| screens.iter().map(as_set).collect::<Vec<_>>());
+    compared(Kind::Screen, &before, &after, |screen| screen.id.to_string(), |screen| &screen.name, rev_of)
 }
 
 /// The same of the stage layouts, each by its id: one moved in the list is no change of its own.
@@ -352,7 +362,7 @@ impl crate::App {
             }
             Kind::Screen => {
                 let screen = state?.screens.iter().find(|screen| Some(screen.id) == uuid)?;
-                Some((screen.name.clone(), rev_of(screen)))
+                Some((screen.name.clone(), screen_rev(screen)))
             }
             Kind::Layout => {
                 let layout = state?.stage_layouts.iter().find(|layout| Some(layout.id) == uuid)?;
@@ -443,6 +453,25 @@ mod tests {
         }
         assert_eq!(Kind::of_word("Song"), Some(Kind::Song));
         assert_eq!(Kind::of_word("timer"), None);
+    }
+
+    /// A display seen in another size is nobody's change of its screen.
+    #[test]
+    fn a_screens_rev_follows_its_settings_and_not_the_size_last_seen() {
+        use crate::screens::{Output, Screen, note_seen};
+        let picture = sp_model::PictureSize::Width(4.0);
+        let mut screens = [Screen {
+            last_row: Some(sp_model::LastRow { picture, distance: 10.0 }),
+            ..Screen::new("Hall".to_owned(), Output::Window)
+        }];
+        let before = screens.clone();
+        assert_eq!(screen_rev(&screens[0]), rev_of(&screens[0]), "nothing seen yet");
+        assert!(note_seen(&mut screens, &[Some((1024, 768))], &[], false));
+        assert_eq!(screen_rev(&screens[0]), screen_rev(&before[0]));
+        assert!(screens_changed(&before, &screens).is_empty());
+        screens[0].last_row = Some(sp_model::LastRow { picture, distance: 12.0 });
+        assert_ne!(screen_rev(&screens[0]), screen_rev(&before[0]));
+        assert_eq!(screens_changed(&before, &screens).len(), 1);
     }
 
     /// A song's revision is the same for the same version, worked out once; a new version of the
