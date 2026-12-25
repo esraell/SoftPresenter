@@ -950,7 +950,7 @@ impl List {
             .map_err(|e| e.to_string())
     }
 
-    /// Its files by the names `usual` gives them. On Windows 1.1.0 and before kept a file added by a
+    /// Its files by the names `usual` gives them. On Windows 1.0.2 and before kept a file added by a
     /// command by a longer name than one added in the window: the same file was two to the bin and its
     /// playlists.
     fn named_usually(mut self, usual: impl Fn(&Path) -> PathBuf) -> List {
@@ -1748,6 +1748,28 @@ mod tests {
 
     fn write_png(path: &Path, width: u32, height: u32) {
         image::RgbaImage::from_pixel(width, height, image::Rgba([10, 200, 30, 255])).save(path).unwrap();
+    }
+
+    #[test]
+    fn a_file_kept_by_two_names_is_one_file_again() {
+        let id = Uuid::new_v4();
+        let json = serde_json::json!({
+            "entries": [{ "path": "long:/m/a.png" }, { "path": "/m/b.png" }],
+            "playlists": [{
+                "id": id, "name": "Loop", "folder": "long:/m",
+                "files": ["/m/a.png", "/m/b.png", "long:/m/a.png"],
+                "own": [{ "file": "long:/m/a.png", "seconds": 5 }],
+            }],
+        });
+        let list = List::from_json(&json.to_string()).unwrap().named_usually(|path| {
+            let text = path.to_string_lossy();
+            PathBuf::from(text.strip_prefix("long:").unwrap_or(&text))
+        });
+        assert_eq!(list.entries[0].path, Path::new("/m/a.png"));
+        let playlist = &list.playlists[0];
+        assert_eq!(playlist.files, [PathBuf::from("/m/a.png"), "/m/b.png".into()], "in its first place");
+        assert_eq!(playlist.folder.as_deref(), Some(Path::new("/m")));
+        assert_eq!(playlist.own_seconds(Path::new("/m/a.png")), Some(5));
     }
 
     /// An item located: each media playlist that named its old file names the new one in the

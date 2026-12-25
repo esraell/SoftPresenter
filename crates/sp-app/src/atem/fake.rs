@@ -102,7 +102,7 @@ pub struct Fake {
 impl Fake {
     pub fn start(dump: Vec<Vec<u8>>) -> Fake {
         let socket = UdpSocket::bind("127.0.0.1:0").expect("a socket on this computer");
-        socket.set_read_timeout(Some(Duration::from_millis(5))).expect("a timeout");
+        socket.set_nonblocking(true).expect("nonblocking");
         let address = socket.local_addr().expect("its address");
         let inner = Arc::new(Mutex::new(Inner { dump, sound: studio_sound(), ..Inner::default() }));
         let stop = Arc::new(AtomicBool::new(false));
@@ -152,7 +152,11 @@ fn send_data(socket: &UdpSocket, session: &mut Sess, payload: &[u8], lose: bool)
 fn run(socket: &UdpSocket, shared: &Mutex<Inner>, stop: &AtomicBool) {
     let mut datagram = [0u8; 2048];
     while !stop.load(Ordering::Relaxed) {
+        // Never the system's limit on a read: on Windows one that ran out can take the next datagram.
         let came = socket.recv_from(&mut datagram).ok();
+        if came.is_none() {
+            std::thread::sleep(Duration::from_millis(2));
+        }
         let mut inner = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if inner.gone {
             continue;

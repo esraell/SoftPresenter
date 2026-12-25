@@ -230,11 +230,29 @@ fn serve(listener: TcpListener, desk: Arc<Mutex<Desk>>, stop: Arc<AtomicBool>) {
     }
 }
 
+/// Sends all of `bytes`, waiting where the app reads slowly. False when the connection has ended,
+/// or the desk is stopped.
+fn send(stream: &mut TcpStream, mut bytes: &[u8], stop: &AtomicBool) -> bool {
+    while !bytes.is_empty() {
+        match stream.write(bytes) {
+            Ok(0) => return false,
+            Ok(n) => bytes = &bytes[n..],
+            Err(error) if error.kind() == ErrorKind::WouldBlock && !stop.load(Ordering::SeqCst) => {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Err(_) => return false,
+        }
+    }
+    true
+}
+
 /// One connection, until it ends. Only one at a time: another waits in the listener's queue, as
 /// a desk holding its one connection doesn't serve a second.
 fn talk(mut stream: TcpStream, mode: Mode, desk: &Mutex<Desk>, stop: &AtomicBool) {
     let lock = || desk.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(2)));
+    // Never the system's limit on a read, as in the app. (On Windows an accepted connection is
+    // nonblocking already, as its listener is; elsewhere it isn't.)
+    let _ = stream.set_nonblocking(true);
     let mut pending: Vec<u8> = Vec::new();
     let mut buffer = [0u8; 1024];
     // Answers waiting for their time, and what the stream last carried (for the compact form).
@@ -258,7 +276,7 @@ fn talk(mut stream: TcpStream, mode: Mode, desk: &Mutex<Desk>, stop: &AtomicBool
         }
         if !push.is_empty() {
             said.full(&push);
-            if stream.write_all(&push).is_err() {
+            if !send(&mut stream, &push, stop) {
                 return;
             }
         }
@@ -266,7 +284,7 @@ fn talk(mut stream: TcpStream, mode: Mode, desk: &Mutex<Desk>, stop: &AtomicBool
         outbox.retain(|(at, _)| *at > now);
         if !due.is_empty() {
             said.full(&due);
-            if stream.write_all(&due).is_err() {
+            if !send(&mut stream, &due, stop) {
                 return;
             }
         }
@@ -276,7 +294,10 @@ fn talk(mut stream: TcpStream, mode: Mode, desk: &Mutex<Desk>, stop: &AtomicBool
                 lock().reads.push(buffer[..n].to_vec());
                 pending.extend_from_slice(&buffer[..n]);
             }
-            Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => continue,
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(2));
+                continue;
+            }
             Err(_) => return,
         }
         let mut reply = Vec::new();
@@ -326,7 +347,7 @@ fn talk(mut stream: TcpStream, mode: Mode, desk: &Mutex<Desk>, stop: &AtomicBool
             }
             desk.heard.push(heard);
         }
-        if !reply.is_empty() && stream.write_all(&reply).is_err() {
+        if !reply.is_empty() && !send(&mut stream, &reply, stop) {
             return;
         }
     }

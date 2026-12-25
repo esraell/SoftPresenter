@@ -564,8 +564,7 @@ fn left_alone_the_worker_sleeps() {
     let before = mixer.wakes();
     std::thread::sleep(Duration::from_secs(1));
     let woke = mixer.wakes() - before;
-    // The thread reading the desk looks once a second whether its connection has ended. The
-    // bound leaves room for a slow machine; the old worker woke 500 times with these waits.
+    // The bound leaves room for a slow machine; the old worker woke 500 times with these waits.
     assert!(woke <= 10, "woke {woke} times in an idle second");
     seen.clear();
     seen.extend(mixer.tick());

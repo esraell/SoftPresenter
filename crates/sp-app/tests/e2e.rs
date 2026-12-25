@@ -11288,7 +11288,9 @@ fn the_media_and_audio_commands_answer_as_they_always_have() {
     let mut said = Vec::new();
     for words in commands {
         let reply = copy.sp(words);
-        let mut line = format!("{} => ", words.join(" ").replace(&root, "ROOT"));
+        // (A path's separators as the list below has them, on Windows too.)
+        let asked = words.join(" ").replace(&root, "ROOT").replace("ROOT\\files\\", "ROOT/files/");
+        let mut line = format!("{asked} => ");
         match (&reply.ok, &reply.code) {
             (true, _) => line.push_str("ok"),
             (false, code) => line.push_str(code.as_deref().unwrap_or("refused")),
@@ -12330,7 +12332,10 @@ fn new_presentations_words_slides_and_audio_tracks_are_made_in_one_step() {
     assert!(copy.ok(&["song", "text", "River"]).text.contains("Flow on"));
     copy.ok(&["undo"]);
     assert!(!copy.ok(&["song", "text", "River"]).text.contains("Flow on"));
-    copy.refused(&["song", "words", "River", &"la ".repeat(12 * 1024)], "32 KB at most");
+    // (Windows itself takes no command line this long.)
+    if cfg!(not(windows)) {
+        copy.refused(&["song", "words", "River", &"la ".repeat(12 * 1024)], "32 KB at most");
+    }
 
     // A slide with no words: empty, or showing a media bin item.
     copy.ok(&["media", "add", &picture.to_string_lossy()]);
@@ -30839,6 +30844,9 @@ fn an_upright_video_still_being_copied_has_a_box_of_its_own_shape() {
 #[test]
 fn a_video_never_copied_whole_is_said_not_to_be_on_the_slide() {
     let name = "a_video_never_copied_whole_is_said_not_to_be_on_the_slide";
+    if sp_video::ffmpeg_program().is_none() {
+        return say_skipped(name, "FFmpeg isn't on this computer");
+    }
     let Some(run) = Run::new(name) else { return };
     let video = run.file("Slow half.mkv");
     std::fs::write(&video, "not a video").expect("the start of it");

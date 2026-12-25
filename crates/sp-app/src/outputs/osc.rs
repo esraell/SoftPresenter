@@ -323,9 +323,21 @@ pub fn test(config: &OutputConfig) -> Result<String, Trouble> {
     socket
         .send(&message(&format!("{ROOT}/test"), &[Arg::Str("SoftPresenter".into())]))
         .map_err(|e| trouble_of_io(&e))?;
-    socket.set_read_timeout(Some(Duration::from_millis(300))).map_err(|e| trouble_of_io(&e))?;
+    // (Looked for again and again, not with the system's own limit on a read: on Windows such a
+    // read may still be finished after its time, into memory used for something else by then.)
+    socket.set_nonblocking(true).map_err(|e| trouble_of_io(&e))?;
+    let until = Instant::now() + Duration::from_millis(300);
+    let mut answer = [0u8; 1500];
+    let answered = loop {
+        match socket.recv(&mut answer) {
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            answered => break answered,
+        }
+    };
     let id = config.id.as_str();
-    match socket.recv(&mut [0u8; 1500]) {
+    match answered {
         Ok(_) => Ok(crate::i18n::tf(
             "outputs.test.osc_answered",
             "Sent {id} a test message (/softpresenter/test), and something answered.",

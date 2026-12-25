@@ -111,10 +111,64 @@ fn take(ctx: &mut Ctx, bytes: &[u8]) {
     }
 }
 
+/// The connection with limits in time of its own: a read or a write that can't go on is tried
+/// again after a pause, until its time is up (then [`std::io::ErrorKind::WouldBlock`]). The
+/// system's own limits (`SO_RCVTIMEO`) aren't used: on Windows a read that has reached one may
+/// still be finished by the system afterwards, into memory used for something else by then.
+struct Timed {
+    tcp: TcpStream,
+    read: Duration,
+    write: Duration,
+}
+
+/// The first pause and the longest: each is twice the one before, so that values that come one
+/// after another aren't held up and a quiet connection costs little.
+const PAUSES: (Duration, Duration) = (Duration::from_millis(1), Duration::from_millis(16));
+
+impl Timed {
+    fn new(tcp: TcpStream, read: Duration, write: Duration) -> std::io::Result<Timed> {
+        tcp.set_nonblocking(true)?;
+        Ok(Timed { tcp, read, write })
+    }
+
+    fn within(limit: Duration, mut go: impl FnMut() -> std::io::Result<usize>) -> std::io::Result<usize> {
+        let until = Instant::now() + limit;
+        let mut pause = PAUSES.0;
+        loop {
+            match go() {
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    let left = until.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        return Err(error);
+                    }
+                    std::thread::sleep(pause.min(left));
+                    pause = (pause * 2).min(PAUSES.1);
+                }
+                done => return done,
+            }
+        }
+    }
+}
+
+impl Read for Timed {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        Timed::within(self.read, || self.tcp.read(buffer))
+    }
+}
+
+impl Write for Timed {
+    fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+        Timed::within(self.write, || self.tcp.write(buffer))
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.tcp.flush()
+    }
+}
+
 /// Either side of the socket: plain, or TLS.
 enum Stream {
-    Plain(TcpStream),
-    Tls(Box<rustls::StreamOwned<rustls::ClientConnection, TcpStream>>),
+    Plain(Timed),
+    Tls(Box<rustls::StreamOwned<rustls::ClientConnection, Timed>>),
 }
 
 impl Read for Stream {
@@ -147,9 +201,8 @@ fn connect(config: &SourceConfig, limits: Limits) -> Result<WebSocket<Stream>, T
     let url = config.address().map_err(|_| Trouble::Network)?;
     let deadline = Instant::now() + limits.timeout;
     let tcp = tcp(&url, limits.timeout, &limits.local)?;
-    tcp.set_read_timeout(Some(limits.poll)).map_err(|error| net::trouble_of_io(&error))?;
-    tcp.set_write_timeout(Some(limits.timeout)).map_err(|error| net::trouble_of_io(&error))?;
     let _ = tcp.set_nodelay(true);
+    let tcp = Timed::new(tcp, limits.poll, limits.timeout).map_err(|error| net::trouble_of_io(&error))?;
     let stream = if url.scheme.is_secure() {
         let name = rustls::pki_types::ServerName::try_from(url.host.clone()).map_err(|_| Trouble::Tls)?;
         let connection = rustls::ClientConnection::new(tls_config()?, name).map_err(|_| Trouble::Tls)?;
@@ -257,5 +310,39 @@ pub fn once(config: &SourceConfig, limits: Limits) -> Result<Tried, Trouble> {
         let document = mapping::read(config.format, &bytes)?;
         let picked = mapping::apply(config.target(), &config.map, &document, None);
         return Ok(Tried { batch: picked.batch, missing: picked.missing, event: None });
+    }
+}
+
+#[cfg(test)]
+mod timed {
+    use super::*;
+
+    /// Nothing comes: the read gives up at its limit. Something comes: it is read then, not at
+    /// the limit; and a write to somebody who doesn't read gives up too.
+    #[test]
+    fn reads_and_writes_keep_their_limits() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let tcp = TcpStream::connect(listener.local_addr().expect("address")).expect("connect");
+        let (mut other, _) = listener.accept().expect("accept");
+        let mut timed = Timed::new(tcp, Duration::from_millis(150), Duration::from_millis(150)).expect("timed");
+        let at = Instant::now();
+        let error = timed.read(&mut [0; 8]).expect_err("nothing came");
+        assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+        assert!(at.elapsed() >= Duration::from_millis(145), "{:?}", at.elapsed());
+
+        timed.read = Duration::from_secs(60);
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            other.write_all(b"seven").expect("write");
+            other
+        });
+        let mut got = [0; 8];
+        assert_eq!(timed.read(&mut got).expect("read"), 5);
+        assert!(at.elapsed() < Duration::from_secs(30), "read as it came");
+        let _other = writer.join().expect("writer");
+
+        let block = vec![0u8; 1 << 20];
+        let full = (0..1000).find_map(|_| timed.write(&block).err()).expect("nobody reads");
+        assert_eq!(full.kind(), std::io::ErrorKind::WouldBlock);
     }
 }

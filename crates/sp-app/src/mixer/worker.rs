@@ -411,10 +411,6 @@ impl Timing {
     };
 }
 
-/// How long the thread reading the desk waits before it looks whether its connection has ended.
-/// Where the system allows, it is woken at once when it has (the connection is shut down).
-const READ_WAKE: Duration = Duration::from_secs(1);
-
 /// How long one write to the desk may take before the connection counts as lost.
 const WRITE_WAIT: Duration = Duration::from_secs(2);
 
@@ -654,18 +650,20 @@ impl Session<'_> {
         drop_waiting(self.wires);
         let Ok((reader, done)) = self.read_on_its_own() else { return Ended::As(Status::Lost) };
         let ended = self.talk();
-        // The reading thread ends: told, and woken by the connection's end where the system
-        // wakes a read for it (otherwise within READ_WAKE).
+        // The reading thread ends: told, and woken by the connection's end. Windows wakes a read
+        // only once the desk has closed its side too, so it isn't waited for longer than a
+        // moment: what it may still hand over counts for this connection, which is over.
         done.store(true, Ordering::SeqCst);
         let _ = self.stream.shutdown(Shutdown::Both);
-        let _ = reader.join();
+        crate::gear::let_end(reader);
         ended
     }
 
-    /// Starts the thread that reads what the desk sends and hands it to the worker.
+    /// Starts the thread that reads what the desk sends and hands it to the worker. Its reads
+    /// have no limit in time: on Windows one that has reached such a limit may still be finished
+    /// by the system afterwards, into memory used for something else by then.
     fn read_on_its_own(&self) -> std::io::Result<(JoinHandle<()>, Arc<AtomicBool>)> {
         let mut stream = self.stream.try_clone()?;
-        stream.set_read_timeout(Some(READ_WAKE))?;
         let done = Arc::new(AtomicBool::new(false));
         let (feed, epoch, wakes, ended) = (self.wires.feed.clone(), self.epoch, self.wires.wakes.clone(), done.clone());
         let (waiting, most) = (self.wires.bytes.clone(), self.wires.bytes_most);
@@ -683,11 +681,7 @@ impl Session<'_> {
                             return;
                         }
                     }
-                    Err(error)
-                        if matches!(
-                            error.kind(),
-                            ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
-                        ) => {}
+                    Err(error) if error.kind() == ErrorKind::Interrupted => {}
                     Err(_) => break,
                 }
             }

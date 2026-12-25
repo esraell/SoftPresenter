@@ -8,11 +8,16 @@
 //! - Events are worked out by comparing: nothing while the state is first read, and after a
 //!   reconnect only what truly differs from before, so a blip on the network never looks like a
 //!   camera change.
+//! - The socket never waits: what has come is read, then the thread sleeps on its queue for at
+//!   most [`LOOK_EVERY`], so an action wakes it at once. The system's own limit on a read
+//!   (`SO_RCVTIMEO`) isn't used: on Windows a read that has reached it may still be finished by
+//!   the system afterwards, into memory the thread uses for something else by then. (Shown on
+//!   25 Dec 2026: the thread crashed in about 3 of 100 test runs.)
 //! - Its log lines name the address, the model and the reason for a change, never a packet's
 //!   bytes.
 
 use std::net::{SocketAddr, UdpSocket};
-use std::sync::mpsc::{Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -22,6 +27,12 @@ use super::action::{self, Action, Switches};
 use super::session::{Out, Session, Timing};
 use super::state::{self, AtemState, Event, RecordState, StreamState};
 use super::wire;
+
+/// How long the thread sleeps before it looks at the socket again.
+const LOOK_EVERY: Duration = Duration::from_millis(5);
+
+/// The most datagrams read before the actions and the clocks have their turn.
+const MOST_AT_ONCE: usize = 64;
 
 /// How the connection stands.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -76,7 +87,7 @@ impl Client {
         let bind: SocketAddr = if address.is_ipv4() { ([0, 0, 0, 0], 0).into() } else { ([0u16; 8], 0).into() };
         let socket = UdpSocket::bind(bind)?;
         socket.connect(address)?;
-        socket.set_read_timeout(Some(Duration::from_millis(5)))?;
+        socket.set_nonblocking(true)?;
         let (to, from) = std::sync::mpsc::channel();
         let (events_to, events) = std::sync::mpsc::channel();
         let known = Arc::new(Mutex::new(Known::default()));
@@ -167,47 +178,56 @@ impl Worker {
             if self.quit.load(std::sync::atomic::Ordering::Relaxed) {
                 break;
             }
-            match self.socket.recv(&mut datagram) {
-                Ok(length) => {
-                    let out = self.session.received(&datagram[..length], Instant::now());
-                    self.took(out);
-                }
-                Err(error) if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
-                }
-                // Nobody at the address (the system says so on some): the hellos go on, slowly.
-                Err(_) => std::thread::sleep(Duration::from_millis(5)),
+            for _ in 0..MOST_AT_ONCE {
+                // An error is nothing waiting, or nobody at the address (the system says so on
+                // some): the hellos go on, at their own pace.
+                let Ok(length) = self.socket.recv(&mut datagram) else { break };
+                let out = self.session.received(&datagram[..length], Instant::now());
+                self.took(out);
             }
-            loop {
-                match self.from.try_recv() {
-                    Ok(Do::Act(action)) => {
-                        // Encoded from the state as it is now: an input's sound names its
-                        // channels as the switcher last said them.
-                        let commands = action.encode(&locked(&self.known).state);
-                        let mut sent = false;
-                        for (name, body) in commands {
-                            sent |= self.command(&name, &body);
-                        }
-                        if sent {
-                            (self.log)(&format!("sent: {}", action.switch().word()));
-                        }
-                    }
-                    Ok(Do::Switches(switches)) => self.switches = switches,
-                    #[cfg(test)]
-                    Ok(Do::Raw(name, body)) => {
-                        self.command(&name, &body);
-                    }
-                    Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
-                }
+            while let Ok(what) = self.from.try_recv() {
+                self.does(what);
             }
             let now = Instant::now();
             let out = self.session.tick(now);
             self.took(out);
             self.ask_durations(now);
             self.flush();
+            match self.from.recv_timeout(LOOK_EVERY) {
+                Ok(what) => {
+                    self.does(what);
+                    self.flush();
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                // Let go of.
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
         }
         self.session.goodbye();
         self.flush();
         (self.log)("said goodbye");
+    }
+
+    fn does(&mut self, what: Do) {
+        match what {
+            Do::Act(action) => {
+                // Encoded from the state as it is now: an input's sound names its channels as
+                // the switcher last said them.
+                let commands = action.encode(&locked(&self.known).state);
+                let mut sent = false;
+                for (name, body) in commands {
+                    sent |= self.command(&name, &body);
+                }
+                if sent {
+                    (self.log)(&format!("sent: {}", action.switch().word()));
+                }
+            }
+            Do::Switches(switches) => self.switches = switches,
+            #[cfg(test)]
+            Do::Raw(name, body) => {
+                self.command(&name, &body);
+            }
+        }
     }
 
     fn flush(&mut self) {
