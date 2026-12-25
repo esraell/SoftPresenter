@@ -375,8 +375,9 @@ show from here. Only the keys that clear reach the screens (`home_key_command` i
   built in or offered), another program's format read by `sp_bible::import` and made into one.
   The same Bible installed again replaces its earlier copy, which goes to the Trash once the
   new one is in; until then it waits beside it (`kjv.earlier.spbible`), and a start that finds
-  one waiting puts it back or away (`bible_store::finish_replacing`). One that
-  doesn't say its name, short name and language waits in the queue of sheets that ask
+  one waiting puts it away, or back where the new one is missing or damaged
+  (`bible_store::finish_replacing`). One that doesn't say its name, short name and language
+  waits in the queue of sheets that ask
   (`bible::details_sheet`, a modal with Name, Short name, Language, Cancel and Install; several
   dropped together are asked about in turn), and its Install goes to a thread too.
   `sp bible install FILE --name --short --language` waits for its job.

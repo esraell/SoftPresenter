@@ -60,8 +60,11 @@ fn installed_in(folder: &Path) -> Vec<(PathBuf, Info)> {
         .map(|entry| entry.path())
         // Bibles kept before the project was renamed end in .pcbible; they still open.
         .filter(|path| path.extension().is_some_and(|ext| ext == "spbible" || ext == "pcbible"))
-        // An earlier copy that waits beside the one that took its place isn't another Bible.
-        .filter(|path| waits_for(path).is_none_or(|was| !is_in(&was)))
+        // Where an earlier copy waits beside the one that took its place, the one that reads is the Bible.
+        .filter(|path| match waits_for(path) {
+            Some(was) => ![was.with_extension("spbible"), was].iter().any(|file| reads_whole(file)),
+            None => !has_one_waiting(path) || reads_whole(path),
+        })
         .filter_map(|path| {
             let info = Bible::read_info(&std::fs::read(&path).ok()?).ok()?;
             Some((path, info))
@@ -83,13 +86,22 @@ fn file_name(id: &str) -> Option<String> {
     (!safe.is_empty() && safe.len() <= 40).then(|| format!("{safe}.spbible"))
 }
 
-/// Removes the Bible kept at `file` (`name`): [`put_away_by`].
+/// Removes the Bible kept at `file` (`name`), as [`put_away_by`] says; an earlier copy waiting beside it goes
+/// first, or the next start would bring it back.
 pub(crate) fn remove(file: &Path, name: &str) -> Result<bool, String> {
     remove_by(file, name, &mut crate::trash::to_trash)
 }
 
 fn remove_by(file: &Path, name: &str, trash: &mut dyn FnMut(&Path) -> Result<(), String>) -> Result<bool, String> {
-    put_away_by(file, Some(name), trash)
+    let bible = waits_for(file).unwrap_or_else(|| file.to_owned());
+    let files = [bible.with_extension("pcbible"), bible.with_extension("spbible")];
+    let mut aside = false;
+    for beside in files.iter().map(|file| waiting_at(file)).chain(files.iter().cloned()) {
+        if beside != file && beside.is_file() {
+            aside |= put_away_by(&beside, Some(name), trash)?;
+        }
+    }
+    Ok(put_away_by(file, Some(name), trash)? || aside)
 }
 
 /// Moves the file of a Bible (`name`) out of its folder in the library, to the Trash, else into the
@@ -144,13 +156,19 @@ fn waits_for(file: &Path) -> Option<PathBuf> {
     Some(file.with_file_name(format!("{stem}.{}", file.extension()?.to_str()?)))
 }
 
-/// Whether the Bible kept at `file` is there, under its own ending or the one it has now.
-fn is_in(file: &Path) -> bool {
-    file.exists() || file.with_extension("spbible").exists()
+/// Whether an earlier copy of the Bible at `file` waits beside it, under either ending.
+fn has_one_waiting(file: &Path) -> bool {
+    [file.with_extension("spbible"), file.with_extension("pcbible")].iter().any(|file| waiting_at(file).is_file())
+}
+
+/// Whether the file is there and is a whole Bible: one cut short still says what it is ([`Bible::read_info`]).
+fn reads_whole(file: &Path) -> bool {
+    std::fs::read(file).is_ok_and(|bytes| Bible::from_bytes(&bytes).is_ok())
 }
 
 /// Ends what a replacing cut short left (the app was killed, say): the earlier copy waiting beside goes
-/// back where the new one isn't in, and is put away where it is. For the start, before the Bibles are read.
+/// back where the new one isn't in or is damaged, and is put away where it is in and reads. For the start,
+/// before the Bibles are read.
 pub(crate) fn finish_replacing() {
     let Some(folder) = folder() else { return };
     let _writing = WRITING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -171,9 +189,26 @@ pub(crate) fn finish_replacing() {
 /// Puts one earlier copy left waiting back, or away ([`finish_replacing`]).
 fn settle(waits: &Path, trash: &mut dyn FnMut(&Path) -> Result<(), String>) -> Result<(), String> {
     let Some(was) = waits_for(waits).filter(|_| waits.is_file()) else { return Ok(()) };
-    if is_in(&was) {
-        let name = std::fs::read(waits).ok().and_then(|bytes| Bible::read_info(&bytes).ok()).map(|info| info.name);
-        return put_away_by(waits, name.as_deref(), trash).map(drop);
+    let name = std::fs::read(waits).ok().and_then(|bytes| Bible::read_info(&bytes).ok()).map(|info| info.name);
+    let mut damaged = Vec::new();
+    for file in [was.with_extension("spbible"), was.clone()] {
+        match std::fs::read(&file) {
+            Ok(bytes) if Bible::from_bytes(&bytes).is_ok() => {
+                return put_away_by(waits, name.as_deref(), trash).map(drop);
+            }
+            Ok(_) => damaged.push(file),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            // Nobody can say what it holds: both stay as they are.
+            Err(e) => {
+                crate::applog::problem("bibles", &format!("a Bible with an earlier copy waiting can't be read: {e}"));
+                return Err(crate::notices::write_problem(&e));
+            }
+        }
+    }
+    damaged.dedup();
+    for file in damaged {
+        crate::applog::problem("bibles", "a Bible put in place of an earlier one is damaged");
+        put_away_by(&file, name.as_deref(), trash)?;
     }
     let back = put_back(waits, &was);
     if back.is_ok() {
@@ -222,19 +257,19 @@ fn not_saved(e: &std::io::Error) -> String {
 }
 
 /// Puts a Bible written beside it (`partial`) in at `path`. The earlier copy (one with the older ending
-/// too) waits beside meanwhile, and is put away only once the new one is in; where either can't be done
-/// it is back in its place, and the new one isn't kept. Cut short, the next start ends it
-/// ([`finish_replacing`]).
+/// too) waits beside meanwhile, and is put away only once the new one is in and reads back as written
+/// (`bytes`); where either can't be done it is back in its place, and the new one isn't kept. Cut short,
+/// the next start ends it ([`finish_replacing`]).
 fn put_in(
     partial: &Path,
     path: &Path,
     name: &str,
-    _bytes: &[u8],
+    bytes: &[u8],
     trash_old: bool,
     trash: &mut dyn FnMut(&Path) -> Result<(), String>,
 ) -> Result<bool, String> {
     let earlier = if trash_old { vec![path.to_owned(), path.with_extension("pcbible")] } else { Vec::new() };
-    let put = swap(partial, path, name, &earlier, trash);
+    let put = swap(partial, path, name, bytes, &earlier, trash);
     if put.is_err() {
         let _ = std::fs::remove_file(partial);
     }
@@ -245,6 +280,7 @@ fn swap(
     partial: &Path,
     path: &Path,
     name: &str,
+    bytes: &[u8],
     earlier: &[PathBuf],
     trash: &mut dyn FnMut(&Path) -> Result<(), String>,
 ) -> Result<bool, String> {
@@ -258,6 +294,14 @@ fn swap(
     let back = |moved: &[(&PathBuf, PathBuf)]| {
         for (was, waits) in moved {
             let _ = put_back(waits, was);
+        }
+    };
+    // Once the new one is in: the earlier copy goes over it, and it doesn't stay beside one of the older
+    // ending.
+    let undo = |moved: &[(&PathBuf, PathBuf)]| {
+        back(moved);
+        if moved.iter().all(|(was, _)| was.as_path() != path) {
+            let _ = std::fs::remove_file(path);
         }
     };
     let mut moved: Vec<(&PathBuf, PathBuf)> = Vec::new();
@@ -276,16 +320,24 @@ fn swap(
     if let Some(folder) = path.parent() {
         crate::whole_file::flush_folder(folder);
     }
+    let written = std::fs::read(path).and_then(|kept| {
+        if kept == bytes {
+            Ok(())
+        } else {
+            Err(std::io::ErrorKind::InvalidData.into())
+        }
+    });
+    if let Err(e) = written {
+        undo(&moved);
+        return Err(not_saved(&e));
+    }
     let mut aside = false;
     for (n, (_, waits)) in moved.iter().enumerate() {
         match put_away_by(waits, Some(name), trash) {
             Ok(kept) => aside |= kept,
             // Nothing is away yet: all is as it was, the earlier copy over the new one.
             Err(error) if n == 0 => {
-                back(&moved);
-                if moved.iter().all(|(was, _)| was.as_path() != path) {
-                    let _ = std::fs::remove_file(path);
-                }
+                undo(&moved);
                 return Err(not_trashed(error));
             }
             // (In the log, and tried again at the next start.)
@@ -584,6 +636,8 @@ fn download_into(folder: &Path, address: &str, id: &str, expected_checksum: &str
         )
         .to_owned());
     }
+    // (Only now: a slow download keeps no other install waiting.)
+    let _writing = WRITING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     install_bytes_in(folder, &bytes, true).map(|(path, info, _)| (path, info))
 }
 
