@@ -230,6 +230,22 @@ fn serve(listener: TcpListener, desk: Arc<Mutex<Desk>>, stop: Arc<AtomicBool>) {
     }
 }
 
+/// Sends all of `bytes`, waiting where the app reads slowly. False when the connection has ended,
+/// or the desk is stopped.
+fn send(stream: &mut TcpStream, mut bytes: &[u8], stop: &AtomicBool) -> bool {
+    while !bytes.is_empty() {
+        match stream.write(bytes) {
+            Ok(0) => return false,
+            Ok(n) => bytes = &bytes[n..],
+            Err(error) if error.kind() == ErrorKind::WouldBlock && !stop.load(Ordering::SeqCst) => {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Err(_) => return false,
+        }
+    }
+    true
+}
+
 /// One connection, until it ends. Only one at a time: another waits in the listener's queue, as
 /// a desk holding its one connection doesn't serve a second.
 fn talk(mut stream: TcpStream, mode: Mode, desk: &Mutex<Desk>, stop: &AtomicBool) {
@@ -260,7 +276,7 @@ fn talk(mut stream: TcpStream, mode: Mode, desk: &Mutex<Desk>, stop: &AtomicBool
         }
         if !push.is_empty() {
             said.full(&push);
-            if stream.write_all(&push).is_err() {
+            if !send(&mut stream, &push, stop) {
                 return;
             }
         }
@@ -268,7 +284,7 @@ fn talk(mut stream: TcpStream, mode: Mode, desk: &Mutex<Desk>, stop: &AtomicBool
         outbox.retain(|(at, _)| *at > now);
         if !due.is_empty() {
             said.full(&due);
-            if stream.write_all(&due).is_err() {
+            if !send(&mut stream, &due, stop) {
                 return;
             }
         }
@@ -331,7 +347,7 @@ fn talk(mut stream: TcpStream, mode: Mode, desk: &Mutex<Desk>, stop: &AtomicBool
             }
             desk.heard.push(heard);
         }
-        if !reply.is_empty() && stream.write_all(&reply).is_err() {
+        if !reply.is_empty() && !send(&mut stream, &reply, stop) {
             return;
         }
     }
