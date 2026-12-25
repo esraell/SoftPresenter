@@ -8620,7 +8620,11 @@ impl Output {
             if let Some(changed) = self.ndi_dirty {
                 let frame = self.frame.clone();
                 let which = if self.ndi_owes_only_film() { Which::Moving } else { Which::All };
+                // (Called as a drawing begins, that one's changes may be another's: a camera's, not
+                // the video's. The one put off is for every screen that shows something moving.)
+                let changes = std::mem::replace(&mut self.drawing_picture_changes, false);
                 self.send_ndi_of(&frame, changed, which, &[]);
+                self.drawing_picture_changes = changes;
             } else if !self.ndi_live_values_owed.is_empty() {
                 let owed = std::mem::take(&mut self.ndi_live_values_owed);
                 let frame = self.frame.clone();
@@ -15447,6 +15451,7 @@ mod tests {
     /// The playing video's next picture, all of one grey.
     fn film_picture(output: &mut Output, grey: u8) {
         output.video_picture = sp_render::Picture::from_rgba(2, 2, [grey, grey, grey, 255].repeat(4));
+        output.video_changed = true;
     }
 
     /// Words over a playing video, in one window and on one NDI source, each with its slide kept.
@@ -15552,6 +15557,28 @@ mod tests {
         let came = ndi_picture(&output, id);
         assert!(came.is_some() && !alike(&came, &before));
         assert!(alike(&came, &drawn_whole(&mut output, id)), "it is the newest picture");
+    }
+
+    /// The copy is back as a drawing for something else that moves begins (a camera's picture, say):
+    /// the video's picture put off is drawn all the same.
+    #[test]
+    fn a_videos_picture_put_off_for_ndi_is_drawn_when_the_next_drawing_is_not_the_videos() {
+        let test = "a_videos_picture_put_off_for_ndi_is_drawn_when_the_next_drawing_is_not_the_videos";
+        let Some((mut output, id)) = film_on_ndi(test) else { return };
+        film_picture(&mut output, 100);
+        output.draw_video();
+        let late = hold_back(&mut output);
+        film_picture(&mut output, 200);
+        output.draw_video();
+        assert!(output.ndi_owes_only_film());
+        for done in &late {
+            *done.lock().unwrap() = Some(true);
+        }
+        output.video_changed = false;
+        output.draw_video();
+        let came = ndi_picture(&output, id);
+        assert!(came.is_some(), "the video's picture is under way");
+        assert!(alike(&came, &drawn_whole(&mut output, id)), "and it is the newest");
     }
 
     /// Anything else asked for while an NDI picture is on its way back, between two pictures of the
