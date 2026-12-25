@@ -956,10 +956,10 @@ fn look_at_words(look: &mut Look, tools: &Tools, facts: &Facts) -> bool {
             };
             look.found(fault, if passage { Goto::Theme(theme.id) } else { go(*first) });
         }
-        if let Some(lowest) = hard.slides.iter().min_by_key(|at| number(**at)) {
+        if let (Some(lowest), Some(cure)) = (hard.slides.iter().min_by_key(|at| number(**at)), hard.cure) {
             let mut slides = numbered(&hard.slides);
             slides.sort_unstable();
-            look.found(Fault::HardToRead { name: name(), slides, cure: hard.cure() }, go(*lowest));
+            look.found(Fault::HardToRead { name: name(), slides, cure }, go(*lowest));
         }
         for what in hard.in_theme {
             if !small_in_themes.iter().any(|(said, of_it)| said.id == theme.id && *of_it == what) {

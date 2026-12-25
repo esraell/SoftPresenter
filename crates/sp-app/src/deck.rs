@@ -580,20 +580,20 @@ pub fn mark_to_check(slides: &mut [sp_model::Slide], check: &[(usize, Vec<String
 
 /// Slides by their numbers in a sentence, the first few of many: "2 and 5".
 pub fn slides_named(numbers: &[usize]) -> String {
-    const NAMED: usize = 8;
-    let named: Vec<String> = numbers.iter().take(NAMED).map(usize::to_string).collect();
-    let more = numbers.len() - named.len();
-    if more == 0 {
-        return listed(&named);
-    }
-    tf("notices.deck.which_more", "{list} and {more} more", &[("list", &named.join(", ")), ("more", &more.to_string())])
+    listed(&numbers.iter().map(usize::to_string).collect::<Vec<_>>())
 }
 
-/// All of them in a sentence: "one, two and three".
+/// Names or numbers in a sentence, the first few of many: "one, two and three".
 pub fn listed(all: &[String]) -> String {
+    const NAMED: usize = 8;
     match all {
         [] => String::new(),
         [one] => one.clone(),
+        _ if all.len() > NAMED => {
+            let (named, more) = all.split_at(NAMED);
+            let more = more.len().to_string();
+            tf("notices.deck.which_more", "{list} and {more} more", &[("list", &named.join(", ")), ("more", &more)])
+        }
         [list @ .., last] => {
             tf("notices.deck.which_and", "{list} and {last}", &[("list", &list.join(", ")), ("last", last)])
         }

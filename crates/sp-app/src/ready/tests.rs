@@ -944,7 +944,7 @@ fn a_songs_slides_the_last_row_cant_read_are_named_in_one_line() {
     let said = report.findings[0].fault.text();
     assert!(said.contains("slides 4 and 5 are"), "{said}");
 
-    // Two songs have a line each in the window; more have one, with all their names.
+    // Two songs have a line each in the window; more have one, with their names and what to do.
     let songs = |titles: &[&str]| {
         let song = |(at, title): (usize, &&str)| DeckUse {
             goto: Goto::Item(at, None),
@@ -961,9 +961,25 @@ fn a_songs_slides_the_last_row_cant_read_are_named_in_one_line() {
     let all = format!(
         "4 items have slides that are hard to read from the last row: {}, {}, {} and {}.",
         names[0], names[1], names[2], names[3]
-    );
+    ) + " Put fewer lines on a slide.";
     assert_eq!((line.text.as_str(), line.goto), (all.as_str(), Goto::Item(0, Some(1))));
     assert_eq!(report.reply(Reader::Computer).text.matches("slides 2 and 3 are").count(), 4, "`sp` has them all");
+
+    // Of forty, the first eight; and where they need different things, what helps them all.
+    let many = |cure: &dyn Fn(usize) -> Cure| {
+        let fault = |at| Fault::HardToRead { name: format!("Song {at}"), slides: vec![2], cure: cure(at) };
+        let findings = (1..=40).map(|at| Finding { fault: fault(at), goto: Goto::Item(at, Some(1)) }).collect();
+        let lines = Report { findings, ..Report::default() }.lines();
+        let [line] = lines.as_slice() else { panic!("{lines:?}") };
+        line.text.clone()
+    };
+    let said = many(&|_| Cure::ShorterLines);
+    assert!(said.starts_with("40 items have slides") && said.contains("Song 8") && !said.contains("Song 9"), "{said}");
+    assert!(said.ends_with(" and 32 more. Break the long lines in two."), "{said}");
+    let said = many(&|at| if at == 40 { Cure::FewerLines } else { Cure::ShorterLines });
+    assert!(said.ends_with(" Put fewer lines on a slide, or break long lines in two."), "{said}");
+    let said = many(&|at| if at == 40 { Cure::LargerWords } else { Cure::ShorterLines });
+    assert!(said.ends_with(" break long lines in two, or make the words larger."), "{said}");
 
     let report = in_hall(vec![asked(&song, None)]);
     assert!(report.all_good(), "{:?}", report.findings);
@@ -1025,7 +1041,14 @@ fn long_lines_are_told_apart_from_many() {
         said(report(two.clone())).ends_with("slide 1 is hard to read from the last row. Break the long lines in two.")
     );
     assert!(said(report(many.clone())).ends_with(" Put fewer lines on a slide."));
-    assert!(said(report(format!("{two}\n\n{many}"))).contains("fewer lines on a slide, break long lines in two, or"));
+    let both = said(report(format!("{two}\n\n{many}")));
+    assert!(both.ends_with(" Put fewer lines on a slide, or break long lines in two."), "{both}");
+    // Words written as one line have no fewer lines to be put in.
+    let one = format!("[Verse 3]\n{}", "Praise God from whom all blessings flow ".repeat(12).trim_end());
+    let alone = said(report(one.clone()));
+    assert!(alone.ends_with(" Put fewer words on a slide."), "{alone}");
+    let all = said(report(format!("{two}\n\n{many}\n\n{one}")));
+    assert!(all.ends_with(" Put fewer words on a slide, or break long lines in two."), "{all}");
     // What it says helps: the same words with each line broken in two.
     let (first, second) = cut.split_at(cut[..26].rfind(' ').expect("a space"));
     let broken = format!("[Verse 1]\n{first}\n{second}\n{first}\n{second}");
@@ -1152,6 +1175,16 @@ fn a_powerpoint_files_words_are_measured_and_pictures_are_passed_over() {
         finding.fault.text()
     };
     let said = hard(&made);
+    // Its box is no larger than its words, so making them larger isn't all there is to do.
+    assert!(said.contains("slide 2 is hard to read") && said.contains("fewer lines on a slide, break"), "{said}");
+    // With room for them it is.
+    let mut roomy = made.clone();
+    for object in &mut roomy.groups[0].slides[1].objects {
+        if let (sp_model::ObjectKind::Text { .. }, Some(frame)) = (&object.kind, &mut object.frame) {
+            (frame.w, frame.h) = (1400.0, 700.0);
+        }
+    }
+    let said = hard(&roomy);
     assert!(said.contains("slide 2 is hard to read") && said.ends_with(" Make the words larger."), "{said}");
     // The same words higher up are words like any other.
     made.groups[0].slides[0].objects.push(footer(500.0));

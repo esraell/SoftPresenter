@@ -70,20 +70,12 @@ pub struct Hard {
     /// The slides that are hard to read, for what is on them.
     pub slides: Vec<usize>,
     /// What helps them.
-    cures: BTreeSet<Cure>,
+    pub cure: Option<Cure>,
     /// What the theme itself has too small.
     pub in_theme: BTreeSet<TooSmall>,
 }
 
 impl Hard {
-    /// What helps the slides: each of them, or with several things in their way, all that may.
-    pub fn cure(&self) -> Cure {
-        match self.cures.first() {
-            Some(cure) if self.cures.len() == 1 => *cure,
-            _ => Cure::Any,
-        }
-    }
-
     /// Measures the slide at `at` as it is drawn.
     pub fn look_at(&mut self, fonts: &mut Fonts, asked: &Asked, slide: &Slide, theme: &Theme, at: usize) {
         // Words that fit at the size needed may be drawn up to a step smaller.
@@ -111,14 +103,16 @@ impl Hard {
                 self.in_theme.insert(if second { TooSmall::SecondLanguage } else { TooSmall::Words });
             } else if height < enough {
                 hard = true;
-                self.cures.insert(if own && too_small_in_full {
-                    Cure::LargerWords
-                } else if sp_render::words_fit_at(fonts, &words, words.size * asked.letters / height) {
-                    // There is room for them, but not for a line on one row.
-                    Cure::ShorterLines
-                } else {
-                    Cure::FewerLines
-                });
+                // Whether there is room for them at the size needed, a long line on more than one row.
+                let room = sp_render::words_fit_at(fonts, &words, words.size * asked.letters / height);
+                let cure = match (own && too_small_in_full, room) {
+                    (true, true) => Cure::LargerWords,
+                    (true, false) => Cure::Any,
+                    (false, true) => Cure::ShorterLines,
+                    (false, false) if has_one_line(words.object) => Cure::FewerWords,
+                    (false, false) => Cure::FewerLines,
+                };
+                self.cure = Some(self.cure.map_or(cure, |found| found.with(cure)));
             }
             false
         });
@@ -141,6 +135,12 @@ impl Hard {
 fn has_own_size(object: &Object) -> bool {
     let ObjectKind::Text { style, spans, .. } = &object.kind else { return false };
     object.role.is_none() || style.size.is_some() || spans.iter().any(|span| span.style.size.is_some())
+}
+
+/// Whether the words are written as one line, however many rows it takes.
+fn has_one_line(object: &Object) -> bool {
+    let ObjectKind::Text { text, .. } = &object.kind else { return false };
+    text.lines().filter(|line| !line.trim().is_empty()).count() < 2
 }
 
 /// How high the small letters are that more than half of a box's letters are no higher than, as they

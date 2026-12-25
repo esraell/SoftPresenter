@@ -203,5 +203,8 @@
   "ready.many.hard_to_read": ["En {n} elemento hay diapositivas que se leen mal desde la última fila: {names}.", "En {n} elementos hay diapositivas que se leen mal desde la última fila: {names}."],
   "ready.named_theme_too_small": "El texto es demasiado pequeño para la última fila. Agrándalo en el tema {theme}.",
   "ready.named_theme_second_too_small": "El segundo idioma es demasiado pequeño para la última fila. Agrándalo en el tema {theme}.",
-  "ready.named_theme_bible_too_small": "El texto de la Biblia es demasiado pequeño para la última fila. Agranda el texto o su cuadro en la plantilla para la Biblia del tema {theme}."
+  "ready.named_theme_bible_too_small": "El texto de la Biblia es demasiado pequeño para la última fila. Agranda el texto o su cuadro en la plantilla para la Biblia del tema {theme}.",
+  "ready.hard_to_read.fewer_words": "Pon menos texto por diapositiva.",
+  "ready.hard_to_read.fewer_or_shorter": "Pon menos líneas por diapositiva o divide en dos las líneas largas.",
+  "ready.hard_to_read.fewer_words_or_shorter": "Pon menos texto por diapositiva o divide en dos las líneas largas."
 }

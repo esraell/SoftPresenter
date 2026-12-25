@@ -249,23 +249,54 @@ pub enum Fault {
 }
 
 /// What makes slides readable from the last row.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cure {
     /// There are more lines than fit at the size needed. A larger size in the theme changes nothing.
     FewerLines,
+    /// The same of words written as one line.
+    FewerWords,
     /// The lines would fit, but one is so long that all are made smaller to keep it on one row.
     ShorterLines,
-    /// Their own size, not the theme's, is too small.
+    /// Fewer lines for some, shorter ones for others.
+    FewerOrShorterLines,
+    FewerWordsOrShorterLines,
+    /// Their own size, not the theme's, is too small, and there is room for a larger one.
     LargerWords,
-    /// Not the same for all of them.
+    /// Their own size is too small and there is no room, or some need only a larger one.
     Any,
 }
 
 impl Cure {
+    /// What helps both slides this helps and those `other` does.
+    pub fn with(self, other: Cure) -> Cure {
+        use Cure::{Any, FewerOrShorterLines, FewerWords, FewerWordsOrShorterLines, LargerWords, ShorterLines};
+        let either = |of: &[Cure]| of.contains(&self) || of.contains(&other);
+        if self == other {
+            self
+        } else if either(&[Any, LargerWords]) {
+            Any
+        } else if !either(&[FewerWords, FewerWordsOrShorterLines]) {
+            FewerOrShorterLines
+        } else if either(&[ShorterLines, FewerOrShorterLines, FewerWordsOrShorterLines]) {
+            FewerWordsOrShorterLines
+        } else {
+            // Fewer words are fewer lines too.
+            FewerWords
+        }
+    }
+
     fn text(self) -> &'static str {
         match self {
             Cure::FewerLines => t("ready.hard_to_read.fewer", "Put fewer lines on a slide."),
+            Cure::FewerWords => t("ready.hard_to_read.fewer_words", "Put fewer words on a slide."),
             Cure::ShorterLines => t("ready.hard_to_read.shorter", "Break the long lines in two."),
+            Cure::FewerOrShorterLines => {
+                t("ready.hard_to_read.fewer_or_shorter", "Put fewer lines on a slide, or break long lines in two.")
+            }
+            Cure::FewerWordsOrShorterLines => t(
+                "ready.hard_to_read.fewer_words_or_shorter",
+                "Put fewer words on a slide, or break long lines in two.",
+            ),
             Cure::LargerWords => t("ready.hard_to_read.larger", "Make the words larger."),
             Cure::Any => t(
                 "ready.hard_to_read.any",
@@ -1051,19 +1082,23 @@ impl Fault {
                 "On the screens with a look of their own, the words of {n} passages don't fit, {name} first.",
                 &[("name", &quoted(name))],
             )),
-            // All by name: how many slides of each doesn't matter any more, but which songs does.
-            Fault::HardToRead { .. } => {
-                let names = all.iter().filter_map(|one| match one {
-                    Fault::HardToRead { name, .. } => Some(quoted(name)),
-                    _ => None,
-                });
-                Some(tn(
+            // By name: how many slides of each doesn't matter any more, but which songs does.
+            Fault::HardToRead { cure, .. } => {
+                let (mut names, mut cure) = (Vec::new(), *cure);
+                for one in all {
+                    if let Fault::HardToRead { name, cure: its, .. } = one {
+                        names.push(quoted(name));
+                        cure = cure.with(*its);
+                    }
+                }
+                let which = tn(
                     "ready.many.hard_to_read",
                     n,
                     "{n} item has slides that are hard to read from the last row: {names}.",
                     "{n} items have slides that are hard to read from the last row: {names}.",
-                    &[("names", &crate::deck::listed(&names.collect::<Vec<_>>()))],
-                ))
+                    &[("names", &crate::deck::listed(&names))],
+                );
+                Some(format!("{which} {}", cure.text()))
             }
             Fault::ThemeGone { name } => Some(tn(
                 "ready.many.theme_gone",
