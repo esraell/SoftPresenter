@@ -3596,6 +3596,14 @@ fn same_words(now: &sp_model::Presentation, after: &sp_model::Presentation, id: 
 }
 
 impl HomeState {
+    /// Takes in what threads have finished since the last drawing. Called as each drawing begins,
+    /// and in its place in a screens-only copy, before anything looks at it: a thread that is done
+    /// has the window drawn once (`repaints::WakeLoop`), and that drawing shows what it found.
+    pub fn take_answers(&mut self) {
+        self.bible.splits.take_in();
+        self.ndi_download.poll();
+    }
+
     /// Why a picture, video or video input of the media bin can't be shown now, in words: the file is
     /// missing or can't be read, playing it failed, or the input isn't there. `None` when it can, and
     /// for an NDI source kept until NDI is ready. Nothing else says it, and nothing keeps a copy.

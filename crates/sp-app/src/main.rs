@@ -17732,6 +17732,9 @@ impl App {
     /// went is put in `steps`, for the anonymous reports to say of a slow one.
     fn draw_home(&mut self, steps: &mut reports::drawing::Steps) -> Vec<Command> {
         let _stall = stall::inside(stall::Doing::Drawing);
+        if let Some(running) = self.running.as_mut() {
+            running.home_state.take_answers();
+        }
         self.refresh_playlist_song_titles();
         let settling = self.follow_interface_size();
         // Undo and Redo are drawn greyed when the history has nothing to take back.
