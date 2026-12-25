@@ -868,7 +868,31 @@ impl List {
                 .collect();
             return Ok(List { entries, ..List::default() });
         }
-        serde_json::from_str(text).map_err(|e| e.to_string())
+        serde_json::from_str(text)
+            .map(|list: List| list.named_usually(crate::convert::plain))
+            .map_err(|e| e.to_string())
+    }
+
+    /// Its files by the names `usual` gives them. On Windows 1.1.0 and before kept a file added by a
+    /// command by a longer name than one added in the window: the same file was two to the bin and its
+    /// playlists.
+    fn named_usually(mut self, usual: impl Fn(&Path) -> PathBuf) -> List {
+        for entry in &mut self.entries {
+            entry.path = usual(&entry.path);
+            if let Some(from) = &mut entry.copied_from {
+                from.path = usual(&from.path);
+            }
+        }
+        for playlist in &mut self.playlists {
+            let mut seen = HashSet::new();
+            playlist.files = playlist.files.iter().map(|file| usual(file)).collect();
+            playlist.files.retain(|file| seen.insert(file.clone()));
+            playlist.folder = playlist.folder.as_deref().map(&usual);
+            for own in &mut playlist.own {
+                own.file = usual(&own.file);
+            }
+        }
+        self
     }
 }
 
@@ -1636,6 +1660,28 @@ mod tests {
 
     /// An item located: each media playlist that named its old file names the new one in the
     /// same place, and one that had both keeps one.
+    #[test]
+    fn a_file_kept_by_two_names_is_one_file_again() {
+        let id = Uuid::new_v4();
+        let json = serde_json::json!({
+            "entries": [{ "path": "long:/m/a.png" }, { "path": "/m/b.png" }],
+            "playlists": [{
+                "id": id, "name": "Loop", "folder": "long:/m",
+                "files": ["/m/a.png", "/m/b.png", "long:/m/a.png"],
+                "own": [{ "file": "long:/m/a.png", "seconds": 5 }],
+            }],
+        });
+        let list = List::from_json(&json.to_string()).unwrap().named_usually(|path| {
+            let text = path.to_string_lossy();
+            PathBuf::from(text.strip_prefix("long:").unwrap_or(&text))
+        });
+        assert_eq!(list.entries[0].path, Path::new("/m/a.png"));
+        let playlist = &list.playlists[0];
+        assert_eq!(playlist.files, [PathBuf::from("/m/a.png"), "/m/b.png".into()], "in its first place");
+        assert_eq!(playlist.folder.as_deref(), Some(Path::new("/m")));
+        assert_eq!(playlist.own_seconds(Path::new("/m/a.png")), Some(5));
+    }
+
     #[test]
     fn an_item_located_is_renamed_in_the_media_playlists_in_its_place() {
         let playlist = |files: &[&str]| Playlist {

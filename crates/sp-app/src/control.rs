@@ -2561,7 +2561,9 @@ fn with_full_paths(args: Vec<String>) -> Vec<String> {
                 // terminal's folder is not the Russian Open Bible).
                 _ if spec.words[0] == "bible" && crate::bible::offered_named(&word).is_some() => word,
                 path if path.exists() => {
-                    path.canonicalize().map_or(word.clone(), |full| full.to_string_lossy().into_owned())
+                    // (As the window names it: the same file named two ways is two files in the media bin.)
+                    let full = path.canonicalize().map(|full| crate::convert::plain(&full));
+                    full.map_or(word.clone(), |full| full.to_string_lossy().into_owned())
                 }
                 _ => word,
             }
