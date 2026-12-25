@@ -31169,6 +31169,77 @@ mod tests {
         keyboard.show.presentations()[live.presentation].slide(live.slide).map(|(group, _)| group.name.clone())
     }
 
+    /// Presses the keys that type `words` one after another, as an operator does, each drawn.
+    fn type_keys(keyboard: &mut Keyboard, words: &str) {
+        for letter in words.chars() {
+            keyboard.press(match letter {
+                ' ' => Key::Named(NamedKey::Space),
+                letter => Key::Character(letter.to_string().into()),
+            });
+            keyboard.draw();
+        }
+    }
+
+    /// John 3:16 put on screen from the Bible view as an operator does it (typed, Return, Enter),
+    /// then `next` typed over it in Scripture Lookup, without Return; with `pause`, long enough ago
+    /// for its passage to be shown on the page.
+    fn verse_up_and_the_next_typed(next: &str, pause: bool) -> Keyboard {
+        let mut keyboard = Keyboard::new(home::HomeState { bible_open: true, ..home::HomeState::default() });
+        type_keys(&mut keyboard, "jn 3:16");
+        for _ in 0..2 {
+            keyboard.press(Key::Named(NamedKey::Enter));
+            keyboard.draw();
+        }
+        assert_eq!(live_name(&keyboard).as_deref(), Some("От Иоанна 3:16"), "on screen");
+        type_keys(&mut keyboard, next);
+        if pause {
+            keyboard.pause();
+            keyboard.draw();
+        }
+        assert!(scripture_lookup_has_the_keyboard(&keyboard), "being typed");
+        assert_eq!(keyboard.state.bible.lookup, next);
+        assert_eq!(live_name(&keyboard).as_deref(), Some("От Иоанна 3:16"), "still on screen");
+        keyboard
+    }
+
+    /// As a church met it in a service (25 December 2026): a verse on screen, the next typed and
+    /// shown on the page without Return, Esc out of the field, Esc again to clear the screens, and
+    /// Enter did nothing.
+    #[test]
+    fn a_verse_typed_and_left_with_escape_goes_on_screen_with_enter_after_a_clear() {
+        let mut keyboard = verse_up_and_the_next_typed("rom 8:28", true);
+        assert_eq!(keyboard.state.bible.shown, "К Римлянам 8:28", "shown on the page");
+        keyboard.press(Key::Named(NamedKey::Escape));
+        keyboard.draw();
+        assert!(!scripture_lookup_has_the_keyboard(&keyboard), "the first Esc leaves the field");
+        assert_eq!(live_name(&keyboard).as_deref(), Some("От Иоанна 3:16"), "and changes no screen");
+        keyboard.press(Key::Named(NamedKey::Escape));
+        keyboard.draw();
+        assert_eq!(keyboard.live(), None, "the second clears the screens");
+        keyboard.press(Key::Named(NamedKey::Enter));
+        keyboard.draw();
+        assert_eq!(live_name(&keyboard).as_deref(), Some("К Римлянам 8:28"), "Enter puts the verse typed on");
+    }
+
+    /// The same with Return after the typing: it always worked, cleared or not.
+    #[test]
+    fn a_verse_typed_with_return_goes_on_screen_with_enter_before_and_after_a_clear() {
+        for clear in [false, true] {
+            let mut keyboard = verse_up_and_the_next_typed("rom 8:28", true);
+            keyboard.press(Key::Named(NamedKey::Enter));
+            keyboard.draw();
+            assert_eq!(live_name(&keyboard).as_deref(), Some("От Иоанна 3:16"), "Return changes no screen");
+            if clear {
+                keyboard.press(Key::Named(NamedKey::Escape));
+                keyboard.draw();
+                assert_eq!(keyboard.live(), None, "cleared");
+            }
+            keyboard.press(Key::Named(NamedKey::Enter));
+            keyboard.draw();
+            assert_eq!(live_name(&keyboard).as_deref(), Some("К Римлянам 8:28"), "cleared: {clear}");
+        }
+    }
+
     #[test]
     fn after_a_clear_in_the_bible_view_space_and_the_clickers_keys_still_go_on() {
         // Space and Page Down (a clicker's forward) put the verse after the one cleared on, Page
