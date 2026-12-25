@@ -449,6 +449,39 @@ mod tests {
         assert!(session.take_datagrams().is_empty());
     }
 
+    /// The acknowledgement of "accepted" got lost, and the switcher sends nothing until it has it:
+    /// it is said again until the state comes, a few times at most, and no longer after that.
+    #[test]
+    fn accepted_is_acknowledged_again_until_the_state_comes() {
+        let start = Instant::now();
+        let mut session = open(start);
+        session.tick(start + ms(199));
+        assert!(session.take_datagrams().is_empty(), "the state may be on its way");
+        for time in 1..=3 {
+            assert!(session.tick(start + ms(200 * time)).is_empty());
+            assert_eq!(session.take_datagrams(), [wire::ack(HELLO_ID, 0)], "time {time}");
+        }
+        session.received(&data(1, &[]), start + ms(610));
+        session.tick(start + ms(615));
+        assert_eq!(session.take_datagrams(), [wire::ack(GIVEN, 1)]);
+        session.tick(start + ms(2000));
+        assert!(session.take_datagrams().is_empty(), "the state came");
+
+        // It never comes: ten times, then nothing until the silence ends the conversation.
+        let mut session = open(start);
+        let mut said = 0;
+        for time in 1..=490 {
+            assert!(session.tick(start + ms(10 * time)).is_empty());
+            said += session.take_datagrams().len();
+        }
+        assert_eq!(said, 10);
+        assert_eq!(session.tick(start + ms(5000)), [Out::Lost(Lost::Silence)]);
+        session.take_datagrams();
+        // The new hello isn't answered yet: nothing of the old conversation is said.
+        session.tick(start + ms(5300));
+        assert!(session.take_datagrams().is_empty());
+    }
+
     #[test]
     fn a_lost_hello_is_said_again_and_the_waits_double_up_to_thirty_seconds() {
         let start = Instant::now();
