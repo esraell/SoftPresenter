@@ -421,7 +421,41 @@
       click(`openSong:${y().id}`); await read(); await wait(40); const had = row(); app.held = []; app.library(); await wait(60); const then = row(); app.release(); await read(); await wait(60); ok(`a song’s count is not said while it is read again (${had}, ${then}, ${row()})`, had === '3' && then === '' && row() === '3');
     } finally { sock.send = send; app.release(); box.scrollTop = 0; if (tab) phGo(tab); }
   }));
-  // A passage's slides change in number when the theme does, or when its split comes late: they are read again, and a tap says
+  // Chrome on Android makes a press of half a second a long one: a contextmenu, and no click as the finger lifts
+  await run('A finger held on a key lets go of it as after a tap', () => atComputer(async app => {
+    const was = state.phTab, phone = matchMedia(PH_QUERY).matches, tile = n => q(`#slides [data-a="go:ru${app.uid('A')},${n}"]`), shown = sel => all(sel).find(e => e.getClientRects().length); app.still = true;
+    if (phone) click('phTab:slides'); else $('transport').style.display = 'grid'; app.put(['A', 'B']); await app.read('A'); await app.read('B'); const song = app.songs.A;
+    const under = ([x, y]) => document.elementFromPoint(x, y) || document.body, middle = el => { const r = el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; };
+    // a finger's release is told to the key it pressed, wherever it is by then; one taken off the page meanwhile is told of nothing, and what stands there is
+    const held = async (el, { by = 'touch', button = 0, long = true, mid, to, cancel, click: after } = {}) => { el.scrollIntoView({ block: 'nearest' }); await wait(20); const from = middle(el), i = REMOTE.sent.length, at = ([x, y], more) => ({ bubbles: true, cancelable: true, button, pointerId: 31, pointerType: by, clientX: x, clientY: y, ...more }), on = () => el.isConnected ? el : under(from);
+      el.dispatchEvent(new PointerEvent('pointerdown', at(from))); if (long) el.dispatchEvent(new PointerEvent('contextmenu', at(from))); if (mid) await mid(); const end = to ? to() : from;
+      on().dispatchEvent(new PointerEvent(cancel ? 'pointercancel' : 'pointerup', at(end))); if (after !== undefined) { await wait(after); under(end).dispatchEvent(new MouseEvent('click', at(end, { detail: 1 }))); } await wait(40);
+      return sentSince(i).filter(x => /^(go|next|previous|clear)( |$)/.test(x)).join('|'); };
+    const rest = async () => { app.up('A', 3); await stepped(); await wait(460); REMOTE.lastStep = 0; }, keys = [['Next', () => shown('[data-a="step:1"]'), x => /^next[^|]*$/.test(x)], ['Previous', () => shown('[data-a="step:-1"]'), x => /^previous[^|]*$/.test(x)], ['Clear', () => shown('[data-a^="clear:"]'), x => /^clear [^|]*$/.test(x)], ['a slide', () => tile(1), x => x === app.go('A', 2)]], tab = to => phone && click('phTab:' + to);
+    for (const [name, el, right] of keys) { let sent; tab(name === 'Clear' ? 'live' : 'slides'); await wait(60); ok(`(${name} is there)`, !!el()); const other = () => name === 'a slide' ? tile(0) : name === 'Clear' ? all('[data-a^="clear:"]').find(e => e.getClientRects().length && e.dataset.a !== el().dataset.a) : tile(1);
+      await rest(); sent = await held(el()); ok(`${name} held and let go: once (${sent})`, right(sent));
+      await rest(); sent = await held(el(), { click: 10 }); ok(`${name}, with a click coming as well: once (${sent})`, right(sent)); await rest(); sent = await held(el(), { click: 450 }); ok(`${name}, with one coming late: once (${sent})`, right(sent));
+      await rest(); sent = await held(el(), { long: false, mid: () => wait(700), click: 10 }); ok(`${name} held where a click comes and nothing is said of a long press: once (${sent})`, right(sent));
+      await rest(); sent = await held(el(), { to: () => middle(other()) }); ok(`${name}, let go on another key: nothing (${sent})`, !sent); await rest(); sent = await held(el(), { to: () => middle(other()), click: 10 }); ok(`${name}, let go on another key with a click there: nothing (${sent})`, !sent); await rest(); sent = await held(el(), { to: () => [-5, -5] }); ok(`${name}, let go beside the page: nothing (${sent})`, !sent);
+      await rest(); sent = await held(el(), { cancel: true }); ok(`${name} held, then scrolled or dragged: nothing (${sent})`, !sent);
+      await rest(); sent = await held(el(), { by: 'mouse', button: 2 }); closeMenu(); ok(`${name} right-clicked: nothing (${sent})`, !sent); await rest(); sent = await held(el(), { by: 'mouse' }); closeMenu(); ok(`${name} with a Mac’s Ctrl-click: nothing (${sent})`, !sent);
+      await rest(); await held(el()); tab('slides'); const again = await held(tile(0)); ok(`and right after ${name} the next press is its own (${again})`, again === app.go('A', 1)); }
+    // where touch drags, Chrome begins one from a long press: not from a slide, whose place is changed at the computer; and one let go where it began holds the page no longer
+    { tab('slides'); await rest(); const drag = el => { const e = new DragEvent('dragstart', { bubbles: true, cancelable: true }); el.dispatchEvent(e); return !e.defaultPrevented && !!dragging; }; let began, sent = await held(tile(1), { long: false, mid: () => { began = drag(tile(1)); } }); ok(`a slide held is no drag, and goes up (${began} · ${sent})`, !began && sent === app.go('A', 2));
+      await rest(); const row = q('.bin [data-a^="media:"]'); sent = await held(row, { long: false, mid: () => { began = drag(row); } }); ok(`a picture held is one, and let go there it is over (${began} · ${sent})`, began && !sent && !dragging); dragOver();
+      tile(1).dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerType: 'mouse' })); began = drag(tile(1)); tile(1).dispatchEvent(new DragEvent('dragend', { bubbles: true })); ok('a mouse still drags a slide', began && !dragging); tile(1).dispatchEvent(new PointerEvent('pointercancel', { bubbles: true })); }
+    // drawn anew under the finger: the press is for what it named
+    const more = [{ id: app.slide('A', 0), group: 'Intro', words: 'A 0' }, ...song], change = slides => { app.songs.A = slides; app.library(); };
+    await rest(); let sent = await held(tile(1), { mid: async () => { change(more); await wait(200); } }); ok(`a slide put in above meanwhile: the slide pressed (${sent})`, sent === app.go('A', 2)); change(song); await app.read('A');
+    await rest(); sent = await held(tile(1), { mid: async () => { change([song[0], song[2]]); await wait(200); } }); ok(`the slide deleted meanwhile: nothing (${sent})`, !sent); change(song); await app.read('A');
+    await rest(); sent = await held(tile(1), { mid: async () => { change(more); await wait(1700); } }); ok(`held until the page is drawn anew under it: that slide or nothing (${sent})`, tile(3) && (!sent || sent === app.go('A', 2))); change(song); await app.read('A');
+    await rest(); sent = await held(tile(1), { mid: async () => { change([song[0], { ...song[1], words: 'Other words' }, song[2]]); await wait(1700); } }); ok(`with other words by then: nothing (${sent})`, tile(1).textContent.includes('Other') && !sent); change(song); await app.read('A');
+    await rest(); sent = await held(shown('[data-a="step:1"]'), { mid: async () => { app.up('A', 1); change(more); await wait(1700); } }); ok(`Next, with what comes next changed meanwhile: next, once (${sent})`, /^next[^|]*$/.test(sent)); change(song); await app.read('A');
+    // where a long press has a meaning of its own, it keeps it: an item's menu (a phone has none)
+    if (!phone) { state.openItem = 'ru' + app.uid('A'); render(); await held(q(`#left [data-a="openItem:ru${app.uid('B')}"]`)); ok('an item held opens its menu, and isn’t opened itself', !!state.menu && state.openItem === 'ru' + app.uid('A')); closeMenu(); $('transport').style.display = ''; }
+    else click('phTab:' + was);
+  }));
+  await run('What is in sight stays in its place when the es, or when its split comes late: they are read again, and a tap says
   // what it was counted in, so the app never answers it with another verse.
   await run('A passage split another way', async () => {
     const P = REMOTE.parts.playlist, uid = '0a0a0a0a-0000-4000-8000-0000000000e8', num = P.items.length + 1, sock = REMOTE.socket, sent = [];

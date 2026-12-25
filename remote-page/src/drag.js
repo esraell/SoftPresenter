@@ -56,6 +56,7 @@ function dropFor(el, e = {}) {      // what dropping here would do, or null
 const clearDropMarks = () => document.querySelectorAll('.dropping').forEach(x => x.classList.remove('dropping', 'drop-after', 'drop-across', 'drop-into'));
 document.addEventListener('dragstart', e => {
   const d = dragOf(e.target); if (!d) return;
+  if (d.kind === 'slide' && onApp() && byFinger()) { pressed.long = true; return e.preventDefault(); }      // slides are put in another order at the computer: a finger held on one is a press (longPress, in main.js)
   d.x = e.clientX; d.y = e.clientY;
   dragging = d; d.list = state.src.id; d.el.classList.add('drag-src'); document.body.classList.add('is-dragging'); if (d.kind === 'song') document.body.classList.add('is-dragging-song'); if (d.kind === 'find') document.body.classList.add('is-dragging-find');      // the find list stays open; the chooser shows for songs from the song list only
   try { e.dataTransfer.setData('text/plain', d.el.dataset.drag); e.dataTransfer.effectAllowed = 'copyMove'; } catch (_) { /* a scripted drag has no data transfer */ }
