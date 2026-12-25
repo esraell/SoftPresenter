@@ -559,7 +559,6 @@ fn remove_question() -> (&'static str, &'static str, &'static str) {
 /// remove, what the last thing done said, and the trademark line. True when Screens was asked
 /// for.
 pub fn rows(ui: &mut egui::Ui, download: &mut NdiDownload, found: bool) -> bool {
-    download.poll();
     let wake = crate::repaints::waker(ui.ctx());
     let wake = move || wake.wake();
     download.ask_version(found, wake.clone());
@@ -1203,15 +1202,33 @@ mod tests {
             download.install_downloaded(|| {});
             assert!(matches!(download.stage, Stage::Held(_)), "asked all the same, nothing opens");
             // The screens clear, between two songs perhaps: nothing opens by itself, however long.
-            download.set_on_screen(crate::on_screen::OnScreen::NOTHING);
             for _ in 0..5 {
-                download.poll();
+                download.poll(crate::on_screen::OnScreen::NOTHING);
             }
             assert!(matches!(download.stage, Stage::Held(_)), "it waits for the operator");
             // The operator presses Install: only now is NDI's installer opened.
             download.install_downloaded(|| {});
             assert!(matches!(download.stage, Stage::Installing));
         });
+    }
+
+    /// The screens were empty all the while, and a slide goes up just as the download ends: the
+    /// same look tells it of both.
+    #[test]
+    fn a_download_that_ends_as_something_goes_on_screen_opens_nothing() {
+        let mut download = fresh("just-then");
+        download.as_installer = Some(true);
+        download.installed = installed("6.1.1");
+        download.update = true;
+        download.stage = Stage::Fetching;
+        download.poll(crate::on_screen::OnScreen::NOTHING);
+        download.tx.send(super::super::Finished::Fetched(Ok(ready()))).unwrap();
+        download.poll(picture());
+        assert!(matches!(download.stage, Stage::Held(_)), "NDI's installer isn't opened");
+        // Once the screens are empty it is offered, and never opens by itself.
+        download.poll(crate::on_screen::OnScreen::NOTHING);
+        assert!(matches!(download.stage, Stage::Held(_)) && !download.held());
+        assert_eq!(row(&mut download, true).act, Some(Act::Install));
     }
 
     #[test]

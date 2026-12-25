@@ -547,11 +547,12 @@ impl NdiDownload {
         self.as_installer.unwrap_or_else(|| way().installer())
     }
 
-    /// The app says, every frame, what is on the screens: the one answer the updaters have too.
+    /// What is on the screens, as [`NdiDownload::poll`] is told it: the one answer the updaters have
+    /// too.
     /// Install's question lasts [`row::ASK_FOR`], and never past the screens clearing, whether
     /// the card or the window is in sight or not. A made-up state ([`NdiDownload::demo`]) keeps
     /// its own.
-    pub fn set_on_screen(&mut self, up: crate::on_screen::OnScreen) {
+    fn set_on_screen(&mut self, up: crate::on_screen::OnScreen) {
         if self.demo_found.is_some() {
             return;
         }
@@ -593,7 +594,7 @@ impl NdiDownload {
     }
 
     /// After Clear and Install's Clear All, in the same pass of the window's loop, once it has
-    /// said what is on screen just then ([`NdiDownload::set_on_screen`]): NDI's installer opens
+    /// said what is on screen just then ([`NdiDownload::poll`]): NDI's installer opens
     /// if the screens are clear. If it can't (something went on screen again, the Clear All
     /// wasn't done within [`row::AFTER_CLEAR_WITHIN`], or the download has gone), nothing opens,
     /// the card says why, and so do the words given back, for the notices: the screens were
@@ -1096,8 +1097,11 @@ impl NdiDownload {
         }
     }
 
-    /// Takes in what the threads have finished. Cheap: called every frame.
-    pub fn poll(&mut self) {
+    /// Takes in what the threads have finished, with what is on the screens (`up`) at this moment:
+    /// a download that has just ended opens NDI's installer only over empty ones (Windows). Cheap:
+    /// called as each drawing begins, and again as the screens are brought in line after it.
+    pub fn poll(&mut self, up: crate::on_screen::OnScreen) {
+        self.set_on_screen(up);
         while let Ok(finished) = self.rx.try_recv() {
             match finished {
                 Finished::Fetched(Ok(ready)) => self.fetched(ready),
@@ -1933,14 +1937,14 @@ mod tests {
         download.by_itself = true;
         download.stage = Stage::Fetching;
         download.tx.send(Finished::Fetched(Err(Problem::Offline))).unwrap();
-        download.poll();
+        download.poll(crate::on_screen::OnScreen::NOTHING);
         assert!(matches!(download.stage, Stage::Idle) && download.shown_in().is_none() && !download.by_itself);
         // Installed: no last step either, and NDI is looked for again, its screens started again.
         let installed = || Some(Installed { version: mac::SDK5_VERSION.to_owned(), ..Installed::default() });
         download.by_itself = true;
         download.stage = Stage::Installing;
         download.tx.send(Finished::Installed(Ok((installed(), false)))).unwrap();
-        download.poll();
+        download.poll(crate::on_screen::OnScreen::NOTHING);
         assert!(matches!(download.stage, Stage::Idle) && download.shown_in().is_none());
         assert!(download.take_changed() && download.take_restart());
         // With the window opened meanwhile, its last step shows, as for any install.
@@ -1948,12 +1952,12 @@ mod tests {
         download.stage = Stage::Installing;
         download.shown = Some(Place::Settings);
         download.tx.send(Finished::Installed(Ok((installed(), false)))).unwrap();
-        download.poll();
+        download.poll(crate::on_screen::OnScreen::NOTHING);
         assert!(matches!(&download.stage, Stage::Done { version: Some(v), .. } if v == mac::SDK5_VERSION));
         download.finish();
         // NDI removed on purpose isn't fetched by itself again in that run.
         download.tx.send(Finished::Removed(Ok(()))).unwrap();
-        download.poll();
+        download.poll(crate::on_screen::OnScreen::NOTHING);
         assert!(download.tried_by_itself);
         // Nor one whose install was cancelled.
         let mut download = NdiDownload { data: Some(folder.clone()), ..NdiDownload::default() };
