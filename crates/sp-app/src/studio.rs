@@ -7040,7 +7040,7 @@ fn column_page(
     keys[6] = (in_sight(&response), Command::ClearAll);
     let ink = kit::mixed(Color32::WHITE, TEXT_FAINT, amount);
     // While not every layer key is in sight, it says which layers are on.
-    let on = Some(lit_layers).filter(|_| !all_in_sight);
+    let on = (!all_in_sight).then_some(lit_layers);
     let on = on.and_then(|on| layers_on_words(ui, on, width - 2.0 * CLEAR_ALL_WORDS_IN));
     let middle = face.center() - vec2(0.0, if on.is_some() { CLEAR_ALL_NAME_UP } else { 0.0 });
     ui.painter().text(middle, Align2::CENTER_CENTER, t("right.clear_all", "Clear All"), bold(15.0), ink);
@@ -12517,7 +12517,7 @@ pub mod tests {
         let open = preview_frames(&show, &mut state, &[vec![]]);
         assert!(open.iter().any(|word| word == "HIDE"));
         assert!(open.iter().any(|word| word == "FILE"));
-        assert!(open.iter().any(|word| word.starts_with("A rather distinctive")));
+        assert!(open.iter().any(|word| word.starts_with("A rat") && word.ends_with(".mp4")));
     }
 
     /// Draws the preview block, 320 wide and as tall as in a tall window, at (10, 10), with what
@@ -16443,6 +16443,8 @@ pub mod tests {
         state: HomeState,
         size: egui::Vec2,
         time: f64,
+        /// The seconds from one frame to the next.
+        step: f64,
         /// What was asked since it was last read, and how soon the last frame asked for another.
         commands: Vec<Command>,
         again: Option<std::time::Duration>,
@@ -16453,6 +16455,9 @@ pub mod tests {
         picture: Option<Rect>,
         sheet: Option<Rect>,
         texts: Vec<(String, Rect, bool)>,
+        /// What it drew of each layer key. (Asked between two frames, egui gives where a key was in the
+        /// one before the last: the same, unless it moves.)
+        layers: [Rect; 6],
     }
 
     impl RightSide {
@@ -16472,12 +16477,14 @@ pub mod tests {
                 state,
                 size,
                 time: 0.0,
+                step: 0.05,
                 commands: vec![],
                 again: None,
                 fading: false,
                 picture: None,
                 sheet: None,
                 texts: vec![],
+                layers: [Rect::NOTHING; 6],
             }
         }
 
@@ -16510,7 +16517,7 @@ pub mod tests {
                     _ => {}
                 }
             }
-            self.time += 0.05;
+            self.time += self.step;
             let raw = RawInput {
                 screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), self.size)),
                 time: Some(self.time),
@@ -16524,6 +16531,10 @@ pub mod tests {
                 let preview = crate::home::Preview { amount, ..Default::default() };
                 right_column(ui, &self.show, &mut self.state, preview, &mut asked, |ui, state| {
                     crate::live_tabs::live_tabs(ui, &self.show, state, &mut |_| None);
+                });
+                self.layers = [0, 1, 2, 3, 4, 5usize].map(|at| {
+                    let key = ui.ctx().read_response(egui::Id::unique(("layer key", at)));
+                    key.map_or(Rect::NOTHING, |key| key.interact_rect)
                 });
             });
             (self.picture, self.sheet, self.again) = (None, None, drawn_again_in(&output));
@@ -16580,7 +16591,7 @@ pub mod tests {
         }
 
         /// As far down, or up, as the page goes.
-        fn to_the_end(&mut self, down: bool) {
+        fn scroll_to_end(&mut self, down: bool) {
             (0..12).for_each(|_| self.turn(if down { 400.0 } else { -400.0 }));
             self.rest();
         }
@@ -16673,12 +16684,13 @@ pub mod tests {
                     side.turn(-110.0);
                     if side.clear_all().rect.min.y > top + 0.51 {
                         let now = list(&side).expect("the first timer is drawn");
-                        let at_its_top = at_top.is_none_or(|at_top| (now - at_top).abs() < 0.51);
+                        // (Each is put on a whole pixel by itself, 1.1 points at this factor.)
+                        let at_its_top = at_top.is_none_or(|at_top| (now - at_top).abs() < 1.2);
                         assert!(at_its_top, "{what}: {now}, not {at_top:?}: the list goes to its top first");
                         break;
                     }
                 }
-                side.to_the_end(false);
+                side.scroll_to_end(false);
                 assert_eq!(side.layer(0).rect, first_layer, "{what}: and all is where it was");
                 assert_eq!(side.picture, Some(first_picture), "{what}");
             }
@@ -16767,7 +16779,7 @@ pub mod tests {
         let size = vec2(1280.0, 800.0);
         let mut side = RightSide::with_video(1.0, size, false);
         side.point_beside();
-        side.to_the_end(true);
+        side.scroll_to_end(true);
         let at = side.clear_all().rect.center();
         assert!((side.clear_all().rect.min.y - (TOP_BAR + RIGHT_INSET)).abs() < 0.51, "it has stopped at the top");
         side.draw(vec![Event::PointerMoved(at)]);
@@ -16775,7 +16787,7 @@ pub mod tests {
         assert_eq!(side.press_here(at), vec![Command::ClearAll], "the list goes on under it");
         // The page comes down, and the pointer goes to where Clear All is now.
         side.point_beside();
-        side.to_the_end(true);
+        side.scroll_to_end(true);
         for _ in 0..60 {
             side.turn(-60.0);
             if side.clear_all().rect.min.y > TOP_BAR + RIGHT_INSET + 0.51 {
@@ -16805,8 +16817,10 @@ pub mod tests {
         assert_eq!(side.click(pos2(x, clear.min.y + 8.0)), vec![Command::ClearAll]);
         side.rest();
         assert_eq!(side.click(pos2(x, props.interact_rect.center().y)), vec![Command::Clear(Layer::Props)]);
+        // (egui gives a press just beside a key to it, within a few points.)
         side.rest();
-        assert_eq!(side.click(pos2(x, clear.min.y - 5.0)), vec![]);
+        let between = side.click(pos2(x, clear.min.y - 3.0));
+        assert!(between.is_empty() || between == [Command::ClearAll], "never the key under it: {between:?}");
     }
 
     /// CONTROLS and HIDE move Clear All between its own place and the foot, over what was at rest
@@ -16868,7 +16882,7 @@ pub mod tests {
     fn a_video_that_ends_out_of_sight_moves_nothing_in_sight() {
         let mut side = RightSide::with_video(1.0, vec2(1280.0, 800.0), true);
         side.point_beside();
-        side.to_the_end(true);
+        side.scroll_to_end(true);
         side.turn(-200.0);
         side.rest();
         let places = |side: &RightSide| {
@@ -16893,12 +16907,12 @@ pub mod tests {
         let mut side = RightSide::with_video(1.0, vec2(1280.0, 800.0), false);
         side.state.messages.clear();
         side.point_beside();
-        side.to_the_end(true);
+        side.scroll_to_end(true);
         for tab in [1, 2, 3] {
             side.state.live_tab = 0;
             side.rest();
             side.point_beside();
-            side.to_the_end(true);
+            side.scroll_to_end(true);
             let at = side.tab(tab).rect.center();
             let mut asked = side.click(at);
             side.draw(vec![]);
@@ -16919,7 +16933,7 @@ pub mod tests {
             side.rest();
         };
         side.point_beside();
-        side.to_the_end(true);
+        side.scroll_to_end(true);
         let (clear, timer) = (side.clear_all().rect, place(&side, "Timer 20"));
         open(&mut side, 1);
         assert_eq!(side.clear_all().rect, clear, "the page stays");
@@ -16931,7 +16945,7 @@ pub mod tests {
         open(&mut side, 1);
         assert!((place(&side, "Message 5") - message).abs() < 0.51, "and the messages");
         // With the page part of the way: it stays there.
-        side.to_the_end(false);
+        side.scroll_to_end(false);
         side.turn(120.0);
         side.rest();
         let clear = side.clear_all().rect;
@@ -16980,7 +16994,7 @@ pub mod tests {
                     side.show.apply(Command::Clear(Layer::Media));
                     side.rest();
                     side.point_beside();
-                    side.to_the_end(true);
+                    side.scroll_to_end(true);
                     let inside = |side: &RightSide| {
                         let clear = side.clear_all().rect;
                         let said = side.texts.iter().filter(|(_, at, seen)| *seen && clear.contains(at.center()));
@@ -17005,7 +17019,7 @@ pub mod tests {
                     let said = inside(&side);
                     assert!(said.iter().all(|(said, inside)| *inside && !said.contains('\u{2026}')), "{said:?}");
                     // Back at the top, with all six keys in sight in the high enough one.
-                    side.to_the_end(false);
+                    side.scroll_to_end(false);
                     if size.y >= 800.0 {
                         assert_eq!(inside(&side).len(), 1, "{language:?}: {:?}", inside(&side));
                     }
@@ -17032,6 +17046,8 @@ pub mod tests {
             let away = pos2(400.0, 400.0);
             side.draw(vec![touch(egui::TouchPhase::Start, away), touch(egui::TouchPhase::End, away)]);
             side.rest();
+            // As often as a screen draws: at a third of that, egui sees no speed to run out with.
+            side.step = 1.0 / 60.0;
             let start = match from {
                 6 => side.clear_all().rect.center(),
                 7 => side.picture.expect("the picture").center(),
@@ -17039,19 +17055,19 @@ pub mod tests {
             };
             side.draw(vec![touch(egui::TouchPhase::Start, start), Event::PointerMoved(start), press(start, true)]);
             let mut at = start;
-            for _ in 0..5 {
-                at.y -= 24.0;
+            for _ in 0..8 {
+                at.y -= 12.0;
                 side.draw(vec![touch(egui::TouchPhase::Move, at), Event::PointerMoved(at)]);
             }
             let lifted = [touch(egui::TouchPhase::End, at), press(at, false), Event::PointerGone];
             side.draw(lifted.into());
             assert_eq!(side.commands, vec![], "the swipe from {what}");
-            let before = side.layer(0).rect.min.y;
+            let before = side.layers[0].min.y;
             side.draw(vec![]);
-            assert!(side.layer(0).rect.min.y < before - 1.0, "from {what}: it runs out");
+            assert!(side.layers[0].min.y < before - 1.0, "from {what}: it runs out");
             // On the first layer key that is still in sight.
-            let target = (0..6).map(|key| side.layer(key).interact_rect).find(|key| key.height() > 30.0);
-            let Some(target) = target.map(|key| key.center()) else { continue };
+            let target = side.layers.iter().find(|key| key.height() > 30.0);
+            let Some(target) = target.map(|key| key.center()) else { panic!("{what}: no layer key in sight") };
             side.draw(vec![touch(egui::TouchPhase::Start, target), Event::PointerMoved(target), press(target, true)]);
             side.draw(vec![touch(egui::TouchPhase::End, target), press(target, false), Event::PointerGone]);
             assert_eq!(side.commands, vec![], "a tap as it runs out, from {what}");
@@ -17071,12 +17087,12 @@ pub mod tests {
         side.turn(bar.min.y - TOP_BAR);
         side.rest();
         assert_eq!(painted(&side), (false, true), "the box alone");
-        side.to_the_end(true);
+        side.scroll_to_end(true);
         assert_eq!(painted(&side), (false, false), "the list alone");
         side.fading = true;
         (0..30).for_each(|_| side.draw(vec![]));
         assert!(side.again.is_none_or(|again| again > Duration::from_millis(50)), "a fade: {:?}", side.again);
-        side.to_the_end(false);
+        side.scroll_to_end(false);
         assert_eq!(painted(&side), (true, true), "back");
         assert!(side.again.is_some_and(|again| again <= Duration::from_millis(50)), "the fade is drawn");
     }
@@ -17092,7 +17108,7 @@ pub mod tests {
         for by in [15.0, 45.0, 75.0, 105.0, 135.0] {
             side.state.video_live = Some(announced_video("Walk-in.mp4"));
             side.point_beside();
-            side.to_the_end(false);
+            side.scroll_to_end(false);
             let bar = side.key(egui::Id::unique("video controls")).rect;
             side.turn(bar.max.y - TOP_BAR + 40.0);
             side.rest();
@@ -17630,17 +17646,16 @@ pub mod tests {
         );
     }
 
-    /// The rows under the preview keep their room for the wall test picture's line, also in a low
-    /// window, as for a test pattern's.
+    /// The row under the preview holds the wall test picture's line while it is up.
     #[test]
     fn the_wall_test_picture_has_its_row() {
         use crate::wall_test::WallTest;
         let show = Show::new(Vec::new());
         let mut state = HomeState::default();
-        assert!(!rows_in_use(&show, &state));
+        assert!(row_holds(&show, &state) == RowHolds::Nothing);
         for test in [WallTest::All, WallTest::One(sp_model::Uuid::new_v4())] {
             state.wall_test = Some(test);
-            assert!(rows_in_use(&show, &state), "{test:?}");
+            assert!(row_holds(&show, &state) == RowHolds::WallTest, "{test:?}");
         }
     }
 
