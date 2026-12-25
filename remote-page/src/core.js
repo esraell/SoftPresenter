@@ -663,6 +663,8 @@ function moveCue(dir) {
 const stillThere = (m, s) => { const d = deckByKey(m.deck), x = d && d.slides && d.slides[s], r = m.read; if (!onApp() || !r || !d || !d.song || (x && (x.id === r.id || (x.group === r.group && slideWords(x) === slideWords(r))))) return true;
   if (d.song.loaded) { state.cue = null; state.picked = { deck: null, set: [] }; render(); } return false; };
 function goCue() { const c = state.cue; if (!stillThere(c, c.s)) return; state.cue = null; go(c.deck, c.q, c.s); }
+// Enter with a slide picked shows that one. With several it shows none, and never the open item's first. False: none is picked here.
+function goPicked() { const p = state.picked; if (state.mode !== 'show' || !p.set.length || !decks().some(d => d.key === p.deck && d.slides)) return false; if (p.set.length === 1 && stillThere(p, p.set[0])) go(p.deck, null, p.set[0]); return true; }
 // Something opened by the keyboard is cued at its first slide, unless it is the one on screen, which simply carries on.
 function cueFirst(key) { const d = deckByKey(key); if (!d || !d.slides || !d.seq.length || (state.live && state.on && state.live.deck === key)) { state.cue = null; return; } setCue(key, 0); }
 function step(dir) {
