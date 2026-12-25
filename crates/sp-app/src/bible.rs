@@ -245,13 +245,14 @@ impl Shelf {
         }
     }
 
-    /// Takes a downloaded Bible off the shelf and moves its file to the Trash. The Bibles that
-    /// come with the app cannot be removed.
-    pub fn remove(&mut self, index: usize) -> Result<(), String> {
+    /// Takes a downloaded Bible off the shelf and moves its file to the Trash. Gives what to say when the
+    /// Trash wouldn't take it and the library keeps it (`put_away.rs`). The Bibles that come with the app
+    /// cannot be removed.
+    pub fn remove(&mut self, index: usize) -> Result<Option<String>, String> {
         let Some(shelved) = self.bibles.get(index) else {
             return Err(t("bibles.no_such", "There is no such Bible.").to_owned());
         };
-        match &shelved.kept {
+        let kept = match &shelved.kept {
             Kept::Shipped(_) => {
                 return Err(tf(
                     "bibles.built_in_stays",
@@ -260,21 +261,26 @@ impl Shelf {
                 ));
             }
             Kept::File(path) => {
-                if path.exists() {
-                    crate::sweep::to_trash(path).map_err(|e| {
-                        let error = e.to_string();
+                crate::bible_store::put_away(path, &shelved.name)
+                    .map_err(|error| {
                         tf(
                             "bibles.not_trashed",
                             "Could not move the {bible} to the Trash: {error}",
                             &[("bible", &shelved.name), ("error", &error)],
                         )
-                    })?;
-                }
+                    })?
+                    .then(|| {
+                        tf(
+                            "bibles.aside",
+                            "The {bible} is removed. Its file couldn\u{2019}t go to the Trash, so it is in the library\u{2019}s \u{201c}Removed\u{201d} folder.",
+                            &[("bible", &shelved.name)],
+                        )
+                    })
             }
-        }
+        };
         self.bibles.remove(index);
         self.puts += 1;
-        Ok(())
+        Ok(kept)
     }
 
     /// What it takes to read the Bible at a place on the shelf somewhere other than the

@@ -38,6 +38,7 @@
   "freesongbooks.remove_not_started": "Das Entfernen des Liederbuchs konnte nicht gestartet werden.",
   "freesongbooks.not_installed": "Das Liederbuch {name} ist nicht installiert.",
   "freesongbooks.trash_folder": "{name} (entferntes Liederbuch)",
-  "freesongbooks.removed": "Liederbuch {name} entfernt: {songs} in den Papierkorb verschoben.",
-  "freesongbooks.removed_some_kept": "Liederbuch {name} entfernt: {songs} in den Papierkorb verschoben; als deine eigenen Lieder in der Bibliothek geblieben: {kept} (von dir geändert oder in einem Ablauf oder einer anderen Bibliothek verwendet)."
+  "freesongbooks.removed": "Liederbuch {name} entfernt: {songs} aus deiner Bibliothek genommen.",
+  "freesongbooks.removed_some_kept": "Liederbuch {name} entfernt: {songs} aus deiner Bibliothek genommen; als deine eigenen Lieder dort geblieben: {kept} (von dir geändert oder in einem Ablauf oder einer anderen Bibliothek verwendet).",
+  "freesongbooks.aside": "Die Lieder von {name} ließen sich nicht in den Papierkorb legen; ihre Dateien liegen deshalb im Ordner Removed der Bibliothek."
 }

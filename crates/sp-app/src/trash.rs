@@ -4,7 +4,7 @@
 //! Pi's Lite image has no GIO) has a Trash too.
 //!
 //! Nothing is ever erased instead: an item that can't go to the Trash stays where it is and the
-//! caller is told why.
+//! caller is told why. What is in the library has another way out then (`put_away.rs`).
 
 use std::path::{Component, Path, PathBuf};
 

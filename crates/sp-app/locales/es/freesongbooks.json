@@ -38,6 +38,7 @@
   "freesongbooks.remove_not_started": "No se pudo empezar a quitar el cancionero.",
   "freesongbooks.not_installed": "{name} no está instalado.",
   "freesongbooks.trash_folder": "{name} (cancionero quitado)",
-  "freesongbooks.removed": "{name} quitado: {songs} han ido a la papelera.",
-  "freesongbooks.removed_some_kept": "{name} quitado: {songs} han ido a la papelera; {kept} se quedan en tu biblioteca como tuyas (las has cambiado, o las usa una lista u otra biblioteca)."
+  "freesongbooks.removed": "{name} quitado: {songs} han salido de tu biblioteca.",
+  "freesongbooks.removed_some_kept": "{name} quitado: {songs} han salido de tu biblioteca; {kept} se quedan en ella como tuyas (las has cambiado, o las usa una lista u otra biblioteca).",
+  "freesongbooks.aside": "Las canciones de {name} no pudieron ir a la papelera, así que sus archivos están en la carpeta Removed de la biblioteca."
 }

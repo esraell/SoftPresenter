@@ -1,17 +1,17 @@
 //! What becomes of the file of a song deleted in the app. The song leaves the list at once; its file
-//! goes to the Trash on the library writer's thread, after any save of it still on its way.
+//! goes on the library writer's thread, after any save of it still on its way.
 //!
-//! The Trash may refuse it. The start reads every file in the Songs folder, so one left there would be
-//! a song again, days later, with nobody told. The place of the file is therefore the one thing that
-//! says whether a song is deleted, and nothing is ever erased:
+//! The start reads every file in the Songs folder, so one left there would be a song again, days later,
+//! with nobody told. The place of the file is therefore the one thing that says whether a song is deleted,
+//! and nothing is ever erased:
 //!
-//! - **The Trash won't take it:** it goes in the library's [`FOLDER`], under the song's title. The song
-//!   stays deleted, and the notice says where its file is.
-//! - **It can't be moved there either** (the Songs folder or the file can't be changed): the song can't
-//!   be deleted. It is in the list again at once, in the libraries it was in, and the notice says so.
+//! - **The Trash won't take it:** it is kept in the library, under the song's title (`put_away.rs`). The
+//!   song stays deleted, and the notice says where its file is.
+//! - **It can't be moved there either** (the Songs folder or the file can't be changed, or its drive is
+//!   away): the song can't be deleted. It is in the list again at once, in the libraries it was in, and
+//!   the notice says so.
 
 use std::collections::HashSet;
-use std::io::{Error, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -19,9 +19,8 @@ use sp_model::Uuid;
 
 use crate::home::HomeState;
 use crate::i18n::{quoted, tf, tn};
-
-/// The library's folder for the files of songs deleted that the Trash wouldn't take.
-pub(crate) const FOLDER: &str = "Deleted songs";
+use crate::outside::{Now, Waiting};
+use crate::put_away::{Kind, Went};
 
 /// A song just deleted, whose file is to go.
 #[derive(Clone, Debug)]
@@ -32,7 +31,7 @@ pub(crate) struct Deleted {
     pub(crate) title: String,
     /// The libraries it was in.
     pub(crate) libraries: Vec<Uuid>,
-    /// It had changes not handed to the writer yet.
+    /// It had changes that may not be in its file yet.
     pub(crate) unsaved: bool,
 }
 
@@ -40,76 +39,30 @@ pub(crate) struct Deleted {
 #[derive(Debug)]
 pub(crate) struct Untrashed {
     song: Deleted,
-    /// Its file is in [`FOLDER`]; else it is where it was.
+    /// Its file is kept elsewhere in the library; else it is where it was.
     aside: bool,
 }
 
-/// Moves the files of songs deleted out of the library's Songs folder: to the Trash (`trash`), else into
-/// the `library`'s [`FOLDER`]. Gives the songs the Trash wouldn't take. A file already gone is no
-/// trouble. The log says why, by the file: a song's title is for the person.
+/// Moves the files of songs deleted out of the library's Songs folder (`put_away.rs`). Gives the songs the
+/// Trash (`trash`) wouldn't take. The log says why, by the file: a song's title is for the person.
 pub(crate) fn put_away(
     songs: Vec<Deleted>,
     library: &Path,
-    trash: impl Fn(&Path) -> Result<(), String>,
+    mut trash: impl FnMut(&Path) -> Result<(), String>,
 ) -> Vec<Untrashed> {
-    let gone = |file: &Path| std::fs::symlink_metadata(file).is_err_and(|e| e.kind() == ErrorKind::NotFound);
     let mut left = Vec::new();
     for song in songs {
-        if gone(&song.file) {
-            continue;
-        }
-        let Err(refused) = trash(&song.file) else { continue };
-        let rights = rights(&song.file);
-        let aside = set_aside(&song, library);
-        let became = match &aside {
-            Ok(()) => format!("it is in {FOLDER}"),
-            Err(e) => format!("nor into {FOLDER} ({e}): the song stays"),
+        let went = crate::put_away::put_away(&song.file, Kind::Song, Some(&song.title), library, &mut trash);
+        let (aside, why) = match went {
+            Ok(Went::ToTrash | Went::Gone) => continue,
+            Ok(Went::Aside(why)) => (true, why),
+            Err(stays) => (false, stays.why),
         };
-        crate::applog::problem(
-            "songs",
-            &format!("a deleted song's file didn't go to the Trash ({refused}; {rights}); {became}"),
-        );
-        left.push(Untrashed { song, aside: aside.is_ok() });
+        let became = if aside { "is kept in the library" } else { "stays, and so does the song" };
+        crate::applog::problem("songs", &format!("a deleted song's file {became}, not in the Trash: {why}"));
+        left.push(Untrashed { song, aside });
     }
     left
-}
-
-/// Moves a song's file into the library's [`FOLDER`], named by the song's title, never over a file there.
-fn set_aside(song: &Deleted, library: &Path) -> std::io::Result<()> {
-    let folder = library.join(FOLDER);
-    std::fs::create_dir_all(&folder)?;
-    let name = crate::pack::safe_file_name(&song.title);
-    let ending = song.file.extension().unwrap_or_default().to_string_lossy();
-    let to = std::iter::once(folder.join(format!("{name}.{ending}")))
-        .chain((2..10_000).map(|n| folder.join(format!("{name} {n}.{ending}"))))
-        .find(|to| std::fs::symlink_metadata(to).is_err_and(|e| e.kind() == ErrorKind::NotFound))
-        .ok_or_else(|| Error::other("no name is free there"))?;
-    std::fs::rename(&song.file, to)
-}
-
-/// Whose a file and its folder are and what may be done with them, for the log: what tells a file the
-/// app may not move from a Trash it may not use.
-#[cfg(unix)]
-fn rights(file: &Path) -> String {
-    use std::os::unix::fs::MetadataExt;
-    let of = |path: &Path| match std::fs::symlink_metadata(path) {
-        Ok(meta) => {
-            #[cfg(target_os = "macos")]
-            let flags = format!(" flags {:#x}", std::os::macos::fs::MetadataExt::st_flags(&meta));
-            #[cfg(not(target_os = "macos"))]
-            let flags = "";
-            format!("user {} mode {:o}{flags}", meta.uid(), meta.mode() & 0o7777)
-        }
-        Err(e) => e.to_string(),
-    };
-    let folder = file.parent().map_or_else(String::new, of);
-    format!("the file: {}, its folder: {folder}, the app: user {}", of(file), nix::unistd::getuid())
-}
-
-#[cfg(not(unix))]
-fn rights(file: &Path) -> String {
-    let read_only = std::fs::symlink_metadata(file).is_ok_and(|meta| meta.permissions().readonly());
-    format!("read-only: {read_only}")
 }
 
 /// Puts songs whose files stayed where they were back into the list, and into the libraries they were in
@@ -128,46 +81,60 @@ fn back_in_the_list(state: &mut HomeState, songs: &[Deleted]) {
     }
 }
 
-/// What the notices say of songs deleted whose files are in [`FOLDER`] now: the one by its title, several
-/// by how many. `None` for none.
-fn aside_words(songs: &[Deleted]) -> Option<String> {
-    match songs {
+/// What the notices say of songs deleted (`titles`) whose files the library keeps now: the one by its
+/// title, several by how many. `None` for none.
+fn aside_words(titles: &[String]) -> Option<String> {
+    match titles {
         [] => None,
         [one] => Some(tf(
             "notices.song.deleted_aside",
-            "{title} is deleted. Its file couldn\u{2019}t go to the Trash, so it is in the library\u{2019}s \u{201c}Deleted songs\u{201d} folder.",
-            &[("title", &quoted(&one.title))],
+            "{title} is deleted. Its file couldn\u{2019}t go to the Trash, so it is in the library\u{2019}s \u{201c}Removed\u{201d} folder.",
+            &[("title", &quoted(one))],
         )),
         many => Some(tn(
             "notices.song.deleted_aside_many",
             many.len() as u64,
-            "{n} song is deleted. Its file couldn\u{2019}t go to the Trash, so it is in the library\u{2019}s \u{201c}Deleted songs\u{201d} folder.",
-            "{n} songs are deleted. Their files couldn\u{2019}t go to the Trash, so they are in the library\u{2019}s \u{201c}Deleted songs\u{201d} folder.",
+            "{n} song is deleted. Its file couldn\u{2019}t go to the Trash, so it is in the library\u{2019}s \u{201c}Removed\u{201d} folder.",
+            "{n} songs are deleted. Their files couldn\u{2019}t go to the Trash, so they are in the library\u{2019}s \u{201c}Removed\u{201d} folder.",
             &[],
         )),
     }
 }
 
 /// The same of songs that couldn't be deleted.
-fn stay_words(songs: &[Deleted]) -> Option<String> {
-    match songs {
+fn stay_words(titles: &[String]) -> Option<String> {
+    match titles {
         [] => None,
         [one] => Some(tf(
             "notices.song.not_deleted",
-            "{title} couldn\u{2019}t be deleted: this computer doesn\u{2019}t let SoftPresenter move its file. It is in the library again; if it was in a playlist, add it there again.",
-            &[("title", &quoted(&one.title))],
+            "{title} couldn\u{2019}t be deleted: SoftPresenter couldn\u{2019}t move its file. It is in the library again; if it was in a playlist, add it there again.",
+            &[("title", &quoted(one))],
         )),
         many => Some(tn(
             "notices.song.not_deleted_many",
             many.len() as u64,
-            "{n} song couldn\u{2019}t be deleted: this computer doesn\u{2019}t let SoftPresenter move its file. It is in the library again; if it was in a playlist, add it there again.",
-            "{n} songs couldn\u{2019}t be deleted: this computer doesn\u{2019}t let SoftPresenter move their files. They are in the library again; those that were in a playlist, add there again.",
+            "{n} song couldn\u{2019}t be deleted: SoftPresenter couldn\u{2019}t move its file. It is in the library again; if it was in a playlist, add it there again.",
+            "{n} songs couldn\u{2019}t be deleted: SoftPresenter couldn\u{2019}t move their files. They are in the library again. If any were in a playlist, add them there again.",
             &[],
         )),
     }
 }
 
 impl crate::App {
+    /// Hands over the save of songs about to be deleted that have changes not saved yet, so their files go
+    /// with the last words typed: the writer takes a file away only after its saves. Never over a file
+    /// changed outside the app: that one goes as it is.
+    pub(crate) fn save_before_delete(&mut self, gone: &[usize]) {
+        for &at in gone {
+            let Some(file) = self.song_file(at) else { continue };
+            let changed = self.unsaved.contains(&at) || self.retries.waits(&file);
+            if changed && !self.held_songs.contains(&at) && self.stamps.check(&file) == Now::Same {
+                self.unsaved.retain(|have| *have != at);
+                self.save_song_file(at, None, false);
+            }
+        }
+    }
+
     /// The song at `at`, about to be deleted, if its file is one of the library's own (in `songs_folder`):
     /// one opened from elsewhere stays put.
     pub(crate) fn song_to_delete(&self, at: usize, songs_folder: &Path) -> Option<Deleted> {
@@ -178,39 +145,53 @@ impl crate::App {
             let key = state.song_keys.get(at)?;
             Some(state.libraries.iter().filter(|library| library.has(key)).map(|library| library.id).collect())
         });
-        Some(Deleted {
-            at,
-            file,
-            title,
-            libraries: libraries.unwrap_or_default(),
-            unsaved: self.unsaved.contains(&at),
-        })
+        // A save on its way counts too: one that fails while the song is out isn't tried again.
+        let unsaved = self.holds_changes(at, &file) || self.stamps.is_writing(&file);
+        Some(Deleted { at, file, title, libraries: libraries.unwrap_or_default(), unsaved })
     }
 
     /// Songs deleted whose files the Trash wouldn't take ([`put_away`]): it is said what became of them,
     /// and those whose files couldn't be moved at all are in the list again.
     pub(crate) fn deleted_songs_left(&mut self, left: Vec<Untrashed>) {
-        let Some(running) = self.running.as_mut() else { return };
         let (aside, stay): (Vec<_>, Vec<_>) = left.into_iter().partition(|one| one.aside);
-        let songs = |all: Vec<Untrashed>| all.into_iter().map(|one| one.song).collect::<Vec<Deleted>>();
-        let (aside, stay) = (songs(aside), songs(stay));
-        let state = &mut running.home_state;
-        back_in_the_list(state, &stay);
-        if let Some(said) = aside_words(&aside) {
-            state.notices.warning(said);
-        }
-        if let Some(said) = stay_words(&stay) {
-            // Quitting, there is no window left to say it in: the next start does.
-            if self.quitting.is_some() {
-                crate::whole_file::say(said.clone());
+        let titles = |all: &[Untrashed]| all.iter().map(|one| one.song.title.clone()).collect::<Vec<String>>();
+        let (aside, titles_back) = (titles(&aside), titles(&stay));
+        let stay: Vec<Deleted> = stay.into_iter().map(|one| one.song).collect();
+        self.with_state(|state| back_in_the_list(state, &stay));
+        let logged = format!("{} deleted songs' files are kept in the library, not in the Trash", aside.len());
+        self.say_kept(aside_words(&aside), &logged);
+        self.say_songs_stay(&titles_back);
+        for song in &stay {
+            // Its file changed outside the app before: asked about again, the changes still held.
+            if self.held_songs.contains(&song.at) {
+                self.wait_on(Waiting::Song(song.at));
+            } else if song.unsaved {
+                self.unsaved.push(song.at);
+                self.unsaved_since.get_or_insert_with(Instant::now);
             }
-            let logged = format!("{} deleted songs stay: their files can't be moved", stay.len());
-            state.notices.trouble_logged_as(said, &logged);
         }
-        running.home_window.request_redraw();
-        for song in stay.iter().filter(|song| song.unsaved) {
-            self.unsaved.push(song.at);
-            self.unsaved_since.get_or_insert_with(Instant::now);
+    }
+
+    /// Says that songs (`titles`) couldn't be taken out: their files are where they were.
+    pub(crate) fn say_songs_stay(&mut self, titles: &[String]) {
+        let Some(said) = stay_words(titles) else { return };
+        self.say_at_next_start_too(&said);
+        let logged = format!("{} deleted songs stay: their files can't be moved", titles.len());
+        self.with_state(|state| state.notices.trouble_logged_as(said, &logged));
+    }
+
+    /// Says that something taken out is kept in the library, as the Trash wouldn't take it; the log says
+    /// `logged`.
+    pub(crate) fn say_kept(&mut self, said: Option<String>, logged: &str) {
+        let Some(said) = said else { return };
+        self.say_at_next_start_too(&said);
+        self.with_state(|state| state.notices.warning_logged_as(said, logged));
+    }
+
+    /// Quitting, there is no window left to say it in: the next start does.
+    fn say_at_next_start_too(&self, said: &str) {
+        if self.quitting.is_some() {
+            crate::whole_file::say(said.to_owned());
         }
     }
 }
@@ -339,11 +320,12 @@ mod tests {
         let library = folder("said");
         let songs = vec![deleted(&library, 0, "Harbour"), deleted(&library, 1, "Dawn")];
         let number = songs[0].file.file_stem().unwrap().to_string_lossy().into_owned();
+        let titles: Vec<String> = songs.into_iter().map(|song| song.title).collect();
         for words in [aside_words, stay_words] {
             assert_eq!(words(&[]), None);
-            let one = words(&songs[..1]).unwrap();
+            let one = words(&titles[..1]).unwrap();
             assert!(one.contains("Harbour") && !one.contains(&number), "{one}");
-            assert!(words(&songs).unwrap().starts_with("2 songs "));
+            assert!(words(&titles).unwrap().starts_with("2 songs "));
         }
         let _ = std::fs::remove_dir_all(&library);
     }

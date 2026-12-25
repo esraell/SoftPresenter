@@ -20,13 +20,16 @@
 //!   so only the last says it is new.
 //! - **It stops** if a song pack is being opened, or a song, theme or settings file is saved while
 //!   it works (a file it judged unused may just have become used).
-//! - **Files go to the Trash,** never deleted outright, and the log names each one.
+//! - **Files go to the Trash,** never deleted outright, and the log names each one. What the Trash won't
+//!   take is kept in the library's own folder for that (`put_away.rs`), which is never read or tidied: it
+//!   is out of the way, and said once. One that can't go there either stays, and the rest go on.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use crate::i18n::{tf, tn};
+use crate::put_away::{FOLDER, Kind as Put, Went, put_away};
 use crate::whole_file::LARGEST_OWN;
 use serde_json::Value;
 
@@ -45,9 +48,10 @@ const OPENING_PACK: &str = ".opening-pack-";
 /// `free_songbooks_cli.rs`), each time with an id of its own.
 pub const REMOVING_SONGBOOK: &str = ".removing-songbook-";
 /// Folders at the top of the library that hold no names of pictures: the two tidied, the
-/// Bibles, the command line's socket, presentations being turned into slides, and the NDI
-/// downloaded on Linux.
-const NOT_READ: [&str; 6] = ["Images", "Media", "Bibles", "control", "Converting", "NDI"];
+/// Bibles, the command line's socket, presentations being turned into slides, the NDI
+/// downloaded on Linux, and what the Trash wouldn't take: as in the Trash, a song in there keeps
+/// no picture in use.
+const NOT_READ: [&str; 7] = ["Images", "Media", "Bibles", "control", "Converting", "NDI", FOLDER];
 /// The two folders tidied.
 const TIDIED: [&str; 2] = ["Images", "Media"];
 /// Endings of the app's own files, which must read whole or the tidy stops.
@@ -61,7 +65,7 @@ const DEEPEST: usize = 12;
 
 /// Starts the day's tidy on a thread of its own, if it is due. `outside_songs` are the files of
 /// the songs open this run (those kept outside the library are read for names too). `told` hears
-/// what to tell the operator, only when something went to the Trash. A quiet run (a test, a
+/// what to tell the operator, only when something moved. A quiet run (a test, a
 /// capture) doesn't tidy, unless the testing aid asks.
 pub fn start(quiet: bool, outside_songs: Vec<PathBuf>, told: impl FnOnce(String) + Send + 'static) {
     // Testing aid: SOFTPRESENTER_SWEEP=<days> tidies a quiet copy too, as if that many more days
@@ -89,14 +93,7 @@ pub fn start(quiet: bool, outside_songs: Vec<PathBuf>, told: impl FnOnce(String)
             );
             return;
         }
-        // Each move is logged as it is made, so the log says where every file came from even if
-        // the app quits part of the way through.
-        let mut trash = |path: &Path| -> Result<(), String> {
-            let size = std::fs::symlink_metadata(path).ok().filter(|meta| meta.is_file()).map(|meta| meta.len());
-            to_trash(path)?;
-            crate::applog::event("tidy", &moved_line(&library, path, size));
-            Ok(())
-        };
+        let mut trash = |path: &Path| to_trash(path);
         let outcome = run(&library, &outside_songs, now + ahead.unwrap_or_default(), &mut trash);
         for line in outcome.log_lines() {
             crate::applog::event("tidy", &line);
@@ -110,7 +107,8 @@ pub fn start(quiet: bool, outside_songs: Vec<PathBuf>, told: impl FnOnce(String)
     }
 }
 
-/// Everything the app puts in the Trash goes through this (trash.rs).
+/// Everything the app puts in the Trash goes through this (trash.rs): what is in the library by way of
+/// `put_away.rs`.
 pub use crate::trash::to_trash;
 
 /// True when the library hasn't been tidied in the last day (or the note of when can't be read,
@@ -138,6 +136,12 @@ pub struct Outcome {
     pub moved: Vec<(PathBuf, u64)>,
     /// Half-written files and abandoned song pack folders moved to the Trash.
     pub leftovers: Vec<PathBuf>,
+    /// The pictures and videos the Trash wouldn't take, kept in the library's folder for that.
+    pub aside_media: Vec<(PathBuf, u64)>,
+    /// The leftovers it wouldn't take, kept there too.
+    pub aside_leftovers: Vec<PathBuf>,
+    /// What could be moved to neither, and why: it is where it was.
+    pub stuck: Vec<String>,
     /// Half-written files kept because they may hold the only copy of something, and why.
     pub kept: Vec<String>,
     /// Why the tidy stopped before the end, if it did.
@@ -146,12 +150,14 @@ pub struct Outcome {
     pub unread: bool,
 }
 
-/// The log's line for a file or folder moved to the Trash, with its size if it is a file.
-fn moved_line(library: &Path, path: &Path, size: Option<u64>) -> String {
+/// The log's line for a file or folder moved to the Trash (`aside`: into the library's folder for what
+/// it won't take), with its size if it is a file.
+fn moved_line(library: &Path, path: &Path, size: Option<u64>, aside: bool) -> String {
     let tidied = path.parent().is_some_and(|folder| TIDIED.iter().any(|tidied| folder == library.join(tidied)));
     let size = size.map_or_else(String::new, |size| format!(" ({})", size_words(size)));
     let why = if tidied { "nothing uses it" } else { "it was left over" };
-    format!("moved {} to the Trash{size}; {why}", shown(library, path))
+    let to = if aside { format!("into {FOLDER}") } else { "to the Trash".to_owned() };
+    format!("moved {} {to}{size}; {why}", shown(library, path))
 }
 
 impl Outcome {
@@ -167,32 +173,65 @@ impl Outcome {
             return lines;
         }
         lines.extend(self.kept.iter().cloned());
-        let count = self.moved.len() + self.leftovers.len();
-        match (&self.stopped, count) {
+        if let Some(first) = self.stuck.first() {
+            lines.push(format!("{} stay, as they can't be moved; the first: {first}", self.stuck.len()));
+        }
+        let (count, aside) =
+            (self.moved.len() + self.leftovers.len(), self.aside_media.len() + self.aside_leftovers.len());
+        match (&self.stopped, count + aside) {
             (Some(why), 0) => lines.push(format!("nothing moved: {why}")),
             (Some(why), _) => lines.push(format!("stopped: {why}")),
             (None, _) => {}
         }
-        if count == 0 {
-            if self.stopped.is_none() {
-                lines.push("nothing to move".to_owned());
+        if count + aside == 0 && self.stopped.is_none() && self.stuck.is_empty() {
+            lines.push("nothing to move".to_owned());
+        }
+        let into = format!("into {FOLDER}, as the Trash wouldn't take them");
+        for (count, media, to) in [(count, &self.moved, "to the Trash"), (aside, &self.aside_media, into.as_str())] {
+            if count > 0 {
+                let bytes: u64 = media.iter().map(|(_, size)| size).sum();
+                let s = if count == 1 { "" } else { "s" };
+                lines.push(format!("moved {count} file{s} {to} ({} of pictures and videos)", size_words(bytes)));
             }
-        } else {
-            let bytes: u64 = self.moved.iter().map(|(_, size)| size).sum();
-            lines.push(format!(
-                "moved {count} file{} to the Trash ({} of pictures and videos)",
-                if count == 1 { "" } else { "s" },
-                size_words(bytes)
-            ));
         }
         lines
     }
 
-    /// A short line for the window, only when something went to the Trash.
+    /// A short line for the window, only when something moved: to the Trash, and what it wouldn't take.
     pub fn notice(&self) -> Option<String> {
-        let count = self.moved.len();
-        let videos = self.moved.iter().filter(|(path, _)| crate::media::is_video(path)).count();
-        let bytes: u64 = self.moved.iter().map(|(_, size)| size).sum();
+        let trashed = match Self::what(&self.moved, &self.leftovers) {
+            (Some(media), Some(left)) => Some(tf(
+                "notices.tidy.both",
+                "Tidied the library: {media} and {left} went to the Trash.",
+                &[("media", &media), ("left", &left)],
+            )),
+            (Some(what), None) | (None, Some(what)) => {
+                Some(tf("notices.tidy.one", "Tidied the library: {what} went to the Trash.", &[("what", &what)]))
+            }
+            (None, None) => None,
+        };
+        let aside = match Self::what(&self.aside_media, &self.aside_leftovers) {
+            (Some(media), Some(left)) => Some(tf(
+                "notices.tidy.aside_both",
+                "Tidied the library, but the Trash wouldn\u{2019}t take {media} and {left}. They are in the library\u{2019}s \u{201c}Removed\u{201d} folder, and take up room until you delete them there.",
+                &[("media", &media), ("left", &left)],
+            )),
+            (Some(what), None) | (None, Some(what)) => Some(tf(
+                "notices.tidy.aside",
+                "Tidied the library, but the Trash wouldn\u{2019}t take {what}. Look in the library\u{2019}s \u{201c}Removed\u{201d} folder: what is there takes up room until you delete it.",
+                &[("what", &what)],
+            )),
+            (None, None) => None,
+        };
+        let said: Vec<String> = trashed.into_iter().chain(aside).collect();
+        (!said.is_empty()).then(|| said.join(" "))
+    }
+
+    /// The pictures and videos in words, and the leftovers.
+    fn what(moved: &[(PathBuf, u64)], leftovers: &[PathBuf]) -> (Option<String>, Option<String>) {
+        let count = moved.len();
+        let videos = moved.iter().filter(|(path, _)| crate::media::is_video(path)).count();
+        let bytes: u64 = moved.iter().map(|(_, size)| size).sum();
         let shown = size_words(bytes);
         let size: &[(&str, &str)] = &[("size", &shown)];
         let media = match (count - videos, videos) {
@@ -219,20 +258,44 @@ impl Outcome {
                 size,
             )),
         };
-        let left = match self.leftovers.len() {
+        let left = match leftovers.len() {
             0 => None,
             n => Some(tn("notices.tidy.leftovers", n as u64, "{n} leftover file", "{n} leftover files", &[])),
         };
-        match (media, left) {
-            (Some(media), Some(left)) => Some(tf(
-                "notices.tidy.both",
-                "Tidied the library: {media} and {left} went to the Trash.",
-                &[("media", &media), ("left", &left)],
-            )),
-            (Some(what), None) | (None, Some(what)) => {
-                Some(tf("notices.tidy.one", "Tidied the library: {what} went to the Trash.", &[("what", &what)]))
+        (media, left)
+    }
+
+    /// Puts one file or folder away, notes where it went, and logs it as it is made, so the log says where
+    /// every file came from even if the app quits part of the way through.
+    fn put_away(
+        &mut self,
+        library: &Path,
+        path: PathBuf,
+        kind: Put,
+        trash: &mut dyn FnMut(&Path) -> Result<(), String>,
+    ) {
+        let size = std::fs::symlink_metadata(&path).ok().filter(|meta| meta.is_file()).map(|meta| meta.len());
+        let aside = match put_away(&path, kind, None, library, trash) {
+            Ok(Went::Gone) => return,
+            Ok(Went::ToTrash) => false,
+            Ok(Went::Aside(why)) => {
+                // Why, once: it is the same for all.
+                if self.aside_media.is_empty() && self.aside_leftovers.is_empty() {
+                    crate::applog::problem("tidy", &format!("the Trash didn't take a file: {why}"));
+                }
+                true
             }
-            (None, None) => None,
+            Err(stays) => {
+                self.stuck.push(format!("{} ({})", file_name(&path), stays.why));
+                return;
+            }
+        };
+        crate::applog::event("tidy", &moved_line(library, &path, size, aside));
+        match (kind, aside) {
+            (Put::Media, false) => self.moved.push((path, size.unwrap_or(0))),
+            (Put::Media, true) => self.aside_media.push((path, size.unwrap_or(0))),
+            (_, false) => self.leftovers.push(path),
+            (_, true) => self.aside_leftovers.push(path),
         }
     }
 }
@@ -261,8 +324,8 @@ pub fn run(
     let mut outcome = Outcome::default();
     // How the folders saves land in stand before anything is read: a save while the tidy works
     // changes one, and the tidy then stops.
-    let before = stamps(library);
-    let names = match read_names(library, outside_songs) {
+    let mut before = stamps(library);
+    let mut names = match read_names(library, outside_songs) {
         Ok(names) => names,
         Err(why) => {
             outcome.stopped = Some(why);
@@ -288,11 +351,21 @@ pub fn run(
                 outcome.stopped = Some(why);
                 return outcome;
             }
-            match trash(&path) {
-                Ok(()) => outcome.moved.push((path, meta.len())),
-                Err(e) => {
-                    outcome.stopped = Some(format!("could not move {} to the Trash ({e})", file_name(&path)));
-                    return outcome;
+            let had_folder = library.join(FOLDER).is_dir();
+            outcome.put_away(library, path, Put::Media, trash);
+            // The first the Trash won't take has a folder made for it, which changes the library's own as
+            // a save does: all is read again, so that a save meanwhile is still seen.
+            if !had_folder && library.join(FOLDER).is_dir() {
+                before = stamps(library);
+                names = match read_names(library, outside_songs) {
+                    Ok(names) => names,
+                    Err(why) => {
+                        outcome.stopped = Some(why);
+                        return outcome;
+                    }
+                };
+                if names.whole_folder(&folder) {
+                    break;
                 }
             }
         }
@@ -777,13 +850,8 @@ fn tidy_leftovers(
         }
     }
     for path in found {
-        match trash(&path) {
-            Ok(()) => outcome.leftovers.push(path),
-            Err(e) => {
-                outcome.stopped = Some(format!("could not move {} to the Trash ({e})", file_name(&path)));
-                return;
-            }
-        }
+        let songbook = path.parent().is_some_and(|folder| file_name(folder).starts_with(REMOVING_SONGBOOK));
+        outcome.put_away(library, path, if songbook { Put::Songbook } else { Put::Leftover }, trash);
     }
     // (Only an empty folder is ever taken away.)
     for folder in emptied {
@@ -903,12 +971,12 @@ mod tests {
         assert_eq!(outcome.log_lines(), ["moved 1 file to the Trash (1 KB of pictures and videos)"]);
         // Each move's own line, logged as it is made.
         assert_eq!(
-            moved_line(&library, &library.join(format!("Images/{UNUSED}.png")), Some(2048)),
+            moved_line(&library, &library.join(format!("Images/{UNUSED}.png")), Some(2048), false),
             format!("moved Images/{UNUSED}.png to the Trash (2 KB); nothing uses it")
         );
         assert_eq!(
-            moved_line(&library, &library.join(".opening-pack-1"), None),
-            "moved .opening-pack-1 to the Trash; it was left over"
+            moved_line(&library, &library.join(".opening-pack-1"), None, true),
+            "moved .opening-pack-1 into Removed; it was left over"
         );
     }
 

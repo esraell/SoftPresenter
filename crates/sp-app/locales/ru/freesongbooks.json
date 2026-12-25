@@ -38,6 +38,7 @@
   "freesongbooks.remove_not_started": "Не удалось начать удаление сборника.",
   "freesongbooks.not_installed": "Сборник {name} не установлен.",
   "freesongbooks.trash_folder": "{name} (удалённый сборник)",
-  "freesongbooks.removed": "Сборник {name} удалён, в Корзину перемещено: {songs}.",
-  "freesongbooks.removed_some_kept": "Сборник {name} удалён, в Корзину перемещено: {songs}; остаются в вашей библиотеке как ваши: {kept} (вы их изменили, или их использует список или другая библиотека)."
+  "freesongbooks.removed": "Сборник {name} удалён, из библиотеки убрано: {songs}.",
+  "freesongbooks.removed_some_kept": "Сборник {name} удалён, из библиотеки убрано: {songs}; остаются в ней как ваши: {kept} (вы их изменили, или их использует список или другая библиотека).",
+  "freesongbooks.aside": "Песни сборника {name} не удалось переместить в Корзину, поэтому их файлы в папке Removed библиотеки."
 }

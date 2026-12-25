@@ -79,11 +79,43 @@ fn file_name(id: &str) -> Option<String> {
     (!safe.is_empty() && safe.len() <= 40).then(|| format!("{safe}.spbible"))
 }
 
+/// Moves the file of a Bible (`name`) out of its folder in the library, to the Trash, else into the
+/// library's own folder for that. True when it is there; else the Trash took it, or it was gone. The error is
+/// why the Trash wouldn't take it, and it stays.
+pub(crate) fn put_away(file: &Path, name: &str) -> Result<bool, String> {
+    use crate::put_away::{Kind, Went};
+    let library = file.parent().and_then(Path::parent).unwrap_or(Path::new(""));
+    let said = |became: &str, why: &str| crate::applog::problem("bibles", &format!("a Bible's file {became}: {why}"));
+    match crate::put_away::put_away(file, Kind::Bible, Some(name), library, &mut crate::trash::to_trash) {
+        Ok(Went::ToTrash | Went::Gone) => Ok(false),
+        Ok(Went::Aside(why)) => {
+            said("is kept in the library, not in the Trash", &why);
+            Ok(true)
+        }
+        Err(stays) => {
+            said("stays", &stays.why);
+            Err(stays.refused)
+        }
+    }
+}
+
+/// What an install says (`said`), and, with `aside`, that the earlier copy is kept.
+fn with_the_earlier(said: String, aside: bool) -> String {
+    if !aside {
+        return said;
+    }
+    let kept = t(
+        "bibles.store.aside",
+        "The earlier copy couldn\u{2019}t go to the Trash, so it is in the library\u{2019}s \u{201c}Removed\u{201d} folder.",
+    );
+    format!("{}. {kept}", said.trim_end_matches('.'))
+}
+
 /// Checks that the bytes are a whole Bible and keeps them in the folder under its own short
 /// name for files; returns where, and what the Bible says about itself. With `trash_old`, a
 /// file already there under that name goes to the Trash first, as Remove puts it there, so the
-/// copy replaced can be put back.
-fn install_bytes_in(folder: &Path, bytes: &[u8], trash_old: bool) -> Result<(PathBuf, Info), String> {
+/// copy replaced can be put back; true when the Trash wouldn't take it and the library keeps it.
+fn install_bytes_in(folder: &Path, bytes: &[u8], trash_old: bool) -> Result<(PathBuf, Info, bool), String> {
     let bible = Bible::from_bytes(bytes)?;
     let name = file_name(&bible.info.id)
         .ok_or_else(|| t("bibles.store.no_id", "This Bible file does not say which Bible it is.").to_owned())?;
@@ -104,13 +136,14 @@ fn install_bytes_in(folder: &Path, bytes: &[u8], trash_old: bool) -> Result<(Pat
             &[("error", &crate::notices::write_problem(&e))],
         )
     })?;
+    let mut aside = false;
     if trash_old && path.is_file() {
-        crate::sweep::to_trash(&path).map_err(|e| {
+        aside = put_away(&path, &bible.info.name).map_err(|error| {
             let _ = std::fs::remove_file(&partial);
             tf(
                 "bibles.store.not_trashed",
                 "Could not move the earlier copy to the Trash: {error}",
-                &[("error", &e.to_string())],
+                &[("error", &error)],
             )
         })?;
     }
@@ -123,7 +156,7 @@ fn install_bytes_in(folder: &Path, bytes: &[u8], trash_old: bool) -> Result<(Pat
     })?;
     // The same Bible kept before the rename is replaced, not left beside it.
     let _ = std::fs::remove_file(path.with_extension("pcbible"));
-    Ok((path, bible.info))
+    Ok((path, bible.info, aside))
 }
 
 /// True for a SoftPresenter Bible file.
@@ -300,14 +333,14 @@ fn install_imported(
         None => known.free(folder, &sp_bible::import::id_from(&details.short, &details.name))?,
     };
     let bible = imported.bible(&id, details);
-    let (kept, info) = install_bytes_in(folder, &bible.to_bytes(), trash && again.is_some())?;
+    let (kept, info, aside) = install_bytes_in(folder, &bible.to_bytes(), trash && again.is_some())?;
     let said = imported.summary(&info.name);
     let said = match again {
         // "Installed X (…)" says "Replaced your earlier X (…)" instead.
         Some(_) => format!("Replaced your earlier {}", said.trim_start_matches("Installed ")),
         None => said,
     };
-    Ok(Opened::Installed(kept, info, said))
+    Ok(Opened::Installed(kept, info, with_the_earlier(said, aside)))
 }
 
 /// Installs a SoftPresenter Bible file the operator has. Its own short name for files is kept
@@ -362,13 +395,13 @@ fn install_own_file(folder: &Path, path: &Path, known: &Known, trash: bool) -> R
     } else {
         (bytes, false)
     };
-    let (kept, info) = install_bytes_in(folder, &bytes, trash && replacing)?;
+    let (kept, info, aside) = install_bytes_in(folder, &bytes, trash && replacing)?;
     let said = if replacing {
         tf("bibles.store.replaced", "Replaced your earlier {name}.", &[("name", &info.name)])
     } else {
         tf("bibles.store.installed", "Installed the {name}.", &[("name", &info.name)])
     };
-    Ok(Opened::Installed(kept, info, said))
+    Ok(Opened::Installed(kept, info, with_the_earlier(said, aside)))
 }
 
 /// Downloads a Bible's file, trying once more if the first try fails or comes back short.
@@ -415,7 +448,7 @@ fn download_into(folder: &Path, address: &str, id: &str, expected_checksum: &str
         )
         .to_owned());
     }
-    install_bytes_in(folder, &bytes, false)
+    install_bytes_in(folder, &bytes, false).map(|(path, info, _)| (path, info))
 }
 
 /// How a download ended: the Bible's short name for files, and the installed file or why not.
@@ -730,13 +763,13 @@ B043C003V016\t43\t3\t16\tСлова для перевірки, і ще її сл
     #[test]
     fn a_bible_is_installed_under_its_own_name_and_rubbish_is_refused() {
         let folder = empty_folder("install");
-        let (path, info) = install_bytes_in(&folder, &small_bible("tb"), false).unwrap();
+        let (path, info, _) = install_bytes_in(&folder, &small_bible("tb"), false).unwrap();
         assert_eq!(path, folder.join("tb.spbible"));
         assert_eq!(info.name, "Test Bible");
         assert!(Bible::from_bytes(&std::fs::read(&path).unwrap()).is_ok());
         assert!(install_bytes_in(&folder, b"not a bible", false).is_err());
         // A file that names itself with a path still lands inside the folder.
-        let (path, _) = install_bytes_in(&folder, &small_bible("../escape"), false).unwrap();
+        let (path, ..) = install_bytes_in(&folder, &small_bible("../escape"), false).unwrap();
         assert_eq!(path, folder.join("escape.spbible"));
         let _ = std::fs::remove_dir_all(&folder);
     }

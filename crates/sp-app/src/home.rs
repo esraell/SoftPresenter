@@ -1642,10 +1642,11 @@ impl BiblePage {
         true
     }
 
-    /// Removes a downloaded Bible, and points any row that used it at the first Bible.
-    pub fn remove_bible(&mut self, index: usize) {
+    /// Removes a downloaded Bible, and points any row that used it at the first Bible. Gives what the
+    /// notices should say, if its file isn't in the Trash.
+    pub fn remove_bible(&mut self, index: usize) -> Option<String> {
         match self.shelf.remove(index) {
-            Ok(()) => {
+            Ok(kept) => {
                 // A row that showed the Bible removed goes, and the rows close up (one always
                 // stays, showing the first Bible); the rest keep theirs.
                 let lost = self.rows.iter().any(|row| row.bible == Some(index));
@@ -1667,8 +1668,12 @@ impl BiblePage {
                 } else {
                     self.made_with.clear();
                 }
+                kept
             }
-            Err(problem) => self.options.problem = Some(problem),
+            Err(problem) => {
+                self.options.problem = Some(problem);
+                None
+            }
         }
     }
 
@@ -5878,8 +5883,10 @@ fn home_view(
         if bible.options.manage_open {
             crate::bible::manage_bibles(ui.ctx(), &mut bible.options, &mut bible.shelf, &mut bible.downloads);
         }
-        if let Some(index) = bible.options.remove.take() {
-            bible.remove_bible(index);
+        if let Some(index) = bible.options.remove.take()
+            && let Some(kept) = bible.remove_bible(index)
+        {
+            state.notices.warning(kept);
         }
         // Bible files that don't say what they are: each asked about in turn, then installed on
         // a thread of its own (`main.rs` starts it).
@@ -12635,8 +12642,10 @@ fn bible_bar(
         if let Some((index, layout)) = picked {
             state.theme_request = Some(ThemeRequest::UseForBible(index, layout));
         }
-        if let Some(index) = state.bible.options.remove.take() {
-            state.bible.remove_bible(index);
+        if let Some(index) = state.bible.options.remove.take()
+            && let Some(kept) = state.bible.remove_bible(index)
+        {
+            state.notices.warning(kept);
         }
     }
 }

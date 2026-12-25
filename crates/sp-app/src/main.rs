@@ -133,6 +133,7 @@ mod pptx;
 mod private_folder;
 mod pro_media;
 mod props;
+mod put_away;
 mod put_song;
 mod quick_help;
 mod quit_watch;
@@ -19269,6 +19270,9 @@ impl App {
         if gone.is_empty() {
             return;
         }
+        // Their last words go with them.
+        self.take_pending_edit();
+        self.save_before_delete(&gone);
         // What was taken out of a playlist just before goes in the history first, to be cleaned
         // of these songs with the rest.
         self.keep_removed();
@@ -20461,9 +20465,10 @@ impl App {
         self.answer_held();
         self.hand_over_since();
         self.wait_for_saves();
-        // (Songs whose files stay after all are in their libraries again: see `quit`.)
+        // (Songs whose files stay after all are in their libraries again, their last words with them:
+        // see `quit`, where the next turn of the loop hands them over.)
         if self.take_in_stays() {
-            self.hand_over_lists(true);
+            self.hand_over_since();
             self.wait_for_saves();
         }
         // A song the writer refused as it finished (its file changed outside meanwhile) is held
