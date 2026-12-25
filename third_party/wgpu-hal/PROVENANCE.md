@@ -26,7 +26,7 @@ here.
 ## What was changed
 
 Marked `SoftPresenter:` in the source: in the Metal layer (`src/metal`), for the reason above,
-in the OpenGL layer (`src/gles`), and in how long a window's next picture is waited for,
+in the OpenGL layer (`src/gles`), in the queue an Intel Mac's windows are shown through, and in how long a window's next picture is waited for,
 each under its own heading below. Removed from the published
 crate: `Cargo.lock`, `Cargo.toml.orig` and `.cargo-ok`. One file of the published
 crate has Windows line endings (`src/vulkan/descriptor.rs`); git keeps it with Unix ones, as the
@@ -145,6 +145,33 @@ the changes add none.
 - **A testing aid:** `patience::next_picture_late` has the next picture a thread takes through
   Vulkan on Windows or DirectX 12 be ready so much later, for SoftPresenter's
   `SOFTPRESENTER_LATE_FENCE`. It only sleeps; nothing else calls it.
+
+## The queue a window's pictures are shown through (Metal, Intel Macs)
+
+- **`src/metal/shown_through.rs` (new), `mod.rs`, `surface.rs`:** in a build for Intel Macs each
+  surface shows its pictures through a queue of its own. The published crate shows them through
+  the queue all drawing goes to. The order is kept by the graphics, with an event the drawing's
+  queue signals and the surface's waits for; no thread waits. The queue goes with the surface, and
+  is made anew for another device. When no queue or event can be had, the picture is shown as in
+  the published crate, as it is on every other computer. The change adds no `unsafe`.
+
+  Why: on an iMac of 2015 (Radeon R9 M395, macOS 12.7.6) a picture shown by itself, a second or so
+  from the ones around it, could leave the drawing's queue standing. By Metal's own times, what the
+  screens handed over next was taken on by the system up to 1.1 s later and then took 2.5 ms, while
+  small pieces of work on another queue were taken on at once. Measured on 24 December 2026, with
+  two displays, a slide changed 60 to 160 ms after such a picture, and late meaning 300 ms or more
+  from the key to the slide: with the operator's window drawn and shown once a second, 13 of 38 late;
+  drawn and not shown, 0 of 52; only cleared and shown, 12 of 30; shown through a queue of its
+  own, 0 of 51 (this one by a test build's first form of the change, for that window alone).
+
+  As it is here, on the same iMac on 25 December 2026, for every window: no late slide, and of a film
+  of 60 pictures a second 41 of 46,121 were not shown, against 1,363 of 46,082 without it (45 plays
+  each, by turns). It takes 4 to 10 hundredths more of one processor core while a film plays in most
+  arrangements. A dissolve over a film then draws up to 113 pictures a second on a 60 Hz display,
+  where the standing queue had held it to 62; with no film it draws about 150 with the change or
+  without.
+
+  The tests in `shown_through.rs` are not run with the workspace's, as this crate is not in it.
 
 ## A testing aid: the device removed (DirectX 12)
 

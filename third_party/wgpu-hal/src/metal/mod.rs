@@ -25,6 +25,7 @@ mod command;
 mod conv;
 mod device;
 mod library_from_metallib;
+mod shown_through;
 mod surface;
 mod time;
 
@@ -649,6 +650,8 @@ pub struct Surface {
     render_layer: Mutex<Retained<CAMetalLayer>>,
     swapchain_format: RwLock<Option<wgt::TextureFormat>>,
     extent: RwLock<wgt::Extent3d>,
+    // SoftPresenter: see `shown_through`.
+    shown_through: shown_through::ShownThrough,
 }
 
 unsafe impl Send for Surface {}
@@ -806,13 +809,14 @@ impl crate::Queue for Queue {
     }
     unsafe fn present(
         &self,
-        _surface: &Surface,
+        surface: &Surface,
         texture: SurfaceTexture,
     ) -> Result<(), crate::SurfaceError> {
         autoreleasepool(|_| {
             // We do not bother adjusting `command_buffer_created_not_submitted`
             // because we immediately commit this buffer.
-            let command_buffer = self.shared.raw.commandBuffer().unwrap();
+            // SoftPresenter: on an Intel Mac, from a queue of the surface's own.
+            let command_buffer = surface.shown_through.command_buffer(&self.shared.raw);
             command_buffer.setLabel(Some(ns_string!("(wgpu internal) Present")));
 
             // https://developer.apple.com/documentation/quartzcore/cametallayer/1478157-presentswithtransaction?language=objc

@@ -399,7 +399,8 @@ process, and nextest gives each test a process of its own). One test alone:
   each wait over a second for the log, and never panics again while a panic unwinds it, and so
   that a window's picture over a second late through Vulkan on Windows is asked for again instead
   of the graphics device being taken for lost, wgpu's issue 9029, mended in its pull request 11000
-  but in no release yet) are not workspace crates either; naga has no `unsafe` code, wgpu-hal carries its own throughout (calls
+  but in no release yet, and so that an Intel Mac's windows are each shown through a graphics queue
+  of their own, where one picture could hold up the audience's next slide) are not workspace crates either; naga has no `unsafe` code, wgpu-hal carries its own throughout (calls
   into the systems' graphics), and changes made to them here add no `unsafe` block. The owner agreed to
   carrying them, with wgpu-hal's `unsafe` code of its own, on 2026-11-28. wgpu has the fault as
   its issue 5827, with a fix proposed in its pull request 10731, and the short wait as its issue
