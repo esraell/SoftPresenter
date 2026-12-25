@@ -15482,7 +15482,7 @@ mod tests {
         if sp_ndi::pretending() {
             return true;
         }
-        let data = std::env::temp_dir().join(format!("sp-ndi-film-{}-{test}", std::process::id()));
+        let data = crate::test_folder::folder().join(format!("sp-ndi-film-{}-{test}", std::process::id()));
         let ran = std::process::Command::new(std::env::current_exe().expect("this test program"))
             .arg(format!("output::tests::{test}"))
             .args(["--exact", "--nocapture", "--test-threads=1"])
