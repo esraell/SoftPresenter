@@ -3,7 +3,8 @@
 //! the tests drive it with made-up times, so none of them sleeps.
 //!
 //! - **Hello:** a hello with an id of ours; the switcher answers accepted (`0x02`) or no room
-//!   (`0x03`); we acknowledge, and take the session id its packets then carry.
+//!   (`0x03`); we acknowledge, again until its state comes (it may wait for that and say nothing),
+//!   and take the session id its packets then carry.
 //! - **Packets** that ask for it are acknowledged (within a few milliseconds, or at once after
 //!   16), handed on in order, kept when they come early and acknowledged again when they come
 //!   twice.
@@ -58,6 +59,9 @@ impl Default for Timing {
 
 /// Packets acknowledged at once when this many wait.
 const ACK_AT_ONCE: u32 = 16;
+/// The switcher's "accepted" is acknowledged again this often while nothing has come after it, and
+/// this many times at most.
+const ACCEPTED_AGAIN: (Duration, u32) = (Duration::from_millis(200), 10);
 /// How far ahead of its turn a packet may come and be kept.
 const EARLY_KEPT: u16 = 256;
 /// How many of our packets may wait for their acknowledgement.
@@ -115,6 +119,9 @@ pub struct Session {
     said_hello_as: u16,
     /// The session id the switcher gave, once one of its packets carried it.
     session: Option<u16>,
+    /// While nothing has come after "accepted": its packet's id, when it is acknowledged again, and
+    /// how many times more.
+    accepted: Option<(u16, Instant, u32)>,
     next_id: u16,
     last_received: u16,
     early: BTreeMap<u16, Vec<u8>>,
@@ -139,6 +146,7 @@ impl Session {
             hello_id: seed & 0x7fff,
             said_hello_as: 0,
             session: None,
+            accepted: None,
             next_id: 1,
             last_received: 0,
             early: BTreeMap::new(),
@@ -181,11 +189,13 @@ impl Session {
     pub fn goodbye(&mut self) {
         self.say_goodbye();
         self.phase = Phase::Closed;
+        self.accepted = None;
         self.in_flight.clear();
         self.early.clear();
     }
 
     fn forget(&mut self) {
+        self.accepted = None;
         self.next_id = 1;
         self.last_received = 0;
         self.early.clear();
@@ -299,6 +309,7 @@ impl Session {
                 self.last_heard = now;
                 self.last_received = header.id % wire::MAX_ID;
                 self.to_send.push(wire::ack(self.said_hello_as, header.id));
+                self.accepted = Some((header.id, now + ACCEPTED_AGAIN.0, ACCEPTED_AGAIN.1));
                 out.push(Out::Opened);
             }
         }
@@ -319,6 +330,7 @@ impl Session {
             None if header.session == self.said_hello_as => {}
             None => self.session = Some(header.session),
         }
+        self.accepted = None;
         self.last_heard = now;
         if header.flags & wire::RESEND_REQUEST != 0 && !self.resend_from(header.resend_from % wire::MAX_ID, now) {
             self.lost(Lost::AskedToRestart, now, out);
@@ -374,6 +386,12 @@ impl Session {
             Phase::Open => {
                 if self.ack_due.is_some_and(|due| now >= due) {
                     self.ack_now();
+                }
+                if let Some((id, due, left)) = self.accepted
+                    && now >= due
+                {
+                    self.to_send.push(wire::ack(self.said_hello_as, id));
+                    self.accepted = (left > 1).then_some((id, now + ACCEPTED_AGAIN.0, left - 1));
                 }
                 let silence = self.timing.silence;
                 let overdue = |since: Instant| now.saturating_duration_since(since) >= silence;
@@ -446,6 +464,39 @@ mod tests {
         other[3] = 0x09;
         assert!(session.received(&other, start).is_empty());
         session.tick(start + ms(50));
+        assert!(session.take_datagrams().is_empty());
+    }
+
+    /// The acknowledgement of "accepted" got lost, and the switcher sends nothing until it has it:
+    /// it is said again until the state comes, a few times at most, and no longer after that.
+    #[test]
+    fn accepted_is_acknowledged_again_until_the_state_comes() {
+        let start = Instant::now();
+        let mut session = open(start);
+        session.tick(start + ms(199));
+        assert!(session.take_datagrams().is_empty(), "the state may be on its way");
+        for time in 1..=3 {
+            assert!(session.tick(start + ms(200 * time)).is_empty());
+            assert_eq!(session.take_datagrams(), [wire::ack(HELLO_ID, 0)], "time {time}");
+        }
+        session.received(&data(1, &[]), start + ms(610));
+        session.tick(start + ms(615));
+        assert_eq!(session.take_datagrams(), [wire::ack(GIVEN, 1)]);
+        session.tick(start + ms(2000));
+        assert!(session.take_datagrams().is_empty(), "the state came");
+
+        // It never comes: ten times, then nothing until the silence ends the conversation.
+        let mut session = open(start);
+        let mut said = 0;
+        for time in 1..=490 {
+            assert!(session.tick(start + ms(10 * time)).is_empty());
+            said += session.take_datagrams().len();
+        }
+        assert_eq!(said, 10);
+        assert_eq!(session.tick(start + ms(5000)), [Out::Lost(Lost::Silence)]);
+        session.take_datagrams();
+        // The new hello isn't answered yet: nothing of the old conversation is said.
+        session.tick(start + ms(5300));
         assert!(session.take_datagrams().is_empty());
     }
 
