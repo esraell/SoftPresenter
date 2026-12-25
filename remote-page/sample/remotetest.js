@@ -300,6 +300,13 @@
         const i = REMOTE.sent.length; el.click(); await wait(20); const sent = sentSince(i).filter(x => /^go /.test(x)).join('|'); ev('#outStage', PointerEvent, 'pointercancel', { pointerId: 21, pointerType: 'touch' }); await wait(40); app.songs.A = song; app.library(); await app.read('A'); return [old, sent]; };
       let [old, sent] = await hold([first, ...song]); ok(`Enter on a slide with a finger on another key, one put in before it: that slide (${old} · ${sent})`, old && sent === aim('A', 1));
       [old, sent] = await hold([song[0], song[2]]); ok(`deleted: nothing goes up (${old} · ${sent})`, old && !sent); }
+    // a key named by its place in a list: Edit on a slide, and a song found, with a slide put in before it during the press
+    { const song = app.songs.A, first = { id: app.slide('A', 0), group: 'Intro', words: 'A 0' }, had = [A.editSlide, A.findSong, A.menu]; let got = ''; A.editSlide = A.findSong = A.menu = args => { got = args.join(); };
+      const find = words => { q('#find').value = words; renderFind(); }, press = async (sel, mid) => { got = ''; const el = q(sel); el.dispatchEvent(new PointerEvent('pointerdown', at)); app.songs.A = [first, ...song]; app.library(); await app.read('A'); if (mid) mid(); el.dispatchEvent(new PointerEvent('pointerup', at)); (el.isConnected ? el : document.body).dispatchEvent(new MouseEvent('click', at)); await wait(40); const did = got; app.songs.A = song; app.library(); await app.read('A'); await wait(40); return did; }, K = 'ru' + app.uid('A');
+      try { let did = await press(`#slides [data-a="editSlide:${K},1"]`); ok(`Edit is for the slide it was pressed on (${did})`, did === `${K},2`);
+        if (q(`#slides [data-a="menu:slide,${K},1"]`)) { did = await press(`#slides [data-a="menu:slide,${K},1"]`); ok(`and so is More (${did})`, did === `slide,${K},2`); }
+        find('A 2'); const row = all('#found [data-a^="findSong:"]').find(e => e.dataset.a.endsWith(',1')); did = row ? await press(`#found [data-a="${row.dataset.a}"]`, renderFind) : 'no such row'; ok(`a slide found is still that slide (${did})`, !!row && did === row.dataset.a.slice(9).replace(/,1$/, ',2'));
+      } finally { [A.editSlide, A.findSong, A.menu] = had; find(''); } }
     // the tile of a slide sung again goes by its place in the order sung: that is changed under the press
     { const s = app.deck('A').song, order = (...n) => { s.arrangements = [{ id: 'x', groups: n.map(k => `Verse ${k}`) }]; s.arrangement = 'x'; deckCache = null; render(); }, again = n => `[data-a="goAt:ru${app.uid('A')},${n}"]`;
       order(1, 2, 1); sent = await tap(again(2)); ok(`a verse sung again goes up (${sent})`, sent === aim('A', 0));
@@ -857,6 +864,8 @@
     ok('Next and Prev after it send next and previous, never a song or an item', sentSince(k).join('|') === 'next --going-on|previous --going-on');
     click('#phBible [data-a="phBBack"]'); await wait();
     ok('the passage is kept under Looked up', /Johannes 3,16-17/.test(q('#phBible .ph-b-recent').textContent) && shows(k).length === 0);
+    { const m = phBR(), at = { bubbles: true, cancelable: true, button: 0, detail: 1 }, other = { ref: 'Mark 1:1-2', passage: 'Mark 1:1-2' }; m.recent = [other, m.recent[0]]; phBibleDraw(); const el = q('#phBible [data-a="phBLook:1"]'), i = REMOTE.sent.length, want = m.recent[1].ref;
+      el.dispatchEvent(new PointerEvent('pointerdown', at)); m.recent = [m.recent[1], other]; phBibleDraw(); el.dispatchEvent(new PointerEvent('pointerup', at)); el.dispatchEvent(new MouseEvent('click', at)); await wait(80); ok(`one pressed there is looked up, wherever it stands by then (${sentSince(i)[0]})`, sentSince(i)[0] === `bible text ${want}`); }
   }));
   await run('The phone’s Bible: Show is there only for the passage the field names', () => phoneBible(async p => {
     p.answer = () => B_FOUND('John 3:16-17'); await p.look('jn 3 16-17');
@@ -1266,6 +1275,8 @@
     ok('words that are no reference are sent as bible search', sentSince(i).join('|') === 'bible search love of God');
     ok('the verses found are listed, and nothing can be shown from them', all('#brBody .bi-hit').length === 2 && /2 verses/.test(q('#brHead .bi-title').textContent) && !p.ring());
     i = REMOTE.sent.length; click('phBHit:0'); await wait(80); ok('one clicked is looked up', sentSince(i)[0] === 'bible text John 3:16' && !!p.ring() && !q('#brBody .bi-hit') && shown(i).length === 0);
+    { await p.fresh(); await p.look('love of God'); const el = q('#brBody [data-a="phBHit:0"]'), at = { bubbles: true, cancelable: true, button: 0, detail: 1 }, m = phBR(); i = REMOTE.sent.length; el.dispatchEvent(new PointerEvent('pointerdown', at)); m.hits = { ...m.hits, verses: [...m.hits.verses].reverse() }; brDraw();
+      el.dispatchEvent(new PointerEvent('pointerup', at)); el.dispatchEvent(new MouseEvent('click', at)); await wait(80); ok(`and the one pressed, when the list has another order by then (${sentSince(i)[0]})`, sentSince(i)[0] === 'bible text John 3:16'); }
     p.hits = []; await p.look('xyzzy'); ok('none found is said, in the app’s words', /No verse holds those words/.test(q('#brSays').textContent) && all('#brBody .verse').length === 20);
     i = REMOTE.sent.length; await p.look('Romans'); ok('a book’s name alone is that book, not words', sentSince(i)[0] === 'bible text Romans 1');
   }));
