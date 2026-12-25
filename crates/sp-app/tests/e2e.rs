@@ -10438,7 +10438,9 @@ fn the_media_and_audio_commands_answer_as_they_always_have() {
     let mut said = Vec::new();
     for words in commands {
         let reply = copy.sp(words);
-        let mut line = format!("{} => ", words.join(" ").replace(&root, "ROOT"));
+        // (A path's separators as the list below has them, on Windows too.)
+        let asked = words.join(" ").replace(&root, "ROOT").replace("ROOT\\files\\", "ROOT/files/");
+        let mut line = format!("{asked} => ");
         match (&reply.ok, &reply.code) {
             (true, _) => line.push_str("ok"),
             (false, code) => line.push_str(code.as_deref().unwrap_or("refused")),
