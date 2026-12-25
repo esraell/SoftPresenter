@@ -873,15 +873,12 @@ impl List {
             .map_err(|e| e.to_string())
     }
 
-    /// Its files by the names `usual` gives them. On Windows 1.1.0 and before kept a file added by a
+    /// Its files by the names `usual` gives them. On Windows 1.0.2 and before kept a file added by a
     /// command by a longer name than one added in the window: the same file was two to the bin and its
     /// playlists.
     fn named_usually(mut self, usual: impl Fn(&Path) -> PathBuf) -> List {
         for entry in &mut self.entries {
             entry.path = usual(&entry.path);
-            if let Some(from) = &mut entry.copied_from {
-                from.path = usual(&from.path);
-            }
         }
         for playlist in &mut self.playlists {
             let mut seen = HashSet::new();
@@ -1658,8 +1655,6 @@ mod tests {
         image::RgbaImage::from_pixel(width, height, image::Rgba([10, 200, 30, 255])).save(path).unwrap();
     }
 
-    /// An item located: each media playlist that named its old file names the new one in the
-    /// same place, and one that had both keeps one.
     #[test]
     fn a_file_kept_by_two_names_is_one_file_again() {
         let id = Uuid::new_v4();
@@ -1682,6 +1677,8 @@ mod tests {
         assert_eq!(playlist.own_seconds(Path::new("/m/a.png")), Some(5));
     }
 
+    /// An item located: each media playlist that named its old file names the new one in the
+    /// same place, and one that had both keeps one.
     #[test]
     fn an_item_located_is_renamed_in_the_media_playlists_in_its_place() {
         let playlist = |files: &[&str]| Playlist {
