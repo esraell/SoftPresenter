@@ -2596,7 +2596,7 @@ fn steady(run: &Run, reply: &Value) -> String {
     if data.as_object().is_some_and(|fields| !fields.is_empty()) || data.is_array() {
         said.push_str(&format!(" | {data}"));
     }
-    let mut said = said.replace(&*run.root.to_string_lossy(), "FOLDER");
+    let mut said = with_folder_named(run, &said);
     // The day in the name of the folder a tidy keeps the songs' files in.
     const BACKUP: &str = "Backup before tidying ";
     let mut from = 0;
@@ -4255,9 +4255,32 @@ fn object_things(run: &Run, copy: &Copy<'_>) {
     copy.ok(&["media", "add", &picture.to_string_lossy()]);
 }
 
-/// The words of a step, with the test's folder where it says `FOLDER`.
+/// The words of a step, with the test's folder where it says `FOLDER`: with `/` on Windows too,
+/// which takes it, as a `\` in a step's JSON would begin an escape.
 fn in_folder(run: &Run, words: &[&str]) -> Vec<String> {
-    words.iter().map(|word| word.replace("FOLDER", &run.root.to_string_lossy())).collect()
+    let folder = run.root.to_string_lossy();
+    let folder = if cfg!(windows) { folder.replace('\\', "/") } else { folder.into_owned() };
+    words.iter().map(|word| word.replace("FOLDER", &folder)).collect()
+}
+
+/// `said` with the test's folder as `FOLDER`, and `/` in the paths in it, as the replies are pinned:
+/// on Windows a path has `\`, two of them in JSON, or `/` where the step gave it so.
+fn with_folder_named(run: &Run, said: &str) -> String {
+    let folder = run.root.to_string_lossy();
+    if !cfg!(windows) {
+        return said.replace(&*folder, "FOLDER");
+    }
+    let said = said.replace(&folder.replace('\\', "\\\\"), "FOLDER").replace(&*folder, "FOLDER");
+    let said = said.replace(&folder.replace('\\', "/"), "FOLDER");
+    let mut parts = said.split("FOLDER");
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let (path, rest) = part.split_at(part.find(['"', '\n']).unwrap_or(part.len()));
+        out.push_str("FOLDER");
+        out.push_str(&path.replace("\\\\", "/").replace('\\', "/"));
+        out.push_str(rest);
+    }
+    out
 }
 
 /// What the steps give away of where a source reads and an output sends, of a header and of a
@@ -7010,7 +7033,9 @@ fn an_assistant_is_told_no_files_of_anothers_job_and_no_canva_integration() {
     let token = read(&copy);
     let kept = "The old file is kept as ";
     let whole = copy.ok(&["notices"]).data().to_string();
-    assert!(whole.contains(&format!("{kept}/")), "the computer is told where: {whole}");
+    let folder = run.root.file_name().expect("the test's folder").to_string_lossy().into_owned();
+    let told = whole.split_once(kept).and_then(|(_, after)| after.split_once("screens"));
+    assert!(told.is_some_and(|(path, _)| path.contains(&folder)), "the computer is told where: {whole}");
     let notices = unhurried(&copy, &token, &["notices"]).to_string();
     assert!(notices.contains(&format!("{kept}screens")), "its name alone: {notices}");
     // Read from the test copy's own file a moment after the start.
