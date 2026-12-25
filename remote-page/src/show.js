@@ -385,7 +385,7 @@ function pickSlide(key, s, run) {
   const p = state.picked.deck === key ? state.picked : { deck: key, set: [], anchor: s };
   if (run && p.anchor != null) { const [a, b] = [Math.min(p.anchor, s), Math.max(p.anchor, s)]; p.set = []; for (let i = a; i <= b; i++) p.set.push(i); }
   else { p.set.includes(s) ? p.set.splice(p.set.indexOf(s), 1) : p.set.push(s); p.anchor = s; }
-  state.picked = p; render();
+  p.read = (deckByKey(key).slides || [])[p.set[0]]; state.picked = p; render();
 }
 const targets = (key, s) => state.picked.deck === key && state.picked.set.includes(s) ? [...state.picked.set].sort((a, b) => a - b) : [s];
 A.goAt = ([key, q]) => { state.picked = { deck: null, set: [] }; state.cue = null; go(key, +q); };

@@ -337,7 +337,7 @@ function remotePlaylists() {
   if (!DOC.playlists.length) DOC.playlists = [{ id: nameId('rpl', front.name || ''), name: shown(front) || 'Playlist', front: true, items: frontItems }];
   const libSongs = remoteLibrarySongs();
   DOC.songs = [...songs.values(), ...libSongs];
-  const open = state.src.type === 'lib' && remoteSong(state.openSong); if (open) state.openSong = open.id;      // the song open in a library stays open when the library changes, and its page id with it
+  const open = state.src.type === 'lib' && remoteSong(state.openSong); if (open) { for (const m of [state.cue, state.picked]) if (m && m.deck === 'lib-' + state.openSong) m.deck = 'lib-' + open.id; state.openSong = open.id; }      // the song open in a library stays open when the library changes, and its page id with it
   // A library's songs are read when it is opened; its count comes before, with those that can't be found among them (null: not known).
   DOC.libraries = ((P.library || {}).libraries || []).map(l => { const read = REMOTE.libs[l.name], songs = read ? read.songs.map(x => libKey(x.id)) : [];
     return { id: nameId('rl', l.name), name: l.name, songs, count: Number.isInteger(l.songs) ? Math.max(0, l.songs - (Number.isInteger(l.missing) ? l.missing : 0)) : read ? songs.length : null }; });

@@ -92,6 +92,18 @@
     app.listed = ['X']; app.library(); await until(() => librarySongs().length === 1 && !REMOTE.waiting.size); await wait(40); sent = await app.enter(); ok(`deleted there, no other song goes up in its place (${open()} ${sent})`, !open() && !sent);
     click(`openSong:${name('X').id}`); await read(); await wait(40); sent = await app.enter(); ok(`and one opened after that does (${sent})`, sent === `go ${app.sid('X')} 1`);
   }));
+  await run('Enter never shows another slide than the one marked', () => atComputer(async app => {
+    const A = 'ru' + app.uid('A'), song = app.songs.A, more = [{ id: 'A0', group: 'Intro', words: 'A 0' }, ...song], put = async slides => { app.songs.A = slides; app.library(); await app.read('A'); }, marks = () => (state.cue ? 1 : 0) + state.picked.set.length, aim = `go --aim ${app.uid('A')} `;
+    app.put(['A', 'B']); await app.read('A'); state.openItem = A;
+    for (const [what, mark] of [['cued', s => { setCue(A, null, s); render(); }], ['picked', s => pickSlide(A, s)]]) {
+      const none = () => { state.cue = null; state.picked = { deck: null, set: [] }; render(); };
+      mark(1); await put(more); let sent = await app.enter(); ok(`a slide put in before the one ${what}: nothing goes up, and the mark goes (${sent})`, !sent && !marks()); none(); mark(2); sent = await app.enter(); ok(`marked again, it goes up (${sent})`, sent === aim + 3); none();
+      await put(song); mark(1); app.held = []; app.songs.A = more; app.library(); await wait(40); sent = await app.enter(); ok(`nothing by a number while the song is read again (${sent})`, !sent && marks() === 1); app.release(); await app.read('A'); none();
+      await put(song); mark(1); await put([song[0]]); sent = await app.enter(); ok(`the one ${what} deleted: nothing goes up (${sent})`, !sent && !marks()); none();
+      await put(song); mark(1); await put([song[0], { ...song[1], words: 'A 2 mended' }, song[2]]); sent = await app.enter(); ok(`another word in it, or a change elsewhere, and it goes up at once (${sent})`, sent === aim + 2); none(); await put(song); }
+    click('src:lib,all'); await until(() => !!REMOTE.library && librarySongs().length === 2); const y = librarySongs().find(s => s.title === 'Y'), read = () => until(() => decks()[0] && decks()[0].song.loaded && !REMOTE.waiting.size);
+    click(`openSong:${y.id}`); await read(); setCue('lib-' + y.id, 2); render(); app.library(); await read(); await wait(40); const sent = await app.enter(); ok(`one cued in All Songs is still the one after the library has changed (${sent})`, sent === `go ${app.sid('Y')} 3`);
+  }));
   // A passage's slides change in number when the theme does, or when its split comes late: they are read again, and a tap says
   // what it was counted in, so the app never answers it with another verse.
   await run('A passage split another way', async () => {
