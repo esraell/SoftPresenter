@@ -191,11 +191,13 @@
   "ready.unchecked.airplay": "AirPlay: Noch zeigt niemand seinen Bildschirm. Lass das iPhone, iPad oder den Mac sich verbinden und prüfe dann noch einmal.",
   "ready.seen.airplay_open": "AirPlay lässt jedes Gerät in diesem Netzwerk herein, ohne dich zu fragen",
   "ready.seen.airplay": "AirPlay: Ein Gerät zeigt seinen Bildschirm",
-  "ready.hard_to_read": "{name}: Folie {slides} ist aus der letzten Reihe schwer zu lesen. Setze weniger Zeilen darauf oder mach den Text im Design größer.",
-  "ready.hard_to_read_many": "{name}: Die Folien {slides} sind aus der letzten Reihe schwer zu lesen. Setze weniger Zeilen darauf oder mach den Text im Design größer.",
-  "ready.hard_to_read_own": "{name}: Folie {slides} ist aus der letzten Reihe schwer zu lesen. Setze weniger Zeilen darauf oder mach den Text größer.",
-  "ready.hard_to_read_own_many": "{name}: Die Folien {slides} sind aus der letzten Reihe schwer zu lesen. Setze weniger Zeilen darauf oder mach den Text größer.",
   "ready.theme_too_small": "Der Text ist zu klein für die letzte Reihe. Mach ihn im Design größer.",
   "ready.theme_second_too_small": "Die zweite Sprache ist zu klein für die letzte Reihe. Mach sie im Design größer.",
-  "ready.theme_bible_too_small": "Der Bibeltext ist zu klein für die letzte Reihe. Mach ihn oder sein Feld in der Vorlage des Designs für Bibelfolien größer."
+  "ready.theme_bible_too_small": "Der Bibeltext ist zu klein für die letzte Reihe. Mach ihn oder sein Feld in der Vorlage des Designs für Bibelfolien größer.",
+  "ready.hard_to_read": "{name}: Folie {slides} ist aus der letzten Reihe schwer zu lesen.",
+  "ready.hard_to_read_many": "{name}: Die Folien {slides} sind aus der letzten Reihe schwer zu lesen.",
+  "ready.hard_to_read.fewer": "Setze weniger Zeilen auf eine Folie.",
+  "ready.hard_to_read.shorter": "Teile die langen Zeilen in zwei.",
+  "ready.hard_to_read.larger": "Mach den Text größer.",
+  "ready.hard_to_read.any": "Setze weniger Zeilen auf eine Folie, teile lange Zeilen in zwei oder mach den Text größer."
 }

@@ -900,7 +900,7 @@ fn a_songs_slides_the_last_row_cant_read_are_named_in_one_line() {
     assert_eq!((finding.fault.code(), finding.fault.level()), ("hard_to_read", Level::Look));
     let said = finding.fault.text();
     assert!(said.contains("slides 2, 4 and 5 are hard to read from the last row"), "{said}");
-    assert!(said.contains("fewer lines") && said.contains("larger in the theme"), "{said}");
+    assert!(said.ends_with(" Put fewer lines on a slide."), "{said}");
     assert_eq!(finding.goto, Goto::Item(0, Some(1)));
     not_good(&report, "words the last row can't read");
 
@@ -949,6 +949,30 @@ fn words_the_theme_has_too_small_are_said_once_about_the_theme() {
     // Both languages where the hall is longer still, each once.
     let far = |title| DeckUse { last_row: a_tv(15.0), ..two(title) };
     assert_eq!(codes(&in_hall(vec![far("One"), far("Two")])), ["theme_too_small"; 2]);
+}
+
+/// Two lines as long as the box is wide are kept on one row each by smaller words: fewer lines help
+/// nothing there, shorter ones do. A song with both kinds of slides is told of both.
+#[test]
+fn long_lines_are_told_apart_from_many() {
+    let long = "Praise God, from whom all blessings flow, praise Him, all creatures here below";
+    let cut = &long[..50];
+    let report = |words: String| in_hall(vec![asked(&song("Doxology", &words), a_tv(12.0))]);
+    let said = |report: Report| {
+        let [finding] = report.findings.as_slice() else { panic!("{:?}", report.findings) };
+        finding.fault.text()
+    };
+    let two = format!("[Verse 1]\n{cut}\n{cut}");
+    let many = format!("[Verse 2]\n{}", "Praise God\n".repeat(8));
+    assert!(
+        said(report(two.clone())).ends_with("slide 1 is hard to read from the last row. Break the long lines in two.")
+    );
+    assert!(said(report(many.clone())).ends_with(" Put fewer lines on a slide."));
+    assert!(said(report(format!("{two}\n\n{many}"))).contains("fewer lines on a slide, break long lines in two, or"));
+    // What it says helps: the same words with each line broken in two.
+    let (first, second) = cut.split_at(cut[..26].rfind(' ').expect("a space"));
+    let broken = format!("[Verse 1]\n{first}\n{second}\n{first}\n{second}");
+    assert_eq!(codes(&report(broken)), [""; 0]);
 }
 
 /// The theme with its main words at another size.
@@ -1023,7 +1047,7 @@ fn a_powerpoint_files_words_are_measured_and_pictures_are_passed_over() {
         finding.fault.text()
     };
     let said = hard(&made);
-    assert!(said.contains("slide 2 is hard to read") && !said.contains("theme"), "{said}");
+    assert!(said.contains("slide 2 is hard to read") && said.ends_with(" Make the words larger."), "{said}");
     // The same words higher up are words like any other.
     made.groups[0].slides[0].objects.push(footer(500.0));
     let said = hard(&made);
@@ -1033,9 +1057,9 @@ fn a_powerpoint_files_words_are_measured_and_pictures_are_passed_over() {
 /// `sp` is answered in English whatever the window speaks, the slides' numbers with it.
 #[test]
 fn slides_hard_to_read_are_said_in_the_windows_language_and_in_english_to_sp() {
-    let fault = Fault::HardToRead { name: "Grace".to_owned(), slides: vec![2, 5], own_size: false };
+    let fault = Fault::HardToRead { name: "Grace".to_owned(), slides: vec![2, 5], cure: Cure::ShorterLines };
     let said = with_language(Language::Russian, || fault.text());
     assert!(said.contains("слайды 2 и 5") && said.contains("с последнего ряда"), "{said}");
     let english = english_of(&said);
-    assert!(english.contains("slides 2 and 5 are hard to read from the last row"), "{english}");
+    assert!(english.contains("slides 2 and 5 are hard to read from the last row. Break the long"), "{english}");
 }

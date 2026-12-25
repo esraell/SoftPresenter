@@ -195,8 +195,7 @@ pub enum Fault {
     HardToRead {
         name: String,
         slides: Vec<usize>,
-        /// Words of them have a size of their own (as those of a PowerPoint file do), not the theme's.
-        own_size: bool,
+        cure: Cure,
     },
     /// Words of a theme that the last row can hardly read even where they are as large as it has them.
     ThemeTooSmall {
@@ -245,6 +244,33 @@ pub enum Fault {
     AboutToRestart,
     /// For an AI assistant or a program, in place of a fault of something it isn't told of ([`Reader`]).
     AtTheComputer,
+}
+
+/// What makes slides readable from the last row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Cure {
+    /// There are more lines than fit at the size needed. A larger size in the theme changes nothing.
+    FewerLines,
+    /// The lines would fit, but one is so long that all are made smaller to keep it on one row.
+    ShorterLines,
+    /// Their own size, not the theme's, is too small.
+    LargerWords,
+    /// Not the same for all of them.
+    Any,
+}
+
+impl Cure {
+    fn text(self) -> &'static str {
+        match self {
+            Cure::FewerLines => t("ready.hard_to_read.fewer", "Put fewer lines on a slide."),
+            Cure::ShorterLines => t("ready.hard_to_read.shorter", "Break the long lines in two."),
+            Cure::LargerWords => t("ready.hard_to_read.larger", "Make the words larger."),
+            Cure::Any => t(
+                "ready.hard_to_read.any",
+                "Put fewer lines on a slide, break long lines in two, or make the words larger.",
+            ),
+        }
+    }
 }
 
 /// The words of a theme that are too small for the last row.
@@ -801,27 +827,14 @@ impl Fault {
                 "{name}: on {screen}, the words don't fit on {n} slides. Choose a stage layout with more room for them.",
                 &[("name", &quoted(name)), ("screen", &quoted(screen))],
             ),
-            Fault::HardToRead { name, slides, own_size } => {
-                let which = crate::deck::slides_named(slides);
-                let (key, english) = match (slides.len(), own_size) {
-                    (1, false) => tk(
-                        "ready.hard_to_read",
-                        "{name}: slide {slides} is hard to read from the last row. Put fewer lines on it, or make the words larger in the theme.",
-                    ),
-                    (_, false) => tk(
-                        "ready.hard_to_read_many",
-                        "{name}: slides {slides} are hard to read from the last row. Put fewer lines on them, or make the words larger in the theme.",
-                    ),
-                    (1, true) => tk(
-                        "ready.hard_to_read_own",
-                        "{name}: slide {slides} is hard to read from the last row. Put fewer lines on it, or make the words larger.",
-                    ),
-                    (_, true) => tk(
-                        "ready.hard_to_read_own_many",
-                        "{name}: slides {slides} are hard to read from the last row. Put fewer lines on them, or make the words larger.",
-                    ),
+            Fault::HardToRead { name, slides, cure } => {
+                let (key, english) = if slides.len() == 1 {
+                    tk("ready.hard_to_read", "{name}: slide {slides} is hard to read from the last row.")
+                } else {
+                    tk("ready.hard_to_read_many", "{name}: slides {slides} are hard to read from the last row.")
                 };
-                tf(key, english, &[("name", &quoted(name)), ("slides", &which)])
+                let which = crate::deck::slides_named(slides);
+                format!("{} {}", tf(key, english, &[("name", &quoted(name)), ("slides", &which)]), cure.text())
             }
             Fault::ThemeTooSmall { what } => match what {
                 TooSmall::Words => t(

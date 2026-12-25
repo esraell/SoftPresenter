@@ -2746,6 +2746,23 @@ pub fn measure_words(
     })
 }
 
+/// Whether measured words would fit their box at this size, a line too long for it wrapped onto more
+/// rows. Drawn smaller than that, they were made so to keep each line on one row ([`fit`]).
+pub fn words_fit_at(fonts: &mut Fonts, words: &MeasuredWords, size: f32) -> bool {
+    let ObjectKind::Text { text, spans, .. } = &words.object.kind else { return true };
+    let share = size / words.look.size.max(1.0);
+    let mut spans = spans.clone();
+    spans.iter_mut().filter_map(|span| span.style.size.as_mut()).for_each(|own| *own *= share);
+    let style = BoxStyle {
+        size,
+        letter_spacing: words.look.letter_spacing * share,
+        paragraph_spacing: words.look.paragraph_spacing * share,
+        scaling: Scaling::None,
+        ..words.look.clone()
+    };
+    !place_text(fonts, (text, &spans), &style, words.rect, 0.0).overflow
+}
+
 /// How high the small letters of a box's font are (its x, or its X where the box draws capitals
 /// only), as a share of the size: measured on one drawn, in the font found here for the box's
 /// words, as what a font says of itself can be wrong. `None` when none can be drawn. Reads the

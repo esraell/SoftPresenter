@@ -52,7 +52,7 @@ pub use scene::{
     build_layer_parts, build_layers, build_layers_for_editor, build_overlay, build_scene, build_under, cross_fade,
     draws_nothing, draws_picture, fade_cacheable, fit_rect, input_behind, layout_objects, measure_words, object_frame,
     plain_black, scrolls, scrolls_in_layout, set_ndi_tag_words, set_web_stand_in, shade_empty_boxes, show_placeholders,
-    small_letter, take_end_mark_left_out, transition, under_of, with_screen_pictures, words_overflow,
+    small_letter, take_end_mark_left_out, transition, under_of, with_screen_pictures, words_fit_at, words_overflow,
 };
 pub use see_through::{Solid, SolidPass, see_through_transition, see_through_weights};
 pub use vello;

@@ -36,7 +36,7 @@ use crate::media_check::Stamp;
 use crate::passage_split::Asking;
 use crate::picture_reading::Wanted;
 pub use sound::Sound;
-pub use words::{Fault, Level, Reader, TooSmall, Unchecked};
+pub use words::{Cure, Fault, Level, Reader, TooSmall, Unchecked};
 
 /// How long a check may take, and with something on the screens, when it rests half the time:
 /// less than a command waits for its answer.
@@ -958,7 +958,7 @@ fn look_at_words(look: &mut Look, tools: &Tools, facts: &Facts) -> bool {
         if let Some(first) = hard.slides.first() {
             let mut slides = numbered(&hard.slides);
             slides.sort_unstable();
-            look.found(Fault::HardToRead { name: name(), slides, own_size: hard.own_size }, go(*first));
+            look.found(Fault::HardToRead { name: name(), slides, cure: hard.cure() }, go(*first));
         }
         for what in hard.in_theme {
             if themes_said.insert((theme.id, what)) {

@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use sp_model::{Object, ObjectKind, Role, SLIDE_HEIGHT, Scaling, Slide, Theme};
 use sp_render::{Fonts, MeasuredWords, SHRINK_STEP};
 
-use super::{Deck, DeckUse, TooSmall};
+use super::{Cure, Deck, DeckUse, TooSmall};
 use crate::passage_split::{SplitBy, small_letter};
 
 /// A text box that is drawn below this is small print: a presentation's footer, or where a picture
@@ -48,18 +48,26 @@ impl Asked<'_> {
 pub struct Hard {
     /// The slides that are hard to read, for what is on them.
     pub slides: Vec<usize>,
-    /// Some of those have words with a size of their own.
-    pub own_size: bool,
+    /// What helps them.
+    cures: BTreeSet<Cure>,
     /// What the theme itself has too small.
     pub in_theme: BTreeSet<TooSmall>,
 }
 
 impl Hard {
+    /// What helps the slides: each of them, or with several things in their way, all that may.
+    pub fn cure(&self) -> Cure {
+        match self.cures.first() {
+            Some(cure) if self.cures.len() == 1 => *cure,
+            _ => Cure::Any,
+        }
+    }
+
     /// Measures the slide at `at` as it is drawn.
     pub fn look_at(&mut self, fonts: &mut Fonts, asked: &Asked, slide: &Slide, theme: &Theme, at: usize) {
         // Words that fit at the size needed may be drawn up to a step smaller.
         let enough = asked.letters * SHRINK_STEP;
-        let (mut hard, mut own_size, mut verse) = (false, false, false);
+        let (mut hard, mut verse) = (false, false);
         sp_render::measure_words(fonts, slide, theme, &mut |fonts, words| {
             if !is_read_along(&words) {
                 return false;
@@ -81,13 +89,20 @@ impl Hard {
                 let second = words.object.role == Some(Role::translation());
                 self.in_theme.insert(if second { TooSmall::SecondLanguage } else { TooSmall::Words });
             } else if height < enough {
-                (hard, own_size) = (true, own_size || own);
+                hard = true;
+                self.cures.insert(if own && too_small_in_full {
+                    Cure::LargerWords
+                } else if sp_render::words_fit_at(fonts, &words, words.size * asked.letters / height) {
+                    // There is room for them, but not for a line on one row.
+                    Cure::ShorterLines
+                } else {
+                    Cure::FewerLines
+                });
             }
             false
         });
         if hard {
             self.slides.push(at);
-            self.own_size |= own_size;
         }
         // A passage was cut for the last row already. Words of it that are small all the same are
         // a verse no cut helps, and what stands in its way is the template's box.

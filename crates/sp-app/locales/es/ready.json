@@ -191,11 +191,13 @@
   "ready.unchecked.airplay": "AirPlay: nadie muestra su pantalla todavía. Conecta el iPhone, iPad o Mac y comprueba de nuevo.",
   "ready.seen.airplay_open": "AirPlay deja entrar a cualquier dispositivo de esta red sin preguntarte",
   "ready.seen.airplay": "AirPlay: un dispositivo está mostrando su pantalla",
-  "ready.hard_to_read": "{name}: la diapositiva {slides} se lee mal desde la última fila. Pon menos líneas en ella o agranda el texto en el tema.",
-  "ready.hard_to_read_many": "{name}: las diapositivas {slides} se leen mal desde la última fila. Pon menos líneas en ellas o agranda el texto en el tema.",
-  "ready.hard_to_read_own": "{name}: la diapositiva {slides} se lee mal desde la última fila. Pon menos líneas en ella o agranda el texto.",
-  "ready.hard_to_read_own_many": "{name}: las diapositivas {slides} se leen mal desde la última fila. Pon menos líneas en ellas o agranda el texto.",
   "ready.theme_too_small": "El texto es demasiado pequeño para la última fila. Agrándalo en el tema.",
   "ready.theme_second_too_small": "El segundo idioma es demasiado pequeño para la última fila. Agrándalo en el tema.",
-  "ready.theme_bible_too_small": "El texto de la Biblia es demasiado pequeño para la última fila. Agranda el texto o su cuadro en la plantilla del tema para la Biblia."
+  "ready.theme_bible_too_small": "El texto de la Biblia es demasiado pequeño para la última fila. Agranda el texto o su cuadro en la plantilla del tema para la Biblia.",
+  "ready.hard_to_read": "{name}: la diapositiva {slides} se lee mal desde la última fila.",
+  "ready.hard_to_read_many": "{name}: las diapositivas {slides} se leen mal desde la última fila.",
+  "ready.hard_to_read.fewer": "Pon menos líneas por diapositiva.",
+  "ready.hard_to_read.shorter": "Divide en dos las líneas largas.",
+  "ready.hard_to_read.larger": "Agranda el texto.",
+  "ready.hard_to_read.any": "Pon menos líneas por diapositiva, divide en dos las líneas largas o agranda el texto."
 }
