@@ -1944,8 +1944,8 @@ document.addEventListener('keydown', e => { if (e.key === 'Tab') { tabbed = true
 const tileRead = a => { const [how, rest] = a.split(':'), [key, n] = (rest || '').split(','), d = drawnDecks.get(key), s = d ? (how === 'goAt' ? d.seq[n] : +n) : -1;      // the slide a tile was drawn from
   return d && d.slides[s] ? { a, deck: key, s, read: d.slides[s], same: d.same } : null; };
 const tileDeck = t => deckByKey(t.deck) || (t.same && decks().find(x => x.song && x.song.same === t.same));      // same: a library's song has another key once the library changes
-function tileNow(t) { const d = tileDeck(t), s = d && d.slides ? slideNow(d, t.read, t.s) : -1;      // and where that slide stands by now
-  return s < 0 ? null : { ...t, a: s === t.s && d.key === t.deck ? t.a : `go:${d.key},${s}`, deck: d.key, s, read: d.slides[s] }; }
+function tileNow(t) { const d = tileDeck(t), s = d && d.slides ? slideNow(d, t.read, t.s) : -1, [how, rest] = t.a.split(':'), n = +rest.split(',')[1];      // and where that slide stands by now
+  return s < 0 ? null : { ...t, a: d.key === t.deck && (how === 'goAt' ? d.seq[n] : n) === s ? t.a : `go:${d.key},${s}`, deck: d.key, s, read: d.slides[s] }; }
 function tileBefore() {      // on nothing: it waits for its song to be read again, or was on nothing before
   const el = document.activeElement; if (!el || el === document.body) return;
   tileOn = tabbed && el.matches(TILE) ? tileRead(el.dataset.a) : null;
@@ -11619,27 +11619,30 @@ const pressOf = e => { const el = e.target.closest && e.target.closest('[data-a]
 document.addEventListener('keydown', () => { if (pressed && pressed.up && !lifted) pressed = null; }, true);      // a press dragged off its key isn't held against the keyboard
 // The key pressed, once what waited for the press is drawn: the page may stand otherwise by now, and what a key does is said by the page of now. A slide is
 // found again by its id (tileNow) and a verse by its reference, wherever they stand, if they still have the words that were read; any other key is the one that does the same.
+// While a finger rests on another key nothing is drawn: a slide that Enter shows is then told by what it does now, `a`, and its tile stays the old one.
 function pressedNow(el) {
-  if (!waiting.size || pointerHeld) return el;
-  const { a, ref } = el.dataset, says = el.textContent, tile = el.matches(TILE) && tileRead(a), like = (how, is = () => true) => { const keys = [...document.querySelectorAll(how)].filter(is); return keys.find(k => k.getClientRects().length) || keys[0]; }; flushRender();
-  if (ref) { const key = like(`[data-a^="${a.split(':')[0]}:"][data-ref="${CSS.escape(ref)}"]`, k => k.textContent === says); if (key) pressed = null; return key; }
-  if (!tile) return el.isConnected && el.dataset.a === a ? el : like(`[data-a="${CSS.escape(a)}"]`);
-  const now = tileNow(tile), there = now && tileRead(now.a); if (!there || there.s !== now.s || slideWords(now.read) !== slideWords(tile.read)) return null;
-  pressed = null; return document.querySelector(`#slides [data-a="${now.a}"]`);
+  const { a, ref } = el.dataset, says = el.textContent, tile = el.matches(TILE) && tileRead(a), held = pointerHeld, key = el => el && { a: el.dataset.a, el };
+  if (!waiting.size || (held && !tile)) return key(el);
+  const like = (how, is = () => true) => { const keys = [...document.querySelectorAll(how)].filter(is); return keys.find(k => k.getClientRects().length) || keys[0]; }; if (!held) flushRender();
+  if (ref) { const same = like(`[data-a^="${a.split(':')[0]}:"][data-ref="${CSS.escape(ref)}"]`, k => k.textContent === says); if (same) pressed = null; return key(same); }
+  if (!tile) return key(el.isConnected && el.dataset.a === a ? el : like(`[data-a="${CSS.escape(a)}"]`));
+  const now = tileNow(tile); if (!now || slideWords(now.read) !== slideWords(tile.read)) return null; if (held) return { a: now.a, el };
+  const there = tileRead(now.a); if (!there || there.s !== now.s) return null;
+  pressed = null; return key(document.querySelector(`#slides [data-a="${now.a}"]`));
 }
 document.addEventListener('click', e => {      // one made with the keyboard is no press's, and leaves a finger's as it is
   const finger = e.detail ? null : pressed; if (!e.detail) pressed = null; try { clicked(e); } finally { pressed = finger; } });
 function clicked(e) {
   if (pressed && pressed.up && e.timeStamp - pressed.up > 1000) pressed = null;      // a press that came to nothing (dragged off its key) isn't this click's
   if (e.target.closest && e.target.closest('.renaming')) return;      // a click inside a name being retyped places the caret, nothing else
-  let el = e.target.closest('[data-a]'); const inMenu = e.target.closest('#menu');
+  const el = e.target.closest('[data-a]'), inMenu = e.target.closest('#menu');
   if (el) lastAct = { rect: el.getBoundingClientRect(), at: Date.now() };      // where a refusal's cue goes
   if (state.menu && !inMenu && !(el && el.dataset.a.startsWith('menu:'))) closeMenu();
   if (!el) { if (e.target.id === 'scrim') document.body.classList.remove('nav-open'); if (e.target.id === 'sheet') closeSheet(); return; }
   if (el.disabled) return;
   if (pressed && !samePress(pressed, el)) { pressed = null; return render(); }      // nothing goes up, and the next tap finds the page as it is
-  el = pressedNow(el); if (!el || el.disabled || (pressed && !samePress(pressed, el))) { pressed = null; return; }
-  act(el.dataset.a, el, e); pressed = null;
+  const now = pressedNow(el); if (!now || now.el.disabled || (pressed && !samePress(pressed, now.el))) { pressed = null; return; }
+  act(now.a, now.el, e); pressed = null;
   flushRender();
 }
 // A press lasts until its click: what waits for it (flushRender) would else take the key away in between. A mouse's click comes with its release; a finger's or a pen's is an
