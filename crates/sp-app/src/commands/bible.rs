@@ -392,8 +392,8 @@ mod tests {
         ("bible.remove", &["bible", "remove", "ASV", "--yes"], "Remove the American Standard Version"),
     ];
 
-    /// The page with the Bibles that come with the app, and ASV, installed (by its entry
-    /// alone, which names no file).
+    /// The page with the Bibles that come with the app, and ASV, installed: its file has gone from its
+    /// folder, so removing it moves nothing to the Trash.
     fn a_page() -> BiblePage {
         let mut page = HomeState::default().bible;
         let info = sp_bible::Info {
@@ -407,7 +407,9 @@ mod tests {
             numbering: sp_bible::Numbering::English,
             loose: false,
         };
-        page.shelf.add_file("/nowhere/asv.spbible".into(), info);
+        let folder = crate::test_folder::folder().join("Bibles");
+        std::fs::create_dir_all(&folder).unwrap();
+        page.shelf.add_file(folder.join("asv.spbible"), info);
         page
     }
 
