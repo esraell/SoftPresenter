@@ -29218,6 +29218,9 @@ fn an_upright_video_still_being_copied_has_a_box_of_its_own_shape() {
 #[test]
 fn a_video_never_copied_whole_is_said_not_to_be_on_the_slide() {
     let name = "a_video_never_copied_whole_is_said_not_to_be_on_the_slide";
+    if sp_video::ffmpeg_program().is_none() {
+        return say_skipped(name, "FFmpeg isn't on this computer");
+    }
     let Some(run) = Run::new(name) else { return };
     let video = run.file("Slow half.mkv");
     std::fs::write(&video, "not a video").expect("the start of it");
