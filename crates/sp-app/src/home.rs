@@ -1012,9 +1012,12 @@ pub struct HomeState {
     pub name_gone: Option<(std::time::Instant, std::time::Instant)>,
     /// True when the Program preview shows what the stage screens show, not the audience's.
     pub preview_stage: bool,
-    /// True when the window's last drawing painted the Program preview (not in the Edit view,
-    /// say): a new picture of it is only worth drawing the window for then.
+    /// True when the window's last drawing painted the Program preview's picture (not in the Edit
+    /// view, say, or scrolled out of sight): a new one is only worth drawing the window for then.
     pub preview_painted: bool,
+    /// The same of what is under the picture: the readout, and the video's or the input's rows and
+    /// box, with their times and meters.
+    pub preview_words_painted: bool,
     /// Whether a theme's changes wait for the next slide put on screen (`App::themes_on_screen`).
     pub theme_waits: bool,
     /// The one screen the Program preview looks at (the small arrow in its head), drawn as that
@@ -3563,6 +3566,7 @@ impl Default for HomeState {
             stage_rename_started: false,
             preview_stage: false,
             preview_painted: true,
+            preview_words_painted: true,
             theme_waits: false,
             preview_screen: None,
             message_to_stage: false,
@@ -18165,9 +18169,10 @@ mod tests {
                 }
             };
         }
-        // What must stay in view and pressable at any size: the six layer keys and Clear All,
-        // the Audience and Stage keys, the notices' key and Settings. With them the clock,
-        // which lay over the views in a window too narrow, and the tool tabs' keys.
+        // What must stay in view and pressable at any size: Clear All, the Audience and Stage keys,
+        // the notices' key and Settings. With them the clock, which lay over the views in a window
+        // too narrow. The six layer keys and the tool tabs' keys are always there; in a low window
+        // the right column scrolls to them.
         let must_stay = || -> Vec<(String, egui::Id)> {
             let mut keys: Vec<(String, egui::Id)> =
                 (0..6usize).map(|at| (format!("layer key {at}"), egui::Id::unique(("layer key", at)))).collect();
@@ -18262,13 +18267,25 @@ mod tests {
                         .into_iter()
                         .filter_map(|(name, id)| place(&name, id).map(|rect| (name, rect)))
                         .collect();
+                    let in_sight = |id: egui::Id| {
+                        let key = ctx.read_response(id).expect("drawn");
+                        key.interact_rect.expand(0.01).contains_rect(key.rect)
+                    };
                     for (name, key) in &keys {
-                        check!(whole.contains_rect(*key), "{at}: {name} at {key:?} is inside {whole:?}");
+                        let along = key.min.x >= whole.min.x && key.max.x <= whole.max.x;
+                        let layer = name.starts_with("layer key") && along;
+                        check!(layer || whole.contains_rect(*key), "{at}: {name} at {key:?} is inside {whole:?}");
                         check!(
                             key.height() >= crate::studio::LEAST_CLICK && key.width() >= crate::studio::LEAST_CLICK,
                             "{at}: {name} is {key:?}"
                         );
                     }
+                    // What is out of sight, all or part of it, is under Clear All or the column's foot.
+                    let mut layer_keys = 0..6usize;
+                    keys.retain(|(name, _)| {
+                        !name.starts_with("layer key")
+                            || layer_keys.next().is_some_and(|at| in_sight(egui::Id::unique(("layer key", at))))
+                    });
                     // In a window of the least size or more, at any setting: the clock, and the
                     // views' words left of it, whole; and the tool tabs' keys whole.
                     let named = |words: &str| {
@@ -18299,6 +18316,10 @@ mod tests {
                                 check!(tab >= 6, "{at}: {name} is drawn");
                                 continue;
                             };
+                            check!(panels[2].x_range().contains(key.center().x), "{at}: {name} at {key:?}");
+                            if !in_sight(egui::Id::unique(("live tab key", tab))) {
+                                continue;
+                            }
                             check!(whole.contains_rect(key), "{at}: {name} at {key:?} is inside {whole:?}");
                             check!(key.max.y <= panels[2].max.y + 0.01, "{at}: {name} {key:?} in {:?}", panels[2]);
                             keys.push((name, key));
@@ -18332,7 +18353,9 @@ mod tests {
                             }
                         }
                     }
-                    check!(names >= 9, "{at}: the keys' names were found ({names})");
+                    let named = ["layer key", "tab key", "Audience", "Stage"];
+                    let named = keys.iter().filter(|(key, _)| named.iter().any(|name| key.starts_with(name))).count();
+                    check!(names >= named, "{at}: the keys' names were found ({names} of {named})");
                 }
             });
         }

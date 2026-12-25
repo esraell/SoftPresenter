@@ -1739,7 +1739,7 @@ impl crate::App {
             crate::redraw_video_sound(running);
         }
         // Only the Program preview's readout shows the position, in whole seconds.
-        let shows_position = running.home_state.preview_painted && !running.home_occluded;
+        let shows_position = running.home_state.preview_words_painted && !running.home_occluded;
         let drawn = |shown: &Option<Shown>| {
             shown.clone().map(|mut shown| {
                 if let Some(video) = shown.video.as_mut() {

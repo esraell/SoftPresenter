@@ -8744,7 +8744,7 @@ impl App {
         // Testing aid: in a capture run with SOFTPRESENTER_CAPTURE_MEDIA the window, which is
         // never shown, counts as in sight, so the picture has the meter and the numbers.
         let covered = running.home_occluded && !testing_aids::capture_set("SOFTPRESENTER_CAPTURE_MEDIA");
-        let in_sight = state.preview_painted && !covered;
+        let in_sight = state.preview_words_painted && !covered;
         let signal = video_inputs::Signal::of(&state.ndi, &source, self.ndi.ready_for_screens(&source));
         // Its time on screen counts from its first picture.
         self.ndi_media_since = video_inputs::counting_since(self.ndi_media_since.take(), item, &source, signal, now);
@@ -9537,7 +9537,7 @@ impl App {
             let start_past = player.start_past();
             *live = home::VideoLive { position, duration, playing, sound, in_playlist, start_past, ..live.clone() };
             if changed {
-                if running.home_state.preview_painted {
+                if running.home_state.preview_words_painted {
                     running.home_window.request_redraw();
                 }
                 // Pages show a video's time and length too, in the Edit view as well.
@@ -18118,6 +18118,7 @@ impl App {
         let canvas = running.canvas;
         let home_state = &mut running.home_state;
         home_state.preview_painted = false;
+        home_state.preview_words_painted = false;
         home_state.theme_waits = !self.themes_on_screen.is_empty();
         let notices_before = home_state.notices.shown();
         repaints::laying_out();

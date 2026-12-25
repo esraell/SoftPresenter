@@ -32,10 +32,9 @@ pub const HOME_LEAST: Vec2 = vec2(1100.0, 700.0);
 /// `small_window::key_text`. The owner, of the window at 800 × 480 on the Windows PC: "it looks
 /// really bad and not optimized for a really small sqwashed screen".
 pub const SMALLEST: f32 = 0.9;
-/// The least layout the home window still works in, with its right column in its low form
-/// (`small_window::right_column`): the tools keep their least room down to 600 points of
-/// height, and the top bar holds its keys, the views and a short search in every language at
-/// this width.
+/// The least layout the home window still works in: its right column scrolls as one page
+/// (`small_window::RightPage`), with Clear All in sight, and the top bar holds its keys, the
+/// views and a short search in every language at this width.
 pub const HOME_LEAST_LOW: Vec2 = vec2(1056.0, 600.0);
 /// The least size of the home window itself under Automatic, in points: [`HOME_LEAST_LOW`] at
 /// [`SMALLEST`], 950 × 540, where the display has room for that (half of a 1920 × 1080 display

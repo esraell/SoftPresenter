@@ -231,18 +231,23 @@ fn looks_in_fitted(ui: &egui::Ui, added: &[std::path::PathBuf], room: f32, kept:
     let cut_to =
         |keep: usize| looks_in_named(&named.iter().map(|name| cut_middle(name, keep)).collect::<Vec<_>>(), more);
     let longest = named.iter().map(|name| name.graphemes(true).count()).max().unwrap_or(1);
-    // The most letters kept that fit: the sentence grows with what each name keeps.
+    // The sentence grows with what each name keeps.
+    cut_to(most_that_fits(longest, |keep| fits(&cut_to(keep))))
+}
+
+/// The most letters to keep, from 1 to under `longest`, for which `fits` holds: 1 if none does.
+pub(crate) fn most_that_fits(longest: usize, fits: impl Fn(usize) -> bool) -> usize {
     let (mut fit, mut over) = (1, longest);
-    while over - fit > 1 {
+    while over.saturating_sub(fit) > 1 {
         let keep = (fit + over) / 2;
-        if fits(&cut_to(keep)) { fit = keep } else { over = keep }
+        if fits(keep) { fit = keep } else { over = keep }
     }
-    cut_to(fit)
+    fit
 }
 
 /// `name` in `keep` letters at most (as a reader counts them: a letter and its accent are one):
 /// its start and its end, with "…" between them where it is longer, and no space beside it.
-fn cut_middle(name: &str, keep: usize) -> String {
+pub(crate) fn cut_middle(name: &str, keep: usize) -> String {
     let letters: Vec<&str> = name.graphemes(true).collect();
     if letters.len() <= keep {
         return name.to_owned();

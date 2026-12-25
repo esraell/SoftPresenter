@@ -1529,11 +1529,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   SOUND, its lamp lit while the sound plays. Under
   the row, the VIDEO bar has a lamp, green while it plays, what happens at the end (THEN STOPS,
   THEN CLEARS, LOOPS or THEN NEXT; nothing while a media playlist runs it) and CONTROLS, which
-  opens a box under it and moves the layer keys down by its height, with the preview and the bar
-  where they were (in a lower window the tools under Clear All give it their room, down to their
-  tab keys, and then the box scrolls; on a display too small for the least window, 1920 × 1080 at
-  200%, it keeps its first two rows, out of the tab keys' room), in six rows (five while a
-  media playlist runs it, without AT THE END): FILE, its name; GONE and
+  opens a box under it, always at its full height, and moves the layer keys down by that, with the
+  preview and the bar where they were (what no longer fits is scrolled to: see The right column),
+  in six rows (five while a media playlist runs it, without AT THE END; in a column narrower than
+  the usual one, the captions of the rows of keys stand over them): FILE, its name; GONE and
   LENGTH, counted from the start point to the end point; AT THE END (STOP, CLEAR, LOOP, or NEXT,
   which does what the Next key would do as the video ends and takes the video off: with a song's
   slide over the video, the song goes on to its next slide; with the video's own item of the
@@ -1547,8 +1546,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   set there with no video playing), and kept with the app's settings, so the next video plays at it
   too (a level a media list from before kept with one video is passed over); and, on one row,
   STARTS AT and ENDS AT, each over its time and followed by START HERE or END HERE, which make
-  the place now where the video starts or ends every time it plays, and × to play the whole
-  video again. A start past the video's last picture counts as none: it plays from its start. The box stays open or folded for the next video. The end action and the points
+  the place now where the video starts or ends every time it plays; and under them, only while
+  either is set, THE WHOLE VIDEO AGAIN, which takes both away. A start past the video's last picture counts as none: it plays from its start. The box stays open or folded for the next video. The end action and the points
   are kept with the media item in `media.json`; a file written without them plays the whole
   video, as before. A video on the Announcements layer has the same keys
   there, acting on its own player; NEXT there stops, as STOP does (its bar says Then stops), so
@@ -2450,10 +2449,18 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   Media to take one of the two off. A layer key's name too wide for its key is set smaller, down
   to 8.5 points, and only then gives way to the language's short form, which is set smaller the same way; it is
   never cut. Nothing from the preview
-  down to Clear All moves, whatever is on screen. In a window under 780 points tall nothing is
-  removed: the layer keys are 36 points tall and Clear All 40 (44 and 50 otherwise), the room
-  above the tab keys is 12 points (18 otherwise), and where there is still too little room
-  under Clear All, the preview's picture is less tall. In the Edit view (slides, themes, props and stage layouts) the right
+  down to Clear All moves, whatever is on screen, but for a video's box opened or closed.
+  In a window too low for all of it, the whole column scrolls as one page, with everything in it
+  as large as in a high window; in one high enough, nothing scrolls. Clear All is always in
+  sight: it stands at the column's foot while its own place is further down, and stops at the
+  top, with the tab keys under it, once that is scrolled past; from there only the open tab's
+  list goes on. Back up, the list goes to its top first, then the page. The page scrolls no
+  further than what is in it. Opening another tab leaves the page where it is, and each tab's
+  list is where it was left. While not all six layer keys are wholly in sight, small words in
+  Clear All name the layers that are on ("MEDIA · SLIDE"), if they fit it. A key that has just
+  come under a resting pointer, by scrolling, by a box opened or closed or a video that began or
+  ended, takes no press for a moment (0.4 seconds); one the pointer moved to does at once. What
+  the keyboard goes to is scrolled into sight. In the Edit view (slides, themes, props and stage layouts) the right
   column is the inspector alone, from the top of the column to its foot, with no preview,
   layer keys or Clear All, so the inspector has their room as well; there the keyboard clears
   (see Clearing from the keyboard). With no props yet, Edit › Props leaves the column empty.
@@ -4470,16 +4477,13 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   at 1232 × 600) is drawn smaller under Automatic, in the same steps, down to 90%: 90% on both of
   those laptops, 95% on a 1440 × 900 MacBook. A size chosen here is never made smaller for it.
   The names on the layer keys, the tool tabs' keys and the top bar's keys stay 10 points or more
-  on the screen. Where the layout is still lower than 700 points, the preview gives way before
-  any key: its picture gets smaller, then the empty room under its readout goes (a video's two
-  rows stand in the readout's place there while one is on, so no key moves when it starts), and
-  only in a very low window are the layer keys and Clear All lower and closer. The tools under
-  Clear All keep their room (but while the box under a video's bar is open, which takes from it).
+  on the screen. Where the layout is still too low for the right column, that scrolls, with Clear
+  All in sight (see The right column).
   The window itself is never smaller than 950 × 540 points under
   Automatic (1056 × 600 with 100% or more chosen) where the display has room for that, as it
   opens, when its edge is dragged and after it is moved to another display; on a display that
-  hasn't (1920 × 1080 at 175% or 200%) it is as large as the display holds, and every key stays
-  whole. Or a fixed **100%**, **125%**, **150%** or **175%**,
+  hasn't (1920 × 1080 at 175% or 200%) it is as large as the display holds, and every key keeps
+  its size. Or a fixed **100%**, **125%**, **150%** or **175%**,
   never more than keeps the window's layout at its least size (1100 × 700 points): the row says
   what it draws at now ("Now 110%, as large as the main window has room for"). Or a smaller
   **80%** or **90%**, for a window where everything looks too big (full screen on a 1080p
