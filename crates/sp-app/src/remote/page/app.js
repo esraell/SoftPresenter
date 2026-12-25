@@ -1959,14 +1959,14 @@ function keepTile(ds) {
 }
 // What is in sight stays where it is on the glass when something above it is put in, taken out, or comes to have its slides: a finger is on its way to it. By the slide, as the
 // keyboard's place goes; with none, by an item's start. Where they no longer stand together, the middle one's way is gone, so that most of them stay. An item at the top of what is
-// in sight that comes to have its slides stays at the top. One whose slides are gone while they are read again is waited for: until then its place is the one to go back to.
+// in sight that comes to have its slides stays at the top (scrolled there, its start can be a pixel above the edge). One whose slides are gone while they are read again is waited for: until then its place is the one to go back to.
 let heldPlace = null;
 function placeBefore() {
   const box = $('slides'), b = box.getBoundingClientRect(), src = `${state.mode} ${state.src.type} ${state.src.id}`; if (!b.height) return null;
   if (heldPlace && heldPlace.src === src && Math.abs(heldPlace.at - box.scrollTop) < 1) return heldPlace;
   const seen = []; let above = null;
   for (const el of box.querySelectorAll(`.sh-at, ${TILE}`)) { const r = el.getBoundingClientRect(), mark = el.matches('.sh-at'); if (r.top >= b.bottom) continue; const p = { id: mark && el.id, tile: mark ? null : tileRead(el.dataset.a), top: r.top - b.top }; if (mark) p.bare = !(drawnDecks.get(el.id.slice(3)) || { slides: [] }).slides.length;
-    if (r.bottom >= b.top) seen.push(p); else if (mark) above = p; }
+    if (r.bottom >= b.top - (mark ? 2 : 0)) seen.push(p); else if (mark) above = p; }
   return { src, seen, above };
 }
 function placeAfter(p) {
