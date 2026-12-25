@@ -593,6 +593,7 @@ function runKeyAction(does, e) {
   if (does === 'showSelected') { took(); 
     if (state.mode === 'bible' && phBRemote()) return brEnter(e), true;
     if (phBOpen()) { if (!(e && e.repeat)) A.phBShow(); return true; }      // the passage named on the page, as its Show key does
+    if (enterWaits()) return true;
     if (cueHere()) return goCue(), true;
     if (goPicked()) return true;
     const d = state.mode === 'bible' ? deckByKey('bible') : decks().find(x => x.key === (state.src.type === 'lib' ? 'lib-' + state.openSong : state.openItem));
@@ -742,6 +743,7 @@ document.addEventListener('keydown', e => {
     if (cueHere()) return moveCue(dir);                                // nothing on screen: they move the pick
     const bd = bibleDeck(), at = Math.max(0, bd.slides.findIndex(sl => sl.v === B().ref.from)); setCue('bible', state.bible.opts.per === 'verse' ? at : 0); render(); return followLive('.cued'); }      // nothing picked: pick the passage's first verse
   if (k === 'Enter' && state.mode === 'bible' && phBRemote()) { const at = el.closest && el.closest('button, a, summary, [data-a]'); if (at && !at.matches('#brBody .cued') && at !== brAwaited()) return; e.preventDefault(); return brEnter(e); }      // on another key it presses that one, as ever
+  if (k === 'Enter' && state.mode === 'show' && !(el.closest && el.closest('button, a, summary')) && enterWaits()) return e.preventDefault();
   if (k === 'Enter' && cueHere() && !(el.closest && el.closest('button, a, summary'))) { e.preventDefault(); return goCue(); }      // the cued slide or verse goes on screen
   if (state.mode === 'bible' && k.length === 1 && /[\p{L}\p{N}]/u.test(k)) { e.preventDefault(); const f = $('bRef'); f.focus(); f.value = k; f.setSelectionRange(1, 1); f.dispatchEvent(new Event('input', { bubbles: true })); return; }      // a letter starts a new reference, rather than jumping the song on screen
   if (state.mode !== 'show') return;

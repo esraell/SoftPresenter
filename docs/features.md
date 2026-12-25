@@ -4944,7 +4944,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   refusals that only the command line words are still in English; `sp` and the log stay in
   English.
 - **The page keeps its own open item and picks**, so two computers never fight over the
-  window's: it names the item each time (`next --aim ITEM`, `go --aim ITEM SLIDE`), and the
+  window's: it names the item each time (`next --aim ITEM`, `go --aim ITEM SLIDE`), and a song's
+  slide by its id, so the slide tapped goes up even when another has taken its number at the
+  computer, or nothing does once it is deleted. A slide picked or waiting for Enter keeps its mark
+  when its song changes; of one deleted the mark goes, and for a second Enter does nothing. The
   window's open item, picks and chosen song stay as they are. The page's open item follows the
   item on screen, whoever put it there (this page, another, the window, `sp`, or Next going on
   into the next song with Continuous on), also when the page connects or connects again, so its

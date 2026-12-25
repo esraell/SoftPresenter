@@ -688,6 +688,18 @@ pub(crate) fn note_candidate_ids(id_of: impl Fn(usize) -> Option<String>) {
     });
 }
 
+/// `text` in place of `why`, the refusal just noted, when it was that there is no such thing
+/// (`not_found`); its code and facts stay. Any other `why` is given back as it is.
+fn not_found_said(why: String, text: String) -> String {
+    NOTED.with(|noted| match noted.borrow_mut().as_mut() {
+        Some(noted) if noted.code == Code::NotFound && noted.text == why => {
+            noted.text.clone_from(&text);
+            text
+        }
+        _ => why,
+    })
+}
+
 pub(crate) fn forget_noted() {
     NOTED.with(|noted| noted.borrow_mut().take());
 }
@@ -5188,12 +5200,28 @@ impl crate::App {
             return Err(format!("{} has no slides.", song.title));
         }
         Ok(match slide {
-            Some(word) => match (crate::slide_cli::slide_by_id(song, word)?, word.parse::<usize>()) {
+            Some(word) => match (self.slide_named(song, word)?, word.parse::<usize>()) {
                 (Some(index), _) => index,
                 (None, Ok(number)) if (1..=song.slide_count()).contains(&number) => number - 1,
                 (None, _) => return Err(no_such_slide(&song.title, song.slide_count(), word)),
             },
             None => song.order().into_iter().find(|s| song.slide(*s).is_some_and(|(_, sl)| sl.enabled)).unwrap_or(0),
+        })
+    }
+
+    /// The place of the slide of a song an id names, wherever it stands in it by now; `None` when
+    /// the word isn't an id. A page told that it is gone is told so in the app's language.
+    fn slide_named(&self, song: &sp_model::Presentation, word: &str) -> Result<Option<usize>, String> {
+        crate::slide_cli::slide_by_id(song, word).map_err(|why| {
+            if !self.remote_call {
+                return why;
+            }
+            let text = crate::i18n::tf(
+                "control.plan.moved",
+                "{what} changed since this was planned, so nothing was done. Look again, then try once more.",
+                &[("what", &song.title)],
+            );
+            not_found_said(why, text)
         })
     }
 
@@ -5252,17 +5280,38 @@ impl crate::App {
             .map_err(|problem| format!("{problem} {} has {} items.", list.name, titles.len()))
     }
 
+    /// The number (from 1) of the slide the words after `go --aim ITEM` name, of the item at that
+    /// place of the playlist in front: a number, or the id of a song's slide, which finds it
+    /// wherever it stands by now. A passage's slides are made anew each time, ids and all, so no
+    /// id can name one.
+    pub(crate) fn aimed_slide(&self, item: usize, words: &[String]) -> Result<Option<usize>, String> {
+        let usage = || "go --aim ITEM [SLIDE] [--rev REV]".to_owned();
+        let word = match words {
+            [] => return Ok(None),
+            [word] => word,
+            _ => return Err(usage()),
+        };
+        if crate::commands::ids::id_typed(word).is_none() {
+            return word.parse().map(Some).map_err(|_| usage());
+        }
+        let (stops, titles) = self.playlist_stops();
+        let song = match stops.get(item) {
+            Some(crate::running::Stop::Song { at, .. }) => self.show.presentations().get(*at),
+            _ => None,
+        };
+        let Some(song) = song else {
+            let title = titles.get(item).map(String::as_str).unwrap_or_default();
+            return Err(format!("Only a song's slides are found by their ids: give {title}'s slide by its number."));
+        };
+        Ok(self.slide_named(song, word)?.map(|at| at + 1))
+    }
+
     /// `go --aim ITEM [SLIDE]`: a slide of an item of the playlist in front on screen (its first
     /// without SLIDE; a picture, video or media playlist shown, as 1), for a remote page that
     /// keeps its own open item: the window's open item, chosen song and page stay as they are, and
     /// Next at the computer goes on from the slide, as after `go SONG`.
     pub(crate) fn go_aimed(&mut self, item: usize, words: &[String]) -> Result<Reply, String> {
-        let usage = "go --aim ITEM [SLIDE] [--rev REV]";
-        let slide = match words {
-            [] => None,
-            [number] => Some(number.parse::<usize>().map_err(|_| usage.to_owned())?),
-            _ => return Err(usage.to_owned()),
-        };
+        let slide = self.aimed_slide(item, words)?;
         let (stops, titles) = self.playlist_stops();
         let title = titles.get(item).cloned().unwrap_or_default();
         let before = self.show.live();

@@ -1896,6 +1896,8 @@ mod tests {
             ("control.rs", "aim_words", &["--aim", "--rev"]),
             ("control.rs", "aimed_item", &[]),
             ("control.rs", "go_aimed", &[]),
+            ("control.rs", "aimed_slide", &[]),
+            ("control.rs", "slide_named", &[]),
             ("control.rs", "ctl_go", &[]),
             ("control.rs", "go_words", &[]),
             ("control.rs", "go_slide", &[]),
