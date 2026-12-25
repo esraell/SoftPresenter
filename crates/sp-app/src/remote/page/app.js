@@ -10311,7 +10311,7 @@ UI.set(window.SP_LANGUAGE || new URLSearchParams(location.search).get('uilang') 
 
 const REMOTE_MODE = window.SP_REMOTE === true ? 'app' : window.SP_REMOTE === 'fixture' || new URLSearchParams(location.search).get('remote') === 'fixture' ? 'fixture' : null;
 const REMOTE = { uploads: [], queue: [], lastStep: 0, libs: {}, on: false, mode: null, socket: null, epoch: null, version: 0, parts: {}, you: null, offset: 0, nextId: 1, waiting: new Map(), overdue: new Set(), clock: null, heard: 0, since: 0, retry: 500,
-  preview: null, lastBeat: 0, watch: 0, status: 'off', sent: [], slides: new Map(), loading: new Set(), lists: {}, library: null, refusedEdit: false };
+  preview: null, lastBeat: 0, watch: 0, status: 'off', sent: [], slides: new Map(), loading: new Set(), lists: {}, library: null, refusedEdit: false, gone: { from: 0, until: 0 } };
 // A press the app hasn't answered for NO_ANSWER ms: the page says so and takes no more presses until it is answered, except what
 // takes something off the screens (takesOff). It is longer than
 // the 5 seconds the app itself may wait for a video input's first picture or for a track, and than the time after which the app refuses a press that was on its way too long (LATE_AFTER, 3 seconds): a press this page has given up on
@@ -10380,6 +10380,12 @@ function remoteAgainIn(ms) {
   clearTimeout(REMOTE.again);
   REMOTE.again = setTimeout(() => { REMOTE.again = 0; if (REMOTE.on && !REMOTE.socket && REMOTE.status !== 'stopped' && !REMOTE.out) remoteConnect(); }, ms);
 }
+// How long this page missed what went on: out of sight or without a connection since `from`, until it has caught up (the first state on a new connection; on
+// the one it had, the answer to remoteWake's beat, which comes after all that waited) and that is drawn. The phone's list goes by it (main.js).
+const REMOTE_DRAWN = 1000;
+const remoteAway = () => { const g = REMOTE.gone; if (Date.now() >= g.until) g.from = Date.now(); g.until = Infinity; };
+const remoteCaughtUp = () => { if (REMOTE.gone.until === Infinity && document.visibilityState !== 'hidden') REMOTE.gone.until = Date.now() + REMOTE_DRAWN; };
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') remoteAway(); });
 document.addEventListener('visibilitychange', remoteWake); window.addEventListener('online', remoteWake);
 window.addEventListener('pageshow', e => { if (e.persisted) remoteWake(); });      // brought back whole by the browser's Back; a page just loaded is connecting already
 function remoteConnect() {
@@ -10398,8 +10404,9 @@ function remoteConnect() {
     ws.heard = true;
     if (typeof e.data !== 'string') return remotePicture(e.data);
     let m; try { m = JSON.parse(e.data); } catch (_) { return; }
-    if (ws.asked && m.id === ws.asked && m.type !== 'reply') ws.asked = 0;      // remoteWake's beat, or an app from before it saying that it doesn't know it
-    remoteTake(m);
+    let caught = !ws.told && (m.type === 'snapshot' || m.type === 'change'); if (caught) ws.told = true;
+    if (ws.asked && m.id === ws.asked && m.type !== 'reply') { ws.asked = 0; caught = true; }      // remoteWake's beat, or an app from before it saying that it doesn't know it
+    remoteTake(m); if (caught) remoteCaughtUp();
   });
   ws.addEventListener('close', e => {
     // Disconnected or signed out at the computer while the network was silent: it is said on the connection this page let go of,
@@ -10409,7 +10416,7 @@ function remoteConnect() {
   });
 }
 function remoteGone(ws, code) {
-  if (REMOTE.socket !== ws) return;
+  if (REMOTE.socket !== ws) return; remoteAway();
   for (const [, done] of REMOTE.waiting) done({ ok: false, text: 'Not connected to SoftPresenter.' });      // not that they didn't get there: one may have, with only its answer lost
   REMOTE.waiting.clear(); REMOTE.overdue.clear(); REMOTE.stepAgain = 0; REMOTE.socket = null; REMOTE.left = remoteItemUp();
   if (REMOTE.out) return;      // this page is signed out of the room already: nothing to reconnect
@@ -12229,7 +12236,7 @@ A.phView = ([v]) => phView(v);
 // rhythm, or one so slow that the list has moved long before the next.
 const FOLLOW_LEAST = 1500, FOLLOW_MOST = 5000, FOLLOW_APART = 4000, FOLLOW_NEW = 2500;
 const followRest = () => slidePress.gap > FOLLOW_APART ? FOLLOW_NEW : Math.max(FOLLOW_LEAST, Math.min(FOLLOW_MOST, 2 * slidePress.gap));
-const phTiles = () => { const all = [...document.querySelectorAll('#slides .slide[data-a^="go"]')], at = all.findIndex(e => e.classList.contains('live')); return { at, live: all[at], next: at >= 0 ? all[at + 1] : null, before: all[at - 1] }; };
+const phTiles = () => { const all = [...document.querySelectorAll('#slides .slide[data-a^="go"]')], at = all.findIndex(e => e.classList.contains('live')); return { all, at, live: all[at], next: at >= 0 ? all[at + 1] : null, before: all[at - 1] }; };
 // The slide that went up since which the list waits, and where it stood: elsewhere by now, the list was scrolled, by hand or as an item was opened. (What is drawn anew above it leaves it there: placeAfter.)
 let follow = null, followLater = 0;
 const tileTop = a => { const el = document.querySelector(`#slides [data-a="${a}"]`), box = $('slides'); return el && box.clientHeight ? el.getBoundingClientRect().top - box.getBoundingClientRect().top : NaN; };
@@ -12237,16 +12244,30 @@ const followStays = () => { const now = follow && tileNow(follow.tile); return !
 function phFollow() {
   clearTimeout(followLater); if (!followStays()) { follow = null; return; }
   const rest = slidePress.on || slidePress.fingers.size ? FOLLOW_LEAST : Math.max(slidePress.at, brNow.scrolled) + followRest() - Date.now(); if (rest > 0) { followLater = setTimeout(phFollow, rest); return; }
-  follow = null; const box = $('slides'), { live, next } = phTiles(); if (!live || !box.clientHeight || !matchMedia(PH_QUERY).matches) return;
-  const b = box.getBoundingClientRect(), by = Math.min((next || live).getBoundingClientRect().bottom - b.bottom + 12, live.getBoundingClientRect().top - b.top - 60), was = box.scrollTop;
-  if (by > 0) { box.scrollTop += by; if (Math.abs(box.scrollTop - was) > 1) slidePress.moved = Date.now(); }
+  follow = null; phBring();
 }
-{ let due = false, seen = ''; const mark = () => { due = false; if (!document.body.classList.contains('ph2')) return; const { at, live, next, before } = phTiles();
+function phBring(up) {      // `up`: also when it is above
+  const box = $('slides'), { live, next } = phTiles(); if (!live || !box.clientHeight || !matchMedia(PH_QUERY).matches) return;
+  const b = box.getBoundingClientRect(), top = live.getBoundingClientRect().top - b.top - 60, by = up && top < 0 ? top : Math.min((next || live).getBoundingClientRect().bottom - b.bottom + 12, top), was = box.scrollTop;
+  if (by > 0 || up) { box.scrollTop += by; if (Math.abs(box.scrollTop - was) > 1) slidePress.moved = Date.now(); }
+}
+// A slide that goes up elsewhere while the list waits, put up at the computer, is no reason to leave where a finger is about to tap: the list waits on only for one in sight, or next in order
+// (or a few on: several Nexts can come between two drawings). A phone that was locked or without the network, though, comes back to a slide that went out of its sight meanwhile: with what it
+// missed the list goes to it, at once, and not if the person has touched the list since it went.
+let followWas = null;
+const FOLLOW_NEXTS = 3;
+const phReturned = () => { const g = REMOTE.gone; return Date.now() < g.until && !slidePress.on && !slidePress.fingers.size && Math.max(slidePress.began, brNow.turned, brNow.scrolled) <= g.from; };
+function phWentUp({ all, at, live, before }) {
+  const b = $('slides').getBoundingClientRect(), sight = e => { const r = e && e.getBoundingClientRect(); return !!r && r.bottom > b.top && r.top < b.bottom; }, tile = tileRead(live.dataset.a);
+  const last = followWas && tileNow(followWas), was = last ? all.findIndex(e => e.dataset.a === last.a) : -1, onward = was >= 0 && at > was && at <= was + FOLLOW_NEXTS; followWas = tile;
+  if (followStays() && (sight(live) || onward)) return;      // waited for since one before it, with no scroll in between
+  follow = tile && (sight(live) || sight(before)) ? { tile, top: tileTop(tile.a) } : null; if (!follow && phReturned()) phBring(true);
+}
+{ let due = false, seen = ''; const mark = () => { due = false; if (!document.body.classList.contains('ph2')) return; const tiles = phTiles(), { at, live, next } = tiles;
     try { phRemoteDraw(); } catch (e) { console.error(e); }
     for (const e of document.querySelectorAll('#slides .ph-next')) if (e !== next) e.classList.remove('ph-next'); if (next && !next.classList.contains('ph-next')) next.classList.add('ph-next');
     const d = state.on && state.live, up = d ? `${d.deck.startsWith('lib-') ? state.on.title : d.deck},${state.on.n}` : '', fresh = up !== seen; if (!up || (at >= 0 && $('slides').clientHeight)) seen = up;      // by what it is: its tile is another at each redraw
-    if (fresh && live) { const b = $('slides').getBoundingClientRect(), sight = e => { const r = e && e.getBoundingClientRect(); return !!r && r.bottom > b.top && r.top < b.bottom; }; if ((sight(live) || sight(before)) && !followStays()) { const tile = tileRead(live.dataset.a); follow = tile && { tile, top: tileTop(tile.a) }; } }      // by its own place, or it is waited for since one before it, with no scroll in between
-    if (fresh) phFollow(); };
+    if (fresh && live && $('slides').clientHeight) phWentUp(tiles); if (fresh) phFollow(); };
   addEventListener('DOMContentLoaded', () => { new MutationObserver(() => { if (!due) { due = true; requestAnimationFrame(mark); } }).observe($('slides'), { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] }); mark(); }); if (document.readyState !== 'loading') dispatchEvent(new Event('DOMContentLoaded')); }
 // A tap on the phone's small picture of what is on screen makes it wide.
 const PH_NARROW = matchMedia(PH_QUERY); PH_NARROW.addEventListener('change', () => { if (!phBRemote()) return; if (state.mode === 'bible') render(); else if (!phApp() && document.body.dataset.ph === 'bible') A.mode(['bible']); });      // the Bible stays open as the window goes from one page to the other

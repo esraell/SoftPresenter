@@ -10,7 +10,7 @@
 
 const REMOTE_MODE = window.SP_REMOTE === true ? 'app' : window.SP_REMOTE === 'fixture' || new URLSearchParams(location.search).get('remote') === 'fixture' ? 'fixture' : null;
 const REMOTE = { uploads: [], queue: [], lastStep: 0, libs: {}, on: false, mode: null, socket: null, epoch: null, version: 0, parts: {}, you: null, offset: 0, nextId: 1, waiting: new Map(), overdue: new Set(), clock: null, heard: 0, since: 0, retry: 500,
-  preview: null, lastBeat: 0, watch: 0, status: 'off', sent: [], slides: new Map(), loading: new Set(), lists: {}, library: null, refusedEdit: false };
+  preview: null, lastBeat: 0, watch: 0, status: 'off', sent: [], slides: new Map(), loading: new Set(), lists: {}, library: null, refusedEdit: false, gone: { from: 0, until: 0 } };
 // A press the app hasn't answered for NO_ANSWER ms: the page says so and takes no more presses until it is answered, except what
 // takes something off the screens (takesOff). It is longer than
 // the 5 seconds the app itself may wait for a video input's first picture or for a track, and than the time after which the app refuses a press that was on its way too long (LATE_AFTER, 3 seconds): a press this page has given up on
@@ -79,6 +79,12 @@ function remoteAgainIn(ms) {
   clearTimeout(REMOTE.again);
   REMOTE.again = setTimeout(() => { REMOTE.again = 0; if (REMOTE.on && !REMOTE.socket && REMOTE.status !== 'stopped' && !REMOTE.out) remoteConnect(); }, ms);
 }
+// How long this page missed what went on: out of sight or without a connection since `from`, until it has caught up (the first state on a new connection; on
+// the one it had, the answer to remoteWake's beat, which comes after all that waited) and that is drawn. The phone's list goes by it (main.js).
+const REMOTE_DRAWN = 1000;
+const remoteAway = () => { const g = REMOTE.gone; if (Date.now() >= g.until) g.from = Date.now(); g.until = Infinity; };
+const remoteCaughtUp = () => { if (REMOTE.gone.until === Infinity && document.visibilityState !== 'hidden') REMOTE.gone.until = Date.now() + REMOTE_DRAWN; };
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') remoteAway(); });
 document.addEventListener('visibilitychange', remoteWake); window.addEventListener('online', remoteWake);
 window.addEventListener('pageshow', e => { if (e.persisted) remoteWake(); });      // brought back whole by the browser's Back; a page just loaded is connecting already
 function remoteConnect() {
@@ -97,8 +103,9 @@ function remoteConnect() {
     ws.heard = true;
     if (typeof e.data !== 'string') return remotePicture(e.data);
     let m; try { m = JSON.parse(e.data); } catch (_) { return; }
-    if (ws.asked && m.id === ws.asked && m.type !== 'reply') ws.asked = 0;      // remoteWake's beat, or an app from before it saying that it doesn't know it
-    remoteTake(m);
+    let caught = !ws.told && (m.type === 'snapshot' || m.type === 'change'); if (caught) ws.told = true;
+    if (ws.asked && m.id === ws.asked && m.type !== 'reply') { ws.asked = 0; caught = true; }      // remoteWake's beat, or an app from before it saying that it doesn't know it
+    remoteTake(m); if (caught) remoteCaughtUp();
   });
   ws.addEventListener('close', e => {
     // Disconnected or signed out at the computer while the network was silent: it is said on the connection this page let go of,
@@ -108,7 +115,7 @@ function remoteConnect() {
   });
 }
 function remoteGone(ws, code) {
-  if (REMOTE.socket !== ws) return;
+  if (REMOTE.socket !== ws) return; remoteAway();
   for (const [, done] of REMOTE.waiting) done({ ok: false, text: 'Not connected to SoftPresenter.' });      // not that they didn't get there: one may have, with only its answer lost
   REMOTE.waiting.clear(); REMOTE.overdue.clear(); REMOTE.stepAgain = 0; REMOTE.socket = null; REMOTE.left = remoteItemUp();
   if (REMOTE.out) return;      // this page is signed out of the room already: nothing to reconnect
