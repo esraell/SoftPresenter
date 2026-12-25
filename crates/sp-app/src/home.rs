@@ -23021,6 +23021,26 @@ mod tests {
         assert_eq!(state.bible.lookup, "Joshua 24:1-33");
         // The same words typed are those verses.
         assert_eq!(returned(&mut show, &mut state, Some("Joshua 24:1-33"), 2.0).1, 0..33);
+        // And so they are typed and left without Return.
+        state.bible.lookup = "Нав 24".to_owned();
+        state.bible.look_up(None);
+        frame_then_app(&ctx, &mut show, &mut state, vec![], 3.0);
+        assert_eq!((state.bible.lookup.as_str(), state.bible.passage_slides()), ("Joshua 24:1-33", 0..36));
+        state.bible.focus_lookup = true;
+        frame_then_app(&ctx, &mut show, &mut state, vec![], 3.1);
+        frame_then_app(&ctx, &mut show, &mut state, vec![Event::Text("Joshua 24:1-33".to_owned())], 3.11);
+        let escape = Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        for (at, events) in [(3.12, vec![escape]), (3.13, vec![]), (3.14, vec![])] {
+            frame_then_app(&ctx, &mut show, &mut state, events, at);
+        }
+        assert!(!ctx.text_edit_focused(), "left");
+        assert_eq!(state.bible.passage_slides(), 0..33, "left as Return leaves it");
     }
 
     #[test]

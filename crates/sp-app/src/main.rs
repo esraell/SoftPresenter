@@ -31621,8 +31621,8 @@ mod tests {
         assert_eq!(live_name(&keyboard).as_deref(), Some("От Иоанна 3:16"));
     }
 
-    /// A verse picked by hand before the typing: a passage typed and left takes its place; words
-    /// typed, or a chapter there isn't, leave it.
+    /// A verse picked by hand before the typing: a passage typed and left takes its place; a
+    /// chapter there isn't leaves it. (Words typed: `enter_shows_no_verse_the_verses_found_cover`.)
     #[test]
     fn a_verse_picked_before_the_typing_gives_way_only_to_a_passage() {
         for (typed, then) in [("rom 8:28", "К Римлянам 8:28"), ("john 99:1", "От Иоанна 3:18")] {
@@ -31636,6 +31636,182 @@ mod tests {
             keyboard.draw();
             assert_eq!(live_name(&keyboard).as_deref(), Some(then), "{typed}");
         }
+    }
+
+    /// Words typed list the verses they are in over the passage: a verse picked before is out of
+    /// sight then, so Enter doesn't show it and says so, and Next puts nothing up either. The list
+    /// closed, the verse is there again, picked as it was.
+    #[test]
+    fn enter_shows_no_verse_the_verses_found_cover() {
+        for clears in [false, true] {
+            let mut keyboard = verse_up_and_the_next_typed("", false);
+            let slot = bible_place(&keyboard).unwrap();
+            keyboard.state.set_pick(&keyboard.show, sp_engine::SlideRef { presentation: slot, slide: 17 }, true);
+            type_keys(&mut keyboard, "valley of the shadow");
+            keyboard.pause();
+            assert!(!keyboard.state.bible.found.is_empty(), "their verses are listed");
+            if clears {
+                keyboard.press(Key::Named(NamedKey::Escape));
+            } else {
+                keyboard.click(beside_the_field(&keyboard));
+            }
+            keyboard.draw();
+            assert!(!scripture_lookup_has_the_keyboard(&keyboard) && !keyboard.state.bible.found.is_empty());
+            let up = live_name(&keyboard);
+            assert_eq!(up.is_none(), clears);
+            keyboard.press(Key::Named(NamedKey::Enter));
+            assert_eq!(live_name(&keyboard), up, "cleared {clears}: Enter shows nothing out of sight");
+            let said = "No verse is picked. Click a verse, or type one and press Return.";
+            assert_eq!(keyboard.state.notices.refused(), Some(said), "cleared {clears}");
+            if clears {
+                assert_eq!(next_said(&keyboard), running::NextUp::Nothing);
+                keyboard.press(Key::Named(NamedKey::Space));
+                keyboard.press(Key::Named(NamedKey::ArrowRight));
+                keyboard.draw();
+                assert_eq!(keyboard.live(), None, "nor does Next");
+            }
+            bible_page::found_picked(&keyboard.show, &mut keyboard.state, Some(None));
+            keyboard.draw();
+            assert_eq!(picked_at(&keyboard), Some((slot, 17)), "the passage back, its pick with it");
+            keyboard.press(Key::Named(NamedKey::Enter));
+            keyboard.draw();
+            assert_eq!(live_name(&keyboard).as_deref(), Some("От Иоанна 3:18"));
+        }
+    }
+
+    /// Enter pressed twice: the verse it put up stays, and nothing is said. With something typed
+    /// that names no passage, Enter does say that there is nothing for it.
+    #[test]
+    fn enter_pressed_again_with_the_verse_up_says_nothing() {
+        let mut keyboard = verse_up_and_the_next_typed("", false);
+        for _ in 0..2 {
+            keyboard.press(Key::Named(NamedKey::Enter));
+            keyboard.draw();
+            assert_eq!(keyboard.state.notices.refused(), None);
+            assert_eq!(live_name(&keyboard).as_deref(), Some("От Иоанна 3:16"));
+        }
+        type_keys(&mut keyboard, "john 99:1");
+        keyboard.click(beside_the_field(&keyboard));
+        keyboard.draw();
+        keyboard.press(Key::Named(NamedKey::Enter));
+        assert_eq!(live_name(&keyboard).as_deref(), Some("От Иоанна 3:16"));
+        assert!(keyboard.state.notices.refused().is_some(), "what was typed isn't what is up");
+    }
+
+    /// The verse a clear took off comes back with Show Again, though another was typed and lined up
+    /// by the very key that cleared, however quickly it came after the typing.
+    #[test]
+    fn show_again_brings_back_the_verse_cleared_with_another_typed() {
+        for clear in [NamedKey::Escape, NamedKey::F1] {
+            for pause in [false, true] {
+                let how = format!("{clear:?}, paused {pause}");
+                let mut keyboard = verse_up_and_the_next_typed("rom 8:28", pause);
+                keyboard.f_keys = true;
+                keyboard.press(Key::Named(clear));
+                assert_eq!(keyboard.live(), None, "{how}: cleared");
+                keyboard.draw();
+                keyboard.draw();
+                assert_eq!(picked_at(&keyboard).map(|at| at.1), Some(27), "{how}: the next is lined up");
+                keyboard.act(KeyAction::ShowAgain);
+                keyboard.draw();
+                assert_eq!(live_name(&keyboard).as_deref(), Some("От Иоанна 3:16"), "{how}");
+                keyboard.press(Key::Named(NamedKey::Enter));
+                keyboard.draw();
+                assert_eq!(live_name(&keyboard).as_deref(), Some("К Римлянам 8:28"), "{how}");
+            }
+        }
+    }
+
+    /// The Bible view asked for from the menu (Command-2), and a key straight after it, before the
+    /// window has drawn: the key goes to Scripture Lookup, as with a moment between them. Escape
+    /// clears and leaves the field; Enter puts nothing of the Service view on screen.
+    #[test]
+    fn a_key_straight_after_going_to_the_bible_waits_for_the_field() {
+        let mut keyboard = verse_up_and_the_next_typed("", false);
+        keyboard.act(KeyAction::GoToBible);
+        keyboard.press(Key::Named(NamedKey::Escape));
+        keyboard.draw();
+        keyboard.draw();
+        assert_eq!(keyboard.live(), None);
+        assert!(!scripture_lookup_has_the_keyboard(&keyboard), "left by the Escape after it");
+        let mut keyboard = listed_keyboard(|_| {});
+        keyboard.act(KeyAction::GoToBible);
+        keyboard.press(Key::Named(NamedKey::Enter));
+        assert!(keyboard.entered.is_empty(), "the open item isn't started");
+        assert!(scripture_lookup_has_the_keyboard(&keyboard));
+    }
+
+    /// A repeat of Escape alone, its first press never told to the window (it ended the composing of
+    /// a character, say), does nothing in any window: not with the field being typed in, and not
+    /// with nothing open.
+    #[test]
+    fn a_repeat_of_escape_alone_does_nothing() {
+        let escape = Key::Named(NamedKey::Escape);
+        for style in [key_table::KeyStyle::SoftPresenter, key_table::KeyStyle::SoftProjector] {
+            for typed in [true, false] {
+                let mut keyboard =
+                    if typed { next_typed_with_escape(style, None, "rom 8:28") } else { listed_keyboard(|_| {}) };
+                keyboard.state.keys.set_style(style);
+                let up = keyboard.live();
+                assert!(up.is_some());
+                for _ in 0..3 {
+                    keyboard.press_as(escape.clone(), true);
+                    keyboard.draw();
+                }
+                assert_eq!(keyboard.live(), up, "{style:?}, typed {typed}");
+                assert_eq!(scripture_lookup_has_the_keyboard(&keyboard), typed, "{style:?}: the field keeps it");
+                let from_a_screen = |repeat| {
+                    show_key_command(&keyboard.state, &keyboard.ctx, &us(&escape), repeat, &keyboard.show, true)
+                };
+                assert_eq!(from_a_screen(true), None, "{style:?}: from a screen's window");
+                assert!(from_a_screen(false).is_some(), "{style:?}: a press there clears");
+            }
+        }
+    }
+
+    /// Return still held down answers no question and presses no control: only a new press does.
+    /// Held in a text of several lines it goes on making lines.
+    #[test]
+    fn a_held_return_answers_no_question_and_still_makes_lines() {
+        let enter = Key::Named(NamedKey::Enter);
+        let mut keyboard = listed_keyboard(|_| {});
+        keyboard.state.confirm_delete_songs = vec![1];
+        keyboard.draw();
+        for _ in 0..3 {
+            keyboard.press_as(enter.clone(), true);
+            keyboard.draw();
+        }
+        assert_eq!(keyboard.state.confirm_delete_songs, [1], "still asked");
+        assert!(keyboard.state.songs_to_delete.is_empty(), "nothing is deleted");
+        keyboard.press(enter.clone());
+        keyboard.draw();
+        assert_eq!(keyboard.state.songs_to_delete, [1], "a new press answers");
+
+        let ctx = egui::Context::default();
+        let show = Show::new(vec![Arc::new(parse_song_text("Alpha", "One\n\nTwo\n"))]);
+        let state = home::HomeState::default();
+        let goes = || home_key_goes(&state, &ctx, &show, &us(&enter), true, true);
+        assert_eq!(goes(), KeyGoes::Ignored, "no control is pressed");
+        let mut words = "One".to_owned();
+        let mut frame = |events: Vec<egui::Event>| {
+            ctx.run_ui(egui::RawInput { events, ..egui::RawInput::default() }, |ui| {
+                ui.text_edit_multiline(&mut words).request_focus();
+            })
+            .drop_without_applying_deltas();
+        };
+        frame(Vec::new());
+        frame(Vec::new());
+        for _ in 0..2 {
+            assert_eq!(goes(), KeyGoes::Window, "the text's");
+            frame(vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: true,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+        assert_eq!(words.matches('\n').count(), 2, "{words:?}");
     }
 
     /// A verse clicked with another typed: the one clicked is shown, or picked, and what was typed
@@ -31855,7 +32031,8 @@ mod tests {
     }
 
     /// With nothing on the screens Esc only leaves the field: the clear it is set to, which would
-    /// stop the music too, isn't done. With a message up, or the verse alone, it is.
+    /// stop the music too, isn't done; so with the stage message alone, which only the stage sees
+    /// and which stays. With a verse or a prop up, it is.
     #[test]
     fn escape_in_scripture_lookup_with_nothing_on_the_screens_only_leaves_it() {
         let escape = us(&Key::Named(NamedKey::Escape));
@@ -31868,13 +32045,16 @@ mod tests {
             assert!(only_leaves_the_field(&escape, up(&keyboard)), "nothing is");
             assert!(!only_leaves_the_field(&us(&Key::Named(NamedKey::F1)), up(&keyboard)), "an F row does its action");
             keyboard.state.stage_message_live = true;
-            assert!(!only_leaves_the_field(&escape, up(&keyboard)), "a stage message is up");
-            keyboard.state.stage_message_live = false;
+            assert!(only_leaves_the_field(&escape, up(&keyboard)), "the audience sees no stage message");
+            let with = |kind| up(&keyboard).with(kind);
+            assert!(!only_leaves_the_field(&escape, with(on_screen::Up::Prop)), "a prop is up too");
+            assert!(!only_leaves_the_field(&escape, on_screen::OnScreen::NOTHING.with(on_screen::Up::Message)));
             assert!(scripture_lookup_has_the_keyboard(&keyboard));
             keyboard.press(Key::Named(NamedKey::Escape));
             keyboard.draw();
             assert!(!scripture_lookup_has_the_keyboard(&keyboard), "left in one press");
             assert_eq!((keyboard.live(), picked_at(&keyboard).map(|at| at.1)), (None, Some(27)));
+            assert!(keyboard.state.stage_message_live, "the stage message stays");
             keyboard.press(Key::Named(NamedKey::Enter));
             keyboard.draw();
             assert_eq!(live_name(&keyboard).as_deref(), Some("К Римлянам 8:28"));
