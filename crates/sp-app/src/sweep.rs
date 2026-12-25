@@ -93,8 +93,7 @@ pub fn start(quiet: bool, outside_songs: Vec<PathBuf>, told: impl FnOnce(String)
             );
             return;
         }
-        let mut trash = |path: &Path| to_trash(path);
-        let outcome = run(&library, &outside_songs, now + ahead.unwrap_or_default(), &mut trash);
+        let outcome = run(&library, &outside_songs, now + ahead.unwrap_or_default(), &mut to_trash);
         for line in outcome.log_lines() {
             crate::applog::event("tidy", &line);
         }

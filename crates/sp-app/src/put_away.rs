@@ -83,6 +83,10 @@ pub(crate) fn put_away(
         return Ok(Went::Gone);
     }
     let Err(refused) = trash(item) else { return Ok(Went::ToTrash) };
+    if is_gone(item) {
+        crate::applog::event("trash", &format!("the Trash refused a file that is gone all the same: {refused}"));
+        return Ok(Went::Gone);
+    }
     let why = format!("{refused}; {}", rights(item));
     match set_aside(item, kind, name, library) {
         Ok(()) => Ok(Went::Aside(why)),
@@ -128,10 +132,18 @@ fn set_aside(item: &Path, kind: Kind, name: Option<&str>, library: &Path) -> std
     move_under(item, &folder, stem.as_deref(), &own, &ending)
 }
 
-/// Moves `item` into `folder`, named `stem` there (else its `own` name) with `ending`, and a number where
-/// that name is taken.
+/// Moves `item` into `folder`, named `stem` there with `ending`, or by its `own` name: without a `stem`, or
+/// where the disk doesn't take it (some take shorter names than others).
 fn move_under(item: &Path, folder: &Path, stem: Option<&str>, own: &str, ending: &str) -> std::io::Result<()> {
-    let stem = stem.unwrap_or(own);
+    match stem.map(|stem| move_as(item, folder, stem, ending)) {
+        None => move_as(item, folder, own, ending),
+        Some(Err(e)) if e.kind() != ErrorKind::NotFound => move_as(item, folder, own, ending),
+        Some(moved) => moved,
+    }
+}
+
+/// Moves `item` into `folder` as `stem` with `ending`, and a number where that name is taken.
+fn move_as(item: &Path, folder: &Path, stem: &str, ending: &str) -> std::io::Result<()> {
     for n in 1..10_000 {
         let number = if n == 1 { String::new() } else { format!(" {n}") };
         let to = folder.join(format!("{stem}{number}{ending}"));

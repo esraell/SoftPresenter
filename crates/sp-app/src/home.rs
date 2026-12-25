@@ -4463,6 +4463,18 @@ impl HomeState {
         kept
     }
 
+    /// For songs about to be deleted: the words typed for them in Edit Words, open there or left, taken
+    /// out of it.
+    pub fn take_words_of(&mut self, songs: &[usize]) -> Vec<WordsLeft> {
+        if self.reflow.as_ref().is_some_and(|(open, _)| songs.contains(open)) {
+            self.leave_words();
+        }
+        let left = std::mem::take(&mut self.words_left);
+        let (theirs, others) = left.into_iter().partition(|left| songs.contains(&left.song));
+        self.words_left = others;
+        theirs
+    }
+
     /// Keeps a playlist's or a library's name being retyped in the list, as Return does, for a
     /// quit. A header's and a song's are left.
     pub fn finish_renames(&mut self) {

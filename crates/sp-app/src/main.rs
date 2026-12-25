@@ -12840,23 +12840,47 @@ impl App {
         // A change of the last moments, not found by the look at the folders yet, counts too; and
         // one that waits on Reload or Keep mine, the song being on screen.
         self.freshen(words.song, false);
-        let file = self.sources.get(words.song).and_then(|source| source.as_deref()).map(load::song_file_for);
-        let waits = file.is_some_and(|file| self.stamps.check(&file) == outside::Now::Changed);
-        let now = self.show.presentations().get(words.song).map(|song| sp_model::to_song_text(song));
-        if !waits && now.is_none_or(|now| words.fits(&now)) {
+        if self.words_go_in(&words) {
             self.put_words(words.song, &words.typed);
             return;
         }
-        let name = self.show.presentations().get(words.song).map(|song| crate::i18n::quoted(&song.title));
-        let Some((name, copy)) = name.zip(self.keep_words_in_a_copy(&words)) else { return };
+        let Some(copy) = self.keep_words_in_a_copy(&words) else { return };
+        let title = |at: usize| self.show.presentations().get(at).map(|song| crate::i18n::quoted(&song.title));
+        let Some((name, copy)) = title(words.song).zip(title(copy)) else { return };
         self.save_unsaved();
         if let Some(running) = self.running.as_mut() {
             running.home_state.notices.info(crate::i18n::tf(
                 "notices.words.in_a_copy",
                 "{name} was changed elsewhere. The words you typed are in {copy}.",
-                &[("name", &name), ("copy", &crate::i18n::quoted(&copy))],
+                &[("name", &name), ("copy", &copy)],
             ));
             running.home_window.request_redraw();
+        }
+    }
+
+    /// Whether words typed in Edit Words may go in their song: not where its words, or its file outside
+    /// the app, were changed some other way since.
+    fn words_go_in(&self, words: &home::WordsLeft) -> bool {
+        let file = self.sources.get(words.song).and_then(|source| source.as_deref()).map(load::song_file_for);
+        let waits = file.is_some_and(|file| self.stamps.check(&file) == outside::Now::Changed);
+        let now = self.show.presentations().get(words.song).map(|song| sp_model::to_song_text(song));
+        !waits && now.is_none_or(|now| words.fits(&now))
+    }
+
+    /// Words typed in Edit Words for songs about to be deleted (`gone`) go in them, as Done puts them, so
+    /// they are in the files that go (to `songs`, the library's folder of them). Words that can't go in
+    /// their own are in a copy, which then goes with the rest: it is added to `gone`. Nor do they go in a
+    /// song opened from elsewhere, whose file stays as it is.
+    fn keep_words_of_deleted(&mut self, gone: &mut Vec<usize>, songs: &std::path::Path) {
+        let mut typed = Vec::new();
+        self.with_state(|state| typed = state.take_words_of(gone));
+        for words in typed {
+            let file = self.sources.get(words.song).and_then(|source| source.as_deref());
+            if file.is_some_and(|file| file.starts_with(songs)) && self.words_go_in(&words) {
+                self.put_words(words.song, &words.typed);
+            } else {
+                gone.extend(self.keep_words_in_a_copy(&words));
+            }
         }
     }
 
@@ -12893,8 +12917,8 @@ impl App {
     /// the song's own now, nor of those Edit Words opened with (with blank lines typed, say). The
     /// copy is the operator's: a song from TimelyChurch or the catalog has one with no mark of
     /// where it came from, so no update or song use takes it for theirs. What is open and picked
-    /// out in the window stays so. Returns the copy's title, when one was made.
-    fn keep_words_in_a_copy(&mut self, words: &home::WordsLeft) -> Option<String> {
+    /// out in the window stays so. Returns the copy's place among the songs, when one was made.
+    fn keep_words_in_a_copy(&mut self, words: &home::WordsLeft) -> Option<usize> {
         let song = self.show.presentations().get(words.song)?;
         let made = |words: &str| sp_model::to_song_text(&song.reflowed(words));
         let typed = made(&words.typed);
@@ -12922,7 +12946,7 @@ impl App {
                  were changed since"
             ),
         );
-        Some(title)
+        Some(at)
     }
 
     /// Asks for a file to add or replace in the editor, or adds the chosen media bin item.
@@ -19266,12 +19290,18 @@ impl App {
     /// Deletes songs, by their places among the songs, for good: off the screens, out of the
     /// song list, every library and every playlist (see [`delete_songs`]).
     fn delete_songs(&mut self, gone: &[usize]) {
-        let gone: Vec<usize> = gone.iter().copied().filter(|at| *at < self.show.presentations().len()).collect();
+        let mut gone: Vec<usize> = gone.iter().copied().filter(|at| *at < self.show.presentations().len()).collect();
         if gone.is_empty() {
             return;
         }
+        // Off the screens first, so nobody there sees the last words typed go in.
+        self.take_off_screens(&gone);
         // Their last words go with them.
         self.take_pending_edit();
+        let library = bible_store::data_dir();
+        if let Some(library) = &library {
+            self.keep_words_of_deleted(&mut gone, &library.join("Songs"));
+        }
         self.save_before_delete(&gone);
         // What was taken out of a playlist just before goes in the history first, to be cleaned
         // of these songs with the rest.
@@ -19280,7 +19310,7 @@ impl App {
         // file goes on the library writer's thread, after any save of it still on its way (which
         // would otherwise make the file again); one the Trash won't take is dealt with, and said,
         // then (`deleted_songs`).
-        if let Some(library) = bible_store::data_dir() {
+        if let Some(library) = library {
             let songs = library.join("Songs");
             let going: Vec<_> = gone.iter().filter_map(|at| self.song_to_delete(*at, &songs)).collect();
             if !going.is_empty() {
@@ -19298,7 +19328,6 @@ impl App {
                 });
             }
         }
-        self.take_off_screens(&gone);
         self.unsaved.retain(|at| !gone.contains(at));
         let Some(running) = self.running.as_mut() else { return };
         running.home_window.request_redraw();
