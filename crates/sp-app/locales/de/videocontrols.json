@@ -26,6 +26,7 @@
   "videocontrols.hide": "VERBERGEN",
   "videocontrols.jump": "SPRINGEN",
   "videocontrols.jump.hint": "Im Video zurück- oder vorspringen",
+  "videocontrols.jump.seconds": "SPRINGEN, SEKUNDEN",
   "videocontrols.left.hint": "Die Zeit, bis das Video endet",
   "videocontrols.length": "DAUER",
   "videocontrols.length.hint": "Wie lange das Video läuft, von seinem Beginn bis zu seinem Ende",

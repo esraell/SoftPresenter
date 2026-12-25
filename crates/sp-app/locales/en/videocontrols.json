@@ -25,6 +25,7 @@
   "videocontrols.hide": "HIDE",
   "videocontrols.jump": "JUMP",
   "videocontrols.jump.hint": "Move back or forward in the video",
+  "videocontrols.jump.seconds": "JUMP, SECONDS",
   "videocontrols.left.hint": "The time left before the video ends",
   "videocontrols.length": "LENGTH",
   "videocontrols.length.hint": "How long the video plays, from where it starts to where it ends",

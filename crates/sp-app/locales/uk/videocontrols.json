@@ -26,6 +26,7 @@
   "videocontrols.hide": "СХОВАТИ",
   "videocontrols.jump": "ПЕРЕМОТКА",
   "videocontrols.jump.hint": "Перемотати відео назад або вперед",
+  "videocontrols.jump.seconds": "ПЕРЕМОТКА, СЕКУНДИ",
   "videocontrols.left.hint": "Скільки лишилося до кінця відео",
   "videocontrols.length": "ВСЬОГО",
   "videocontrols.length.hint": "Скільки триває відео від точки початку до точки кінця",

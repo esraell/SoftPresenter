@@ -8177,6 +8177,23 @@ fn video_jump_words() -> (&'static str, [&'static str; 5]) {
     )
 }
 
+/// The same in a box too narrow for them ([`video_jump_short`]): the caption says that the steps are
+/// seconds, and the keys the figures alone.
+fn video_jump_words_short() -> (&'static str, [&'static str; 5]) {
+    let start = video_jump_words().1[0];
+    (t("videocontrols.jump.seconds", "JUMP, SECONDS"), [start, "\u{2212}10", "\u{2212}1", "+1", "+10"])
+}
+
+/// Whether JUMP's five keys, their usual words clear of their sides, are too wide for a row of the
+/// narrow box `room` wide. By the width and the language alone.
+fn video_jump_short(ctx: &egui::Context, room: f32) -> bool {
+    let (gap, padding) = video_keys_apart(VIDEO_JUMP_KEYS, true);
+    let keys = video_jump_words().1.map(|words| {
+        spaced_in(ctx, &words.to_uppercase(), video_key_font(), TEXT, VIDEO_KEY_SPACING).size().x + 2.0 * padding
+    });
+    keys.iter().sum::<f32>() + gap * (keys.len() - 1) as f32 > room
+}
+
 fn video_point_words() -> ([&'static str; 2], [&'static str; 2]) {
     (
         [t("videocontrols.starts_at", "STARTS AT"), t("videocontrols.ends_at", "ENDS AT")],
@@ -8286,8 +8303,14 @@ fn video_left_words(left: Option<f64>) -> String {
 /// The words on a key of the video's row or box, as the design sets them: capitals in the mono
 /// face, a little apart.
 fn video_key_words(ui: &egui::Ui, words: &str, ink: Color32) -> Arc<egui::Galley> {
-    spaced(ui, &words.to_uppercase(), fixed_semibold(10.0), ink, 0.5)
+    spaced(ui, &words.to_uppercase(), video_key_font(), ink, VIDEO_KEY_SPACING)
 }
+
+/// The face of the words on the box's keys, and the room between their letters.
+fn video_key_font() -> FontId {
+    fixed_semibold(10.0)
+}
+const VIDEO_KEY_SPACING: f32 = 0.5;
 
 /// A key of the video's box, as the design draws them: a small key with its words in capitals
 /// in the mono face, held down while `on` (a latching key in use).
@@ -8606,9 +8629,6 @@ fn video_keys<T: Copy>(
     let least: Vec<f32> =
         keys.iter().map(|(words, ..)| video_key_words(ui, words, TEXT).size().x + 2.0 * padding).collect();
     let shares: Vec<f32> = keys.iter().map(|(.., share)| *share).collect();
-    // (The keys of the narrow box stand a little closer where they would have too little room.)
-    let short = least.iter().sum::<f32>() + gap * (keys.len() - 1) as f32 > field.width();
-    let gap = if short && padding <= VIDEO_KEY_CLEAR { gap.min(4.0) } else { gap };
     let widths = flex_widths(field.width(), gap, &shares, &least);
     let mut x = field.min.x;
     let mut asked = None;
@@ -8717,7 +8737,9 @@ fn video_controls(
     });
 
     // JUMP: START a little wider than the steps (but in the narrow form), never past the points.
-    let (caption, [restart, back_ten, back_one, ahead_one, ahead_ten]) = video_jump_words();
+    let short = narrow && video_jump_short(ui.ctx(), rows.jump.width());
+    let words = if short { video_jump_words_short() } else { video_jump_words() };
+    let (caption, [restart, back_ten, back_one, ahead_one, ahead_ten]) = words;
     let about = t("videocontrols.jump.hint", "Move back or forward in the video");
     let field = video_keys_field(ui, rows.jump, id, narrow, caption, about);
     let restart_share = if narrow { 1.0 } else { 1.2 };
@@ -15732,7 +15754,10 @@ pub mod tests {
                         if name == "long" && form == VideoBoxForm::Design {
                             continue;
                         }
-                        let (end, jump, points) = (video_end_words().1, video_jump_words().1, video_point_words().1);
+                        let short =
+                            form != VideoBoxForm::Design && video_jump_short(&ctx, wide - 2.0 * VIDEO_FOLD_PADDING);
+                        let jump = if short { video_jump_words_short() } else { video_jump_words() }.1;
+                        let (end, points) = (video_end_words().1, video_point_words().1);
                         let mut words: Vec<&str> = jump.into_iter().chain(points).collect();
                         if !video.in_playlist {
                             words.extend(end);
@@ -15787,6 +15812,70 @@ pub mod tests {
                     assert!(forms.iter().all(|form| *form == forms[0]), "{language:?} {column}: {forms:?}");
                     let design = column < RIGHT_WIDTH || forms[0] == VideoBoxForm::Design;
                     assert!(design, "{language:?}: the usual column keeps the design's box");
+                }
+            });
+        }
+    }
+
+    /// The two rows of keys in the open box as narrow as it gets, at 1057 by 600, in every language: every
+    /// word whole and 3 points or more from its key's sides, the keys 5 apart or more. JUMP's steps say
+    /// their figures alone there, and the caption that they are seconds; a screen reader hears the whole.
+    /// In the wider narrow box, at 1280, the steps keep their S.
+    #[test]
+    fn the_keys_of_the_narrowest_video_box_have_room_for_their_words_and_between_them() {
+        use crate::i18n::{Language, with_language};
+        let video = crate::home::VideoLive { position: 30.0, ..announced_video("Walk-in.mp4") };
+        for language in Language::ALL {
+            with_language(language, || {
+                let ctx = styled_small();
+                ctx.enable_accesskit();
+                let mut narrow = 0.0;
+                ctx.run_ui(RawInput::default(), |ui| narrow = right_least_narrow(ui, 2)).drop_without_applying_deltas();
+                for column in [narrow, 302.0] {
+                    let wide = column - 2.0 * RIGHT_INSET - VIDEO_ROWS_IN;
+                    let short = video_jump_short(&ctx, wide - 2.0 * VIDEO_FOLD_PADDING);
+                    assert!(short || column > LEFT_WIDTH, "{language:?}: the figures alone, {column} wide");
+                    assert!(!short || column < 302.0, "{language:?}: the usual words, {column} wide");
+                    let (mut texts, mut ids, mut spoken) = (Vec::new(), None, Vec::new());
+                    for _ in 0..2 {
+                        let output = ctx.run_ui(RawInput::default(), |ui| {
+                            let form = video_box_form(ui.ctx(), wide);
+                            let size = vec2(wide, video_fold_height(&video, form));
+                            video_controls(ui, &video, 100, Rect::from_min_size(pos2(20.0, 60.0), size), form);
+                            ids = Some(ui.scope_id().with("video fold"));
+                        });
+                        texts = texts_of(&output);
+                        let update = output.platform_output.accesskit_update.as_ref().expect("a screen reader's tree");
+                        spoken = update.nodes.iter().filter_map(|(_, node)| node.label().map(str::to_owned)).collect();
+                        output.drop_without_applying_deltas();
+                    }
+                    let what = format!("{language:?}, the column {column} wide");
+                    let (caption, jump) = if short { video_jump_words_short() } else { video_jump_words() };
+                    assert!(
+                        texts.iter().any(|(said, _)| *said == caption.to_uppercase()),
+                        "{what}: {caption}: {texts:?}"
+                    );
+                    for row in [&video_end_words().1[..], &jump[..]] {
+                        let keys: Vec<Rect> = row
+                            .iter()
+                            .map(|words| ctx.read_response(ids.expect("drawn").with(*words)).expect("a key").rect)
+                            .collect();
+                        for (words, key) in row.iter().zip(&keys) {
+                            let (_, at) = texts
+                                .iter()
+                                .find(|(said, at)| *said == words.to_uppercase() && key.contains(at.center()))
+                                .unwrap_or_else(|| panic!("{what}: {words} whole on its key: {texts:?}"));
+                            // (To a quarter of a point: words and keys stand on whole pixels.)
+                            let clear = (at.min.x - key.min.x).min(key.max.x - at.max.x);
+                            assert!(clear >= VIDEO_KEY_CLEAR - 0.25, "{what}: {words} {at:?} in {key:?}");
+                        }
+                        for two in keys.windows(2) {
+                            assert!(two[1].min.x - two[0].max.x >= 5.0 - 0.01, "{what}: {two:?}");
+                            assert!((two[1].min.y - two[0].min.y).abs() < 0.01, "{what}: one row: {two:?}");
+                        }
+                    }
+                    let said = t("videocontrols.back_ten.hint", "Back 10 seconds");
+                    assert!(spoken.iter().any(|words| words == said), "{what}: {said}: {spoken:?}");
                 }
             });
         }

@@ -1539,7 +1539,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   playlist open, or once Next or Previous went on from it to another item, it is only taken off,
   and nothing comes on after it by itself), done once as the video reaches its end, so one chosen
   after it has ended is for its
-  next end; JUMP (START, −10 S, −1 S, +1 S, +10 S, never past the points); VOLUME, one level for
+  next end; JUMP (START, −10 S, −1 S, +1 S, +10 S, never past the points; where the column is too
+  narrow for that, the caption is JUMP, SECONDS and the keys say −10, −1, +1, +10); VOLUME, one level for
   every video on the media and Announcements layers (dimmed while the video's sound is off, and
   it still moves), the same as the Video sound row of
   Settings › Sound's Routing card (its lamp lit while a video plays, and the level, which can be

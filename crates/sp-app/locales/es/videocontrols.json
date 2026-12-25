@@ -26,6 +26,7 @@
   "videocontrols.hide": "OCULTAR",
   "videocontrols.jump": "SALTAR",
   "videocontrols.jump.hint": "Retroceder o avanzar en el vídeo",
+  "videocontrols.jump.seconds": "SALTAR, SEGUNDOS",
   "videocontrols.left.hint": "El tiempo que falta para que acabe el vídeo",
   "videocontrols.length": "TOTAL",
   "videocontrols.length.hint": "Cuánto dura el vídeo, desde donde empieza hasta donde termina",
