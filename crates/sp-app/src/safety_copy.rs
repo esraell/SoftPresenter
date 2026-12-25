@@ -1119,8 +1119,8 @@ struct Added {
 enum Holder {
     /// The small choices, at the top of their file.
     Preferences,
-    /// A screen. One that goes somewhere else now gets nothing back: its part and its format
-    /// were for the display it was on.
+    /// A screen. One that goes somewhere else now gets nothing back: its part, its format
+    /// and its measures were for the display it was on.
     Screen,
     /// An object of a slide, a theme's template, a prop or a stage layout. One made another kind
     /// of object meanwhile gets nothing back.
@@ -1150,7 +1150,7 @@ enum Holder {
 /// `mirror.json`): an older version drops it only as AirPlay's settings are changed there, and off
 /// is then somebody's choice, which stays; that file never goes back. And a video's `fit_by_shape`,
 /// which 1.0.2 added and 1.0.1 drops: `media-scaling.json` keeps what it says (`media.rs`).
-static ADDED: [Added; 21] = [
+static ADDED: [Added; 23] = [
     Added { version: "1.1.0-0", of: Holder::Object, field: "value_links" },
     Added { version: "1.1.0-0", of: Holder::ObjectOf("image"), field: "mask" },
     Added { version: "1.1.0-0", of: Holder::ObjectOf("image"), field: "corner" },
@@ -1164,6 +1164,8 @@ static ADDED: [Added; 21] = [
     Added { version: "1.1.0-0", of: Holder::Preferences, field: "packs_part_in" },
     Added { version: "1.1.0-0", of: Holder::Preferences, field: "pack_folder" },
     Added { version: "1.2.0-0", of: Holder::Preferences, field: "slow_screens_closed" },
+    Added { version: "1.2.0-0", of: Holder::Screen, field: "last_row" },
+    Added { version: "1.2.0-0", of: Holder::Screen, field: "seen" },
     Added { version: "1.2.0-0", of: Holder::Timer, field: "days" },
     Added { version: "1.2.0-0", of: Holder::Timer, field: "clear_after_zero" },
     Added { version: "1.2.0-0", of: Holder::MediaPlaylist, field: "announce" },

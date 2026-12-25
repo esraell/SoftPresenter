@@ -1135,6 +1135,8 @@ fn all_filled() -> Vec<(&'static str, Value)> {
     let screen: crate::screens::Screen = serde_json::from_value(json!({
         "id": id(6), "name": "Wall", "output": {"display": "LED"}, "picture": {"fill": "start"}, "format": "1080p50",
         "part": {"used": true, "wide": 1920, "high": 320, "left": 0, "top": 40},
+        "last_row": {"picture": {"diagonal": 1.905}, "distance": 12.0},
+        "seen": {"on": {"display": "LED"}, "wide": 1920, "high": 1080},
     }))
     .unwrap();
     let prefs: crate::service::Prefs = serde_json::from_value(json!({
