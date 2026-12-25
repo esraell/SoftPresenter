@@ -1530,7 +1530,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   THEN CLEARS, LOOPS or THEN NEXT; nothing while a media playlist runs it) and CONTROLS, which
   opens a box under it and moves the layer keys down by its height, with the preview and the bar
   where they were (in a lower window the tools under Clear All give it their room, down to their
-  tab keys, and then the box scrolls), in six rows (five while a
+  tab keys, and then the box scrolls; on a display too small for the least window, 1920 × 1080 at
+  200%, it keeps its first two rows, out of the tab keys' room), in six rows (five while a
   media playlist runs it, without AT THE END): FILE, its name; GONE and
   LENGTH, counted from the start point to the end point; AT THE END (STOP, CLEAR, LOOP, or NEXT,
   which does what the Next key would do as the video ends and takes the video off: with a song's
@@ -4459,7 +4460,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   any key: its picture gets smaller, then the empty room under its readout goes (a video's two
   rows stand in the readout's place there while one is on, so no key moves when it starts), and
   only in a very low window are the layer keys and Clear All lower and closer. The tools under
-  Clear All keep their room. The window itself is never smaller than 950 × 540 points under
+  Clear All keep their room (but while the box under a video's bar is open, which takes from it).
+  The window itself is never smaller than 950 × 540 points under
   Automatic (1056 × 600 with 100% or more chosen) where the display has room for that, as it
   opens, when its edge is dragged and after it is moved to another display; on a display that
   hasn't (1920 × 1080 at 175% or 200%) it is as large as the display holds, and every key stays
