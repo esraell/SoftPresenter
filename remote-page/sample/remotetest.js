@@ -104,6 +104,19 @@
     click('src:lib,all'); await until(() => !!REMOTE.library && librarySongs().length === 2); const y = librarySongs().find(s => s.title === 'Y'), read = () => until(() => decks()[0] && decks()[0].song.loaded && !REMOTE.waiting.size);
     click(`openSong:${y.id}`); await read(); setCue('lib-' + y.id, 2); render(); app.library(); await read(); await wait(40); const sent = await app.enter(); ok(`one cued in All Songs is still the one after the library has changed (${sent})`, sent === `go ${app.sid('Y')} 3`);
   }));
+  await run('A switch somebody else has just switched is left as it is', () => atComputer(async app => {
+    const L = () => REMOTE.parts.live, at = { bubbles: true, cancelable: true, button: 0 }, tab = state.tab;
+    app.take({ props: [{ name: 'Logo', clears_after: null, showing: false }] }); const M = REMOTE.parts.messages.find(m => !m.quick).name, T = REMOTE.parts.timers[0], P = 'Logo';
+    const each = [['Audience', '#outAudience', on => ({ live: { ...L(), audience_on: on } }), 'audience on', 'audience off'], ['Stage', '#outStage', on => ({ live: { ...L(), stage_on: on } }), 'stage on', 'stage off'],
+      ['a message', `#tabbody [data-a="message:${nameId('rm', M)}"]`, on => ({ live: { ...L(), message: on ? M : null } }), `message show ${M}`, 'message hide', 'Messages'],
+      ['a prop', `#tabbody [data-a="prop:${nameId('rp', P)}"]`, on => ({ live: { ...L(), props: on ? [P] : [] } }), `prop show ${P}`, `prop hide ${P}`, 'Props'],
+      ['a timer', `#tabbody [data-a="timer:run,${T.id}"]`, on => ({ timers: REMOTE.parts.timers.map(t => t.id === T.id ? { ...t, running: on, started_at: on ? serverNow() : null } : t) }), `timer start ${T.name}`, `timer stop ${T.name}`, 'Timers']];
+    for (const [what, sel, parts, onSays, offSays, inTab] of each) { if (inTab) click('tab:' + inTab);
+      // the click lands on the key that stands there as the finger lifts
+      const press = mid => app.sends(async () => { q(sel).dispatchEvent(new PointerEvent('pointerdown', at)); if (mid) { mid(); await wait(20); } q(sel).dispatchEvent(new PointerEvent('pointerup', at)); q(sel).dispatchEvent(new MouseEvent('click', at)); if (state.sheet && state.sheet.cls === 'ph-ask-off') { if (mid) closeSheet(); else click('sheetBtn:0'); } });      // (a phone asks before it switches Audience or Stage off)
+      for (const on of [true, false]) { app.take(parts(on)); let sent = await press(() => app.take(parts(!on))); ok(`${what}, ${on ? 'off' : 'on'} under the finger, isn’t switched back (${sent})`, !sent); sent = await press(); ok(`${what}: the next press does what the key says then (${sent})`, sent === (on ? onSays : offSays)); } }
+    click('tab:' + tab);
+  }));
   // A passage's slides change in number when the theme does, or when its split comes late: they are read again, and a tap says
   // what it was counted in, so the app never answers it with another verse.
   await run('A passage split another way', async () => {

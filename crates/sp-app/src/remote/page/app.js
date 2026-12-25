@@ -10764,12 +10764,17 @@ remoteWrap('renameInPlace', () => { refuse(AT_THE_COMPUTER); return true; });   
 remoteWrap('slideOp', () => refuse(AT_THE_COMPUTER));      // a slide's words aren't all here, so it isn't copied from here either
 remoteWrap('exportSheet', () => refuse('Exporting is done at the computer for now.'));
 remoteWrapA('mode', (orig, [m]) => REASON[m] ? refuse(REASON[m]) : orig([m]));      // Edit isn't on the page yet: a tap says so
-remoteWrapA('out', (orig, [k]) => remoteSend([k, state[k] ? 'off' : 'on']));
+// A key that switches something on and off does what it said when the press began. Switched by somebody else since, it would undo that (Audience stays the
+// same key under a finger, and a phone's tap lands on whatever key stands there as the finger lifts): then it does nothing.
+const SWITCHES = { out: k => !!state[k], message: id => state.message === id, prop: id => state.propsOn.includes(id), timer: (what, id) => what === 'run' && !!(byId(DOC.timers, id) || {}).run };
+let switchPress = null; document.addEventListener('pointerdown', e => { const el = e.target.closest && e.target.closest('[data-a]'), a = el ? el.dataset.a : '', [name, args] = a.split(':'); switchPress = Object.hasOwn(SWITCHES, name) && args ? { a, on: SWITCHES[name](...args.split(',')) } : null; }, true);
+const switched = (name, args) => { const p = switchPress; switchPress = null; return !!p && p.a === `${name}:${args}` && p.on !== SWITCHES[name](...args); };
+remoteWrapA('out', (orig, a) => { const [k] = a; if (!switched('out', a)) remoteSend([k, state[k] ? 'off' : 'on']); });
 remoteWrapA('identify', () => remoteSend(['identify', state.identify ? 'off' : 'on']));
 remoteWrapA('test', (orig, [k]) => remoteSend(['test', k]));
-remoteWrapA('timer', (orig, [what, id]) => { const t = byId(DOC.timers, id); if (t) remoteSend(['timer', what === 'run' ? (t.run ? 'stop' : 'start') : 'reset', t.name]); });
-remoteWrapA('message', (orig, [id]) => { const m = byId(DOC.messages, id); if (m) remoteSend(state.message === id ? ['message', 'hide'] : ['message', 'show', m.name]); });
-remoteWrapA('prop', (orig, [id]) => { const p = byId(DOC.props, id); if (p) remoteSend(['prop', state.propsOn.includes(id) ? 'hide' : 'show', p.name]); });
+remoteWrapA('timer', (orig, [what, id]) => { const t = byId(DOC.timers, id); if (!switched('timer', [what, id]) && t) remoteSend(['timer', what === 'run' ? (t.run ? 'stop' : 'start') : 'reset', t.name]); });
+remoteWrapA('message', (orig, [id]) => { const m = byId(DOC.messages, id); if (!switched('message', [id]) && m) remoteSend(state.message === id ? ['message', 'hide'] : ['message', 'show', m.name]); });
+remoteWrapA('prop', (orig, [id]) => { const p = byId(DOC.props, id); if (!switched('prop', [id]) && p) remoteSend(['prop', state.propsOn.includes(id) ? 'hide' : 'show', p.name]); });
 remoteWrapA('macro', (orig, [id]) => { const m = byId(DOC.macros, id); if (m) remoteSend(['macro', 'run', m.name]); });
 const REMOTE_JUMP = { fwd: 10, fwd1: 1, back1: -1, back10: -10 };      // the handle's jumps, kept between the video's points
 remoteWrapA('video', (orig, [what]) => { const v = state.video;
