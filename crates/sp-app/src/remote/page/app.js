@@ -684,7 +684,7 @@ function fixState() {
   if (state.src.type === 'lib' && state.src.id !== 'all' && !byId(DOC.libraries, state.src.id)) state.src = { type: 'lib', id: 'all' };
   if (state.src.type === 'cat' && !catOn()) state.src = { type: 'lib', id: 'all' };
   if (state.src.type === 'vox') state.src = { type: 'pl', id: DOC.playlists[0].id };
-  if (!songById(state.openSong)) state.openSong = (DOC.songs[0] || {}).id;
+  if (!songById(state.openSong) && !(onApp() && state.src.type === 'lib' && songBase(state.openSong))) state.openSong = (DOC.songs[0] || {}).id;      // the app's song open in a library, deleted there: none is open, never another in its place for Enter to put up
   if (state.mediaView && !byId(DOC.mediaPlaylists, state.mediaView)) state.mediaView = null;
   if (state.mediaOn && !mediaById(state.mediaOn)) state.mediaOn = null;
   state.songPick = state.songPick.filter(songById); state.mediaPick = state.mediaPick.filter(mediaById);
@@ -10432,6 +10432,7 @@ function remotePlaylists() {
   if (!DOC.playlists.length) DOC.playlists = [{ id: nameId('rpl', front.name || ''), name: shown(front) || 'Playlist', front: true, items: frontItems }];
   const libSongs = remoteLibrarySongs();
   DOC.songs = [...songs.values(), ...libSongs];
+  const open = state.src.type === 'lib' && remoteSong(state.openSong); if (open) state.openSong = open.id;      // the song open in a library stays open when the library changes, and its page id with it
   // A library's songs are read when it is opened; its count comes before, with those that can't be found among them (null: not known).
   DOC.libraries = ((P.library || {}).libraries || []).map(l => { const read = REMOTE.libs[l.name], songs = read ? read.songs.map(x => libKey(x.id)) : [];
     return { id: nameId('rl', l.name), name: l.name, songs, count: Number.isInteger(l.songs) ? Math.max(0, l.songs - (Number.isInteger(l.missing) ? l.missing : 0)) : read ? songs.length : null }; });

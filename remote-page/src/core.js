@@ -243,7 +243,7 @@ function fixState() {
   if (state.src.type === 'lib' && state.src.id !== 'all' && !byId(DOC.libraries, state.src.id)) state.src = { type: 'lib', id: 'all' };
   if (state.src.type === 'cat' && !catOn()) state.src = { type: 'lib', id: 'all' };
   if (state.src.type === 'vox') state.src = { type: 'pl', id: DOC.playlists[0].id };
-  if (!songById(state.openSong)) state.openSong = (DOC.songs[0] || {}).id;
+  if (!songById(state.openSong) && !(onApp() && state.src.type === 'lib' && songBase(state.openSong))) state.openSong = (DOC.songs[0] || {}).id;      // the app's song open in a library, deleted there: none is open, never another in its place for Enter to put up
   if (state.mediaView && !byId(DOC.mediaPlaylists, state.mediaView)) state.mediaView = null;
   if (state.mediaOn && !mediaById(state.mediaOn)) state.mediaOn = null;
   state.songPick = state.songPick.filter(songById); state.mediaPick = state.mediaPick.filter(mediaById);
