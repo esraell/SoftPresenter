@@ -482,8 +482,7 @@ function remoteLive() {
   state.ndiMuted = media.ndi_muted;
   state.inputNow = media.input && okId(media.input.id) ? media.input : null;      // whether the video input there has a picture; an app from before it sends none, and nothing is said
   state.message = L.message ? ((DOC.messages.find(m => m.name === L.message) || {}).id || null) : null;
-  // words typed here that are up by now are no longer waiting to be sent: the field is what is up again, whoever changes it
-  { const up = quickMsg(); if (up && state.message === up.id && up.text === state.quickDraft) state.quickDraft = ''; if (state.stageMsg && state.stageMsg === state.stageDraft) state.stageDraft = ''; }
+  { const m = quickMsg(); if (m && state.message === m.id) msgTaken('quick', m.text); msgTaken('stage', state.stageMsg); }
   state.propsOn = (L.props || []).map(n => (DOC.props.find(p => p.name === n) || {}).id).filter(Boolean);
   remoteAudio();
   // the announcements layer: the app says whether it is on and what is on it; the page shows that it is, and its name
@@ -790,8 +789,8 @@ remoteWrapA('video', (orig, [what]) => { const v = state.video;
 remoteWrapA('vidEnd', (orig, [e]) => remoteSend(['video', 'end', e]));
 remoteWrapA('vidMark', (orig, [w]) => w === 'in' ? remoteSend(['video', 'starts-at', 'here']) : w === 'out' ? remoteSend(['video', 'ends-at', 'here']) : remoteSend(['video', 'starts-at', 'reset']).then(() => remoteSend(['video', 'ends-at', 'reset'])));
 // The Messages plate's own message: for the stage (the app's `stage message`), or typed for the screens (its quick message)
-remoteWrapA('stageMsg', (orig, [what]) => { const f = $('stageMsg'), text = f ? f.value.trim() : ''; if (what !== 'show') { state.stageDraft = ''; return remoteSend(['stage', 'message', 'clear']); } if (!text) return refuse('Type the message first.'); state.stageDraft = text; remoteSend(['stage', 'message', text]); });
-remoteWrapA('messageQuick', (orig, [what]) => { const f = $('quickMsg'), text = f ? f.value.trim() : ''; if (what !== 'show') { state.quickDraft = ''; return hideMessage(state.message); } if (!text) return refuse('Type the message first.'); state.quickDraft = text; remoteSend(['message', 'show', '--text', text]); });      // the words stay in the field until the app says they are up
+remoteWrapA('stageMsg', (orig, [what]) => { const f = $('stageMsg'), text = f ? f.value.trim() : ''; if (what !== 'show') { state.stageDraft = state.stageSent = ''; return remoteSend(['stage', 'message', 'clear']); } if (!text) return refuse('Type the message first.'); state.stageDraft = text; remoteSend(['stage', 'message', text]).then(r => { if (r.ok) msgTaken('stage', text); }); });
+remoteWrapA('messageQuick', (orig, [what]) => { const f = $('quickMsg'), text = f ? f.value.trim() : ''; if (what !== 'show') { state.quickDraft = state.quickSent = ''; return hideMessage(state.message); } if (!text) return refuse('Type the message first.'); state.quickDraft = text; remoteSend(['message', 'show', '--text', text]).then(r => { if (r.ok) msgTaken('quick', text); }); });
 // Video inputs (16 December): Add Video Input opens the window with the app's own sources, and a click adds one, as the window's
 // chooser does (`media input add ID`). A tile's input is changed at the computer (that is a change, refused as one), and NDI is
 // installed there.
