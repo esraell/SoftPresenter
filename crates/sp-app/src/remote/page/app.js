@@ -11197,17 +11197,19 @@ function brBody(m, f) {
   if (rose) requestAnimationFrame(() => requestAnimationFrame(brClear));      // after the passage below is brought into view
   // The passage is brought into view when it is another, or the chapter has come round it; a verse picked in the chapter on view stays where it was clicked
   const at = `${f.passage}|${slides}|${rows.length}`, was = brNow.drawn; if (at === was) return; brNow.drawn = at;
-  const near = was && was.endsWith(`|${slides}|${rows.length}`); requestAnimationFrame(() => { const el = $('brBody') && $('brBody').querySelector('.inrange'); if (el) el.scrollIntoView({ block: near ? 'nearest' : 'center' }); });
+  const near = was && was.endsWith(`|${slides}|${rows.length}`); requestAnimationFrame(() => { const el = $('brBody') && $('brBody').querySelector('.inrange'); if (el) brScrolls(() => el.scrollIntoView({ block: near ? 'nearest' : 'center' })); });
 }
 // A verse that has just gone up is brought into view: down from under what stays at the top, or up clear of the fade at the foot, just so
 // far and no further, and never so far up that its first line goes under the top. The page isn't moved while the operator scrolls it: a scroll that comes with a wheel or a finger, or
 // runs on from one. Those the page makes itself, or the browser as something above grows, aren't theirs.
 for (const how of ['wheel', 'touchmove', 'scroll']) document.addEventListener(how, e => { if (!(e.target instanceof Element) || !e.target.closest('#slides')) return;
   const now = Date.now(); if (how !== 'scroll') brNow.turned = now; else if (now - Math.max(brNow.turned, brNow.scrolled) < 200) brNow.scrolled = now; }, { capture: true, passive: true });
+// A scroll the page makes itself brings other verses under a pointer, as drawing others does (relisted), when it really moves them
+const brScrolls = f => { const box = $('slides'), was = box.scrollTop; f(); if (Math.abs(box.scrollTop - was) > 1) brNow.relisted = Date.now(); };
 function brClear() {
   const box = $('slides'), top = box && box.querySelector('.bn-top'), el = box && box.querySelector('#brBody .live'); if (!el || !top || pointerHeld || Date.now() - brNow.scrolled < 400) return;
   const r = el.getBoundingClientRect(), head = r.top - top.getBoundingClientRect().bottom - 8, foot = r.bottom - box.getBoundingClientRect().bottom + 44;
-  if (head < 0 || foot > 0) box.scrollTop += head < 0 ? head : Math.min(head, foot);
+  if (head < 0 || foot > 0) brScrolls(() => { box.scrollTop += head < 0 ? head : Math.min(head, foot); });
 }
 // Left: the books, the passage's chapters and verses, as keys or as lists; or the passages that were on screen
 function brLeft() {
