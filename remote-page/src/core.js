@@ -236,7 +236,7 @@ function mutate(fn) {
 function fixState() {
   deckCache = null;
   if (state.monScreen && !byId(DOC.screens, state.monScreen)) state.monScreen = null;
-  if (state.cue && !deckByKey(state.cue.deck)) state.cue = null;
+  if (state.cue && !deckByKey(state.cue.deck)) { state.cue = null; if (onApp()) enterFrom = Date.now() + 1000; }
   if (state.live && state.live.deck === 'bible-held' && !state.heldBible) state.live = null;
   if (!DOC.settings.sound) DOC.settings.sound = { main: 'default', music: { to: 'main', pair: 0 }, video: { to: 'main', pair: 0, level: 100 }, stream: { music: false, video: true } };
   if (state.src.type === 'pl' && !byId(DOC.playlists, state.src.id)) state.src = { type: 'pl', id: DOC.playlists[0].id };
@@ -647,30 +647,58 @@ function aimed(dir = 1) {
 // nothing is on screen until Enter, Space or Right puts it there. Before then the arrows move it; afterwards they move what is live.
 function setCue(key, q, s) {
   const d = deckByKey(key); if (!d || !d.slides || !d.seq.length) { state.cue = null; return; }
-  if (q == null || q < 0) q = d.seq.indexOf(s); if (q < 0) q = 0; state.cue = { deck: key, q, s: d.seq[q], read: d.slides[d.seq[q]] };
+  if (q == null || q < 0) q = d.seq.indexOf(s); if (q < 0) q = 0; chosen(); state.cue = { deck: key, q, s: d.seq[q], read: d.slides[d.seq[q]] };
 }
 const cueIsLive = () => !!state.cue && !!state.live && !!state.on && state.live.deck === state.cue.deck && state.live.q === state.cue.q;
 // a cue belongs to the view it was made in: a verse in Bible, a slide in Service
 const cueHere = () => !!state.cue && !cueIsLive() && (state.mode === 'bible' ? state.cue.deck === 'bible' : state.mode === 'show' && state.cue.deck !== 'bible');
 const isCued = (key, q, s) => !!state.cue && !cueIsLive() && state.cue.deck === key && (q >= 0 ? state.cue.q === q : state.cue.s === s);
-function moveCue(dir) {
+function moveCue(dir, byStep) {
   const c = state.cue, d = c && deckByKey(c.deck); if (!d) return;
   const q = c.q + dir; if (q < 0 || q >= d.seq.length) return;      // at either end nothing moves and nothing is said (the owner: those notices are not needed)
-  state.cue = { deck: c.deck, q, s: d.seq[q], read: d.slides[d.seq[q]] }; render(); followLive('.cued');
+  chosen(byStep); state.cue = { deck: c.deck, q, s: d.seq[q], read: d.slides[d.seq[q]] }; render(); followLive('.cued');
 }
-// A slide is cued or picked by its number, and a song changed at the computer may have another there by now. The key then puts nothing up: the
-// mark goes, and is made anew on what is read. While the song's slides are read again it does nothing either.
-const stillThere = (m, s) => { const d = deckByKey(m.deck), x = d && d.slides && d.slides[s], r = m.read; if (!onApp() || !r || !d || !d.song || (x && (x.id === r.id || (x.group === r.group && slideWords(x) === slideWords(r))))) return true;
-  if (d.song.loaded) { state.cue = null; state.picked = { deck: null, set: [] }; render(); } return false; };
-function goCue() { const c = state.cue; if (!stillThere(c, c.s)) return; state.cue = null; go(c.deck, c.q, c.s); }
+// The id the app finds a song's slide by, wherever it stands by now; '' for one it can't: a passage's slides are made anew, ids and all, each
+// time it is read, and a song's file changed by hand can have one id twice.
+const SLIDE_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const slideId = (d, x) => x && d.song && !d.song.passage && SLIDE_ID.test(x.id) && d.slides.filter(y => y.id === x.id).length < 2 ? x.id : '';
+// Where the slide read as `r` at place `s` stands now: by its id, the nearest with it; one with no lasting id is the nearest that
+// reads the same, and a passage's, split another way since, else the first of its verse. -1: gone
+const slideNow = (d, r, s) => { const near = is => d.slides.reduce((a, x, i) => is(x) && (a < 0 || Math.abs(i - s) < Math.abs(a - s)) ? i : a, -1), at = near(x => x.id === r.id);
+  if (at >= 0 || slideId(d, r)) return at;
+  const same = near(x => x.group === r.group && slideWords(x) === slideWords(r)); return same < 0 && d.song && d.song.passage && r.group ? d.slides.findIndex(x => x.group === r.group) : same; };
+// The slides cued and picked stay the same slides when their song changes at the computer. Of one that has gone the mark goes, and for a
+// second Enter puts nothing up: meant for that slide, it would show the open item's first.
+let enterFrom = 0, tabbed = false, tileOn = null;      // tabbed, tileOn: the slide the keyboard was moved to (keepTile, in show.js)
+const STEP_KEYS = '[data-a^="step:"], [data-a^="clear:"]';
+const chosen = byStep => { enterFrom = 0; tabbed = false; tileOn = null; const key = document.activeElement; if (key && key.matches(byStep ? '[data-a^="clear:"]' : STEP_KEYS)) key.blur(); };      // something is chosen for Enter in another way; byStep: by Previous itself, which keeps the keyboard if it has it, or the next Enter would put the slide up
+function followMarks() {
+  if (!onApp()) return;
+  const c = state.cue, p = state.picked, was = p.set.length, unread = d => d && (!d.song || !d.song.loaded);
+  const cd = c && deckByKey(c.deck), pd = was ? deckByKey(p.deck) : null; let gone = false;
+  if (c && !unread(cd)) { const s = cd ? slideNow(cd, c.read, c.s) : -1; if (s < 0) { state.cue = null; gone = true; } else state.cue = { deck: c.deck, q: cd.seq.indexOf(s), s, read: cd.slides[s] }; }
+  if (was && !unread(pd)) {
+    const at = pd ? p.set.map((s, n) => slideNow(pd, p.read[n], s)) : [], set = at.filter(s => s >= 0), anchor = at[p.set.indexOf(p.anchor)];
+    state.picked = set.length ? { deck: p.deck, set, anchor: anchor >= 0 ? anchor : set[0], read: set.map(s => pd.slides[s]) } : { deck: null, set: [] }; if (set.length < was) gone = true;
+  }
+  if (gone) enterFrom = Date.now() + 1000;
+}
+const enterWaits = () => { followMarks(); return Date.now() < enterFrom || (!!tileOn && beingRead(tileOn.deck) && !deckByKey(tileOn.deck).slides.length); };
+const beingRead = key => { const d = deckByKey(key); return onApp() && !!d && !!d.song && !d.song.loaded; };      // a mark there waits as well
+// Until the app has said it is up, and for a second after it says no, Enter waits too, and Next while nothing is on screen
+function goMarked(key, q, s, read) {
+  const sent = go(key, q, s, read); if (!sent || !sent.then) return;
+  const mine = enterFrom = Date.now() + 6000; return sent.then(r => { if (enterFrom === mine) enterFrom = r.ok ? 0 : Date.now() + 1000; return r; });
+}
+function goCue() { const c = state.cue; if (beingRead(c.deck)) return; state.cue = null; goMarked(c.deck, c.q, c.s); }
 // Enter with a slide picked shows that one. With several it shows none, and never the open item's first. False: none is picked here.
-function goPicked() { const p = state.picked; if (state.mode !== 'show' || !p.set.length || !decks().some(d => d.key === p.deck && d.slides)) return false; if (p.set.length === 1 && stillThere(p, p.set[0])) go(p.deck, null, p.set[0]); return true; }
+function goPicked() { const p = state.picked; if (state.mode !== 'show' || !p.set.length || !decks().some(d => d.key === p.deck && d.slides)) return false; if (p.set.length === 1 && !beingRead(p.deck)) goMarked(p.deck, null, p.set[0]); return true; }
 // Something opened by the keyboard is cued at its first slide, unless it is the one on screen, which simply carries on.
 function cueFirst(key) { const d = deckByKey(key); if (!d || !d.slides || !d.seq.length || (state.live && state.on && state.live.deck === key)) { state.cue = null; return; } setCue(key, 0); }
 function step(dir) {
   // With nothing on screen, Space puts the cue on (the arrows only move it: see the key handler). With something on screen,
   // Space and the arrows keep running that, so a song can be finished; Enter takes the cue.
-  if (cueHere()) { if (!state.on) return dir > 0 ? goCue() : moveCue(-1); }
+  if (cueHere()) { if (!state.on) return dir > 0 ? goCue() : moveCue(-1, true); }
   const aim = cueHere() ? null : aimed(dir);
   if (aim) return aim.slides ? go(aim.key, 0) : aim.kind === 'media' ? showMedia(aim.media.id) : playMediaPlaylist(aim.mp.id);
   let d = state.live && deckByKey(state.live.deck);
@@ -882,8 +910,10 @@ const stageHTML = layoutId => { const l = byId(DOC.stageLayouts, layoutId) || DO
 // into view in the list; the slides stay on what was open.
 // Room under the last item so it can sit at the top of the slides, like any other (the owner, 26 November): as tall as the
 // list's window less the last item. A faint line across its top says the list ends there.
+let tailRoom = 0;
 function sizeTail() { const box = $('slides'), tail = box && box.querySelector('.sh-tail'); if (!tail) return; const marks = box.querySelectorAll('.sh-at'), last = marks[marks.length - 1]; if (!last) return;
-  tail.style.height = '0px'; const used = tail.getBoundingClientRect().top - last.getBoundingClientRect().top; tail.style.height = Math.max(0, Math.floor(box.clientHeight - used - parseFloat(getComputedStyle(box).paddingBottom || 0))) + 'px'; }
+  // never taken away to measure it: a list at its end would be pulled up
+  const used = tail.getBoundingClientRect().top - last.getBoundingClientRect().top; tailRoom = Math.max(0, Math.floor(box.clientHeight - used - parseFloat(getComputedStyle(box).paddingBottom || 0))); tail.style.height = tailRoom + 'px'; }
 function dropFlash(id) { state.dropped = id; clearTimeout(dropFlash.t); dropFlash.t = setTimeout(() => { state.dropped = null; const r = document.querySelector('#left .item.dropped'); if (r) r.classList.remove('dropped'); }, 1300);
   setTimeout(() => { const r = document.querySelector('#left .item.dropped'); if (r) r.scrollIntoView({ block: 'nearest' }); }, 0); }
 function scrollToDeck(id, smooth) {
@@ -895,12 +925,20 @@ function scrollToDeck(id, smooth) {
 
 /* ───────── render: each mode fills the left and the middle; the right column is always the same ───────── */
 const VIEWS = {};
-let drawing = false, lastMode = null, pointerHeld = false, pointerEl = null, fromField = false, renderWaiting = false, renderTimer = 0;
-function flushRender() { if (renderWaiting) { renderWaiting = false; render(); } }
+let drawing = false, lastMode = null, pointerHeld = false, pointerEl = null, fromField = false, renderTimer = 0;      // pointerHeld: from a press until its click is through (main.js)
+// Nothing is drawn while a key is pressed or something is dragged: a key replaced under the pointer gets no click, and a thing dragged and replaced
+// never ends its drag. What was to be drawn waits here for the click (main.js), the end of a press that gives none, or the drop; never longer than PRESS_HOLDS
+// for a press, as the page says what is on screen, and a finger may rest on a key or its release be lost. Next, Previous and the Clear keys are never replaced, and hold nothing up.
+const waiting = new Set(), PRESS_HOLDS = 1500;
+let pressHolds = false;
+const waits = draw => { const key = pointerHeld && pressHolds && pointerEl && pointerEl.closest && pointerEl.closest('[data-a]');
+  if (!dragging && !(key && (!key.matches(STEP_KEYS) || key.matches('.vk')))) return false; waiting.add(draw); return true; };
+function flushRender() { const draws = [...waiting]; waiting.clear(); for (const draw of draws) draw(); }
 function render() {
   deckCache = null;
-  if (typeof dragging !== 'undefined' && dragging) { renderWaiting = true; return; }      // a redraw would throw away the thing being dragged and end the drag; it waits for the drop
-  if (fromField && pointerHeld) { renderWaiting = true; clearTimeout(renderTimer); renderTimer = setTimeout(flushRender, 250); return; }      // the button under the pointer must survive until its click
+  if (waits(render)) return;
+  if (fromField && pointerHeld) { waiting.add(render); clearTimeout(renderTimer); renderTimer = setTimeout(flushRender, 250); return; }      // the button under the pointer must survive until its click
+  followMarks();
   drawing = true;      // a box being typed in, taken away by the redraw, loses its focus: that is not someone leaving it
   try { renderTop(); (VIEWS[state.mode] || VIEWS.show).left(); (VIEWS[state.mode] || VIEWS.show).centre(); renderRight(); } finally { drawing = false; }
   if (lastMode !== state.mode) { $('slides').scrollTop = 0; $('left').scrollTop = 0; lastMode = state.mode; }

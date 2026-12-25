@@ -2095,6 +2095,12 @@ act "on the open item" are told which item:
 - `["go", "--aim", "3", "2", "--rev", REV]`: slide 2 of item 3 on screen (its first slide
   without the number; a picture, video or media playlist with `1` or nothing). **Enter** is a
   `go` to the page's cue.
+- `["go", "--aim", "<uid>", "#<slide id>"]`, `["go", "<song id>", "#<slide id>"]`: a song's slide
+  by the `id` that `slides` gave, in place of its number. It goes up wherever it stands in the song
+  by now; one that has been deleted is refused (`not_found`), and nothing goes up. A number shows
+  whatever slide has it when the command comes, so a page always sends the id of the slide that was
+  pressed. A passage's slides are made anew each time they are read, and their ids with them: send
+  their number, with `passages` in `expect`.
 - `["next", "--aim", "<uid>"]`, `["go", "--aim", "<uid>", "2"]`: the item named by its `uid` (the
   `uid` of the `playlist` part's item) in place of its number. It is found wherever it has been
   moved to, so `--rev` isn't needed (and is ignored); if the item is no longer in the playlist in
@@ -2168,7 +2174,7 @@ up), and the served page keeps it in one function, `remoteOpen` in `page/app.js`
 `first`, `last`, `group NAME` and `hotkey KEY` still act on the song the window shows (`first` and
 `last` on what `go SONG`, `--aim`, `group NAME`, the song step of a macro a command started or `bible REFERENCE --show` put on
 screen, until a song is chosen or a slide clicked in the window, whatever other item is opened there; a passage only while
-it is on screen); from a page use `go --aim ITEM SLIDE` (or `go SONG SLIDE`), and `group NAME in SONG`.
+it is on screen); from a page use `go --aim ITEM #SLIDE-ID` (or `go SONG #SLIDE-ID`), and `group NAME in SONG`.
 
 The window's open item, picks and chosen song stay as they are. A numeric aim with `--rev`
 is a one-based place in the playlist in front. Use its `rev` from the `playlist` part. If the
@@ -2438,8 +2444,8 @@ NDI receivers, DeckLink devices with the formats each can key).
    (`window.SP_LANGUAGE` until the first snapshot), switching with the change that brings a new
    one, and show `label || name` for a name with `built_in`.
 4. Keep the open item, picks and cue in the page, the open item following what is on screen (see
-   "The page's own state"); send `--aim UID` with Next and Previous, and `go --aim UID SLIDE` for
-   Enter and clicks.
+   "The page's own state"); send `--aim UID` with Next and Previous, and `go --aim UID #SLIDE-ID`
+   for Enter and clicks (a passage's slide by its number).
 5. Send every action as a command with an id; show `reply.text` (always the app's words) when
    `ok` is false.
 6. Compute times from `started_at` and `now` (never poll for them).

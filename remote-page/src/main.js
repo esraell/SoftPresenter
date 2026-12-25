@@ -11,17 +11,36 @@ document.addEventListener('keydown', e => { const f = e.target.closest && e.targ
 // comes, so its words change just then). A click with no press behind it (a key, a screen reader, the page's own) isn't asked. A scroll doesn't let go of the press: the list
 // drawn anew scrolls too, and a finger's own scroll cancels the press.
 let pressed = null;
+// Held on a key that switches something, Enter presses it once: each repeat would switch it back
+document.addEventListener('keydown', e => { const el = e.key === 'Enter' && e.repeat && e.target.closest && e.target.closest('[data-a]'); if (el && isSwitch(el.dataset.a)) e.preventDefault(); }, true);
 const PRESS_STEPS = new Set(['clear', 'step']), PRESS_SHOWS = new Set(['go', 'goAt', 'arrGo', 'media', 'playMp', 'brVerse', 'bnShow', 'phBShow', 'phBTap', 'phBVerse', 'pickSongRow', 'vox', 'macro', 'message', 'messageQuick', 'stageMsg', 'prop', 'timer', 'out', 'test',
   'identify', 'video', 'annVideo', 'audio', 'remoteAnswer', 'sheetBtn', 'menuPick']);
 const pressPic = el => { const i = el.querySelector('img'); return i ? i.getAttribute('src') : ''; };
-const samePress = (p, el) => { const name = el.dataset.a.split(':')[0]; if (!PRESS_STEPS.has(name) && !PRESS_SHOWS.has(name)) return true;
+// data-ref: what a key is of, where two can read alike or its name is only its place in a list (a verse's reference, a slide's id, the video that is on)
+const samePress = (p, el) => { const name = el.dataset.a.split(':')[0]; if (p.a === el.dataset.a && (p.ref !== el.dataset.ref || p.on !== switchOn(p.a))) return false;      // of something else by now, or switched by somebody else since (SWITCHES, in remote.js)
+  if (!PRESS_STEPS.has(name) && !PRESS_SHOWS.has(name)) return true;
   if (PRESS_STEPS.has(name)) return !p.a || p.a === el.dataset.a;      // a tap just beside a key: a phone gives it to the nearest one
   return p.a === el.dataset.a && (p.text === el.textContent && (!p.pic || !pressPic(el) || p.pic === pressPic(el))); };
-document.addEventListener('pointerdown', e => { const el = e.target.closest && e.target.closest('[data-a]'); pressed = el ? { a: el.dataset.a, text: el.textContent, pic: pressPic(el), on: switchOn(el.dataset.a), up: 0 } : { a: '', up: 0 }; }, true);
-document.addEventListener('pointerup', () => { if (pressed) pressed.up = Date.now(); }, true); document.addEventListener('pointercancel', () => { pressed = null; }, true);
-document.addEventListener('keydown', () => { if (pressed && pressed.up) pressed = null; }, true);      // a press dragged off its key isn't held against the keyboard
-document.addEventListener('click', e => {
-  if (!e.detail || (pressed && pressed.up && Date.now() - pressed.up > 1000)) pressed = null;      // a press that came to nothing (dragged off its key) isn't this click's
+const pressOf = e => { const el = e.target.closest && e.target.closest('[data-a]'); pressed = el ? { a: el.dataset.a, ref: el.dataset.ref, text: el.textContent, pic: pressPic(el), on: switchOn(el.dataset.a), up: 0 } : { a: '', up: 0 }; };
+document.addEventListener('keydown', () => { if (pressed && pressed.up && !lifted) pressed = null; }, true);      // a press dragged off its key isn't held against the keyboard
+// The key pressed, once what waited for the press is drawn: the page may stand otherwise by now, and what a key does is said by the page of now. A slide is
+// found again by its id (tileNow) and a verse by its reference, wherever they stand, if they still have the words that were read; any other key is the one that does the same.
+// While a finger rests on another key nothing is drawn: a slide that Enter shows is then told by what it does now, `a`, and its tile stays the old one.
+function pressedNow(el) {
+  const { a, ref } = el.dataset, says = el.textContent, tile = el.matches(TILE) && tileRead(a), held = pointerHeld, key = el => el && { a: el.dataset.a, el };
+  if (!waiting.size || (held && !tile)) return key(el);
+  const like = (how, is = () => true) => { const keys = [...document.querySelectorAll(how)].filter(is); return keys.find(k => k.getClientRects().length) || keys[0]; }; if (!held) flushRender();
+  if (ref) { const does = a => a.split(/[:,]/).filter(x => !/\d/.test(x)).join(), of = `[data-ref="${CSS.escape(ref)}"]`, reads = k => k.textContent === says, same = like(`[data-a="${CSS.escape(a)}"]${of}`, reads) || like(`[data-a]${of}`, k => reads(k) && does(k.dataset.a) === does(a));
+    if (same) pressed = null; return key(same); }      // the same key, or the one that does the same (its words without ids and places) at another place in its list
+  if (!tile) return key(el.isConnected && el.dataset.a === a ? el : like(`[data-a="${CSS.escape(a)}"]`));
+  const now = tileNow(tile); if (!now || slideWords(now.read) !== slideWords(tile.read)) return null; if (held) return { a: now.a, el };
+  const there = tileRead(now.a); if (!there || there.s !== now.s) return null;
+  pressed = null; return key(document.querySelector(`#slides [data-a="${now.a}"]`));
+}
+document.addEventListener('click', e => {      // one made with the keyboard is no press's, and leaves a finger's as it is
+  const finger = e.detail ? null : pressed; if (!e.detail) pressed = null; try { clicked(e); } finally { pressed = finger; } });
+function clicked(e) {
+  if (pressed && pressed.up && e.timeStamp - pressed.up > 1000) pressed = null;      // a press that came to nothing (dragged off its key) isn't this click's
   if (e.target.closest && e.target.closest('.renaming')) return;      // a click inside a name being retyped places the caret, nothing else
   const el = e.target.closest('[data-a]'), inMenu = e.target.closest('#menu');
   if (el) lastAct = { rect: el.getBoundingClientRect(), at: Date.now() };      // where a refusal's cue goes
@@ -29,12 +48,26 @@ document.addEventListener('click', e => {
   if (!el) { if (e.target.id === 'scrim') document.body.classList.remove('nav-open'); if (e.target.id === 'sheet') closeSheet(); return; }
   if (el.disabled) return;
   if (pressed && !samePress(pressed, el)) { pressed = null; return render(); }      // nothing goes up, and the next tap finds the page as it is
-  act(el.dataset.a, el, e); pressed = null;
+  const now = pressedNow(el); if (!now || now.el.disabled || (pressed && !samePress(pressed, now.el))) { pressed = null; return; }
+  act(now.a, now.el, e); pressed = null;
   flushRender();
-});
-document.addEventListener('pointerdown', e => { pointerHeld = true; pointerEl = e.target; }, true);
-const pointerGone = () => { pointerHeld = false; pointerEl = null; setTimeout(flushRender, 0); };
-document.addEventListener('pointerup', pointerGone, true); document.addEventListener('pointercancel', pointerGone, true); window.addEventListener('blur', pointerGone);
+}
+// A press lasts until its click: what waits for it (flushRender) would else take the key away in between. A mouse's click comes with its release; a finger's or a pen's is an
+// event of its own, a moment later, and none comes after a long press: then the press is over CLICK_COMES after it lifts. A scroll or a drag cancels it at once, and so do a
+// menu and leaving the page, which can keep the release to themselves. Only the main button presses: another gives no click.
+const CLICK_COMES = 400;
+let lifted = 0, rests = 0, pointerId = null;      // the timers that run from the release on, and from the press (PRESS_HOLDS); and whose press it is: a second finger neither takes nor ends the first one's
+// The keyboard doesn't stay on what was pressed, or Enter would press that again and not show the slide chosen. A key reached with Tab keeps it; and Next, Previous and
+// the Clear keys once clicked, as pressing them again does no harm, until a slide is marked for Enter (chosen, in core.js).
+const pointerGone = clicked => { let key = pointerEl && pointerEl.closest && pointerEl.closest('button, summary, a, [role="button"]'); if (key && clicked === true && key.matches(STEP_KEYS)) key = null; clearTimeout(lifted); clearTimeout(rests); lifted = 0; pointerHeld = false; pointerEl = null;
+  setTimeout(() => { if (key && document.activeElement === key) key.blur(); flushRender(); }, 0); };
+document.addEventListener('pointerdown', e => { if (dragging) dragOver(); if (e.button > 0 || (pointerHeld && !lifted && e.pointerId !== pointerId && !e.isPrimary)) return; pointerId = e.pointerId; pressOf(e); clearTimeout(lifted); clearTimeout(rests); lifted = 0; pointerHeld = pressHolds = true; pointerEl = e.target;
+  rests = setTimeout(() => { pressHolds = false; flushRender(); }, PRESS_HOLDS); }, true);
+document.addEventListener('pointerup', e => { if (e.pointerId !== pointerId) return; if (pressed) pressed.up = e.timeStamp; clearTimeout(lifted); lifted = setTimeout(pointerGone, e.pointerType === 'touch' || e.pointerType === 'pen' ? CLICK_COMES : 0); }, true);
+document.addEventListener('click', e => { if (lifted && e.detail) pointerGone(true); }, true);      // before the click does anything: what it changes is drawn at once
+const pressEnds = () => { pressed = null; pointerGone(); };
+document.addEventListener('pointercancel', e => { if (e.pointerId === pointerId) pressEnds(); }, true); document.addEventListener('contextmenu', e => { if (e.button === 2 && !pointerEl) pointerEl = e.target; pressEnds(); }, true);      // a right-click leaves the keyboard on a key too
+document.addEventListener('visibilitychange', () => { if (document.hidden) pressEnds(); }); window.addEventListener('blur', pointerGone);
 document.addEventListener('contextmenu', e => {
   const el = e.target.closest('[data-m]'); if (!el) return;
   e.preventDefault();
@@ -350,13 +383,11 @@ function phBibleRemoteDraw() {
   const high = $('phBHead').offsetHeight; if (m.headed !== undefined && m.headed !== high) m.shifted = Date.now(); m.headed = high;
   const up = phBUp(), rows = f ? phBRows(f) : [], may = phBMay(), one = brOneClick(), said = r => r.slides.some(sl => sl.words === up), exact = !!up && rows.some(said), on = exact ? said : brOn, listed = rows.some(on);      // by its reference too, where two verses read alike
   if (m.ring && up !== m.ringUp && rows.some(r => on(r) && brRef(r, r) === m.ring)) m.ring = '';      // up since, from anywhere: its ring is spent
-  // A verse under a finger is never drawn anew between its press and its tap, or the tap would be lost: drawn when it is let go
-  if (f && pointerHeld && pointerEl && $('phBMid').contains(pointerEl)) renderWaiting = true;
-  else { m.listed = f; phBPart('phBMid', f ? [f.slides, up, m.ring, may] : m.recent, () => f
+  m.listed = f; phBPart('phBMid', f ? [f.slides, up, m.ring, may] : m.recent, () => f
     ? html`<div class="ph-b-vs">${rows.map((row, n) => { const says = html`<i class="rm-content">${row.label}</i><span class="rm-content">${phBLines(row).map(t => html`<span class="ph-b-line ${phBIsRef(t) ? 'ref' : ''}">${t}</span>`)}</span>`, cls = `ph-b-v ph-b-v-read ${on(row) ? 'live' : ''} ${m.ring && brRef(row, row) === m.ring ? 'cued' : ''}`;
-      return may ? html`<button class="${cls}" data-a="phBTap:${n}">${says}</button>` : html`<div class="${cls}">${says}</div>`; })}</div>`
+      return may ? html`<button class="${cls}" data-a="phBTap:${n}" data-ref="${brRef(row, row)}">${says}</button>` : html`<div class="${cls}">${says}</div>`; })}</div>`
     : html`<p class="ph-b-note">Type a book, a chapter and a verse in any of the app’s languages, such as John 3:16 or Johannes 3,16. The verses come in the translations chosen at the computer.</p>
-      ${m.recent.length ? html`<div class="ph-b-recent"><span class="cap">Looked up</span>${m.recent.map((r, n) => html`<button class="ph-row-key" data-a="phBLook:${n}"><span class="rm-content">${r.passage}</span>${I.next}</button>`)}</div>` : ''}`); }
+      ${m.recent.length ? html`<div class="ph-b-recent"><span class="cap">Looked up</span>${m.recent.map((r, n) => html`<button class="ph-row-key" data-a="phBLook:${n}" data-ref="${r.ref}"><span class="rm-content">${r.passage}</span>${I.next}</button>`)}</div>` : ''}`);
   // Show puts up the passage from its first verse, and is there until one of the verses listed is on the screens: Next goes on from it then
   const nx = phBNext(), ready = phBReady() && may && !listed;
   phBPart('phBNext', [nx, !!f && may, one], () => [f && may ? html`<p class="ph-b-note">${one ? 'Tap a verse to show it.' : 'Tap a verse, then tap it again to show it.'}</p>` : '', nx ? html`<p class="ph-b-next">${phBNextSays(nx)}</p>` : '']);
@@ -375,6 +406,7 @@ A.phBAdd = () => { const r = B().ref, vs = chapterVerses(r.book, r.chapter), opt
       if (pl.items.some(it => it.kind === 'passage' && samePassage(it.passage, p))) return refuse(`${refTitle(p)} is already in ${pl.name}`), false;
       mutate(() => { pl.items.push({ id: newId('it'), kind: 'passage', passage: p }); }); toast(`${refTitle(p)} added to ${pl.name}`); } }] }); };
 function phBibleDraw() {
+  if (waits(phBibleDraw)) return;
   let box = $('phBible'); if (!box) { box = document.createElement('div'); box.id = 'phBible'; box.className = 'ph-bible'; document.querySelector('.main').append(box); box.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.id === 'phBRef') { e.preventDefault(); if (phBRemote()) A.phBLook([]); else A.phBRef(); } }); }
   if (phBRemote()) return phBibleRemoteDraw();
   const m = phB(), r = B().ref, bk = x => ({ code: x.code || x[0], name: x.name || x[1], n: x.chapters || x[2] });
@@ -492,9 +524,15 @@ function phRemoteDraw() {
   const sig = JSON.stringify([a, nx, other, also, openName, verses, typeof REMOTE === 'object' && REMOTE.on]);
   if (box.dataset.sig === sig) return; box.dataset.sig = sig;
   const end = nx && nx.end, far = nx && !nx.end && a && nx.title && nx.title !== a.title;
-  put('phRemote', html`<button class="phr-item" data-a="${verses ? 'phBUpOpen' : 'phTab:slides'}"><b class="rm-content">${(a && a.title) || (nx && nx.title) || openName || 'Service'}</b><span>${verses ? 'All verses' : 'All slides'} ${I.next}</span></button>
-    <div class="phr-now ${a || other ? 'on' : ''}"><span class="cap">${a ? html`On screen${a.lbl ? html` · <span class="rm-content">${a.lbl}</span>` : ''}${a.hidden ? html` · <span>words hidden</span>` : ''}` : other ? 'On screen' : also.length ? 'No slide on screen' : 'Nothing on screen'}</span><div class="phr-words rm-content">${a ? a.words : other}</div>${also.length ? html`<span class="phr-also"><span>Also on screen:</span> ${also.map((w, i) => html`${i ? ' · ' : ''}<span>${w}</span>`)}</span>` : ''}</div>
-    <button class="phr-next" data-a="step:1" ${{ disabled: !!end }}><span class="cap">${nx && !end ? html`<span>Next</span>${nx.build ? html` · <span>more of this slide</span>` : html` · <span class="rm-content">${far ? nx.title + ' · ' : ''}${nx.group}</span>`}` : 'Next'}</span><span class="phr-words rm-content">${end ? (nx.item ? 'The end of this item' : 'The end of the service') : nx ? nx.words : ''}</span><span class="phr-go">Next ${I.next}</span></button>`);
+  // The three are drawn once and only what they say changes (as #layers): a Next replaced while it is held gets no click
+  if (!box.firstElementChild) put(box, html`<button class="phr-item"></button><div class="phr-now"></div><button class="phr-next" data-a="step:1"><span class="cap"></span><span class="phr-words rm-content"></span><span class="phr-go">Next ${I.next}</span></button>`);
+  const [item, now, next] = box.children;
+  item.dataset.a = verses ? 'phBUpOpen' : 'phTab:slides'; put(item, html`<b class="rm-content">${(a && a.title) || (nx && nx.title) || openName || 'Service'}</b><span>${verses ? 'All verses' : 'All slides'} ${I.next}</span>`);
+  now.classList.toggle('on', !!(a || other));
+  put(now, html`<span class="cap">${a ? html`On screen${a.lbl ? html` · <span class="rm-content">${a.lbl}</span>` : ''}${a.hidden ? html` · <span>words hidden</span>` : ''}` : other ? 'On screen' : also.length ? 'No slide on screen' : 'Nothing on screen'}</span><div class="phr-words rm-content">${a ? a.words : other}</div>${also.length ? html`<span class="phr-also"><span>Also on screen:</span> ${also.map((w, i) => html`${i ? ' · ' : ''}<span>${w}</span>`)}</span>` : ''}`);
+  next.disabled = !!end;
+  put(next.children[0], nx && !end ? html`<span>Next</span>${nx.build ? html` · <span>more of this slide</span>` : html` · <span class="rm-content">${far ? nx.title + ' · ' : ''}${nx.group}</span>`}` : 'Next');
+  put(next.children[1], end ? (nx.item ? 'The end of this item' : 'The end of the service') : nx ? nx.words : '');
 }
 // PROPOSED, 15 December: the phone's Live page as one list. Each thing that can be on screen is a row once, with a lamp and,
 // while it is on, a Clear key; a row with an arrow opens its part (timers, messages…) with the whole page, and Live goes back.
@@ -508,22 +546,23 @@ if (typeof TAB === 'object') for (const [tab, list, words] of [['Props', () => D
 function phLiveDraw() {
   if (!document.body.classList.contains('ph-list')) return;
   let box = $('phLive'); if (!box) { box = document.createElement('div'); box.id = 'phLive'; box.className = 'ph-live'; $('layers').before(box); }
-  // Clear All comes first, and is drawn once and then only switched, so the key under a finger is never replaced; the rest goes in the box after it
-  if (!$('phLiveRest')) { const all = document.createElement('button'); all.className = 'clearall ph-clearall'; all.dataset.a = 'clear:all'; all.textContent = 'Clear All';
-    const rest = document.createElement('div'); rest.id = 'phLiveRest'; rest.className = 'ph-live-rest'; box.replaceChildren(all, rest); }
-  { const all = box.firstElementChild; all.classList.toggle('idle', !(anythingOn() || state.stageMsg)); all.hidden = !!state.phSec; }
-  document.body.classList.toggle('ph-sec', !!state.phSec);
-  if (state.phSec) return put('phLiveRest', html`<div class="ph-back"><button data-a="phBack" aria-label="Back to Screen">${I.prev}<b>${tabName(state.phSec)}</b></button></div>`);
-  const lit = { Messages: !!state.message || !!state.stageMsg, VoxLive: !!state.vox };      // a row lights for what is on a screen and can be cleared; a running timer is neither
-  // two kinds of thing, two looks: what only comes off the screen is a row each with a Clear key (lit while it is on; only
+  // Clear All comes first. It and the rows with a Clear key are drawn once and then only switched, so the key under a finger is never replaced.
+  // Two kinds of thing, two looks: what only comes off the screen is a row each with a Clear key (lit while it is on; only
   // the key clears, as the rows under them open on a tap; dimmed while nothing is on, but still a key, as a phone a moment behind may not know yet), and what opens is a
   // list of rows with an arrow
-  put('phLiveRest', html`<div class="cap ph-cap">Clear from the screen</div><div class="ph-layers">${PH_ROWS.filter(r => !r[2]).map(([k, nm]) => html`<div class="layer ${layerOn(k) ? 'on' : ''}"><i class="led"></i><span class="nm" id="phNm-${k}">${nm}</span><button class="ph-act" id="phClr-${k}" aria-labelledby="phClr-${k} phNm-${k}" data-a="clear:${k}">Clear</button></div>`)}</div><div class="cap ph-cap">Open</div>`,
-    PH_ROWS.filter(([, , tab]) => tab && (tab !== 'VoxLive' || voxReady()) && !(PH_APP_LATER.includes(tab) && typeof REMOTE === 'object' && REMOTE.on)).map(([k, nm, tab]) => { const on = k ? layerOn(k) || !!lit[tab] : !!lit[tab], clr = k && (layerOn(k) || (k === 'messages' && state.stageMsg));
-    return html`<div class="ph-row ${on ? 'on' : ''}"><button class="ph-open" data-a="phSec:${tab}"><i class="led"></i><span class="nm" id="phNm-${k || tab}">${nm}</span></button>${clr ? html`<button class="ph-clr" id="phClr-${k}" aria-labelledby="phClr-${k} phNm-${k}" data-a="clear:${k}">Clear</button>` : ''}<button class="ph-go" data-a="phSec:${tab}" aria-label="${nm}">${I.next}</button></div>`; }),
+  const clears = PH_ROWS.filter(r => r[0]), opens = (k, nm, tab) => html`<div class="ph-row" id="phRow-${k || tab}"><button class="ph-open" data-a="phSec:${tab}"><i class="led"></i><span class="nm" id="phNm-${k || tab}">${nm}</span></button>${k ? html`<button class="ph-clr" id="phClr-${k}" aria-labelledby="phClr-${k} phNm-${k}" data-a="clear:${k}">Clear</button>` : ''}<button class="ph-go" data-a="phSec:${tab}" aria-label="${nm}">${I.next}</button></div>`;
+  if (!box.firstElementChild) put(box, html`<button class="clearall ph-clearall" data-a="clear:all">Clear All</button><div class="ph-live-rest" id="phLiveBack"></div>
+    <div class="ph-live-rest" id="phLiveRest"><div class="cap ph-cap">Clear from the screen</div><div class="ph-layers">${clears.filter(r => !r[2]).map(([k, nm]) => html`<div class="layer" id="phRow-${k}"><i class="led"></i><span class="nm" id="phNm-${k}">${nm}</span><button class="ph-act" id="phClr-${k}" aria-labelledby="phClr-${k} phNm-${k}" data-a="clear:${k}">Clear</button></div>`)}</div><div class="cap ph-cap">Open</div>
+      ${clears.filter(r => r[2]).map(r => opens(...r))}<div class="ph-live-rest" id="phLiveMore"></div></div>`);
+  { const all = box.firstElementChild; all.classList.toggle('idle', !(anythingOn() || state.stageMsg)); all.hidden = !!state.phSec; }
+  document.body.classList.toggle('ph-sec', !!state.phSec); $('phLiveRest').hidden = !!state.phSec;
+  put('phLiveBack', state.phSec ? html`<div class="ph-back"><button data-a="phBack" aria-label="Back to Screen">${I.prev}<b>${tabName(state.phSec)}</b></button></div>` : '');
+  for (const [k, , tab] of clears) { const lit = layerOn(k) || (k === 'messages' && !!state.stageMsg); $('phRow-' + k).classList.toggle('on', lit); if (tab) $('phClr-' + k).hidden = !lit; }      // a row lights for what is on a screen and can be cleared; a running timer is neither
+  put('phLiveMore', PH_ROWS.filter(([k, , tab]) => !k && (tab !== 'VoxLive' || voxReady()) && !(PH_APP_LATER.includes(tab) && typeof REMOTE === 'object' && REMOTE.on)).map(r => opens(...r)),
     isRoom() ? html`<button class="ph-row-key ph-device ph-roomrow" data-a="phRoom"><span class="rm-content">${roomName()}</span><i>Room</i>${I.next}</button>`
     : [html`<button class="ph-row-key ph-device" data-a="phSettings"><span>Settings</span>${I.next}</button>`,
     typeof REMOTE !== 'undefined' && REMOTE.on ? html`<button class="ph-row-key" data-a="menu:link"><span>This Device…</span></button>` : '']);
+  if (state.vox && $('phRow-VoxLive')) $('phRow-VoxLive').classList.add('on');
 }
 A.phSec = ([t]) => { state.phSec = t; state.tab = t; renderRight(); const r = document.querySelector('.right'); if (r) r.scrollTop = 0; };
 A.phBack = () => { state.phSec = null; renderRight(); };
@@ -534,10 +573,11 @@ const phView = v => { document.body.classList.toggle('ph-grid', v === 'grid'); t
   { const b = document.createElement('button'); b.textContent = 'Edit'; b.dataset.a = 'phWords'; b.className = 'ph-edkey' + (state.phWords ? ' on' : ''); b.setAttribute('aria-pressed', String(!!state.phWords)); box.append(b); } };
 A.phView = ([v]) => phView(v);
 // On the phone the slide Next goes to is marked, so the key's result is seen before it is pressed: the slide after the one on screen, in the order shown.
-{ let due = false, seen = null; const mark = () => { due = false; if (!document.body.classList.contains('ph2')) return; const all = [...document.querySelectorAll('#slides .slide[data-a^="go"]')], at = all.findIndex(e => e.classList.contains('live')), next = at >= 0 ? all[at + 1] : null;
+{ let due = false, seen = ''; const mark = () => { due = false; if (!document.body.classList.contains('ph2')) return; const all = [...document.querySelectorAll('#slides .slide[data-a^="go"]')], at = all.findIndex(e => e.classList.contains('live')), next = at >= 0 ? all[at + 1] : null;
     try { phRemoteDraw(); } catch (e) { console.error(e); }
     for (const e of document.querySelectorAll('#slides .ph-next')) if (e !== next) e.classList.remove('ph-next'); if (next && !next.classList.contains('ph-next')) next.classList.add('ph-next');
-    if (next && matchMedia(PH_QUERY).matches && at >= 0 && all[at] !== seen) { seen = all[at];      // once for each slide that goes on screen: bring the one after it into view too, as far as the one on screen stays in view
+    const d = state.on && state.live, up = d ? `${d.deck.startsWith('lib-') ? state.on.title : d.deck},${state.on.n}` : '', fresh = up !== seen; if (!up || (at >= 0 && $('slides').clientHeight)) seen = up;      // by what it is: its tile is another at each redraw
+    if (fresh && next && matchMedia(PH_QUERY).matches && at >= 0) {      // once for each slide that goes on screen: bring the one after it into view too, as far as the one on screen stays in view
       const box = $('slides'), b = box.getBoundingClientRect(), n = next.getBoundingClientRect(), l = all[at].getBoundingClientRect(), by = Math.min(n.bottom - b.bottom + 12, l.top - b.top - 60);
       if (l.top >= b.top && l.bottom <= b.bottom && by > 0) box.scrollTop += by; } };
   addEventListener('DOMContentLoaded', () => { new MutationObserver(() => { if (!due) { due = true; requestAnimationFrame(mark); } }).observe($('slides'), { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] }); mark(); }); if (document.readyState !== 'loading') dispatchEvent(new Event('DOMContentLoaded')); }
@@ -550,7 +590,7 @@ const PH_NARROW = matchMedia(PH_QUERY); PH_NARROW.addEventListener('change', () 
 /* ───────── typing ───────── */
 const TYPED = {
   pickFilter: v => { if (!$('pickList')) return; state.sheet.filter = v; put('pickList', pickRows()); },
-  quickDraft: v => { state.quickDraft = v; const none = $('quickNone'); if (none) none.hidden = !messageNoTimer({ text: v }); }, stageDraft: v => { state.stageDraft = v; },      // words half typed on the Messages plate are kept through a redraw (on the remote page the app's changes redraw it at any moment)
+  quickDraft: v => { msgTyped('quick', v); const none = $('quickNone'); if (none) none.hidden = !messageNoTimer({ text: v }); }, stageDraft: v => msgTyped('stage', v),      // words half typed on the Messages plate are kept through a redraw (on the remote page the app's changes redraw it at any moment)
   find: () => renderFind(),
   filter: (v, el) => { state.filter = v; renderShowLeft(); const f = document.querySelector('[data-i="filter"]'); f.focus(); f.setSelectionRange(v.length, v.length); },
   size: v => { DOC.settings.size = +v; document.documentElement.style.setProperty('--tile', v + 'px'); },
@@ -590,9 +630,10 @@ function runKeyAction(does, e) {
   // Show Again: back what Hide the Words or a clear last took off, if nothing has gone up since; else nothing
   if (does === 'showAgain') { took(); if (state.on && state.on.hidden) { state.on.hidden = false; render(); } else if (!state.on && state.lastOff) { state.on = state.lastOff; state.lastOff = null; render(); } return true; }
   // Show Selected: what Enter puts on screen: the cued slide or verse, else the picked slide, else the open item from its first slide
-  if (does === 'showSelected') { took(); 
+  if (does === 'showSelected') { took(); if (e && e.repeat) return true;      // held, it shows once
     if (state.mode === 'bible' && phBRemote()) return brEnter(e), true;
-    if (phBOpen()) { if (!(e && e.repeat)) A.phBShow(); return true; }      // the passage named on the page, as its Show key does
+    if (phBOpen()) return A.phBShow(), true;      // the passage named on the page, as its Show key does
+    if (enterWaits()) return true;
     if (cueHere()) return goCue(), true;
     if (goPicked()) return true;
     const d = state.mode === 'bible' ? deckByKey('bible') : decks().find(x => x.key === (state.src.type === 'lib' ? 'lib-' + state.openSong : state.openItem));
@@ -732,6 +773,7 @@ document.addEventListener('keydown', e => {
       else { DOC.media = DOC.media.filter(m => !ids.includes(m.id)); DOC.mediaPlaylists.forEach(pl => { pl.items = pl.items.filter(x => !ids.includes(x)); }); state.mediaPick = []; } }));
   }
   if ((k === 'Delete' || k === 'Backspace') && d && d.song && p.set.length) { e.preventDefault(); const key = p.deck, s = p.set[0], n = p.set.length; return undoable(n > 1 ? `Delete ${n} slides?` : 'Delete this slide?', 'Undo brings them back.', 'Delete', () => slideOp(key, s, 'delete')); }
+  if (k === 'Enter' && e.repeat && !(el.closest && el.closest('button, a, summary'))) return e.preventDefault();      // held since something else took it: it shows nothing
   // a key's row goes by its place (keyIdOf); in Bible, letters and digits type a reference whatever a row says
   const does = state.mode === 'bible' && (/^[a-z0-9]$/i.test(pk) || /^[\p{L}\p{N}]$/u.test(k)) ? undefined :      // …or the letter a key types there (ю on the . key of a Russian layout)
      keyAction(keyIdOf(e)) || keyAction(pk) || keyAction(k);
@@ -742,6 +784,7 @@ document.addEventListener('keydown', e => {
     if (cueHere()) return moveCue(dir);                                // nothing on screen: they move the pick
     const bd = bibleDeck(), at = Math.max(0, bd.slides.findIndex(sl => sl.v === B().ref.from)); setCue('bible', state.bible.opts.per === 'verse' ? at : 0); render(); return followLive('.cued'); }      // nothing picked: pick the passage's first verse
   if (k === 'Enter' && state.mode === 'bible' && phBRemote()) { const at = el.closest && el.closest('button, a, summary, [data-a]'); if (at && !at.matches('#brBody .cued') && at !== brAwaited()) return; e.preventDefault(); return brEnter(e); }      // on another key it presses that one, as ever
+  if (k === 'Enter' && state.mode === 'show' && !(el.closest && el.closest('button, a, summary')) && enterWaits()) return e.preventDefault();
   if (k === 'Enter' && cueHere() && !(el.closest && el.closest('button, a, summary'))) { e.preventDefault(); return goCue(); }      // the cued slide or verse goes on screen
   if (state.mode === 'bible' && k.length === 1 && /[\p{L}\p{N}]/u.test(k)) { e.preventDefault(); const f = $('bRef'); f.focus(); f.value = k; f.setSelectionRange(1, 1); f.dispatchEvent(new Event('input', { bubbles: true })); return; }      // a letter starts a new reference, rather than jumping the song on screen
   if (state.mode !== 'show') return;
@@ -953,28 +996,22 @@ A.keysSheet = () => {
 // number is a song's.
 const FIND_REF = /^\s*(?:[1-5]\s*\.?\s*)?\p{L}[\p{L}\p{M}\s.’'-]*\d+(?:(\s*[:.,]\s*|\s+)\d+[\d\s:.,;–-]*)?\s*$/u;
 A.phBFind = () => { const f = $('find'), ref = f.value.trim(); f.value = ''; renderFind(); f.blur(); if (!ref) return; A.mode(['bible']); phBAsk(ref); };
-// A result pressed with a mouse takes the keyboard from the box, which draws the list again: that waits until the mouse is let go (or the drag
-// is over), or the row would be gone from under it and the click would do nothing. The same for an answer that comes meanwhile.
-const foundPress = { on: false, drag: false, late: false };
-document.addEventListener('pointerdown', e => { foundPress.on = !!(e.target.closest && e.target.closest('#found')); foundPress.drag = false; }, true);
-document.addEventListener('dragstart', () => { foundPress.drag = true; }, true);
-for (const over of ['pointerup', 'pointercancel', 'dragend']) document.addEventListener(over, () => { if (over === 'pointercancel' && foundPress.drag) return;      // the mouse's, as its drag begins
-  setTimeout(() => { foundPress.on = false; if (foundPress.late) { foundPress.late = false; renderFind(); } }, 0); }, true);      // the click comes first
 function renderFind() {
   const box = $('found'), text = $('find').value, want = text.trim().toLowerCase(), ref = parseRef(text);
-  if (want && foundPress.on) { foundPress.late = true; return; }
+  if (want && waits(renderFind)) return;      // a result pressed with a mouse takes the keyboard from the box, which draws the list again
   box.hidden = !want; if (!want) { $('foundSay').textContent = $('foundSay').said = ''; return; }
   // each result says what kind it is at a glance: a note in the library tint for a song, an open book in the scripture tint for the Bible
-  const row = (a, title, tag, line) => { const kind = a.startsWith('bible') ? 'bible' : 'song', drag = kind === 'bible' ? 'passage,' + a.slice(10) : 'song,' + a.slice(9).split(',')[0];
-    return html`<button class="fd-row ${kind}" data-a="${a}" draggable="true" data-drag="find:${drag}" title="Drag it into a playlist${kind === 'song' ? ' or a library' : ''}"><i class="fd-ico">${kind === 'bible' ? I.book : I.note}</i><b>${title}</b><span class="mono">${tag}</span><em>${line}</em></button>`; };
+  const row = (a, title, tag, line, ref) => { const kind = a.startsWith('bible') ? 'bible' : 'song', drag = kind === 'bible' ? 'passage,' + a.slice(10) : 'song,' + a.slice(9).split(',')[0];
+    return html`<button class="fd-row ${kind}" data-a="${a}" ${ref ? { 'data-ref': ref } : {}} draggable="true" data-drag="find:${drag}" title="Drag it into a playlist${kind === 'song' ? ' or a library' : ''}"><i class="fd-ico">${kind === 'bible' ? I.book : I.note}</i><b>${title}</b><span class="mono">${tag}</span><em>${line}</em></button>`; };
+  const refOf = (s, k) => { const id = slideId({ song: s, slides: s.slides }, s.slides[k]); return id && `${s.same || s.id} ${id}`; };      // same: its id changes with the library
   const lang = readLang(text), bib = bibleIn(lang) || 'kjv', short = BIBLE_DATA.bibles[bib].short;      // Bible rows in the language being read
   const noBible = phBRemote();      // the sample's verses are not the app's, which is asked (phBFind)
   const asks = noBible && FIND_REF.exec(text), askRow = asks && html`<button class="fd-row bible" data-a="phBFind"><i class="fd-ico">${I.book}</i><b>${text.trim()}</b><span class="mono">Bible</span><em data-say>Look Up</em></button>`;
   const rows = !ref || noBible ? [] : ref.missing ? [html`<div class="none">This sample only has ${BIBLE_SAMPLE}</div>`] : [row(`bibleOpen:${ref.book},${ref.chapter},${ref.from},${ref.to}`, refTitle(ref, bib), `Bible · ${short}`, bibleText(bib, ref.book, ref.chapter, ref.from))];
   if (askRow && asks[1]) rows.push(askRow);      // with a verse it can hardly be a song: first, so Enter takes it. A chapter alone ("Psalm 23") may be, and comes after them
   let n = 0; const shown = new Set();      // the app's ids of the songs listed already
-  for (const s of DOC.songs) for (let k = 0; k < s.slides.length && n < 6; k++) if ([s.title, s.slides[k].group, allWords(s.slides[k])].join('\n').toLowerCase().includes(want)) { shown.add(s.appId); rows.push(row(`findSong:${s.id},${k}`, s.title, s.slides[k].group ? `Song · ${s.slides[k].group}` : 'Song', slideWords(s.slides[k]).split('\n')[0])); n++; }
-  if (/^\d+$/.test(want)) for (const s of DOC.songs) if (s.from && s.from.no === +want) { rows.push(row(`findSong:${s.id},0`, s.title, `Song · № ${s.from.no}`, slideWords(s.slides[0]).split('\n')[0])); n++; }      // a song from the catalog, by the catalog's number for it
+  for (const s of DOC.songs) for (let k = 0; k < s.slides.length && n < 6; k++) if ([s.title, s.slides[k].group, allWords(s.slides[k])].join('\n').toLowerCase().includes(want)) { shown.add(s.appId); rows.push(row(`findSong:${s.id},${k}`, s.title, s.slides[k].group ? `Song · ${s.slides[k].group}` : 'Song', slideWords(s.slides[k]).split('\n')[0], refOf(s, k))); n++; }
+  if (/^\d+$/.test(want)) for (const s of DOC.songs) if (s.from && s.from.no === +want) { rows.push(row(`findSong:${s.id},0`, s.title, `Song · № ${s.from.no}`, slideWords(s.slides[0]).split('\n')[0], refOf(s, 0))); n++; }      // a song from the catalog, by the catalog's number for it
   rows.push(...catFind(want, Math.max(2, 6 - n)));      // then the downloaded songbooks' songs, before Bible verses
   if (!ref && !noBible && want.length >= 3) { let b = 0; const src = BIBLE_DATA.text[bib]; for (const book in src) for (const ch in src[book]) for (const v in src[book][ch]) if (b < 3 && src[book][ch][v].toLowerCase().includes(want)) { rows.push(row(`bibleOpen:${book},${ch},${v},${v}`, refTitle({ book, chapter: +ch, from: +v, to: +v }, bib), `Bible · ${short}`, src[book][ch][v])); b++; } }
   const lib = asks && asks[1] ? null : remoteFind(text.trim());      // a reference with a verse is no song

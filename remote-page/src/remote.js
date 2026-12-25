@@ -186,7 +186,7 @@ function remoteClock(now) {
 }
 // The app started again: what was read from the one before is dropped and read again. Its slides' pictures have new addresses,
 // so a slide kept from before would show a picture that is no longer there (the app's test, 14 December).
-function remoteForget() { REMOTE.slides.clear(); REMOTE.queue.length = 0; REMOTE.loading.clear(); REMOTE.libs = {}; REMOTE.library = null; REMOTE.found = null; REMOTE.find = null; REMOTE.lists = {}; REMOTE.tracks = null; REMOTE.tracksAsked = false; }
+function remoteForget() { REMOTE.slides.clear(); for (const s of DOC.songs) s.same = ''; REMOTE.queue.length = 0; REMOTE.loading.clear(); REMOTE.libs = {}; REMOTE.library = null; REMOTE.found = null; REMOTE.find = null; REMOTE.lists = {}; REMOTE.tracks = null; REMOTE.tracksAsked = false; }
 // The live preview: the first byte says what the picture is (1: what the audience sees), a JPEG after it.
 function remotePicture(blob) {
   blob.slice(0, 1).arrayBuffer().then(head => {
@@ -267,10 +267,15 @@ function emptyDoc() {      // never through clear(): only reads go to the app un
 const TEST_PATTERNS = { ColorBars: 'bars', Grid: 'grid', White: 'white' };
 const wordsSlideFrom = (s, img) => ({ id: s.id || newId('rs'), group: s.group || '', label: s.label || '', notes: '', enabled: s.enabled !== false, hotkey: s.hot_key || '', advance: 0, transition: null, template: null, actions: [], media: null, img: img || s.thumb || null,
   objects: [obj('text', 'Words', { role: 'main', text: String(s.words || '').split(' / ').join('\n'), frame: { x: 120, y: 140, w: 1680, h: 800 }, style: { size: 80 } })] });
+// Read again after a change, a song or passage keeps the slides it had until the new ones come (`same`: what it is, whatever its key is by now): with none
+// the list would close up and stand at its top under the finger. A passage split another way loses its own at once. A tap on one goes by its id; one with none sends nothing until they are read (go).
+let slidesBefore = new Map();
+// The same slides, to look at and to name: a song's by their ids too; a passage's are made anew at each reading
+const sameSlides = (a, b, passage) => a.length > 0 && a.length === b.length && a.every((x, i) => ['group', 'label', 'enabled', 'hotkey', 'img', passage ? 'group' : 'id'].every(k => x[k] === b[i][k]) && slideWords(x) === slideWords(b[i]));
 function songObject(key, title, more) {
   const cached = REMOTE.slides.get(key);
   return { id: key, title, info: { artist: '', author: '', publisher: '', year: '', ccli: '' }, notes: '', theme: null, transition: null, loop: false, arrangements: [], arrangement: null,
-    slides: cached ? cached.slides : [], loaded: !!cached, ...more };
+    slides: cached ? cached.slides : (more.same && slidesBefore.get(more.same)) || [], loaded: !!cached, ...more };
 }
 // The video inputs the app finds (parts.inputs, 16 December): its NDI sources, by name only (no picture of each comes to the
 // page), each with the app's page id for it, which is all a page sends back. The sample's sources and capture cards go; a tile's
@@ -317,7 +322,7 @@ function remoteApply(all, changed = []) {
   // The typed message is the app's own kept one, marked `quick` in its list; the Messages plate shows it as its own, never among
   // the saved cards. An app that doesn't say (before dev.36) is read by that message's English name, as well as can be done.
   if (has('messages')) { const list = P.messages || [], says = list.some(m => typeof m.quick === 'boolean');
-    DOC.messages = list.map(m => ({ id: nameId('rm', m.name), name: m.name, text: m.text || '', leaves: m.leaves_after || 0, look: '', showing: !!m.showing, quick: says ? m.quick === true : m.name === 'Quick message' })); }
+    DOC.messages = list.map(m => ({ id: nameId('rm', m.name), appId: okId(m.id) ? m.id : null, name: m.name, text: m.text || '', leaves: m.leaves_after || 0, look: '', showing: !!m.showing, quick: says ? m.quick === true : m.name === 'Quick message' })); }
   if (has('props')) DOC.props = (P.props || []).map(p => ({ id: nameId('rp', p.name), name: p.name, clears: p.clears_after || 0, objects: [], showing: !!p.showing }));
   if (has('macros')) DOC.macros = (P.macros || []).map(m => ({ id: nameId('rc', m.name), name: m.name, color: okColour(m.color), atStart: !!m.startup, steps: [], appSteps: m.steps || [] }));
   if (has('versions')) DOC.versions = ((P.versions || {}).versions || []).filter(v => okId(v.id)).map(v => ({ id: v.id, name: v.name }));
@@ -337,11 +342,17 @@ function remoteApply(all, changed = []) {
 }
 // The playlists: the one in front with its items; the others by name (their items come when asked for).
 function remotePlaylists() {
-  const P = REMOTE.parts, front = P.playlist || { items: [] }, songs = new Map();
+  const P = REMOTE.parts, front = P.playlist || { items: [] }, songs = new Map(); slidesBefore = new Map(DOC.songs.filter(s => s.same && s.slides.length).map(s => [s.same, s.slides]));
   // Another playlist put in front: told by the name that comes with its items; the list of playlists comes up to a second later.
   const switched = REMOTE.frontName !== undefined && REMOTE.frontName !== front.name; REMOTE.frontName = front.name;
   const was = (() => { const pl = DOC.playlists.find(p => p.front), it = pl && pl.items.find(i => i.id === state.openItem); if (!it) return null;
     const so = it.song && byId(DOC.songs, it.song); return { kind: it.kind, appId: so && so.appId, title: so ? so.title : it.name || '', rev: pl.rev, uid: it.uid }; })();
+  // An item changed in place at the computer keeps its own id, so its slides are kept under what it holds as well: the song's id, or a passage's name and Bibles
+  const holds = i => nameId('t', i.id || [i.title, ...(i.bibles || [])].join('\n'));
+  // A song is read again when the library changes; a passage when `passages` says that it may be other slides (each passage put up changes the
+  // library's rev), or with the library too, by an app that doesn't say
+  const revOf = i => i.kind === 'passage' && P.passages ? '' : okId((P.library || {}).rev) ? P.library.rev : 'x', splitOf = i => i.kind === 'passage' ? `p${Number((P.passages || {}).split) || 0}` : '';
+  const keyOf = i => (okId(i.uid) ? `is${i.uid}r${revOf(i)}` : `is${okId(front.rev) ? front.rev : 'x'}n${Number(i.item) | 0}`) + splitOf(i) + holds(i);
   const item = i => {
     const uid = okId(i.uid) ? i.uid : null, id = uid ? 'ru' + uid : 'ri' + (Number(i.item) | 0), base = { id, num: Number(i.item) | 0, uid };      // an item's own id, kept across moves
     if (i.kind === 'header') return { ...base, kind: 'header', name: i.title };
@@ -350,16 +361,15 @@ function remotePlaylists() {
     if (i.kind === 'media_playlist') { const mp = DOC.mediaPlaylists.find(x => x.name === i.title); return { ...base, kind: 'mediaPlaylist', mp: mp ? mp.id : 'gone' }; }
     if (i.missing) return { ...base, kind: 'song', song: 'gone', title: i.title };
     // a song or a passage: its slides come with `slides item N`, kept under the item's number and the playlist's rev
-    const lib = (P.library || {}).rev, split = i.kind === 'passage' ? `p${Number((P.passages || {}).split) || 0}` : '';      // read again when the library changes, and a passage when long ones come to be split another way
-    const key = (uid ? `is${uid}r${okId(lib) ? lib : 'x'}` : `is${okId(front.rev) ? front.rev : 'x'}n${Number(i.item) | 0}`) + split;
-    songs.set(key, songObject(key, i.title, { appId: okId(i.id) ? i.id : null, num: i.number || null, item: i.item, uid, passage: i.kind === 'passage', notInLibrary: true }));
+    const key = keyOf(i);
+    songs.set(key, songObject(key, i.title, { appId: okId(i.id) ? i.id : null, num: i.number || null, item: i.item, uid, passage: i.kind === 'passage', notInLibrary: true, same: uid ? uid + splitOf(i) + holds(i) : '' }));
     return { ...base, kind: 'song', song: key };
   };
   // An item's slides are asked for by its place in the playlist in front. With another put in front, or an item put in or moved, the answer may
   // be of the item that has the place now: one the list has changed under is asked for again (remotePump), and one that came just before the change isn't kept.
-  const list = [front.name, ...(front.items || []).map(i => i.uid || i.title)].join('\n');
+  const list = [front.name, ...(front.items || []).map(i => (i.uid || '') + holds(i))].join('\n');
   if (list !== REMOTE.list) { REMOTE.list = list; REMOTE.listed = (REMOTE.listed || 0) + 1;
-    for (const [key, x] of REMOTE.slides) if (x.item && Date.now() - x.at < 3000 && !(front.items || []).some(i => okId(i.uid) && Number(i.item) === x.item && key.startsWith(`is${i.uid}r`))) REMOTE.slides.delete(key); }
+    for (const [key, x] of REMOTE.slides) if (x.item && Date.now() - x.at < 3000 && !(front.items || []).some(i => Number(i.item) === x.item && keyOf(i) === key)) REMOTE.slides.delete(key); }
   const frontItems = (front.items || []).map(item);
   // A built-in playlist shows its label in the app's language ("Culto") while its stored name ("Service") keeps its id the
   // same through a language switch; commands name it by its number (the app refuses the stored name while it shows another)
@@ -382,7 +392,7 @@ function remotePlaylists() {
     const same = it => { const so = it.song && songs.get(it.song); return it.kind === was.kind && (so ? (was.appId ? so.appId === was.appId : so.title === was.title) : (it.name || '') === was.title); };
     // An item with an id of its own is found by it or has gone; another copy of its song is not the one that was open.
     const now = frontItems.find(i => i.id === state.openItem); if (!now || (!was.uid && !same(now))) { const found = !was.uid && frontItems.find(same); state.openItem = found ? found.id : null; }
-    state.itemPick = []; state.cue = null;
+    state.itemPick = []; if (!was.uid) state.cue = null;      // with ids, followMarks keeps it or lets it go
   }
   const onAll = state.src.type === 'lib' && (state.src.id === 'all' || DOC.libraries.some(l => l.id === state.src.id));      // All Songs or a library stays open; anything else goes back to the playlist in front
   if (!onAll && (state.src.type !== 'pl' || !byId(DOC.playlists, state.src.id) || !byId(DOC.playlists, state.src.id).front)) state.src = { type: 'pl', id: f.id };
@@ -457,10 +467,11 @@ function remoteLive() {
   const V = (REMOTE.parts.versions || {}).on; state.version = V && V.id ? { id: V.id, keep: !!V.keep, from: null } : null;
   if (!on) { state.on = null; state.live = null; }
   else {
-    const all = decks();
+    deckCache = null; const all = decks();      // never those of the last drawing: their songs may be under way again
     const deck = (Number.isInteger(L.live_item) && all.find(d => d.item && d.item.num === L.live_item)) || (on.id && all.find(d => d.song && d.song.appId === on.id)) || null;
-    const s = (on.slide || 1) - 1, song = deck && deck.song, sl = song && song.slides[s];
-    state.live = deck ? { deck: deck.key, q: deck.seq ? deck.seq.indexOf(s) : s, s } : null;
+    const s = (on.slide || 1) - 1, song = deck && deck.song, there = song && song.slides[s];
+    const old = !!there && !song.loaded && slideWords(there) !== slideWords(wordsSlideFrom({ words: on.words })), sl = old ? null : there;      // slides from before: the one with this number may be another by now
+    state.live = deck ? { deck: deck.key, q: old ? -1 : deck.seq ? deck.seq.indexOf(s) : s, s: old ? -1 : s } : null;
     const was = state.on;
     state.on = { slide: sl ? clone(sl) : wordsSlideFrom({ words: on.words, group: '' }, L.thumb), songId: song ? song.id : null, kind: on.kind === 'passage' ? 'bible' : 'songs', raw: true, bg: '#000000',
       title: on.song || '', group: sl ? sl.group : '', n: on.slide, total: on.slides, hidden: !!L.words_hidden, tr: DOC.settings.transition, stamp: was && was.title === on.song && was.n === on.slide ? was.stamp : Date.now() };
@@ -471,6 +482,7 @@ function remoteLive() {
   state.ndiMuted = media.ndi_muted;
   state.inputNow = media.input && okId(media.input.id) ? media.input : null;      // whether the video input there has a picture; an app from before it sends none, and nothing is said
   state.message = L.message ? ((DOC.messages.find(m => m.name === L.message) || {}).id || null) : null;
+  { const m = quickMsg(); if (m && state.message === m.id) msgTaken('quick', m.text); msgTaken('stage', state.stageMsg); }
   state.propsOn = (L.props || []).map(n => (DOC.props.find(p => p.name === n) || {}).id).filter(Boolean);
   remoteAudio();
   // the announcements layer: the app says whether it is on and what is on it; the page shows that it is, and its name
@@ -582,7 +594,7 @@ function remoteFetchSongs() {
 const libKey = id => { const rev = (REMOTE.parts.library || {}).rev; return `sg${id}r${okId(rev) ? rev : 'x'}`; };
 function remoteLibrarySongs() {      // every song in a list open here, once each
   const seen = new Map();
-  for (const list of [REMOTE.library, ...Object.values(REMOTE.libs), REMOTE.found]) for (const x of (list && list.songs) || []) if (!seen.has(x.id)) seen.set(x.id, songObject(libKey(x.id), x.title, { appId: x.id, num: x.num }));
+  for (const list of [REMOTE.library, ...Object.values(REMOTE.libs), REMOTE.found]) for (const x of (list && list.songs) || []) if (!seen.has(x.id)) seen.set(x.id, songObject(libKey(x.id), x.title, { appId: x.id, num: x.num, same: x.id }));
   return [...seen.values()];
 }
 // The find box: the app looks through the whole library, titles and words, as this page has only the songs it has opened. It is asked once
@@ -646,9 +658,10 @@ function remotePump() {
       REMOTE.loading.delete(job.id);
       if (r.ok && Array.isArray(r.data)) {
         if (place && listed !== REMOTE.listed) { REMOTE.queue.push(job); return remotePump(); }      // one no longer in the playlist is let go there
-        const slides = r.data.map(x => wordsSlideFrom(x)); REMOTE.slides.set(job.id, { slides, item: place, at: Date.now() });
-        const now = byId(DOC.songs, job.id); if (now) { now.slides = slides; now.loaded = true; }
-        remoteLive(); render();
+        const now = byId(DOC.songs, job.id), read = r.data.map(x => wordsSlideFrom(x)), as = !!now && sameSlides(now.slides, read, now.passage), slides = as ? now.slides : read; REMOTE.slides.set(job.id, { slides, item: place, at: Date.now() });
+        if (now) { now.slides = slides; now.loaded = true; }
+        const was = JSON.stringify(state.live); deckCache = null; remoteLive();
+        if (!as || JSON.stringify(state.live) !== was) render(); else if (state.mode === 'show' && state.src.type === 'lib') renderShowLeft();      // the slides that stand there already: nothing is drawn anew
       } else if (job.tries < 3 && REMOTE.on) setTimeout(() => { REMOTE.queue.push({ ...job, tries: job.tries + 1 }); remotePump(); }, 800 * (job.tries + 1));
       remotePump();
     });
@@ -663,11 +676,15 @@ const frontPl = () => DOC.playlists.find(p => p.front) || DOC.playlists[0];
 // page's open item, never left to be the computer's.
 const aimOf = key => { const it = ((frontPl() || {}).items || []).find(i => i.id === key); if (!it) return null;
   return it.uid ? ['--aim', it.uid] : it.num ? ['--aim', it.num, '--rev', REMOTE.parts.playlist ? REMOTE.parts.playlist.rev : ''] : null; };
-remoteWrap('go', (orig, key, q, s) => {
+// `read`: the slide meant, when its song may be being read again
+remoteWrap('go', (orig, key, q, s, read) => {
   const d = deckByKey(key); if (!d || !d.slides) return;
   if (q == null) q = d.seq.indexOf(s);
-  const aim = aimOf(key), none = (!d.song || d.song.loaded) && !d.slides.length;      // a presentation with no slides: no slide number to send, and the app puts nothing on screen
-  const n = none ? [] : [(q >= 0 ? d.seq[q] : s) + 1];
+  const aim = aimOf(key), none = (!d.song || d.song.loaded) && !d.slides.length;      // a presentation with no slides: no slide to name, and the app puts nothing on screen
+  // The slide read here is named by its id: another may have its number at the computer by now, and the app shows this one or says it has gone
+  const at = q >= 0 ? d.seq[q] : s, x = d.slides[at], id = slideId(d, x || read);
+  if (!none && !id && (!x || (d.song && !d.song.loaded))) return;      // being read again, the number it had says nothing
+  const n = none ? [] : [id ? '#' + id : at + 1];
   state.cue = null;
   // the tapped slide's item is open at once, so a Next pressed before the app answers is aimed at it (see remoteOpen)
   // A passage's slides are counted as this page last read them: split another way since, the number would be another verse's
@@ -682,7 +699,14 @@ remoteWrap('step', (orig, dir, at = Date.now(), waited = false) => {
   // is told as well (--going-on), and refuses the press unless a slide is on screen when it comes. waited: pressed there and let go now, maybe after a change to Service.
   const here = phBOpen(), bible = here || waited;
   if (bible && !state.on && !REMOTE.stepping) return here && dir > 0 ? refuse(phBHeld()) : undefined;
-  if (!bible && cueHere() && !state.on) return dir > 0 ? goCue() : moveCue(-1);
+  const marked = cueHere(); followMarks(); 
+  if (!bible && !state.on && (dir > 0 ? Date.now() < enterFrom : marked && !cueHere())) return render();      // the marked slide has gone just now, or is on its way up: Next waits as Enter does
+  if (!bible && cueHere() && !state.on) { if (dir < 0) return moveCue(-1, true);
+    // Next puts the marked slide up. When the app says it has gone, that is all this press does: nothing else goes up later, past a Clear maybe; the next press is a plain Next
+    const c = state.cue, sent = goMarked(c.deck, c.q, c.s, c.read);
+    if (!sent && beingRead(c.deck)) return;      // no id to name it by until it is read (a passage's): the mark stays, and a plain Next would start the item from its first slide
+    state.cue = null;
+    if (sent) return sent; }
   if (Date.now() - REMOTE.lastStep < 90) return;      // a held key repeats faster than the server takes messages
   // A press waits until what the one before did is on this page: sent sooner, it would be aimed at the item on screen before
   // it (at a song's end, the song Continuous has just left) and start that one again. One press waits, the last one; anything else pressed or opened after it drops it, so it can't move
@@ -741,16 +765,22 @@ remoteWrap('slideOp', () => refuse(AT_THE_COMPUTER));      // a slide's words ar
 remoteWrap('exportSheet', () => refuse('Exporting is done at the computer for now.'));
 remoteWrapA('mode', (orig, [m]) => REASON[m] ? refuse(REASON[m]) : orig([m]));      // Edit isn't on the page yet: a tap says so
 // A key that switches something on and off does what it said when the press began. Switched by somebody else since, it would undo that (Audience stays the
-// same key under a finger, and a phone's tap lands on whatever key stands there as the finger lifts): then it does nothing.
-const SWITCHES = { out: k => !!state[k], message: id => state.message === id, prop: id => state.propsOn.includes(id), timer: (what, id) => what === 'run' && !!(byId(DOC.timers, id) || {}).run };
-const switchOn = a => { const [name, args] = a.split(':'); return Object.hasOwn(SWITCHES, name) && args ? SWITCHES[name](...args.split(',')) : null; };
-const switched = (name, args) => !!pressed && pressed.a === `${name}:${args}` && pressed.on !== SWITCHES[name](...args);      // (pressed: main.js)
-remoteWrapA('out', (orig, a) => { const [k] = a; if (!switched('out', a)) remoteSend([k, state[k] ? 'off' : 'on']); });
+// same key under a finger, and a phone's tap lands on whatever key stands there as the finger lifts): then it does nothing (samePress, in main.js).
+const SWITCHES = { out: k => state[k], identify: () => state.identify, continuous: () => DOC.settings.continuous,
+  audio: k => state.audio[{ play: 'playing', mute: 'muted', through: 'through', shuffle: 'shuffle', loop: 'loop' }[k]],
+  video: k => k === 'mute' && typeof state.ndiMuted === 'boolean' ? state.ndiMuted : state.video[{ play: 'playing', mute: 'mute', loop: 'loop' }[k]],
+  message: id => state.message === id, prop: id => state.propsOn.includes(id), timer: (what, id) => what === 'run' && (byId(DOC.timers, id) || {}).run };
+const isSwitch = a => Object.hasOwn(SWITCHES, a.split(':')[0]);
+const switchOn = a => { const [name, args = ''] = a.split(':'); return isSwitch(a) && !!SWITCHES[name](...args.split(',')); };
+remoteWrapA('out', (orig, [k]) => remoteSend([k, state[k] ? 'off' : 'on']));
 remoteWrapA('identify', () => remoteSend(['identify', state.identify ? 'off' : 'on']));
 remoteWrapA('test', (orig, [k]) => remoteSend(['test', k]));
-remoteWrapA('timer', (orig, [what, id]) => { const t = byId(DOC.timers, id); if (!switched('timer', [what, id]) && t) remoteSend(['timer', what === 'run' ? (t.run ? 'stop' : 'start') : 'reset', t.name]); });
-remoteWrapA('message', (orig, [id]) => { const m = byId(DOC.messages, id); if (!switched('message', [id]) && m) remoteSend(state.message === id ? ['message', 'hide'] : ['message', 'show', m.name]); });
-remoteWrapA('prop', (orig, [id]) => { const p = byId(DOC.props, id); if (!switched('prop', [id]) && p) remoteSend(['prop', state.propsOn.includes(id) ? 'hide' : 'show', p.name]); });
+remoteWrapA('timer', (orig, [what, id]) => { const t = byId(DOC.timers, id); if (t) remoteSend(['timer', what === 'run' ? (t.run ? 'stop' : 'start') : 'reset', t.name]); });
+// Hide names the message read here: another may be up at the computer by now, and that one stays. (Clear is for whatever is up.)
+// Two may have one name, and the app says by name which is up: it is the one marked as showing.
+const hideMessage = id => { const first = byId(DOC.messages, id), m = first && (DOC.messages.find(x => x.name === first.name && x.showing) || first); return remoteSend(['message', 'hide', ...(m ? [m.appId || m.name] : [])]); };
+remoteWrapA('message', (orig, [id]) => { const m = byId(DOC.messages, id); if (m) { if (state.message === id) hideMessage(id); else remoteSend(['message', 'show', m.name]); } });
+remoteWrapA('prop', (orig, [id]) => { const p = byId(DOC.props, id); if (p) remoteSend(['prop', state.propsOn.includes(id) ? 'hide' : 'show', p.name]); });
 remoteWrapA('macro', (orig, [id]) => { const m = byId(DOC.macros, id); if (m) remoteSend(['macro', 'run', m.name]); });
 const REMOTE_JUMP = { fwd: 10, fwd1: 1, back1: -1, back10: -10 };      // the handle's jumps, kept between the video's points
 remoteWrapA('video', (orig, [what]) => { const v = state.video;
@@ -760,8 +790,8 @@ remoteWrapA('video', (orig, [what]) => { const v = state.video;
 remoteWrapA('vidEnd', (orig, [e]) => remoteSend(['video', 'end', e]));
 remoteWrapA('vidMark', (orig, [w]) => w === 'in' ? remoteSend(['video', 'starts-at', 'here']) : w === 'out' ? remoteSend(['video', 'ends-at', 'here']) : remoteSend(['video', 'starts-at', 'reset']).then(() => remoteSend(['video', 'ends-at', 'reset'])));
 // The Messages plate's own message: for the stage (the app's `stage message`), or typed for the screens (its quick message)
-remoteWrapA('stageMsg', (orig, [what]) => { const f = $('stageMsg'), text = f ? f.value.trim() : ''; if (what !== 'show') { state.stageDraft = ''; return remoteSend(['stage', 'message', 'clear']); } if (!text) return refuse('Type the message first.'); remoteSend(['stage', 'message', text]); });
-remoteWrapA('messageQuick', (orig, [what]) => { const f = $('quickMsg'), text = f ? f.value.trim() : ''; if (what !== 'show') { state.quickDraft = ''; return remoteSend(['message', 'hide']); } if (!text) return refuse('Type the message first.'); state.quickDraft = text; remoteSend(['message', 'show', '--text', text]); });      // the words stay in the field until the app says they are up
+remoteWrapA('stageMsg', (orig, [what]) => { const f = $('stageMsg'), text = f ? f.value.trim() : ''; if (what !== 'show') { state.stageDraft = state.stageSent = ''; return remoteSend(['stage', 'message', 'clear']); } if (!text) return refuse('Type the message first.'); state.stageDraft = text; remoteSend(['stage', 'message', text]).then(r => { if (r.ok) msgTaken('stage', text); }); });
+remoteWrapA('messageQuick', (orig, [what]) => { const f = $('quickMsg'), text = f ? f.value.trim() : ''; if (what !== 'show') { state.quickDraft = state.quickSent = ''; return hideMessage(state.message); } if (!text) return refuse('Type the message first.'); state.quickDraft = text; remoteSend(['message', 'show', '--text', text]).then(r => { if (r.ok) msgTaken('quick', text); }); });
 // Video inputs (16 December): Add Video Input opens the window with the app's own sources, and a click adds one, as the window's
 // chooser does (`media input add ID`). A tile's input is changed at the computer (that is a change, refused as one), and NDI is
 // installed there.

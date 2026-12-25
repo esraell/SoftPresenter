@@ -10,6 +10,7 @@ const voxReady = () => DOC.voxlive.connected && DOC.voxlive.screens.length > 0;
 
 const canMake = () => !onApp() || atBox();      // a new presentation: at a Room box a page may make one, elsewhere it is done at the computer and the key isn't there
 function renderShowLeft() {
+  if (waits(renderShowLeft)) return;
   const f = state.filter.trim().toLowerCase(), hit = t => !f || t.toLowerCase().includes(f);
   const dots = (kind, id) => !hasMenu(kind) ? '' : html`<button class="iconbtn sh-dots" data-a="menu:${kind},${id}" aria-label="More">${I.more}</button>`;
   const itemMore = key => hasMenu('item') ? html`<span class="sh-rowmore" data-a="menu:item,${key}" title="More">${I.more}</span>` : '';
@@ -50,10 +51,10 @@ function renderShowLeft() {
     add = hasMenu('addItem') ? html`<button class="btn sh-add" data-a="menu:addItem">${I.plus} Add to playlist</button>` : '';
   } else if (state.src.type === 'lib') {
     const order = state.songOrder || 'listed', listed = librarySongs().filter(s => hit(s.title) || s.slides.some(sl => hit(allWords(sl))));
-    if (order === 'az') listed.sort((a, b) => a.title.localeCompare(b.title, undefined, { numeric: true, sensitivity: 'base' })); if (order === 'slides') listed.sort((a, b) => b.slides.length - a.slides.length);
+    if (order === 'az') listed.sort((a, b) => a.title.localeCompare(b.title, undefined, { numeric: true, sensitivity: 'base' })); const count = s => s.loaded === false ? 0 : s.slides.length; if (order === 'slides') listed.sort((a, b) => count(b) - count(a));
     const inLib = id => (DOC.libraries.find(l => l.songs.includes(id)) || {}).name;
     rows = listed.length ? listed.map(s =>
-      html`<div class="item ${state.live && state.live.deck === 'lib-' + s.id && state.on ? 'live' : ''}"><button class="rowbtn ${state.openSong === s.id ? 'on' : ''} ${state.songPick.includes(s.id) ? 'pickd' : ''}" data-a="openSong:${s.id}" data-m="song:${s.id}" draggable="true" data-drag="song:${s.id}"><span class="ico">${I.song}</span><span class="t"><span class="tt">${s.title}</span>${state.changedOutside === s.id ? html`<i class="sh-slot sh-chg">changed</i>` : ''}${state.src.id === 'all' && inLib(s.id) ? html`<i class="sh-slot">${inLib(s.id)}</i>` : ''}</span><span class="meta mono">${s.slides.length || ''}</span>${hasMenu('song') ? html`<span class="sh-rowmore" data-a="menu:song,${s.id}" title="More">${I.more}</span>` : ''}</button></div>`)
+      html`<div class="item ${state.live && state.live.deck === 'lib-' + s.id && state.on ? 'live' : ''}"><button class="rowbtn ${state.openSong === s.id ? 'on' : ''} ${state.songPick.includes(s.id) ? 'pickd' : ''}" data-a="openSong:${s.id}" data-m="song:${s.id}" draggable="true" data-drag="song:${s.id}"><span class="ico">${I.song}</span><span class="t"><span class="tt">${s.title}</span>${state.changedOutside === s.id ? html`<i class="sh-slot sh-chg">changed</i>` : ''}${state.src.id === 'all' && inLib(s.id) ? html`<i class="sh-slot">${inLib(s.id)}</i>` : ''}</span><span class="meta mono">${count(s) || ''}</span>${hasMenu('song') ? html`<span class="sh-rowmore" data-a="menu:song,${s.id}" title="More">${I.more}</span>` : ''}</button></div>`)
       : html`<div class="sh-none">${f ? 'No songs match' : 'No songs here yet. Make one, import some, or drag songs onto this library’s name.'}</div>`;
     add = html`<div class="sh-order"><span class="cap">Order</span>${seg([['listed', 'As listed'], ['az', 'A–Z'], ['slides', 'Longest']], order, 'songOrder')}</div>${canMake() ? html`<button class="btn sh-add" data-a="newSong" title="New Song or New Slides: from words, blank slides or files">${I.plus} New</button>` : ''}`;
   } else if (state.src.type === 'cat') ({ rows, add } = catLeft(hit));
@@ -143,13 +144,13 @@ A.openItem = ([id, how], _el, ev) => {      // opening an item only brings it in
   if (ev && (ev.metaKey || ev.ctrlKey)) { const p = itemSel(); state.itemPick = p.includes(id) ? p.filter(x => x !== id) : [...p, id]; state.itemAnchor = id; return renderShowLeft(); }
   if (ev && ev.shiftKey) { state.itemPick = itemRange(state.itemAnchor || state.openItem || id, id); state.itemCursor = id; return renderShowLeft(); }
   state.itemPick = [id]; state.itemAnchor = state.itemCursor = id; state.mediaPick = [];
-  state.openItem = id; state.picked = { deck: null, set: [] }; if (how === 'key') cueFirst(id); document.body.classList.remove('nav-open'); if (state.phTab === 'playlist') phGo('slides'); render();
+  state.openItem = id; chosen(); state.picked = { deck: null, set: [] }; if (how === 'key') cueFirst(id); document.body.classList.remove('nav-open'); if (state.phTab === 'playlist') phGo('slides'); render();
   scrollToDeck(id); const el = $('deck-' + id); if (el) { el.classList.add('opened'); setTimeout(() => el.classList.remove('opened'), 1400); }
 };
 A.openSong = ([id], el, ev) => {
   if (ev && (ev.metaKey || ev.ctrlKey)) { state.songPick.includes(id) ? state.songPick.splice(state.songPick.indexOf(id), 1) : state.songPick.push(id); return renderShowLeft(); }
   if (ev && ev.shiftKey) { const list = librarySongs().map(s => s.id), a = list.indexOf(state.openSong), b = list.indexOf(id); state.songPick = list.slice(Math.min(a, b), Math.max(a, b) + 1); return renderShowLeft(); }
-  state.songPick = []; state.openSong = id; state.picked = { deck: null, set: [] }; deckCache = null; if (el === 'key') cueFirst('lib-' + id); if (state.phTab === 'playlist' && typeof phGo === 'function') phGo('slides'); render();      // on the phone a library's song opens its slides, as a service's item does
+  state.songPick = []; state.openSong = id; chosen(); state.picked = { deck: null, set: [] }; deckCache = null; if (el === 'key') cueFirst('lib-' + id); if (state.phTab === 'playlist' && typeof phGo === 'function') phGo('slides'); render();      // on the phone a library's song opens its slides, as a service's item does
 };
 A.newLibrary = () => ask('New library', 'Name', '', v => mutate(() => { const l = { id: newId('lib'), name: v, songs: [] }; DOC.libraries.push(l); state.src = { type: 'lib', id: l.id }; state.srcMenu = false; }), { placeholder: 'Christmas' });
 /* ───────── what is done to the playlists ───────── */
@@ -398,7 +399,7 @@ function pickSlide(key, s, run) {
   const p = state.picked.deck === key ? state.picked : { deck: key, set: [], anchor: s };
   if (run && p.anchor != null) { const [a, b] = [Math.min(p.anchor, s), Math.max(p.anchor, s)]; p.set = []; for (let i = a; i <= b; i++) p.set.push(i); }
   else { p.set.includes(s) ? p.set.splice(p.set.indexOf(s), 1) : p.set.push(s); p.anchor = s; }
-  p.read = (deckByKey(key).slides || [])[p.set[0]]; state.picked = p; render();
+  const sl = deckByKey(key).slides || []; p.read = p.set.map(i => sl[i]); chosen(); state.picked = p; render();
 }
 const targets = (key, s) => state.picked.deck === key && state.picked.set.includes(s) ? [...state.picked.set].sort((a, b) => a - b) : [s];
 A.goAt = ([key, q]) => { state.picked = { deck: null, set: [] }; state.cue = null; go(key, +q); };
@@ -450,6 +451,28 @@ M.slide = ([key, s]) => {
 };
 
 /* ───────── middle ───────── */
+// A slide reached with Tab keeps the keyboard when the slides are drawn anew: the slide, by its id as the marks go, never its place. Its tile
+// gone, the keyboard would be on nothing, and Enter would show the open item's first slide.
+let drawnDecks = new Map();
+const TILE = '#slides [data-a^="go:"], #slides [data-a^="goAt:"]';
+document.addEventListener('pointerdown', () => { tabbed = false; tileOn = null; }, true);
+document.addEventListener('keydown', e => { if (e.key === 'Tab') { tabbed = true; tileOn = null; } else if (e.key === 'Enter' && e.repeat && e.target.matches && e.target.matches(TILE)) e.preventDefault(); }, true);      // held, Enter shows it once
+const tileRead = a => { const [how, rest] = a.split(':'), [key, n] = (rest || '').split(','), d = drawnDecks.get(key), s = d ? (how === 'goAt' ? d.seq[n] : +n) : -1;      // the slide a tile was drawn from
+  return d && d.slides[s] ? { a, deck: key, s, read: d.slides[s], same: d.same } : null; };
+const tileDeck = t => deckByKey(t.deck) || (t.same && decks().find(x => x.song && x.song.same === t.same));      // same: a library's song has another key once the library changes
+function tileNow(t) { const d = tileDeck(t), s = d && d.slides ? slideNow(d, t.read, t.s) : -1, [how, rest] = t.a.split(':'), n = +rest.split(',')[1];      // and where that slide stands by now
+  return s < 0 ? null : { ...t, a: d.key === t.deck && (how === 'goAt' ? d.seq[n] : n) === s ? t.a : `go:${d.key},${s}`, deck: d.key, s, read: d.slides[s] }; }
+function tileBefore() {      // on nothing: it waits for its song to be read again, or was on nothing before
+  const el = document.activeElement; if (!el || el === document.body) return;
+  tileOn = tabbed && el.matches(TILE) ? tileRead(el.dataset.a) : null;
+}
+function keepTile(ds) {
+  drawnDecks = new Map(ds.filter(d => d.slides).map(d => [d.key, { seq: d.seq, slides: [...d.slides], same: d.song && d.song.same }]));
+  const t = tileOn; if (!t) return;
+  const d = tileDeck(t); if (d && beingRead(d.key) && !d.slides.length) return;
+  tileOn = tileNow(t); if (!tileOn) { enterFrom = Date.now() + 1000; return; }
+  const el = document.querySelector(`#slides [data-a="${tileOn.a}"]`); if (el && !state.sheet && !state.menu) el.focus({ preventScroll: true });
+}
 function slideTile(d, sl, s, at) {      // `at`, when the song has an arrangement: where this tile stands in the order sung
   const q = at ? at.q : -1, again = !!(at && at.again), num = two((q >= 0 ? q : s) + 1);
   const first = at ? at.prev !== sl.group : s === 0 || d.slides[s - 1].group !== sl.group, name = [sl.group, sl.label].filter(Boolean).join(' · ');
@@ -457,10 +480,11 @@ function slideTile(d, sl, s, at) {      // `at`, when the song has an arrangemen
   const badges = [sl.check ? html`<i class="sh-b chk" title="${sl.check}. Its menu has Mark as Checked">Check</i>` : '', sl.hotkey ? html`<i class="sh-b key">${sl.hotkey}</i>` : '', sl.advance ? html`<i class="sh-b">${sl.advance}s</i>` : '', sl.actions && sl.actions.length ? html`<i class="sh-b">${sl.actions.length} act</i>` : '', sl.transition ? html`<i class="sh-b">${sl.transition.kind}</i>` : ''];
   const colour = sl.bible || sl.vox ? 'var(--c-bible)' : groupColour(sl.group), cued = isCued(d.key, q, s), cls = `${(q >= 0 ? !!state.live && !!state.on && state.live.deck === d.key && state.live.q === q : isLive(d.key, s)) ? 'live' : ''} ${cued ? 'cued' : ''} ${again ? 'again' : ''} ${at && at.out ? 'out' : ''} ${picked ? 'pickd' : ''} ${sl.enabled === false ? 'off' : ''} ${first || !d.song ? '' : 'cont'} ${state.flash === sl.id ? 'sl-new' : ''}`;
   const drag = d.song && !again && !d.key.startsWith('cat-'), a = { 'data-a': again ? `goAt:${d.key},${q}` : `go:${d.key},${s}`, 'data-m': `slide:${d.key},${s}`, draggable: drag ? 'true' : null, 'data-drag': drag ? `slide:${d.key},${s}` : null }, v = DOC.settings.view;
-  if (v === 'easy') return html`<button class="sh-easy ${cls}" style="--g:${colour}" ${a}><span class="n mono">${num}</span><i class="dot"></i><span class="w">${slideWords(sl).replace(/\n/g, ' / ')}</span><span class="g">${name}</span>${hasMenu('slide') ? html`<span class="edit" data-a="menu:slide,${d.key},${s}" title="More">${I.more}</span>` : ''}</button>`;
+  const id = slideId(d, sl), ref = id ? { 'data-ref': `${d.song.same || d.key} ${id}` } : {};      // its own small keys are this slide's, whatever its number by the time of the click
+  if (v === 'easy') return html`<button class="sh-easy ${cls}" style="--g:${colour}" ${a}><span class="n mono">${num}</span><i class="dot"></i><span class="w">${slideWords(sl).replace(/\n/g, ' / ')}</span><span class="g">${name}</span>${hasMenu('slide') ? html`<span class="edit" data-a="menu:slide,${d.key},${s}" ${ref} title="More">${I.more}</span>` : ''}</button>`;
   if (v === 'table') return html`<button class="sh-trow ${cls}" style="--g:${colour}" ${a}><span class="n mono">${num}</span><span class="g"><i class="dot"></i>${name}</span><span class="w">${slideWords(sl).replace(/\n/g, ' / ')}</span><span class="nt">${sl.notes || ''}</span></button>`;
   return html`<button class="slide ${cls}" style="--g:${colour}" ${a}>${thumb(sl, d.ctx)}<span class="ph-words">${slideWords(sl)}</span>
-    <div class="strip"><span class="n">${num}</span><i class="dot"></i><span class="lbl">${name}</span>${again ? html`<i class="sh-b" title="The same slide, sung again">again</i>` : ''}${badges}${d.song ? html`<span class="edit" data-a="editSlide:${d.key},${s}" title="Edit this slide">${I.pen}</span>` : ''}${hasMenu('slide') ? html`<span class="edit" data-a="menu:slide,${d.key},${s}" title="More">${I.more}</span>` : ''}</div></button>`;
+    <div class="strip"><span class="n">${num}</span><i class="dot"></i><span class="lbl">${name}</span>${again ? html`<i class="sh-b" title="The same slide, sung again">again</i>` : ''}${badges}${d.song ? html`<span class="edit" data-a="editSlide:${d.key},${s}" ${ref} title="Edit this slide">${I.pen}</span>` : ''}${hasMenu('slide') ? html`<span class="edit" data-a="menu:slide,${d.key},${s}" ${ref} title="More">${I.more}</span>` : ''}</div></button>`;
 }
 function deckHTML(d) {
   const open = { id: `deck-${d.key}`, 'data-open': d.key === state.openItem ? 1 : 0 }, m = d.item ? { 'data-m': `item:${d.key}` } : null, at = html`<i class="sh-at" id="at-${d.key}"></i>`;
@@ -536,12 +560,12 @@ function renderShowCentre() {
   $('media').hidden = false; $('foot').hidden = state.mediaLook === 3;
   $('slides').className = 'slides';
   document.documentElement.style.setProperty('--tile', st.size + 'px');
-  const ds = decks();
-  put('slides', ds.length ? [ds.map(deckHTML), html`<i class="sh-tail" aria-hidden="true"></i>`] : state.src.type === 'pl'
+  const ds = decks(); tileBefore();
+  put('slides', ds.length ? [ds.map(deckHTML), html`<i class="sh-tail" aria-hidden="true" style="height:${tailRoom}px"></i>`] : state.src.type === 'pl'
     ? html`<div class="sh-empty"><b>${playlist().name} is empty</b><span>A playlist is the running order of a service: songs, Bible passages, pictures and videos, in the order they come.</span>
         ${!hasMenu('addItem') ? '' : html`<div><button class="btn primary" data-a="emptyAdd:song">${I.plus} Add a song</button>${onApp() ? '' : html`<button class="btn" data-a="emptyAdd:passage">Add a Bible passage</button>`}<button class="btn" data-a="emptyAdd:header">Add a header</button>${onApp() ? '' : html`<button class="btn" data-a="importSheet">Import…</button>`}</div>`}</div>`
     : html`<div class="sh-empty"><b>No song is open</b><span>${librarySongs().length ? 'Pick a song on the left to see its slides.' : 'This library has no songs yet.'}</span><div>${canMake() ? html`<button class="btn primary" data-a="newSong">${I.plus} New song</button>` : ''}${onApp() ? '' : html`<button class="btn" data-a="importSheet">Import…</button>`}</div></div>`);
-  sizeTail();
+  keepTile(ds); sizeTail();
   if (state.mediaLook === 3) put('foot', '');
   else if (state.mediaLook === 2) put('foot', html`<button class="mh-key mh-pick" data-a="menu:transAll" aria-haspopup="menu" title="How slides and media go on screen"><span>Transitions</span>${I.chev}</button>
     ${DOC.versions.length ? html`<button class="btn sh-vbtn ${state.version ? 'lit' : ''}" data-a="menu:version" title="Theme version: ${state.version ? `the ${versionName(state.version.id)} version is on` : 'the usual look'}" aria-label="Theme version">${I.theme}<i class="chev">▾</i></button>` : ''}<span class="sp"></span>

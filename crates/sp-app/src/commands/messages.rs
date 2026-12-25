@@ -15,7 +15,7 @@ use sp_model::{ShowAction, Uuid};
 use super::ids::find as find_by_id;
 use super::perform::{Outcome, Plan, Refusal, Run, Step};
 use super::resolve::Parsed;
-use crate::control::{Reply, find};
+use crate::control::Reply;
 use crate::home::HomeState;
 use crate::i18n::{t, tf};
 use crate::make_cli::wants_yes;
@@ -216,8 +216,7 @@ pub(crate) fn read(state: &HomeState, args: &[String]) -> Result<Planned, String
         // in words.
         Some("hide") if typed.trim().is_empty() => Change::Hide { named: None, up },
         Some("hide") => {
-            let names: Vec<String> = state.messages.iter().map(|message| message.name.clone()).collect();
-            let named = Named::of(&state.messages[find("message", &names, &typed)?]);
+            let named = Named::of(&state.messages[found(state, &typed)?]);
             Change::Hide { named: Some(named), up }
         }
         _ => return Err("message show NAME, or message hide [NAME]".to_owned()),
@@ -405,6 +404,26 @@ mod tests {
             assert_eq!(reply.code.as_deref(), Some("changed"), "{words:?}: {}", reply.text);
             assert!(state.messages == now, "{words:?}: nothing done");
         }
+    }
+
+    /// The remote page names the message it read by its id: when another has gone up since, that
+    /// one stays, and one deleted since takes none with a like name off.
+    #[test]
+    fn hide_by_id_takes_off_no_other_message() {
+        let words = |words: &[&str]| resolved(words).words;
+        let mut state = a_state();
+        let id = state.messages[0].id.to_string();
+        for (up, does) in [(0, true), (1, false)] {
+            state.message_live = Some((state.messages[up].clone(), std::time::Instant::now()));
+            let planned = read(&state, &words(&["message", "hide", &id])).expect("found by its id");
+            let (action, reply) = change(&mut state, planned.0).unwrap_or_else(|refused| panic!("{}", refused.0.text));
+            assert_eq!(action.is_some(), does, "{}", reply.text);
+            assert_eq!(reply.text.ends_with("isn't on the screens."), !does, "{}", reply.text);
+        }
+        state.messages[0] = a_message("Welcome back", "Hello again");
+        state.message_live = Some((state.messages[0].clone(), std::time::Instant::now()));
+        assert!(read(&state, &words(&["message", "hide", &id])).is_err(), "deleted since");
+        assert!(read(&state, &words(&["message", "hide"])).is_ok_and(|planned| planned.words().contains("back")));
     }
 
     /// A message that leaves by itself, or goes up, between the plan and its being carried out

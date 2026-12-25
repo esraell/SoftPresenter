@@ -975,6 +975,12 @@ mod tests {
     }
 
     #[test]
+    fn an_assistant_is_told_of_a_slides_number_alone() {
+        let go = CATALOG.iter().find(|spec| spec.id == "go").expect("go");
+        assert_eq!(param_words(&go.params[1]), "slide: a number from 1 (may be left out)");
+    }
+
+    #[test]
     fn the_structured_form_is_typed_as_the_rows_words_and_params() {
         let args = |value: Value| value.as_object().unwrap().clone();
         let typed = |value: Value| command_words(&args(value));

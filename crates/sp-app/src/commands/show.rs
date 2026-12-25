@@ -866,14 +866,13 @@ pub(crate) fn foresee(app: &crate::App, parsed: &Parsed) -> Option<Result<Forese
                 Err(text) => return Some(Err(refuse(text))),
             };
             match app.aimed_item(&aim?) {
-                Ok(item) => {
-                    let slide = match words.first() {
-                        Some(word) => Some(word.parse::<usize>().ok()?),
-                        None => None,
-                    };
-                    let (seen, verse) = item_foreseen(app, front_at(app), item, slide)?;
-                    seen.map(|seen| Foreseen { verse, ..of(seen) })
-                }
+                Ok(item) => match app.aimed_slide(item, &words) {
+                    Ok(slide) => {
+                        let (seen, verse) = item_foreseen(app, front_at(app), item, slide)?;
+                        seen.map(|seen| Foreseen { verse, ..of(seen) })
+                    }
+                    Err(text) => Err(text),
+                },
                 Err(text) => Err(text),
             }
         }

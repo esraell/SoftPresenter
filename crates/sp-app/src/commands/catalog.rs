@@ -285,6 +285,8 @@ pub enum Kind {
 pub enum Unit {
     /// A place in a list, from 1.
     Place,
+    /// A slide of a song: its place, from 1, or its id (`#ID`, see `commands::ids`).
+    Slide,
     Count,
     Seconds,
     Percent,
@@ -638,6 +640,9 @@ const ITEM_NUMBER: Param = Param::Number { key: "item", min: 1.0, max: f64::MAX,
 const PLACE: Param = Param::Number { key: "to", min: 1.0, max: f64::MAX, unit: Unit::Place };
 const SLIDE: Param = Param::Number { key: "slide", min: 1.0, max: f64::MAX, unit: Unit::Place };
 const OPT_SLIDE: Param = Param::Optional(&SLIDE);
+/// A slide by its number, or a song's by its id, which stays with it when others move.
+const OPT_SLIDE_OR_ID: Param =
+    Param::Optional(&Param::Number { key: "slide", min: 1.0, max: f64::MAX, unit: Unit::Slide });
 const FROM_SLIDE: Param =
     Param::Optional(&Param::Number { key: "--slide", min: 1.0, max: f64::MAX, unit: Unit::Place });
 /// Which layer's video, after what it is to do: the media layer's unless it names the
@@ -1135,7 +1140,7 @@ pub const CATALOG: &[Spec] = &[
         .room()
         .params(&[
             Param::Name { key: "--aim", of: Kind::Item },
-            OPT_SLIDE,
+            OPT_SLIDE_OR_ID,
             Param::Optional(&Param::Name { key: "--rev", of: Kind::Rev }),
         ])
         .says("A slide of that item of the playlist in front on screen, leaving the window's open item alone.")
@@ -1370,7 +1375,7 @@ pub const CATALOG: &[Spec] = &[
     row("go", Show, &["go"], Live, Everyone).shows()
         .runs(&SHOW)
         .room()
-        .params(&[SONG, OPT_SLIDE])
+        .params(&[SONG, OPT_SLIDE_OR_ID])
         .says("Put a song's slide on screen.")
         .ex(&["go \"Amazing Grace\"", "go \"Amazing Grace\" 2"]),
     row("select", Show, &["select"], Live, Everyone)

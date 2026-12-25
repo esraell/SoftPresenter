@@ -20,8 +20,9 @@ use std::collections::BTreeSet;
 
 use serde_json::{Map, Value, json};
 
-use super::catalog::{CATALOG, Key, Param, Spec};
+use super::catalog::{CATALOG, Key, Param, Spec, Unit};
 use super::codes::Code;
+use super::ids::id_typed;
 use super::resolve::{by_id, resolve};
 use crate::i18n::tf;
 
@@ -356,6 +357,14 @@ fn put(
     };
     match param {
         Param::Name { .. } => {
+            let text = one_word(spec, key, value)?;
+            before(words);
+            words.push(text);
+        }
+        // An assistant names a slide by its number alone, as it is told.
+        Param::Number { unit: Unit::Slide, .. }
+            if giver != Giver::Assistant && value.as_str().is_some_and(|text| id_typed(text).is_some()) =>
+        {
             let text = one_word(spec, key, value)?;
             before(words);
             words.push(text);
@@ -719,6 +728,7 @@ fn value_of(param: &Param, words: &[&String]) -> Result<Value, String> {
             Ok(json!(word))
         }
         Param::Words { .. } => Ok(json!(words)),
+        Param::Number { unit: Unit::Slide, .. } if id_typed(word).is_some() => Ok(json!(word)),
         Param::Number { min, max, .. } => match word.trim().parse::<f64>() {
             Ok(number) if number.is_finite() && (min..=max).contains(&number) => Ok(number_value(number)),
             _ => Err(format!("{key} {word:?} isn't a number from {min} to {max}")),
@@ -964,6 +974,23 @@ mod tests {
         );
         assert_eq!(said(&refused("go", json!({"song": "x", "slide": "two"}))), (Code::Usage, Some("slide".to_owned())));
         assert_eq!(said(&refused("go", json!({"song": "x", "slide": 0}))), (Code::Usage, Some("slide".to_owned())));
+        // A slide's id where it takes one, whole or its start; nothing that only looks like one.
+        let id = "#5e3ef509-315c-4805-bd8c-66638fb8308c";
+        assert_eq!(made("go", json!({"song": "x", "slide": id})).unwrap(), ["go", "x", id]);
+        let assistants = words_of("go", Some(&json!({"song": "x", "slide": id})), Giver::Assistant).unwrap_err();
+        assert_eq!(said(&assistants), (Code::Usage, Some("slide".to_owned())));
+        assert_eq!(
+            made("go.aim", json!({"--aim": "2", "slide": "#5e3ef509"})).unwrap(),
+            ["go", "--aim", "2", "#5e3ef509"]
+        );
+        assert_eq!(
+            said(&refused("go", json!({"song": "x", "slide": "#two"}))),
+            (Code::Usage, Some("slide".to_owned()))
+        );
+        assert_eq!(
+            said(&refused("playlist.go", json!({"item": "2", "slide": id}))),
+            (Code::Usage, Some("slide".to_owned()))
+        );
         assert_eq!(said(&refused("go", json!({"song": true}))), (Code::Usage, Some("song".to_owned())));
         assert_eq!(said(&refused("go", json!({"song": ""}))), (Code::Usage, Some("song".to_owned())));
         // A name can never be read as an option.
@@ -1048,6 +1075,8 @@ mod tests {
             read("screen.set", &["screen", "set", "Main", "keyer=external", "name=Front"]).unwrap(),
             json!({"screen": "Main", "settings": {"keyer": "external", "name": "Front"}})
         );
+        assert_eq!(read("go", &["go", "River", "#5e3ef509"]).unwrap(), json!({"song": "River", "slide": "#5e3ef509"}));
+        assert!(read("go", &["go", "River", "#two"]).is_err(), "no id");
         assert!(read("go", &["go"]).is_err(), "a song is needed");
         assert!(read("playlist.go", &["playlist", "go", "2", "3", "4", "in", "x"]).is_err(), "a word too many");
         assert!(read("go", &["status"]).is_err(), "another row's words");

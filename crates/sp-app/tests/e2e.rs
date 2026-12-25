@@ -20844,6 +20844,67 @@ fn next_aimed_as_the_page_aims_it_goes_through_the_playlist_and_never_back() {
     assert_eq!((late.on_screen(), late.shown()), (3, "Gamma 1".to_owned()));
 }
 
+/// A page names the slide it read by its id: that slide goes up wherever it stands by now, and once
+/// it is gone nothing does, however late the page is told. A number is still a number.
+#[test]
+fn a_page_shows_the_slide_it_read_wherever_it_stands_now() {
+    let Some(run) = Run::new("a_page_shows_the_slide_it_read_wherever_it_stands_now") else { return };
+    let copy = run.start(&[]);
+    copy.ok(&["playlist", "new", "Evening"]);
+    copy.ok(&["playlist", "header", "Worship", "in", "Evening"]);
+    copy.ok(&["song", "new", "Alpha", "--words", "Alpha one\n\nAlpha two\n\nAlpha three"]);
+    copy.ok(&["playlist", "add", "Alpha", "to", "Evening"]);
+    copy.ok(&["playlist", "open", "Evening"]);
+    let (page, mut phone, _, _) = page_for_confirmation_test(&copy);
+    let items = copy.ok(&["playlist"]).data;
+    let uid = |at: usize| items[at]["uid"].as_str().expect("the item's id").to_owned();
+    let (header, item) = (uid(0), uid(1));
+    let song = items[1]["id"].as_str().expect("the song's id").to_owned();
+    let read = page.command(&mut phone, 1, &["slides", "item", "2"]);
+    let id = |at: usize| format!("#{}", read["data"][at]["id"].as_str().expect("the slide's id"));
+    let (one, two, three) = (id(0), id(1), id(2));
+
+    // A slide put in before the second and the third, and the third moved to the front.
+    copy.ok(&["slide", "add", "Alpha", "after", "1", "Put in"]);
+    let reply = page.command(&mut phone, 2, &["go", "--aim", &item, &two]);
+    assert_eq!(reply["ok"], true, "{reply}");
+    copy.assert_live("Alpha", 3);
+    copy.ok(&["slide", "move", "Alpha", "4", "to", "1"]);
+    let reply = page.command(&mut phone, 3, &["go", &song, &three]);
+    assert_eq!(reply["ok"], true, "{reply}");
+    copy.assert_live("Alpha", 1);
+    copy.ok(&["go", "--aim", "2", &one]);
+    copy.assert_live("Alpha", 2);
+
+    // The second deleted: refused, and what is on screen stays.
+    copy.ok(&["slide", "delete", "Alpha", "4"]);
+    for (at, args) in [&["go", "--aim", &item, &two][..], &["go", &song, &two]].into_iter().enumerate() {
+        let reply = page.command(&mut phone, 4 + at as u64, args);
+        assert_eq!((&reply["ok"], &reply["code"]), (&false.into(), &"not_found".into()), "{args:?}: {reply}");
+        let said = reply["text"].as_str().unwrap_or_default();
+        assert!(said.starts_with("Alpha changed"), "{args:?}: {said}");
+        copy.assert_live("Alpha", 2);
+    }
+    copy.refused(&["go", "--aim", "2", &two], "No slide has the id");
+
+    // Neither a number nor an id, and an id for what has no slides of its own.
+    for (at, word) in ["#", "#xyz", "#12", "two", "-1"].into_iter().enumerate() {
+        let reply = page.command(&mut phone, 6 + at as u64, &["go", "--aim", &item, word]);
+        assert_eq!(reply["ok"], false, "{word}: {reply}");
+    }
+    let reply = page.command(&mut phone, 11, &["go", "--aim", &header, &one]);
+    assert_eq!(reply["ok"], false, "{reply}");
+    copy.assert_live("Alpha", 2);
+
+    // By number as ever, and Next goes on from there.
+    let reply = page.command(&mut phone, 12, &["go", "--aim", &item, "1"]);
+    assert_eq!(reply["ok"], true, "{reply}");
+    copy.assert_live("Alpha", 1);
+    let reply = page.command(&mut phone, 13, &["next", "--aim", &item]);
+    assert_eq!(reply["ok"], true, "{reply}");
+    copy.assert_live("Alpha", 2);
+}
+
 /// A song that is in the playlist twice, put on screen from the library, so from neither copy: a page
 /// goes on in the first one. That one moved behind the other just before a press used to make the
 /// other the first, and the song began again. A copy the song was put on screen from stays the one.
