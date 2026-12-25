@@ -83,10 +83,14 @@ fn file_name(id: &str) -> Option<String> {
 /// library's own folder for that. True when it is there; else the Trash took it, or it was gone. The error is
 /// why the Trash wouldn't take it, and it stays.
 pub(crate) fn put_away(file: &Path, name: &str) -> Result<bool, String> {
+    put_away_by(file, name, &mut crate::trash::to_trash)
+}
+
+fn put_away_by(file: &Path, name: &str, trash: &mut dyn FnMut(&Path) -> Result<(), String>) -> Result<bool, String> {
     use crate::put_away::{Kind, Went};
     let library = file.parent().and_then(Path::parent).unwrap_or(Path::new(""));
     let said = |became: &str, why: &str| crate::applog::problem("bibles", &format!("a Bible's file {became}: {why}"));
-    match crate::put_away::put_away(file, Kind::Bible, Some(name), library, &mut crate::trash::to_trash) {
+    match crate::put_away::put_away(file, Kind::Bible, Some(name), library, trash) {
         Ok(Went::ToTrash | Went::Gone) => Ok(false),
         Ok(Went::Aside(why)) => {
             said("is kept in the library, not in the Trash", &why);
@@ -136,10 +140,22 @@ fn install_bytes_in(folder: &Path, bytes: &[u8], trash_old: bool) -> Result<(Pat
             &[("error", &crate::notices::write_problem(&e))],
         )
     })?;
+    let aside = put_in(&partial, &path, &bible.info.name, trash_old, &mut crate::trash::to_trash)?;
+    Ok((path, bible.info, aside))
+}
+
+/// Puts a Bible written beside it (`partial`) in at `path`, an earlier copy going to the Trash first.
+fn put_in(
+    partial: &Path,
+    path: &Path,
+    name: &str,
+    trash_old: bool,
+    trash: &mut dyn FnMut(&Path) -> Result<(), String>,
+) -> Result<bool, String> {
     let mut aside = false;
     if trash_old && path.is_file() {
-        aside = put_away(&path, &bible.info.name).map_err(|error| {
-            let _ = std::fs::remove_file(&partial);
+        aside = put_away_by(path, name, trash).map_err(|error| {
+            let _ = std::fs::remove_file(partial);
             tf(
                 "bibles.store.not_trashed",
                 "Could not move the earlier copy to the Trash: {error}",
@@ -147,7 +163,7 @@ fn install_bytes_in(folder: &Path, bytes: &[u8], trash_old: bool) -> Result<(Pat
             )
         })?;
     }
-    std::fs::rename(&partial, &path).map_err(|e| {
+    std::fs::rename(partial, path).map_err(|e| {
         tf(
             "bibles.store.not_saved",
             "Could not save the Bible: {error}",
@@ -156,7 +172,7 @@ fn install_bytes_in(folder: &Path, bytes: &[u8], trash_old: bool) -> Result<(Pat
     })?;
     // The same Bible kept before the rename is replaced, not left beside it.
     let _ = std::fs::remove_file(path.with_extension("pcbible"));
-    Ok((path, bible.info, aside))
+    Ok(aside)
 }
 
 /// True for a SoftPresenter Bible file.
@@ -772,6 +788,78 @@ B043C003V016\t43\t3\t16\tСлова для перевірки, і ще її сл
         let (path, ..) = install_bytes_in(&folder, &small_bible("../escape"), false).unwrap();
         assert_eq!(path, folder.join("escape.spbible"));
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A library's Bibles folder with these files in it, each holding its words.
+    fn bibles_with(files: &[(&str, &str)]) -> PathBuf {
+        let folder = crate::test_folder::folder().join("Bibles");
+        std::fs::create_dir_all(&folder).unwrap();
+        for (name, words) in files {
+            std::fs::write(folder.join(name), words).unwrap();
+        }
+        folder
+    }
+
+    /// The files in a folder and what each holds, by name.
+    fn holds(folder: &Path) -> Vec<(String, String)> {
+        let mut files: Vec<_> = std::fs::read_dir(folder)
+            .unwrap()
+            .flatten()
+            .map(|file| (file.file_name().into_string().unwrap(), std::fs::read_to_string(file.path()).unwrap()))
+            .collect();
+        files.sort();
+        files
+    }
+
+    fn named(name: &str, words: &str) -> (String, String) {
+        (name.to_owned(), words.to_owned())
+    }
+
+    /// The new copy can't be put in (its file is gone here): the church has the earlier one as before,
+    /// under either ending, and nothing went to the Trash.
+    #[test]
+    fn a_bible_that_cant_be_replaced_stays_as_it_was() {
+        for earlier in ["tb.spbible", "tb.pcbible"] {
+            let folder = bibles_with(&[(earlier, "earlier")]);
+            let mut trashed = 0;
+            let mut trash = |file: &Path| {
+                trashed += 1;
+                std::fs::remove_file(file).map_err(|e| e.to_string())
+            };
+            let new = folder.join("tb.spbible.part");
+            assert!(put_in(&new, &folder.join("tb.spbible"), "Test Bible", true, &mut trash).is_err());
+            assert_eq!(holds(&folder), [named(earlier, "earlier")]);
+            assert_eq!(trashed, 0);
+            std::fs::remove_dir_all(&folder).unwrap();
+        }
+    }
+
+    /// Where the earlier copy can go neither to the Trash nor into the library's own folder for that, it
+    /// stays the church's Bible, and the new one isn't left half in.
+    #[test]
+    fn a_bible_that_cant_be_put_away_is_not_replaced() {
+        let folder = bibles_with(&[("tb.spbible", "earlier"), ("tb.spbible.part", "new")]);
+        std::fs::write(folder.with_file_name(crate::put_away::FOLDER), "in the way").unwrap();
+        let (new, path) = (folder.join("tb.spbible.part"), folder.join("tb.spbible"));
+        let refused = put_in(&new, &path, "Test Bible", true, &mut |_| Err("no Trash here".to_owned())).unwrap_err();
+        assert!(refused.contains("no Trash here"), "{refused}");
+        assert_eq!(holds(&folder), [named("tb.spbible", "earlier")]);
+    }
+
+    /// The same Bible kept under the older ending isn't erased when the new one is in: it goes where any
+    /// earlier copy goes.
+    #[test]
+    fn an_earlier_bible_with_the_older_ending_goes_to_the_trash_too() {
+        let folder = bibles_with(&[("tb.pcbible", "earlier"), ("tb.spbible.part", "new")]);
+        let mut trashed = Vec::new();
+        let mut trash = |file: &Path| {
+            trashed.push(std::fs::read_to_string(file).unwrap());
+            std::fs::remove_file(file).map_err(|e| e.to_string())
+        };
+        let aside = put_in(&folder.join("tb.spbible.part"), &folder.join("tb.spbible"), "Test", true, &mut trash);
+        assert_eq!(aside, Ok(false));
+        assert_eq!(trashed, ["earlier"]);
+        assert_eq!(holds(&folder), [named("tb.spbible", "new")]);
     }
 
     #[test]

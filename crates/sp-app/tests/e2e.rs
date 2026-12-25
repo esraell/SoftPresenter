@@ -1938,6 +1938,37 @@ fn a_song_deleted_goes_with_the_last_words_it_was_given() {
     copy.quit().assert_clean(&run);
 }
 
+/// Words typed in Edit Words, open or left there without Done, go with a song deleted: in its file; or in
+/// a copy of it, kept beside it, where the song was changed another way since.
+#[test]
+fn a_song_deleted_goes_with_the_words_typed_in_edit_words() {
+    let Some(run) = Run::new("a_song_deleted_goes_with_the_words_typed_in_edit_words") else { return };
+    let titles = ["Changed", "Left", "Open"];
+    for title in titles {
+        one_song_in(&run, title, &format!("The first words of {title}"));
+    }
+    let copy = run.start(&[("SOFTPRESENTER_TRASH_REFUSES", "1"), ("SOFTPRESENTER_WORDS_TYPED", WORDS_TYPED)]);
+    for title in titles {
+        copy.ok(&["view", "words", title]);
+    }
+    copy.ok(&["slide", "text", "Changed", "1", "Changed in the app"]);
+    for title in titles {
+        copy.ok(&["song", "delete", title, "--yes"]);
+    }
+    let kept = || songs_on_disk(&deleted_songs(&run));
+    wait_until(&run, "all kept", Duration::from_secs(15), || kept().len() == 4);
+    for (title, (file, holds)) in ["Changed copy", "Changed", "Left", "Open"].iter().zip(kept()) {
+        assert!(file.ends_with(format!("{title}.sppres")), "{}", file.display());
+        assert_eq!(holds.contains(TYPED), *title != "Changed", "{title}: {holds}");
+        assert_eq!(holds.contains("Changed in the app"), *title == "Changed", "{title}: {holds}");
+    }
+    assert!(copy.ok(&["songs"]).text.lines().all(|line| !line.contains("Changed")), "no copy is left in the list");
+    copy.quit().assert_clean(&run);
+    let copy = run.start(&[]);
+    assert!(!copy.ok(&["songs"]).text.contains("Changed"), "nor at the next start{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
 /// A song that can't be deleted comes back whole: into the library it was in, with words changed a
 /// moment before and not saved yet, and so it is after a restart.
 #[test]
@@ -2040,6 +2071,48 @@ fn a_bible_is_removed_and_replaced_when_the_trash_refuses_its_file() {
     copy.quit().assert_clean(&run);
     let copy = run.start(&[]);
     copy.refused(&["bible", "remove", "Test Bible uk", "--yes"], "No Bible called");
+    copy.quit().assert_clean(&run);
+}
+
+/// The app was killed while it replaced a Bible, the earlier copy waiting beside: the start puts that back
+/// where the new one isn't in, and puts it away where it is. The church has the Bible, once, either way.
+#[test]
+fn a_bible_whose_replacing_was_cut_short_is_there_at_the_next_start() {
+    let Some(run) = Run::new("a_bible_whose_replacing_was_cut_short_is_there_at_the_next_start") else { return };
+    let bible = |words: &str| {
+        let info = sp_bible::Info {
+            id: "testuk".to_owned(),
+            name: "Test Bible uk".to_owned(),
+            short: "TUK".to_owned(),
+            language: "uk".to_owned(),
+            terms: "Public domain".to_owned(),
+            credit: String::new(),
+            source: "made for a test".to_owned(),
+            numbering: sp_bible::Numbering::English,
+            loose: false,
+        };
+        sp_bible::Bible::from_verse_lines(info, &format!("JOH 3:16 {words}"), str::to_owned).to_bytes()
+    };
+    let bibles = run.data.join("Bibles");
+    std::fs::create_dir_all(&bibles).expect("the Bibles folder");
+    let (file, waiting) = (bibles.join("testuk.spbible"), bibles.join("testuk.earlier.spbible"));
+    let (earlier, new) = (bible("The earlier words."), bible("The new words."));
+    let kept = run.data.join("Removed").join("Bibles").join("Test Bible uk.spbible");
+
+    std::fs::write(&waiting, &earlier).expect("the earlier copy");
+    let copy = run.start(&[("SOFTPRESENTER_TRASH_REFUSES", "1")]);
+    assert!(!waiting.exists() && std::fs::read(&file).is_ok_and(|holds| holds == earlier), "back{}", run.context());
+    assert!(copy.ok(&["bibles"]).text.contains("Test Bible uk"));
+    assert!(!kept.exists());
+    copy.quit().assert_clean(&run);
+
+    std::fs::write(&waiting, &earlier).expect("the earlier copy");
+    std::fs::write(&file, &new).expect("the new one");
+    let copy = run.start(&[("SOFTPRESENTER_TRASH_REFUSES", "1")]);
+    wait_until(&run, "the earlier copy put away", Duration::from_secs(15), || !waiting.exists() && kept.exists());
+    assert_eq!(std::fs::read(&kept).ok(), Some(earlier));
+    assert_eq!(std::fs::read(&file).ok(), Some(new));
+    assert_eq!(copy.ok(&["bibles"]).text.matches("Test Bible uk").count(), 1);
     copy.quit().assert_clean(&run);
 }
 

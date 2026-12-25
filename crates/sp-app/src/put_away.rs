@@ -124,7 +124,14 @@ fn set_aside(item: &Path, kind: Kind, name: Option<&str>, library: &Path) -> std
     let in_sight = |name: &str| name.trim_start_matches(['.', ' ']).to_owned();
     let fits = |name: &String| !name.is_empty() && name.len() + ending.len() + " 9999".len() <= LONGEST_NAME;
     let stem = name.map(|name| in_sight(&crate::pack::safe_file_name(name))).filter(fits);
-    let stem = stem.unwrap_or_else(|| in_sight(own.strip_suffix(ending.as_str()).unwrap_or(&own)));
+    let own = in_sight(own.strip_suffix(ending.as_str()).unwrap_or(&own));
+    move_under(item, &folder, stem.as_deref(), &own, &ending)
+}
+
+/// Moves `item` into `folder`, named `stem` there (else its `own` name) with `ending`, and a number where
+/// that name is taken.
+fn move_under(item: &Path, folder: &Path, stem: Option<&str>, own: &str, ending: &str) -> std::io::Result<()> {
+    let stem = stem.unwrap_or(own);
     for n in 1..10_000 {
         let number = if n == 1 { String::new() } else { format!(" {n}") };
         let to = folder.join(format!("{stem}{number}{ending}"));
@@ -197,6 +204,34 @@ mod tests {
         assert_eq!(put_away(&file, Kind::Bible, None, &library, &mut trash).unwrap(), Went::ToTrash);
         assert_eq!(put_away(&file, Kind::Bible, None, &library, &mut refuses).unwrap(), Went::Gone);
         assert!(!library.join(FOLDER).exists(), "no folder is made for nothing");
+    }
+
+    /// The Trash says no though the file went: it is gone, and that is no trouble either.
+    #[test]
+    fn a_file_the_trash_took_and_refused_is_gone() {
+        let library = library();
+        let file = library.join("Bibles/rst.spbible");
+        std::fs::write(&file, "words").unwrap();
+        let mut trash = |path: &Path| {
+            std::fs::remove_file(path).unwrap();
+            Err("no permission".to_owned())
+        };
+        assert_eq!(put_away(&file, Kind::Bible, None, &library, &mut trash).unwrap(), Went::Gone);
+        assert!(!library.join(FOLDER).exists(), "no folder is made for nothing");
+    }
+
+    /// Some disks take shorter names than others: a file whose title one doesn't take goes under its own.
+    #[test]
+    fn a_name_the_disk_doesnt_take_leaves_the_file_its_own() {
+        let library = library();
+        let (file, folder) = (library.join("Bibles/7.sppres"), library.join("Deleted songs"));
+        std::fs::write(&file, "words").unwrap();
+        std::fs::create_dir(&folder).unwrap();
+        move_under(&file, &folder, Some(&"a".repeat(LONGEST_NAME + 45)), "7", ".sppres").unwrap();
+        assert_eq!(std::fs::read_to_string(folder.join("7.sppres")).unwrap(), "words");
+        // What is gone is said to be, not looked for under another name.
+        let gone = move_under(&file, &folder, Some("Harbour"), "7", ".sppres").unwrap_err();
+        assert_eq!(gone.kind(), ErrorKind::NotFound);
     }
 
     /// A file from elsewhere stays where it is, and so does all where the folder leads elsewhere.
