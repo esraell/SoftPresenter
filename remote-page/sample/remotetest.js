@@ -433,11 +433,19 @@
     ok('nothing typed or opened is lost: Looked up holds only what was looked up', !phBR().recent.some(x => /3:(5|7|16|18)$/.test(x.ref)));
     // a change from the app while the finger is down doesn’t take the verse from under it
     await p.live(null); i = REMOTE.sent.length; await p.tap(12, { under: () => p.up() }); ok('a change from the app under the finger doesn’t lose the tap', ups(i).join('|') === putUp(12).split('|')[1]); await fresh();
+    // the same passage looked up twice reads the same, and isn't drawn anew: its verses still answer
+    { await p.look('John 3'); await p.look('John 3'); await wait(360); i = REMOTE.sent.length; await p.tap(8); ok('looked up a second time, its verses still show at a tap', ups(i).join('|') === putUp(8).split('|')[1]); await fresh(); }
+    // another passage's answer comes while the finger is on a verse of the one still drawn
+    { let give; await p.live(null); await p.look('John 3'); await fresh(); p.answer = () => new Promise(f => { give = f; }); await p.look('Psalm 23'); const other = B_FOUND('Psalm 23:1-6', Array.from({ length: 6 }, (_, n) => B_VERSE(n + 1, `Psalm 23:${n + 1}`))); p.answer = args => B_FOUND(args[2], [B_VERSE(5, args[2])]);
+      i = REMOTE.sent.length; await p.tap(5, { under: async () => { give(other); await wait(60); } }); ok(`a passage that comes in under the finger isn’t shown in place of the verse read there (${sentSince(i).join('|')})`, !sentSince(i).length && phBR().found.passage === 'Psalm 23:1-6'); await wait(60); ok('and it is listed once the finger is up', all('#phBible .ph-b-v').length === 6); await fresh();
+      i = REMOTE.sent.length; await p.tap(5); ok('then a tap shows its verse', ups(i).join('|') === 'bible Psalm 23:5 --show --expect mark:Psalm 23:5'); await fresh(); p.answer = p.chapter; await p.look('John 3'); await wait(360); }
+    // a line over the verses goes away just before the finger lands
+    { phBSay(phBR(), 'Why it wasn’t shown.'); phBRedraw(); await wait(360); phBR().why = ''; phBRedraw(); i = REMOTE.sent.length; await p.tap(9); ok('a tap right after the verses have moved shows nothing', !sentSince(i).length); await wait(400); await p.tap(9); ok('and a moment later it does', ups(i).join('|') === putUp(9).split('|')[1]); await fresh(); }
   }));
   await run('The phone’s Bible: with Show a slide with set to A Double-Click', () => phoneBible(async p => {
     p.answer = p.chapter; p.shown = () => ({ ok: true, text: '' }); await p.clicks('double'); await p.look('John 3'); await p.live(null); const fresh = () => wait(560);
     ok('the page says that it takes two taps', /Tap a verse, then tap it again to show it\./.test(q('#phBNext').textContent));
-    let i = REMOTE.sent.length; await p.tap(16); const line = getComputedStyle(p.key(16)).boxShadow; ok('the first tap lights its border and sends nothing', !sentSince(i).length && p.ring() === '16' && line !== 'none' && line !== getComputedStyle(p.key(15)).boxShadow); await fresh();
+    await wait(360); let i = REMOTE.sent.length; await p.tap(16); const line = getComputedStyle(p.key(16)).boxShadow; ok('the first tap lights its border and sends nothing', !sentSince(i).length && p.ring() === '16' && line !== 'none' && line !== getComputedStyle(p.key(15)).boxShadow); await fresh();
     await p.tap(17); ok('another verse tapped takes it over', !sentSince(i).length && p.ring() === '17');
     await p.tap(17, { moved: 40 }); await p.tap(17, { scrolls: true }); await wait(200); ok('a finger that scrolls isn’t the second tap', !sentSince(i).length && p.ring() === '17');
     await p.tap(17); ok('the second tap shows it, and the border goes', sentSince(i).join('|') === putUp(17) && !p.ring()); await p.tap(17); ok('a third right after does nothing', ups(i).length === 1 && !p.ring()); await fresh();
@@ -448,7 +456,7 @@
   await run('The phone’s Bible: a verse tapped goes up only as it was read', () => phoneBible(async p => {
     p.answer = p.chapter; await p.clicks('one'); await p.look('John 3'); await p.live(null); const list = $('phBible'), fresh = () => wait(560);
     p.answer = args => args[2] === 'John 3' ? p.chapter(args) : B_FOUND(args[2], [{ ...B_VERSE(16), words: 'Other words / John 3:16' }]); let i = REMOTE.sent.length; list.scrollTop = 300; await wait(200); await p.tap(16);
-    ok('one that reads otherwise by now is not shown: the passage is looked up again, with why', !ups(i).length && sentSince(i).join('|') === 'bible text John 3:16|bible text John 3' && /has changed/.test(q('#phBHead').textContent) && list.scrollTop === 0); await wait(1000);
+    ok('one that reads otherwise by now is not shown: the passage is looked up again, with why', !ups(i).length && sentSince(i).join('|') === 'bible text John 3:16|bible text John 3' && /has changed/.test(q('#phBHead').textContent) && list.scrollTop === 0); await wait(560); i = REMOTE.sent.length; await p.tap(16); ok('and for a second, while it is still to be read, a tap shows nothing', !sentSince(i).length); await wait(900);
     p.answer = p.chapter; p.shown = () => ({ ok: false, code: 'changed', text: 'The Bible page at the computer has changed.' }); i = REMOTE.sent.length; await p.tap(16); await wait(60);
     ok('nor when the app itself says it has changed', sentSince(i).join('|') === putUp(16) + '|bible text John 3' && !p.onScreen()); await wait(1000);
     p.answer = args => args[2] === 'John 3' ? p.chapter(args) : { ok: false, text: 'Not now.' }; let r0 = refusals; i = REMOTE.sent.length; await p.tap(16); ok('a look-up refused says why, and shows nothing', refusals === r0 + 1 && !ups(i).length && all('#phBible .ph-b-v').length === 20); await fresh();
@@ -467,7 +475,7 @@
     const two = [{ group: 'John 3:16', slide: 1, words: 'For God so loved the world, / Also hat Gott' }, { group: 'John 3:16', slide: 2, words: 'that he gave his only begotten Son / die Welt geliebt / John 3:16' }, B_VERSE(17)];
     p.answer = args => B_FOUND(args[2], args[2] === 'John 3:16' ? two.slice(0, 2) : two); p.shown = () => ({ ok: true, text: '' }); await p.clicks('one'); await p.look('John 3:16-17'); await p.live(null);
     ok('with its words read on, a translation’s after the other', all('#phBible .ph-b-v').length === 2 && [...p.key(16 - 15).querySelectorAll('.ph-b-line')].map(e => e.textContent).join('|') === 'For God so loved the world, that he gave his only begotten Son|Also hat Gott die Welt geliebt|John 3:16');
-    const i = REMOTE.sent.length; await p.tap(1); ok('and a tap shows it from its start', ups(i).join('|') === 'bible John 3:16 --show --expect mark:John 3:16');
+    await wait(360); const i = REMOTE.sent.length; await p.tap(1); ok('and a tap shows it from its start', ups(i).join('|') === 'bible John 3:16 --show --expect mark:John 3:16');
     await p.live({ ...REMOTE_FIXTURE.snapshot.parts.live.live, id: null, item: null, kind: 'passage', song: 'John 3:1-36', slide: 17, slides: 37, words: two[1].words }); ok('and it is marked while either is on the screens', p.onScreen() === '16');
   }));
   await run('The phone: the Bible looks up with bible text, and Show puts the passage on screen', () => phoneBible(async p => {
@@ -714,6 +722,10 @@
     ok('it isn’t marked as on screen before the app says so', !all('#brBody .live').length); await p.fresh();
     i = REMOTE.sent.length; await p.verse(18); ok('the verse open already goes up by the mark it has', sentSince(i).join('|') === putsUp(18)); await p.fresh();
     i = REMOTE.sent.length; await p.verse(19, { after: 0 }); await p.verse(19); ok('a double-click is one show', shown(i).join('|') === putsUp(19)); await p.fresh();
+    // another passage's answer comes while the pointer is down on a verse of the chapter still drawn
+    { let give; await p.look('John 3:16'); p.answer = () => new Promise(f => { give = f; }); await p.type('Romans 8'); q('#bRef').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); await wait(); p.answer = x => x[2] === 'Romans 8:1' ? B_FOUND(x[2], [B_VERSE(1, x[2])]) : p.text(x[2]); const el = q('#brBody [data-a="brVerse:0"]'), at = { bubbles: true, cancelable: true, button: 0, clientX: 300, clientY: 20 };
+      i = REMOTE.sent.length; el.dispatchEvent(new PointerEvent('pointerdown', at)); give(p.text('Romans 8')); await wait(60); el.dispatchEvent(new PointerEvent('pointerup', at)); el.dispatchEvent(new MouseEvent('click', { ...at, detail: 1 })); await wait(80);
+      ok(`a passage that comes in under the pointer isn’t shown in place of the verse read there (${sentSince(i).join('|')})`, !sentSince(i).length && phBR().found.ref === 'Romans 8'); await wait(60); ok('and it is listed once the pointer is up', all('#brBody [data-a^="brVerse:"]').length === 2); p.answer = null; await p.fresh(); await p.look('John 3:16'); }
     // on a tablet: a finger that only stops the page as it runs on from a swipe, then the same tap once it has come to rest
     { const swipe = async rest => { q('#brBody .verse').dispatchEvent(new Event('touchmove', { bubbles: true })); $('slides').dispatchEvent(new Event('scroll')); await wait(rest); };
       await swipe(40); i = REMOTE.sent.length; await p.verse(12, { pointerType: 'touch' }); ok('a finger that only stops the page as it scrolls shows nothing', !shown(i).length); await p.fresh();
