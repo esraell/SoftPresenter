@@ -15533,9 +15533,10 @@ mod tests {
         output.overlay.message = Some(("{Clock}".to_owned(), crate::messages::Look::Centre));
         assert_eq!(video_drawing(true, true, output.audience_ticks()), Which::All, "each second");
         let mut seen: Vec<Vec<u8>> = Vec::new();
-        // (The same time written two ways stands for two times.)
-        for clock_12 in [true, false] {
-            output.overlay.clock_12 = clock_12;
+        // (The time with a word before it stands for another time: a real one is a minute away,
+        // and on a 12-hour and a 24-hour clock it reads the same from 10:00 to 12:59.)
+        for text in ["{Clock}", "now {Clock}"] {
+            output.overlay.message = Some((text.to_owned(), crate::messages::Look::Centre));
             output.draw(false);
             input_gives(source, 200);
             output.draw_with(false, Which::Moving);
