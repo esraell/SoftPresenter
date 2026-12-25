@@ -6,14 +6,30 @@
 document.addEventListener('keydown', e => { const c = e.target; if ((e.key === 'Enter' || e.key === ' ') && c.matches && c.matches('[role="button"][data-a]') && !e.metaKey && !e.ctrlKey && !e.altKey) { e.preventDefault(); e.stopPropagation(); const a = c.dataset.a; act(a, c, e); flushRender(); const again = document.querySelector(`[role="button"][data-a="${a}"]`); if (again) again.focus(); } }, true);
 // Enter in a field marked data-enter does that field's main action (the stage message: show it)
 document.addEventListener('keydown', e => { const f = e.target.closest && e.target.closest('input[data-enter]'); if (f && e.key === 'Enter' && !e.isComposing) { e.preventDefault(); act(f.dataset.enter, f, e); flushRender(); } });
+// What a press took hold of: its key, and what that read. A touch's click goes to whatever stands under the finger as it lifts, and the list may have been drawn anew
+// under it: a key that changes the screens acts only when it is the one that was pressed and reads the same. Clear, Next and Previous go by what they do alone (Next names what
+// comes, so its words change just then). A click with no press behind it (a key, a screen reader, the page's own) isn't asked. A scroll doesn't let go of the press: the list
+// drawn anew scrolls too, and a finger's own scroll cancels the press.
+let pressed = null;
+const PRESS_STEPS = new Set(['clear', 'step']), PRESS_SHOWS = new Set(['go', 'goAt', 'arrGo', 'media', 'playMp', 'brVerse', 'bnShow', 'phBShow', 'phBTap', 'phBVerse', 'pickSongRow', 'vox', 'macro', 'message', 'messageQuick', 'stageMsg', 'prop', 'timer', 'out', 'test',
+  'identify', 'video', 'annVideo', 'audio', 'remoteAnswer', 'sheetBtn', 'menuPick']);
+const pressPic = el => { const i = el.querySelector('img'); return i ? i.getAttribute('src') : ''; };
+const samePress = (p, el) => { const name = el.dataset.a.split(':')[0]; if (!PRESS_STEPS.has(name) && !PRESS_SHOWS.has(name)) return true;
+  if (PRESS_STEPS.has(name)) return !p.a || p.a === el.dataset.a;      // a tap just beside a key: a phone gives it to the nearest one
+  return p.a === el.dataset.a && (p.text === el.textContent && (!p.pic || !pressPic(el) || p.pic === pressPic(el))); };
+document.addEventListener('pointerdown', e => { const el = e.target.closest && e.target.closest('[data-a]'); pressed = el ? { a: el.dataset.a, text: el.textContent, pic: pressPic(el), on: switchOn(el.dataset.a), up: 0 } : { a: '', up: 0 }; }, true);
+document.addEventListener('pointerup', () => { if (pressed) pressed.up = Date.now(); }, true); document.addEventListener('pointercancel', () => { pressed = null; }, true);
+document.addEventListener('keydown', () => { if (pressed && pressed.up) pressed = null; }, true);      // a press dragged off its key isn't held against the keyboard
 document.addEventListener('click', e => {
+  if (!e.detail || (pressed && pressed.up && Date.now() - pressed.up > 1000)) pressed = null;      // a press that came to nothing (dragged off its key) isn't this click's
   if (e.target.closest && e.target.closest('.renaming')) return;      // a click inside a name being retyped places the caret, nothing else
   const el = e.target.closest('[data-a]'), inMenu = e.target.closest('#menu');
   if (el) lastAct = { rect: el.getBoundingClientRect(), at: Date.now() };      // where a refusal's cue goes
   if (state.menu && !inMenu && !(el && el.dataset.a.startsWith('menu:'))) closeMenu();
   if (!el) { if (e.target.id === 'scrim') document.body.classList.remove('nav-open'); if (e.target.id === 'sheet') closeSheet(); return; }
   if (el.disabled) return;
-  act(el.dataset.a, el, e);
+  if (pressed && !samePress(pressed, el)) { pressed = null; return render(); }      // nothing goes up, and the next tap finds the page as it is
+  act(el.dataset.a, el, e); pressed = null;
   flushRender();
 });
 document.addEventListener('pointerdown', e => { pointerHeld = true; pointerEl = e.target; }, true);
@@ -574,17 +590,18 @@ function runKeyAction(does, e) {
   // Show Again: back what Hide the Words or a clear last took off, if nothing has gone up since; else nothing
   if (does === 'showAgain') { took(); if (state.on && state.on.hidden) { state.on.hidden = false; render(); } else if (!state.on && state.lastOff) { state.on = state.lastOff; state.lastOff = null; render(); } return true; }
   // Show Selected: what Enter puts on screen: the cued slide or verse, else the picked slide, else the open item from its first slide
-  if (does === 'showSelected') { took(); const p = state.picked, pd = p.deck && deckByKey(p.deck);
+  if (does === 'showSelected') { took(); 
     if (state.mode === 'bible' && phBRemote()) return brEnter(e), true;
     if (phBOpen()) { if (!(e && e.repeat)) A.phBShow(); return true; }      // the passage named on the page, as its Show key does
     if (cueHere()) return goCue(), true;
-    if (pd && pd.slides && p.set.length) return go(p.deck, null, p.set[0]), true;
+    if (goPicked()) return true;
     const d = state.mode === 'bible' ? deckByKey('bible') : decks().find(x => x.key === (state.src.type === 'lib' ? 'lib-' + state.openSong : state.openItem));
     if (d && d.slides && d.seq.length) go(d.key, 0); return true; }
   if (does === 'addToPlaylist') { took(); const pl = front();
     if (phBOpen()) return A.brAdd([]), true;
     if (state.mode === 'bible') return A.bibleAdd([pl.id]), true;
-    if (state.mode === 'show' && state.src.type === 'lib' && state.openSong) { const sg = songById(state.openSong); mutate(() => { pl.items.push({ id: newId('it'), kind: 'song', song: sg.id }); }); toast(`Added ${sg.title} to ${pl.name}.`); return true; }
+    if (state.mode === 'show' && state.src.type === 'lib' && state.openSong) { const sg = songById(state.openSong); if (!sg) return true;      // the open one was deleted at the computer
+      mutate(() => { pl.items.push({ id: newId('it'), kind: 'song', song: sg.id }); }); toast(`Added ${sg.title} to ${pl.name}.`); return true; }
     refuse('Open a song in a library, or a passage in Bible, to add it to the playlist'); return true; }
   if (does === 'removeFromPlaylist') { took(); if (state.mode === 'show' && !phBOpen() && state.src.type === 'pl' && itemSel().length) removeItems(itemSel()); else refuse('Pick an item in the playlist to take it out'); return true; }
   if (does === 'goBible') { took(); A.mode(['bible']); return true; }
@@ -735,7 +752,7 @@ document.addEventListener('keydown', e => {
     return;      // at either end of the playlist: nothing, silently
   }
   if (k === 'Enter' && !(el.closest && el.closest('button, a, summary'))) {      // the open item goes on screen from its first slide
-    const d = decks().find(x => x.key === (state.src.type === 'lib' ? 'lib-' + state.openSong : state.openItem)); e.preventDefault();
+    const d = decks().find(x => x.key === (state.src.type === 'lib' ? 'lib-' + state.openSong : state.openItem)); e.preventDefault(); if (goPicked()) return;
     if (d && d.slides && d.seq.length) return go(d.key, 0); if (d && d.kind === 'media' && d.media) return showMedia(d.media.id); if (d && d.kind === 'mediaPlaylist' && d.mp) return playMediaPlaylist(d.mp.id);
     return;
   }
