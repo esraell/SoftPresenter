@@ -1317,7 +1317,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   words on screen. The same passage made again or longer (a verse longer at either end, other options or
   translations, the same passage opened again) keeps the verse cleared, outlined, so Space goes
   on from it; another verse of the same chapter is another passage, and Space shows it. A passage looked up never moves a song's place: a song on its second chorus goes
-  on to the verse after it. In the Bible view, Enter with nothing picked does nothing. However slowly the window draws (an Intel Mac's
+  on to the verse after it. In the Bible view, Enter with nothing picked puts nothing on
+  and says so in a notice. However slowly the window draws (an Intel Mac's
   takes some 60 ms a frame while a song's slide pictures are made), keys act in the order they
   were pressed, each on what the keys before it left: Return in the find box and a quick Enter
   after it put the slide picked on screen, ↓ and a quick Enter in the playlist start the item ↓
@@ -2657,7 +2658,20 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   verse and gives the keyboard back to the show, so Enter puts the verse on screen, Space and →
   go on to the next, ← back, and ↑ and ↓ pick another without putting it on (on the page,
   once something is on screen, ↓ and ↑ go on with it as → and ← do) (a reference not
-  understood keeps the keyboard in the field instead). In the Bible view a letter or number
+  understood keeps the keyboard in the field instead). Leaving the field with a reference in it
+  (Escape, a click beside it, Tab, a key that clears the screens) picks its first verse just as
+  Return does, so the verse marked on the page is the one Enter shows; a verse clicked is picked or
+  shown instead, and words, a book without a chapter or a chapter there isn't pick nothing. While the
+  verses found for words are listed over the passage, a verse picked in it is out of sight: Enter and
+  Next don't show it, and say that no verse is picked, until the list is closed. With something on the
+  audience's screens Escape does there what it is set to do in Settings › Keys (Clear All, Clear Slide), leaves the
+  field in the same press and keeps the verse picked, so Escape and Enter show the next verse, and
+  Show Again brings back the one cleared; set to nothing, or with nothing up but the stage message,
+  which stays, it only leaves the field. With the books listed
+  under the field it closes the list and nothing else. Held down, there and everywhere in the
+  app, Escape does one thing: closing a menu, Settings or the find box never goes on to clear the
+  screens until it is pressed again. Return held down answers no question and presses no key of the
+  window until it is pressed again; in a text it goes on making lines. In the Bible view a letter or number
   typed with no field taking the keyboard starts the next reference in the field (so "ps 23"
   typed after Return goes there); it never jumps the song on screen to a group, as letters do in
   the Service view. Command-2 or Command-B (Ctrl elsewhere), from anywhere, goes back to the field

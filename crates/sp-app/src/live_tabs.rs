@@ -268,7 +268,7 @@ fn note_field_with_keyboard(ui: &egui::Ui) {
     let across = ui.min_rect().x_range();
     let field = ui.memory(|memory| memory.focused()).filter(|id| {
         egui::TextEdit::load_state(ui.ctx(), *id).is_some()
-            && ui.ctx().read_response(*id).is_some_and(|field| across.contains(field.rect.center().x))
+            && kit::drawn_at(ui.ctx(), *id).is_some_and(|field| across.contains(field.center().x))
     });
     let key = egui::Id::unique(PAGE_FIELD);
     ui.data_mut(|data| match field {

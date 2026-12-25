@@ -30,6 +30,7 @@
   "notices.enter.verse": "Drücke Enter, um den ausgewählten Vers zu zeigen.",
   "notices.enter.slide": "Drücke Enter, um die ausgewählte Folie zu zeigen.",
   "notices.enter.other": "Drücke Enter, um das Ausgewählte ({what}) zu zeigen.",
+  "notices.enter.none_picked": "Es ist kein Vers ausgewählt. Klicke auf einen Vers oder gib einen ein und drücke Enter.",
   "notices.bible.look_up_first": "Schlage zuerst eine Bibelstelle nach.",
   "notices.new_playlist.name": "Ablauf {n}",
   "notices.save.settings": "Die Einstellungen konnten nicht gespeichert werden: {error}",

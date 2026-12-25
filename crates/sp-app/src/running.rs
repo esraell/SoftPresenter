@@ -18,8 +18,9 @@
 //! off, nothing changes and a refusal's cue says why.
 //!
 //! A slide can be picked to go on screen next: what the find box opens (a passage's first verse,
-//! or a song's first slide or the slide found), the passage Scripture Lookup looks up, and in the
-//! Bible view the verse ↑ or ↓ moves to. Only Enter puts a picked slide on screen. While one
+//! or a song's first slide or the slide found), the passage Scripture Lookup looks up (with
+//! Return, or as the field is left with a reference typed), and in the Bible view the verse ↑ or ↓
+//! moves to. Only Enter puts a picked slide on screen. While one
 //! waits, Next and Previous go on with what is on screen (a song runs on to its end while the
 //! reading waits), and with nothing on screen they say so and start nothing.
 //!
@@ -162,6 +163,11 @@ pub fn held_for_enter(picked: Option<&str>, showing: bool) -> Option<Do> {
         "slide" => t("notices.enter.slide", "Press Enter to put the picked slide on screen.").to_owned(),
         what => tf("notices.enter.other", "Press Enter to put the picked {what} on screen.", &[("what", what)]),
     }))
+}
+
+/// Said when Enter, or Next with nothing on screen, has no verse in sight to put on.
+pub fn none_picked() -> &'static str {
+    t("notices.enter.none_picked", "No verse is picked. Click a verse, or type one and press Return.")
 }
 
 /// What Next (`forward`) or Previous does.

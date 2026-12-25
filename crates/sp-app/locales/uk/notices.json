@@ -30,6 +30,7 @@
   "notices.enter.verse": "Натисніть Enter, щоб показати вибраний вірш на екрані.",
   "notices.enter.slide": "Натисніть Enter, щоб показати вибраний слайд на екрані.",
   "notices.enter.other": "Натисніть Enter, щоб показати на екрані вибране ({what}).",
+  "notices.enter.none_picked": "Вірш не вибрано. Клацніть вірш або введіть його й натисніть Return.",
   "notices.bible.look_up_first": "Спершу знайдіть уривок.",
   "notices.new_playlist.name": "Список {n}",
   "notices.save.settings": "Не вдалося зберегти налаштування: {error}",

@@ -1826,6 +1826,17 @@ pub fn menu_sub<R>(
 
 // ───────────────────────────── fields ─────────────────────────────
 
+/// Where the control `id` was last drawn, in this pass or the one before. Only looks: the
+/// toolkit's `Context::read_response` acts on the control as well, and takes the keyboard from one
+/// that has it at a click anywhere else, before the control is drawn. A field with a list under it
+/// keeps the keyboard at a click in the list, and could no longer.
+pub fn drawn_at(ctx: &egui::Context, id: egui::Id) -> Option<Rect> {
+    ctx.viewport(|viewport| {
+        let drawn = viewport.this_pass.widgets.get(id).or_else(|| viewport.prev_pass.widgets.get(id));
+        drawn.map(|control| control.rect)
+    })
+}
+
 /// A field to type in, whose text the caller keeps while it is typed (a message to show, a
 /// search): a window `rect`, with egui's own text box in it. `faint` is said while it is empty.
 /// For a setting that is kept on leaving the field, use [`edit_field`], which keeps the draft.
@@ -2668,6 +2679,51 @@ pub fn sample_page(ui: &mut egui::Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Asking where a field was drawn, at a click elsewhere, leaves it the keyboard; the field gives it
+    /// up as it is drawn, as ever.
+    #[test]
+    fn asking_where_a_field_was_drawn_takes_no_keyboard_from_it() {
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("a field");
+        let mut words = String::new();
+        let mut frame = |events: Vec<egui::Event>, focus: bool| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 300.0))),
+                events,
+                ..egui::RawInput::default()
+            };
+            let mut seen = (None, false);
+            ctx.run_ui(input, |ui| {
+                let at = drawn_at(ui.ctx(), id);
+                seen = (at, ui.memory(|memory| memory.has_focus(id)));
+                let field = ui.put(
+                    Rect::from_min_size(pos2(10.0, 10.0), vec2(100.0, 20.0)),
+                    egui::TextEdit::singleline(&mut words).id(id),
+                );
+                if focus {
+                    field.request_focus();
+                }
+            })
+            .drop_without_applying_deltas();
+            seen
+        };
+        assert_eq!(frame(vec![], true).0, None, "not drawn yet");
+        frame(vec![], false);
+        let away = pos2(300.0, 200.0);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: away,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![egui::Event::PointerMoved(away)], false);
+        frame(vec![button(true)], false);
+        let (at, kept) = frame(vec![button(false)], false);
+        assert!(at.is_some_and(|at| at.contains(pos2(20.0, 20.0))), "{at:?}");
+        assert!(kept, "asked in the frame of the click");
+        assert!(!frame(vec![], false).1, "the field itself gave it up");
+    }
 
     #[test]
     fn a_new_thing_takes_the_first_name_nothing_has() {

@@ -33,7 +33,7 @@
   "bible.add.new": "Lista nueva…",
   "bible.add.new.hint": "Una lista nueva con este pasaje",
   "bible.field.example": "John 3:16 · Пс 22 · o palabras",
-  "bible.field.hint": "Escribe una referencia, como John 3:16, o palabras que buscar. Retorno elige su primer versículo; Intro lo pone en pantalla; sin nada en pantalla, las flechas eligen otro ({key} viene aquí)",
+  "bible.field.hint": "Escribe una referencia, como John 3:16, o palabras que buscar. Retorno o Esc elige su primer versículo; Intro lo pone en pantalla. Esc quita además lo que está en pantalla, según Ajustes › Teclas. Sin nada en pantalla, las flechas eligen otro ({key} viene aquí)",
   "bible.translations": "Traducciones",
   "bible.translations.pill.hint": "{bible}: texto en {verse}; referencia en {reference}",
   "bible.translations.nowhere": "ningún sitio",

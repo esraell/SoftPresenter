@@ -1505,7 +1505,7 @@ pub fn inspector(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme, media:
     let column = ui.max_rect();
     let focused = ui.memory(|memory| memory.focused()).filter(|_| ui.ctx().text_edit_focused());
     state.inspector.field_with_keys =
-        focused.filter(|id| ui.ctx().read_response(*id).is_some_and(|field| column.contains(field.rect.center())));
+        focused.filter(|id| crate::kit::drawn_at(ui.ctx(), *id).is_some_and(|field| column.contains(field.center())));
     leave
 }
 

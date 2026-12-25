@@ -30,6 +30,7 @@
   "notices.enter.verse": "Нажмите Enter, чтобы показать выбранный стих на экране.",
   "notices.enter.slide": "Нажмите Enter, чтобы показать выбранный слайд на экране.",
   "notices.enter.other": "Нажмите Enter, чтобы показать выбранное на экране ({what}).",
+  "notices.enter.none_picked": "Стих не выбран. Щёлкните стих или введите его и нажмите Return.",
   "notices.bible.look_up_first": "Сначала найдите отрывок.",
   "notices.new_playlist.name": "Список {n}",
   "notices.save.settings": "Не удалось сохранить настройки: {error}",
