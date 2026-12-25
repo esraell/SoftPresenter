@@ -5721,8 +5721,10 @@ fn an_av1_video_on_a_computer_with_no_decoder_for_it_is_refused_with_why() {
     let name = "an_av1_video_on_a_computer_with_no_decoder_for_it_is_refused_with_why";
     let Some(run) = Run::new(name) else { return };
     let video = run.file("Downloaded.mp4");
-    let bars = ["-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=2", "-pix_fmt", "yuv420p", "-c:v", "libsvtav1"];
-    if !made_with_ffmpeg(name, &video, &bars) {
+    // A film of ours, put into an MP4 as it is: that asks for no AV1 encoder, which few computers have.
+    let film = run.file("film.mkv");
+    std::fs::write(&film, include_bytes!("../../sp-video/testdata/av1-changes.mkv")).expect("written");
+    if !made_with_ffmpeg(name, &video, &["-i", &film.to_string_lossy(), "-c", "copy"]) {
         return;
     }
     // Testing aid: SOFTPRESENTER_NO_AV1 behaves as on a computer whose graphics chip can't decode it.
