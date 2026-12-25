@@ -103,8 +103,12 @@ function renderRight() {
       box.querySelector('.clearall').classList.toggle('idle', !(on || state.stageMsg)); }
     else put('layers', keys.map(([k, nm]) => html`<button class="layer ${layerOn(k) ? 'on' : ''}" data-a="clear:${k}" title="${layerOn(k) ? 'Clear it' : 'Nothing showing'}"><i class="led"></i><span class="nm">${nm}</span></button>`),
       html`<button class="clearall ${on || state.stageMsg ? '' : 'idle'}" data-a="clear:all">Clear All</button>`); }
-  put('transport', html`<button class="tbtn" data-a="step:-1">${I.prev} Previous</button><button class="tbtn nextbtn" data-a="step:1">Next ${I.next}</button>`);
-  put('mobilebar', html`<div class="ph-nav" role="tablist">${PH_TABS.map(([k, nm]) => html`<button role="tab" class="${phNavOf(state.phTab || PH_HOME) === k ? 'on' : ''}" aria-selected="${phNavOf(state.phTab || PH_HOME) === k}" data-a="phTab:${k}">${nm}</button>`)}</div><button class="tbtn" data-a="step:-1">${I.prev} Prev</button>${document.body.classList.contains('ph2') ? '' : html`<button class="tbtn clr ${on ? '' : 'idle'}" data-a="clear:all">Clear All</button>`}<button class="tbtn nextbtn" data-a="step:1">Next ${I.next}</button>`);      // on the phone Clear All is on the Screen tab (phLiveDraw), not between the two keys a thumb hits most
+  // Next, Previous and the bar on a narrow screen too: with a mouse, a key replaced while it is held gets no click at all
+  if (!$('transport').firstElementChild) put('transport', html`<button class="tbtn" data-a="step:-1">${I.prev} Previous</button><button class="tbtn nextbtn" data-a="step:1">Next ${I.next}</button>`);
+  { const bar = $('mobilebar'), phone = document.body.classList.contains('ph2'), here = phNavOf(state.phTab || PH_HOME);      // on the phone Clear All is on the Screen tab (phLiveDraw), not between the two keys a thumb hits most
+    if (!bar.firstElementChild || !bar.querySelector('.clr') !== phone) put(bar, html`<div class="ph-nav" role="tablist">${PH_TABS.map(([k, nm]) => html`<button role="tab" data-a="phTab:${k}">${nm}</button>`)}</div><button class="tbtn" data-a="step:-1">${I.prev} Prev</button>${phone ? '' : html`<button class="tbtn clr" data-a="clear:all">Clear All</button>`}<button class="tbtn nextbtn" data-a="step:1">Next ${I.next}</button>`);
+    PH_TABS.forEach(([k], n) => { const t = bar.firstElementChild.children[n]; t.classList.toggle('on', k === here); t.setAttribute('aria-selected', String(k === here)); });
+    if (!phone) bar.querySelector('.clr').classList.toggle('idle', !on); }
 
   if (typeof phLiveDraw === 'function') phLiveDraw();
   if (typeof phRemoteDraw === 'function') requestAnimationFrame(() => { try { phRemoteDraw(); } catch (e) { console.error(e); } });
