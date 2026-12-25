@@ -1369,12 +1369,18 @@ function scrollToDeck(id, smooth) {
 
 /* ───────── render: each mode fills the left and the middle; the right column is always the same ───────── */
 const VIEWS = {};
-let drawing = false, lastMode = null, pointerHeld = false, pointerEl = null, fromField = false, renderWaiting = false, findWaiting = false, renderTimer = 0;      // pointerHeld: from a press until its click is through (main.js)
-function flushRender() { if (findWaiting) { findWaiting = false; renderFind(); } if (renderWaiting) { renderWaiting = false; render(); } }
+let drawing = false, lastMode = null, pointerHeld = false, pointerEl = null, fromField = false, renderTimer = 0;      // pointerHeld: from a press until its click is through (main.js)
+// Nothing is drawn while a key is pressed or something is dragged: a key replaced under the pointer gets no click, and a thing dragged and replaced
+// never ends its drag. What was to be drawn waits here for the click (main.js), the end of a press that gives none, or the drop. Next, Previous and
+// the Clear keys are never replaced, so a finger resting on one holds nothing up.
+const waiting = new Set();
+const waits = draw => { const key = pointerHeld && pointerEl && pointerEl.closest && pointerEl.closest('[data-a]');
+  if (!dragging && !(key && (!key.matches(STEP_KEYS) || key.matches('.vk')))) return false; waiting.add(draw); return true; };
+function flushRender() { const draws = [...waiting]; waiting.clear(); for (const draw of draws) draw(); }
 function render() {
   deckCache = null;
-  if (typeof dragging !== 'undefined' && dragging) { renderWaiting = true; return; }      // a redraw would throw away the thing being dragged and end the drag; it waits for the drop
-  if (fromField && pointerHeld) { renderWaiting = true; clearTimeout(renderTimer); renderTimer = setTimeout(flushRender, 250); return; }      // the button under the pointer must survive until its click
+  if (waits(render)) return;
+  if (fromField && pointerHeld) { waiting.add(render); clearTimeout(renderTimer); renderTimer = setTimeout(flushRender, 250); return; }      // the button under the pointer must survive until its click
   followMarks();
   drawing = true;      // a box being typed in, taken away by the redraw, loses its focus: that is not someone leaving it
   try { renderTop(); (VIEWS[state.mode] || VIEWS.show).left(); (VIEWS[state.mode] || VIEWS.show).centre(); renderRight(); } finally { drawing = false; }
@@ -1933,17 +1939,20 @@ let drawnDecks = new Map();
 const TILE = '#slides [data-a^="go:"], #slides [data-a^="goAt:"]';
 document.addEventListener('pointerdown', () => { tabbed = false; tileOn = null; }, true);
 document.addEventListener('keydown', e => { if (e.key === 'Tab') { tabbed = true; tileOn = null; } else if (e.key === 'Enter' && e.repeat && e.target.matches && e.target.matches(TILE)) e.preventDefault(); }, true);      // held, Enter shows it once
+const tileRead = a => { const [how, rest] = a.split(':'), [key, n] = (rest || '').split(','), d = drawnDecks.get(key), s = d ? (how === 'goAt' ? d.seq[n] : +n) : -1;      // the slide a tile was drawn from
+  return d && d.slides[s] ? { a, deck: key, s, read: d.slides[s], same: d.same } : null; };
+const tileDeck = t => deckByKey(t.deck) || (t.same && decks().find(x => x.song && x.song.same === t.same));      // same: a library's song has another key once the library changes
+function tileNow(t) { const d = tileDeck(t), s = d && d.slides ? slideNow(d, t.read, t.s) : -1;      // and where that slide stands by now
+  return s < 0 ? null : { ...t, a: s === t.s && d.key === t.deck ? t.a : `go:${d.key},${s}`, deck: d.key, s, read: d.slides[s] }; }
 function tileBefore() {      // on nothing: it waits for its song to be read again, or was on nothing before
   const el = document.activeElement; if (!el || el === document.body) return;
-  const a = tabbed && el.matches(TILE) ? el.dataset.a : '', [how, rest] = a.split(':'), [key, n] = (rest || '').split(','), d = drawnDecks.get(key), s = d ? (how === 'goAt' ? d.seq[n] : +n) : -1;
-  tileOn = a && d && d.slides[s] ? { a, deck: key, s, read: d.slides[s], same: d.same } : null;
+  tileOn = tabbed && el.matches(TILE) ? tileRead(el.dataset.a) : null;
 }
 function keepTile(ds) {
   drawnDecks = new Map(ds.filter(d => d.slides).map(d => [d.key, { seq: d.seq, slides: [...d.slides], same: d.song && d.song.same }]));
   const t = tileOn; if (!t) return;
-  const d = deckByKey(t.deck) || (t.same && ds.find(x => x.song && x.song.same === t.same)); if (d && beingRead(d.key) && !d.slides.length) return;      // same: a library's song has another key once the library changes
-  const s = d && d.slides ? slideNow(d, t.read, t.s) : -1; if (s < 0) { tileOn = null; enterFrom = Date.now() + 1000; return; }
-  tileOn = { ...t, a: s === t.s && d.key === t.deck ? t.a : `go:${d.key},${s}`, deck: d.key, s, read: d.slides[s] };
+  const d = tileDeck(t); if (d && beingRead(d.key) && !d.slides.length) return;
+  tileOn = tileNow(t); if (!tileOn) { enterFrom = Date.now() + 1000; return; }
   const el = document.querySelector(`#slides [data-a="${tileOn.a}"]`); if (el && !state.sheet && !state.menu) el.focus({ preventScroll: true });
 }
 function slideTile(d, sl, s, at) {      // `at`, when the song has an arrangement: where this tile stands in the order sung
@@ -11403,7 +11412,7 @@ function brRead() {
   VIEWS.bible = { left: () => REMOTE.on ? brLeft() : left(), centre: () => REMOTE.on ? brCentre() : centre() }; }
 function brCentre() { $('media').hidden = false; $('foot').hidden = true; renderMediaStrip(); $('slides').className = 'reader'; brDraw(); }
 function brDraw() {
-  if (state.mode !== 'bible' || !REMOTE.on) return;
+  if (state.mode !== 'bible' || !REMOTE.on || waits(brDraw)) return;
   const m = phBR();
   if (!$('brBody')) {
     put('slides', html`<div class="bn-top"><div class="reader-h bi-head bn-head br-head"><div class="bi-look"><input class="field" id="bRef" placeholder="John 3:16 · Пс 22 · or words" autocomplete="off" spellcheck="false" enterkeyhint="search" aria-label="A book, chapter and verse"></div><span id="brKeys" class="br-keys"></span></div><div id="brHead"></div><div id="brSays"></div></div><div id="brBody"></div>`);
@@ -11439,19 +11448,17 @@ function brHead(m, f, other) {
     : f ? html`<h1 class="bi-title"><span class="rm-content">${f.passage}</span><span class="pill rm-content">${f.bibles.map(b => String(b).toUpperCase()).join(' + ')}</span><span class="sp"></span>${again}</h1>` : '');
 }
 function brBody(m, f) {
-  const held = pointerHeld && pointerEl && $('brBody').contains(pointerEl), up = phBUp(), rose = !!up && up !== brNow.up; if (!held || m.hits) brNow.up = up;
+  const up = phBUp(), rose = !!up && up !== brNow.up; brNow.up = up;
   if (m.hits || !f) brNow.refs = null;      // something else stands here: the verses that come after it are new under a pointer, the same ones too
   if (m.hits) { const mixed = m.hits.verses.some(v => v.bible !== m.hits.verses[0].bible);
     return phBPart('brBody', ['hits', m.hits], () => { brNow.drawn = null; return html`${m.hits.verses.map((v, k) => html`<div class="bi-hit"><button class="verse" data-a="phBHit:${k}"><span class="v">${v.verse}${mixed ? html` ${v.bible}` : ''}</span><span class="t">${v.words}</span></button></div>`)}`; }); }
-  // The verse under a finger is never drawn anew between its press and its click, or the click would be lost: drawn when it is let go
-  if (held) { renderWaiting = true; return; }
   if (!f) return phBPart('brBody', ['none', brOneClick()], () => html`<p class="br-say">Type a book, a chapter and a verse in any of the app’s languages, such as John 3:16 or Johannes 3,16. The verses come in the translations chosen at the computer.</p>
     <p class="br-say">${brOneClick() ? 'Click a verse to put it on screen. Space and the arrows go on through the chapter.' : 'Click a verse to pick it; click it again to put it on screen. Space and the arrows go on through the chapter.'} <span>Enter puts up the verse with the ring; Space does too while nothing is on screen.</span></p>`);
   const rows = brRows(), ring = phBRing() ? rows.findIndex(r => r.on) : -1, live = sl => !!up && brSame({ group: '', words: up }, { group: '', words: sl.words }), slides = B().view === 'slides';
   const refs = `${slides}|${rows.map(r => brRef(r, r)).join('|')}`; if (refs !== brNow.refs) { brNow.refs = refs; brNow.relisted = Date.now(); }
-  brNow.listed = rows; phBPart('brBody', [f.passage, rows, up, slides, ring], () => html`${slides ? html`<div class="grid">${rows.flatMap((row, at) => row.slides.map(sl => html`<button class="slide ${live(sl) ? 'live' : ''} ${row.on ? 'inrange' : ''} ${at === ring ? 'cued' : ''}" data-a="brVerse:${at}">${thumb(wordsSlideFrom({ words: sl.words, group: sl.group }), { kind: 'songs' })}<div class="strip"><span class="n">${row.label}</span><i class="dot"></i><span class="lbl rm-content">${sl.group}</span></div></button>`))}</div>`
+  brNow.listed = rows; phBPart('brBody', [f.passage, rows, up, slides, ring], () => html`${slides ? html`<div class="grid">${rows.flatMap((row, at) => row.slides.map(sl => html`<button class="slide ${live(sl) ? 'live' : ''} ${row.on ? 'inrange' : ''} ${at === ring ? 'cued' : ''}" data-a="brVerse:${at}" data-ref="${brRef(row, row)}">${thumb(wordsSlideFrom({ words: sl.words, group: sl.group }), { kind: 'songs' })}<div class="strip"><span class="n">${row.label}</span><i class="dot"></i><span class="lbl rm-content">${sl.group}</span></div></button>`))}</div>`
       : rows.map((row, at) => { const lines = row.slides.map(sl => brWords(sl.words)), many = Math.max(...lines.map(l => l.length));
-        return html`<button class="verse ${row.slides.some(live) ? 'live' : ''} ${row.on ? 'inrange' : ''} ${at === ring ? 'cued' : ''}" data-a="brVerse:${at}" aria-pressed="${row.on}"><span class="v">${row.label}</span><span class="t">${Array.from({ length: many }, (_, n) => { const says = lines.map(l => l[n] || '').filter(Boolean).join(' '); return n ? html`<i>${says}</i>` : says; })}</span></button>`; })}`);
+        return html`<button class="verse ${row.slides.some(live) ? 'live' : ''} ${row.on ? 'inrange' : ''} ${at === ring ? 'cued' : ''}" data-a="brVerse:${at}" data-ref="${brRef(row, row)}" aria-pressed="${row.on}"><span class="v">${row.label}</span><span class="t">${Array.from({ length: many }, (_, n) => { const says = lines.map(l => l[n] || '').filter(Boolean).join(' '); return n ? html`<i>${says}</i>` : says; })}</span></button>`; })}`);
   if (slides) fitAll($('brBody'));
   if (rose) requestAnimationFrame(() => requestAnimationFrame(brClear));      // after the passage below is brought into view
   // The passage is brought into view when it is another, or the chapter has come round it; a verse picked in the chapter on view stays where it was clicked
@@ -11511,15 +11518,16 @@ window.addEventListener('blur', () => { brPress.away = true; }); window.addEvent
 document.addEventListener('pointerdown', e => { const now = Date.now(), bare = !brPress.away && now - brPress.front >= BR_CLICK.front && e.button === 0 && !state.menu && !state.sheet && !state.notesOpen && $('found').hidden, finger = e.pointerType === 'touch' || e.pointerType === 'pen';
   Object.assign(brPress, { on: bare && e.target.closest ? e.target.closest('#brBody [data-a], #phBMid [data-a^="phBTap:"]') : null, at: now, x: e.clientX, y: e.clientY, still: finger ? BR_CLICK.touch : BR_CLICK.still, moved: false, stops: finger && now - brNow.scrolled < BR_CLICK.run }); }, true);
 document.addEventListener('pointermove', e => { if (brPress.on && brFar(e)) brPress.moved = true; }, true);
+// (drawn anew by now it is another element, which reads the same: samePress, in main.js)
 const brPlain = (el, ev) => { const p = brPress, on = p.on; p.on = null;      // one press, one click
-  return !!ev && !!on && on === el && !p.moved && !p.stops && !(p.still === BR_CLICK.touch && brNow.scrolled > p.at) && !brFar(ev) && Date.now() - p.at <= BR_CLICK.held && !(ev.shiftKey || ev.metaKey || ev.ctrlKey || ev.altKey) && (window.getSelection() || { isCollapsed: true }).isCollapsed; };
+  return !!ev && !!on && on.dataset.ref === el.dataset.ref && !p.moved && !p.stops && !(p.still === BR_CLICK.touch && brNow.scrolled > p.at) && !brFar(ev) && Date.now() - p.at <= BR_CLICK.held && !(ev.shiftKey || ev.metaKey || ev.ctrlKey || ev.altKey) && (window.getSelection() || { isCollapsed: true }).isCollapsed; };
 // A plain click on a verse. One click: it goes up. A double-click (or not told which): the first click rings it, and the next on the same
 // verse puts it up, for as long as nothing else has been looked up (two_clicks_do, in key_table.rs); a verse ringed as it was found hasn't
 // been clicked yet. The verse on the screens is no exception: shown again, it changes nothing, or comes back from under announcements. The second
 // click of a double-click never lands on what the first one did: where that put a verse up, it does nothing.
 A.brVerse = ([n], el, ev) => {
   const rows = brRows(), row = rows[+n], at = Date.now(), m = phBR(), before = brNow.clicked, showed = brNow.showed, plain = brPlain(el, ev); brNow.clicked = brNow.showed = null; if (!row) return;
-  // What was read under the pointer, not what has come in its place: another passage's answer, or its chapter, isn't drawn while a verse is pressed (brBody)
+  // What was read under the pointer, not what has come in its place: another passage's answer, or its chapter
   const read = (brNow.listed || [])[+n]; if (!read || brRef(read, read) !== brRef(row, row) || brReads(read.slides) !== brReads(row.slides)) return;
   if (!plain || (brPress.at >= brNow.relisted && brPress.at - brNow.relisted < BR_RELISTED)) return A.brPick([n], el, ev);      // or a list drawn just before the press: the finger was on its way to what stood there
   if (showed && at - showed.at <= BR_CLICK.within && Math.hypot(ev.clientX - showed.x, ev.clientY - showed.y) <= brPress.still) return;
@@ -11595,21 +11603,33 @@ let pressed = null;
 const PRESS_STEPS = new Set(['clear', 'step']), PRESS_SHOWS = new Set(['go', 'goAt', 'arrGo', 'media', 'playMp', 'brVerse', 'bnShow', 'phBShow', 'phBTap', 'phBVerse', 'pickSongRow', 'vox', 'macro', 'message', 'messageQuick', 'stageMsg', 'prop', 'timer', 'out', 'test',
   'identify', 'video', 'annVideo', 'audio', 'remoteAnswer', 'sheetBtn', 'menuPick']);
 const pressPic = el => { const i = el.querySelector('img'); return i ? i.getAttribute('src') : ''; };
+// data-ref: what a key is of, where two can read alike (a verse's reference)
 const samePress = (p, el) => { const name = el.dataset.a.split(':')[0]; if (!PRESS_STEPS.has(name) && !PRESS_SHOWS.has(name)) return true;
   if (PRESS_STEPS.has(name)) return !p.a || p.a === el.dataset.a;      // a tap just beside a key: a phone gives it to the nearest one
-  return p.a === el.dataset.a && (p.text === el.textContent && (!p.pic || !pressPic(el) || p.pic === pressPic(el))); };
-document.addEventListener('pointerdown', e => { const el = e.target.closest && e.target.closest('[data-a]'); pressed = el ? { a: el.dataset.a, text: el.textContent, pic: pressPic(el), on: switchOn(el.dataset.a), up: 0 } : { a: '', up: 0 }; }, true);
+  return p.a === el.dataset.a && p.ref === el.dataset.ref && (p.text === el.textContent && (!p.pic || !pressPic(el) || p.pic === pressPic(el))); };
+document.addEventListener('pointerdown', e => { const el = e.target.closest && e.target.closest('[data-a]'); pressed = el ? { a: el.dataset.a, ref: el.dataset.ref, text: el.textContent, pic: pressPic(el), on: switchOn(el.dataset.a), up: 0 } : { a: '', up: 0 }; }, true);
 document.addEventListener('pointerup', () => { if (pressed) pressed.up = Date.now(); }, true); document.addEventListener('pointercancel', () => { pressed = null; }, true);
 document.addEventListener('keydown', () => { if (pressed && pressed.up) pressed = null; }, true);      // a press dragged off its key isn't held against the keyboard
+// The key pressed, once what waited for the press is drawn: the page may stand otherwise by now, and what a key does is said by the page of now. A slide is
+// found again by its id (tileNow) and a verse by its reference, wherever they stand, if they still have the words that were read; any other key is the one that does the same.
+function pressedNow(el) {
+  if (!waiting.size || pointerHeld) return el;
+  const { a, ref } = el.dataset, says = el.textContent, tile = el.matches(TILE) && tileRead(a), like = (how, is = () => true) => { const keys = [...document.querySelectorAll(how)].filter(is); return keys.find(k => k.getClientRects().length) || keys[0]; }; flushRender();
+  if (ref) { const key = like(`[data-a^="${a.split(':')[0]}:"][data-ref="${CSS.escape(ref)}"]`, k => k.textContent === says); if (key) pressed = null; return key; }
+  if (!tile) return el.isConnected && el.dataset.a === a ? el : like(`[data-a="${CSS.escape(a)}"]`);
+  const now = tileNow(tile), there = now && tileRead(now.a); if (!there || there.s !== now.s || slideWords(now.read) !== slideWords(tile.read)) return null;
+  pressed = null; return document.querySelector(`#slides [data-a="${now.a}"]`);
+}
 document.addEventListener('click', e => {
   if (!e.detail || (pressed && pressed.up && Date.now() - pressed.up > 1000)) pressed = null;      // a press that came to nothing (dragged off its key) isn't this click's
   if (e.target.closest && e.target.closest('.renaming')) return;      // a click inside a name being retyped places the caret, nothing else
-  const el = e.target.closest('[data-a]'), inMenu = e.target.closest('#menu');
+  let el = e.target.closest('[data-a]'); const inMenu = e.target.closest('#menu');
   if (el) lastAct = { rect: el.getBoundingClientRect(), at: Date.now() };      // where a refusal's cue goes
   if (state.menu && !inMenu && !(el && el.dataset.a.startsWith('menu:'))) closeMenu();
   if (!el) { if (e.target.id === 'scrim') document.body.classList.remove('nav-open'); if (e.target.id === 'sheet') closeSheet(); return; }
   if (el.disabled) return;
   if (pressed && !samePress(pressed, el)) { pressed = null; return render(); }      // nothing goes up, and the next tap finds the page as it is
+  el = pressedNow(el); if (!el || el.disabled || (pressed && !samePress(pressed, el))) { pressed = null; return; }
   act(el.dataset.a, el, e); pressed = null;
   flushRender();
 });
@@ -11940,13 +11960,11 @@ function phBibleRemoteDraw() {
   const high = $('phBHead').offsetHeight; if (m.headed !== undefined && m.headed !== high) m.shifted = Date.now(); m.headed = high;
   const up = phBUp(), rows = f ? phBRows(f) : [], may = phBMay(), one = brOneClick(), said = r => r.slides.some(sl => sl.words === up), exact = !!up && rows.some(said), on = exact ? said : brOn, listed = rows.some(on);      // by its reference too, where two verses read alike
   if (m.ring && up !== m.ringUp && rows.some(r => on(r) && brRef(r, r) === m.ring)) m.ring = '';      // up since, from anywhere: its ring is spent
-  // A verse under a finger is never drawn anew between its press and its tap, or the tap would be lost: drawn when it is let go
-  if (f && pointerHeld && pointerEl && $('phBMid').contains(pointerEl)) renderWaiting = true;
-  else { m.listed = f; phBPart('phBMid', f ? [f.slides, up, m.ring, may] : m.recent, () => f
+  m.listed = f; phBPart('phBMid', f ? [f.slides, up, m.ring, may] : m.recent, () => f
     ? html`<div class="ph-b-vs">${rows.map((row, n) => { const says = html`<i class="rm-content">${row.label}</i><span class="rm-content">${phBLines(row).map(t => html`<span class="ph-b-line ${phBIsRef(t) ? 'ref' : ''}">${t}</span>`)}</span>`, cls = `ph-b-v ph-b-v-read ${on(row) ? 'live' : ''} ${m.ring && brRef(row, row) === m.ring ? 'cued' : ''}`;
-      return may ? html`<button class="${cls}" data-a="phBTap:${n}">${says}</button>` : html`<div class="${cls}">${says}</div>`; })}</div>`
+      return may ? html`<button class="${cls}" data-a="phBTap:${n}" data-ref="${brRef(row, row)}">${says}</button>` : html`<div class="${cls}">${says}</div>`; })}</div>`
     : html`<p class="ph-b-note">Type a book, a chapter and a verse in any of the app’s languages, such as John 3:16 or Johannes 3,16. The verses come in the translations chosen at the computer.</p>
-      ${m.recent.length ? html`<div class="ph-b-recent"><span class="cap">Looked up</span>${m.recent.map((r, n) => html`<button class="ph-row-key" data-a="phBLook:${n}"><span class="rm-content">${r.passage}</span>${I.next}</button>`)}</div>` : ''}`); }
+      ${m.recent.length ? html`<div class="ph-b-recent"><span class="cap">Looked up</span>${m.recent.map((r, n) => html`<button class="ph-row-key" data-a="phBLook:${n}"><span class="rm-content">${r.passage}</span>${I.next}</button>`)}</div>` : ''}`);
   // Show puts up the passage from its first verse, and is there until one of the verses listed is on the screens: Next goes on from it then
   const nx = phBNext(), ready = phBReady() && may && !listed;
   phBPart('phBNext', [nx, !!f && may, one], () => [f && may ? html`<p class="ph-b-note">${one ? 'Tap a verse to show it.' : 'Tap a verse, then tap it again to show it.'}</p>` : '', nx ? html`<p class="ph-b-next">${phBNextSays(nx)}</p>` : '']);
@@ -11965,6 +11983,7 @@ A.phBAdd = () => { const r = B().ref, vs = chapterVerses(r.book, r.chapter), opt
       if (pl.items.some(it => it.kind === 'passage' && samePassage(it.passage, p))) return refuse(`${refTitle(p)} is already in ${pl.name}`), false;
       mutate(() => { pl.items.push({ id: newId('it'), kind: 'passage', passage: p }); }); toast(`${refTitle(p)} added to ${pl.name}`); } }] }); };
 function phBibleDraw() {
+  if (waits(phBibleDraw)) return;
   let box = $('phBible'); if (!box) { box = document.createElement('div'); box.id = 'phBible'; box.className = 'ph-bible'; document.querySelector('.main').append(box); box.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.id === 'phBRef') { e.preventDefault(); if (phBRemote()) A.phBLook([]); else A.phBRef(); } }); }
   if (phBRemote()) return phBibleRemoteDraw();
   const m = phB(), r = B().ref, bk = x => ({ code: x.code || x[0], name: x.name || x[1], n: x.chapters || x[2] });
@@ -12553,11 +12572,9 @@ A.keysSheet = () => {
 // number is a song's.
 const FIND_REF = /^\s*(?:[1-5]\s*\.?\s*)?\p{L}[\p{L}\p{M}\s.’'-]*\d+(?:(\s*[:.,]\s*|\s+)\d+[\d\s:.,;–-]*)?\s*$/u;
 A.phBFind = () => { const f = $('find'), ref = f.value.trim(); f.value = ''; renderFind(); f.blur(); if (!ref) return; A.mode(['bible']); phBAsk(ref); };
-// A result pressed with a mouse takes the keyboard from the box, which draws the list again: that waits until the mouse is let go (or the drag
-// is over), or the row would be gone from under it and the click would do nothing. The same for an answer that comes meanwhile.
 function renderFind() {
   const box = $('found'), text = $('find').value, want = text.trim().toLowerCase(), ref = parseRef(text);
-  if (want && ((dragging && dragging.kind === 'find') || (pointerHeld && pointerEl && box.contains(pointerEl)))) { findWaiting = true; return; }
+  if (want && waits(renderFind)) return;      // a result pressed with a mouse takes the keyboard from the box, which draws the list again
   box.hidden = !want; if (!want) { $('foundSay').textContent = $('foundSay').said = ''; return; }
   // each result says what kind it is at a glance: a note in the library tint for a song, an open book in the scripture tint for the Bible
   const row = (a, title, tag, line) => { const kind = a.startsWith('bible') ? 'bible' : 'song', drag = kind === 'bible' ? 'passage,' + a.slice(10) : 'song,' + a.slice(9).split(',')[0];

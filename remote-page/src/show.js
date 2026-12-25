@@ -456,17 +456,20 @@ let drawnDecks = new Map();
 const TILE = '#slides [data-a^="go:"], #slides [data-a^="goAt:"]';
 document.addEventListener('pointerdown', () => { tabbed = false; tileOn = null; }, true);
 document.addEventListener('keydown', e => { if (e.key === 'Tab') { tabbed = true; tileOn = null; } else if (e.key === 'Enter' && e.repeat && e.target.matches && e.target.matches(TILE)) e.preventDefault(); }, true);      // held, Enter shows it once
+const tileRead = a => { const [how, rest] = a.split(':'), [key, n] = (rest || '').split(','), d = drawnDecks.get(key), s = d ? (how === 'goAt' ? d.seq[n] : +n) : -1;      // the slide a tile was drawn from
+  return d && d.slides[s] ? { a, deck: key, s, read: d.slides[s], same: d.same } : null; };
+const tileDeck = t => deckByKey(t.deck) || (t.same && decks().find(x => x.song && x.song.same === t.same));      // same: a library's song has another key once the library changes
+function tileNow(t) { const d = tileDeck(t), s = d && d.slides ? slideNow(d, t.read, t.s) : -1;      // and where that slide stands by now
+  return s < 0 ? null : { ...t, a: s === t.s && d.key === t.deck ? t.a : `go:${d.key},${s}`, deck: d.key, s, read: d.slides[s] }; }
 function tileBefore() {      // on nothing: it waits for its song to be read again, or was on nothing before
   const el = document.activeElement; if (!el || el === document.body) return;
-  const a = tabbed && el.matches(TILE) ? el.dataset.a : '', [how, rest] = a.split(':'), [key, n] = (rest || '').split(','), d = drawnDecks.get(key), s = d ? (how === 'goAt' ? d.seq[n] : +n) : -1;
-  tileOn = a && d && d.slides[s] ? { a, deck: key, s, read: d.slides[s], same: d.same } : null;
+  tileOn = tabbed && el.matches(TILE) ? tileRead(el.dataset.a) : null;
 }
 function keepTile(ds) {
   drawnDecks = new Map(ds.filter(d => d.slides).map(d => [d.key, { seq: d.seq, slides: [...d.slides], same: d.song && d.song.same }]));
   const t = tileOn; if (!t) return;
-  const d = deckByKey(t.deck) || (t.same && ds.find(x => x.song && x.song.same === t.same)); if (d && beingRead(d.key) && !d.slides.length) return;      // same: a library's song has another key once the library changes
-  const s = d && d.slides ? slideNow(d, t.read, t.s) : -1; if (s < 0) { tileOn = null; enterFrom = Date.now() + 1000; return; }
-  tileOn = { ...t, a: s === t.s && d.key === t.deck ? t.a : `go:${d.key},${s}`, deck: d.key, s, read: d.slides[s] };
+  const d = tileDeck(t); if (d && beingRead(d.key) && !d.slides.length) return;
+  tileOn = tileNow(t); if (!tileOn) { enterFrom = Date.now() + 1000; return; }
   const el = document.querySelector(`#slides [data-a="${tileOn.a}"]`); if (el && !state.sheet && !state.menu) el.focus({ preventScroll: true });
 }
 function slideTile(d, sl, s, at) {      // `at`, when the song has an arrangement: where this tile stands in the order sung

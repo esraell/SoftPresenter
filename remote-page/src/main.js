@@ -14,21 +14,33 @@ let pressed = null;
 const PRESS_STEPS = new Set(['clear', 'step']), PRESS_SHOWS = new Set(['go', 'goAt', 'arrGo', 'media', 'playMp', 'brVerse', 'bnShow', 'phBShow', 'phBTap', 'phBVerse', 'pickSongRow', 'vox', 'macro', 'message', 'messageQuick', 'stageMsg', 'prop', 'timer', 'out', 'test',
   'identify', 'video', 'annVideo', 'audio', 'remoteAnswer', 'sheetBtn', 'menuPick']);
 const pressPic = el => { const i = el.querySelector('img'); return i ? i.getAttribute('src') : ''; };
+// data-ref: what a key is of, where two can read alike (a verse's reference)
 const samePress = (p, el) => { const name = el.dataset.a.split(':')[0]; if (!PRESS_STEPS.has(name) && !PRESS_SHOWS.has(name)) return true;
   if (PRESS_STEPS.has(name)) return !p.a || p.a === el.dataset.a;      // a tap just beside a key: a phone gives it to the nearest one
-  return p.a === el.dataset.a && (p.text === el.textContent && (!p.pic || !pressPic(el) || p.pic === pressPic(el))); };
-document.addEventListener('pointerdown', e => { const el = e.target.closest && e.target.closest('[data-a]'); pressed = el ? { a: el.dataset.a, text: el.textContent, pic: pressPic(el), on: switchOn(el.dataset.a), up: 0 } : { a: '', up: 0 }; }, true);
+  return p.a === el.dataset.a && p.ref === el.dataset.ref && (p.text === el.textContent && (!p.pic || !pressPic(el) || p.pic === pressPic(el))); };
+document.addEventListener('pointerdown', e => { const el = e.target.closest && e.target.closest('[data-a]'); pressed = el ? { a: el.dataset.a, ref: el.dataset.ref, text: el.textContent, pic: pressPic(el), on: switchOn(el.dataset.a), up: 0 } : { a: '', up: 0 }; }, true);
 document.addEventListener('pointerup', () => { if (pressed) pressed.up = Date.now(); }, true); document.addEventListener('pointercancel', () => { pressed = null; }, true);
 document.addEventListener('keydown', () => { if (pressed && pressed.up) pressed = null; }, true);      // a press dragged off its key isn't held against the keyboard
+// The key pressed, once what waited for the press is drawn: the page may stand otherwise by now, and what a key does is said by the page of now. A slide is
+// found again by its id (tileNow) and a verse by its reference, wherever they stand, if they still have the words that were read; any other key is the one that does the same.
+function pressedNow(el) {
+  if (!waiting.size || pointerHeld) return el;
+  const { a, ref } = el.dataset, says = el.textContent, tile = el.matches(TILE) && tileRead(a), like = (how, is = () => true) => { const keys = [...document.querySelectorAll(how)].filter(is); return keys.find(k => k.getClientRects().length) || keys[0]; }; flushRender();
+  if (ref) { const key = like(`[data-a^="${a.split(':')[0]}:"][data-ref="${CSS.escape(ref)}"]`, k => k.textContent === says); if (key) pressed = null; return key; }
+  if (!tile) return el.isConnected && el.dataset.a === a ? el : like(`[data-a="${CSS.escape(a)}"]`);
+  const now = tileNow(tile), there = now && tileRead(now.a); if (!there || there.s !== now.s || slideWords(now.read) !== slideWords(tile.read)) return null;
+  pressed = null; return document.querySelector(`#slides [data-a="${now.a}"]`);
+}
 document.addEventListener('click', e => {
   if (!e.detail || (pressed && pressed.up && Date.now() - pressed.up > 1000)) pressed = null;      // a press that came to nothing (dragged off its key) isn't this click's
   if (e.target.closest && e.target.closest('.renaming')) return;      // a click inside a name being retyped places the caret, nothing else
-  const el = e.target.closest('[data-a]'), inMenu = e.target.closest('#menu');
+  let el = e.target.closest('[data-a]'); const inMenu = e.target.closest('#menu');
   if (el) lastAct = { rect: el.getBoundingClientRect(), at: Date.now() };      // where a refusal's cue goes
   if (state.menu && !inMenu && !(el && el.dataset.a.startsWith('menu:'))) closeMenu();
   if (!el) { if (e.target.id === 'scrim') document.body.classList.remove('nav-open'); if (e.target.id === 'sheet') closeSheet(); return; }
   if (el.disabled) return;
   if (pressed && !samePress(pressed, el)) { pressed = null; return render(); }      // nothing goes up, and the next tap finds the page as it is
+  el = pressedNow(el); if (!el || el.disabled || (pressed && !samePress(pressed, el))) { pressed = null; return; }
   act(el.dataset.a, el, e); pressed = null;
   flushRender();
 });
@@ -359,13 +371,11 @@ function phBibleRemoteDraw() {
   const high = $('phBHead').offsetHeight; if (m.headed !== undefined && m.headed !== high) m.shifted = Date.now(); m.headed = high;
   const up = phBUp(), rows = f ? phBRows(f) : [], may = phBMay(), one = brOneClick(), said = r => r.slides.some(sl => sl.words === up), exact = !!up && rows.some(said), on = exact ? said : brOn, listed = rows.some(on);      // by its reference too, where two verses read alike
   if (m.ring && up !== m.ringUp && rows.some(r => on(r) && brRef(r, r) === m.ring)) m.ring = '';      // up since, from anywhere: its ring is spent
-  // A verse under a finger is never drawn anew between its press and its tap, or the tap would be lost: drawn when it is let go
-  if (f && pointerHeld && pointerEl && $('phBMid').contains(pointerEl)) renderWaiting = true;
-  else { m.listed = f; phBPart('phBMid', f ? [f.slides, up, m.ring, may] : m.recent, () => f
+  m.listed = f; phBPart('phBMid', f ? [f.slides, up, m.ring, may] : m.recent, () => f
     ? html`<div class="ph-b-vs">${rows.map((row, n) => { const says = html`<i class="rm-content">${row.label}</i><span class="rm-content">${phBLines(row).map(t => html`<span class="ph-b-line ${phBIsRef(t) ? 'ref' : ''}">${t}</span>`)}</span>`, cls = `ph-b-v ph-b-v-read ${on(row) ? 'live' : ''} ${m.ring && brRef(row, row) === m.ring ? 'cued' : ''}`;
-      return may ? html`<button class="${cls}" data-a="phBTap:${n}">${says}</button>` : html`<div class="${cls}">${says}</div>`; })}</div>`
+      return may ? html`<button class="${cls}" data-a="phBTap:${n}" data-ref="${brRef(row, row)}">${says}</button>` : html`<div class="${cls}">${says}</div>`; })}</div>`
     : html`<p class="ph-b-note">Type a book, a chapter and a verse in any of the app’s languages, such as John 3:16 or Johannes 3,16. The verses come in the translations chosen at the computer.</p>
-      ${m.recent.length ? html`<div class="ph-b-recent"><span class="cap">Looked up</span>${m.recent.map((r, n) => html`<button class="ph-row-key" data-a="phBLook:${n}"><span class="rm-content">${r.passage}</span>${I.next}</button>`)}</div>` : ''}`); }
+      ${m.recent.length ? html`<div class="ph-b-recent"><span class="cap">Looked up</span>${m.recent.map((r, n) => html`<button class="ph-row-key" data-a="phBLook:${n}"><span class="rm-content">${r.passage}</span>${I.next}</button>`)}</div>` : ''}`);
   // Show puts up the passage from its first verse, and is there until one of the verses listed is on the screens: Next goes on from it then
   const nx = phBNext(), ready = phBReady() && may && !listed;
   phBPart('phBNext', [nx, !!f && may, one], () => [f && may ? html`<p class="ph-b-note">${one ? 'Tap a verse to show it.' : 'Tap a verse, then tap it again to show it.'}</p>` : '', nx ? html`<p class="ph-b-next">${phBNextSays(nx)}</p>` : '']);
@@ -384,6 +394,7 @@ A.phBAdd = () => { const r = B().ref, vs = chapterVerses(r.book, r.chapter), opt
       if (pl.items.some(it => it.kind === 'passage' && samePassage(it.passage, p))) return refuse(`${refTitle(p)} is already in ${pl.name}`), false;
       mutate(() => { pl.items.push({ id: newId('it'), kind: 'passage', passage: p }); }); toast(`${refTitle(p)} added to ${pl.name}`); } }] }); };
 function phBibleDraw() {
+  if (waits(phBibleDraw)) return;
   let box = $('phBible'); if (!box) { box = document.createElement('div'); box.id = 'phBible'; box.className = 'ph-bible'; document.querySelector('.main').append(box); box.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.id === 'phBRef') { e.preventDefault(); if (phBRemote()) A.phBLook([]); else A.phBRef(); } }); }
   if (phBRemote()) return phBibleRemoteDraw();
   const m = phB(), r = B().ref, bk = x => ({ code: x.code || x[0], name: x.name || x[1], n: x.chapters || x[2] });
@@ -972,11 +983,9 @@ A.keysSheet = () => {
 // number is a song's.
 const FIND_REF = /^\s*(?:[1-5]\s*\.?\s*)?\p{L}[\p{L}\p{M}\s.’'-]*\d+(?:(\s*[:.,]\s*|\s+)\d+[\d\s:.,;–-]*)?\s*$/u;
 A.phBFind = () => { const f = $('find'), ref = f.value.trim(); f.value = ''; renderFind(); f.blur(); if (!ref) return; A.mode(['bible']); phBAsk(ref); };
-// A result pressed with a mouse takes the keyboard from the box, which draws the list again: that waits until the mouse is let go (or the drag
-// is over), or the row would be gone from under it and the click would do nothing. The same for an answer that comes meanwhile.
 function renderFind() {
   const box = $('found'), text = $('find').value, want = text.trim().toLowerCase(), ref = parseRef(text);
-  if (want && ((dragging && dragging.kind === 'find') || (pointerHeld && pointerEl && box.contains(pointerEl)))) { findWaiting = true; return; }
+  if (want && waits(renderFind)) return;      // a result pressed with a mouse takes the keyboard from the box, which draws the list again
   box.hidden = !want; if (!want) { $('foundSay').textContent = $('foundSay').said = ''; return; }
   // each result says what kind it is at a glance: a note in the library tint for a song, an open book in the scripture tint for the Bible
   const row = (a, title, tag, line) => { const kind = a.startsWith('bible') ? 'bible' : 'song', drag = kind === 'bible' ? 'passage,' + a.slice(10) : 'song,' + a.slice(9).split(',')[0];

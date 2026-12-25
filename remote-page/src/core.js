@@ -925,12 +925,18 @@ function scrollToDeck(id, smooth) {
 
 /* ───────── render: each mode fills the left and the middle; the right column is always the same ───────── */
 const VIEWS = {};
-let drawing = false, lastMode = null, pointerHeld = false, pointerEl = null, fromField = false, renderWaiting = false, findWaiting = false, renderTimer = 0;      // pointerHeld: from a press until its click is through (main.js)
-function flushRender() { if (findWaiting) { findWaiting = false; renderFind(); } if (renderWaiting) { renderWaiting = false; render(); } }
+let drawing = false, lastMode = null, pointerHeld = false, pointerEl = null, fromField = false, renderTimer = 0;      // pointerHeld: from a press until its click is through (main.js)
+// Nothing is drawn while a key is pressed or something is dragged: a key replaced under the pointer gets no click, and a thing dragged and replaced
+// never ends its drag. What was to be drawn waits here for the click (main.js), the end of a press that gives none, or the drop. Next, Previous and
+// the Clear keys are never replaced, so a finger resting on one holds nothing up.
+const waiting = new Set();
+const waits = draw => { const key = pointerHeld && pointerEl && pointerEl.closest && pointerEl.closest('[data-a]');
+  if (!dragging && !(key && (!key.matches(STEP_KEYS) || key.matches('.vk')))) return false; waiting.add(draw); return true; };
+function flushRender() { const draws = [...waiting]; waiting.clear(); for (const draw of draws) draw(); }
 function render() {
   deckCache = null;
-  if (typeof dragging !== 'undefined' && dragging) { renderWaiting = true; return; }      // a redraw would throw away the thing being dragged and end the drag; it waits for the drop
-  if (fromField && pointerHeld) { renderWaiting = true; clearTimeout(renderTimer); renderTimer = setTimeout(flushRender, 250); return; }      // the button under the pointer must survive until its click
+  if (waits(render)) return;
+  if (fromField && pointerHeld) { waiting.add(render); clearTimeout(renderTimer); renderTimer = setTimeout(flushRender, 250); return; }      // the button under the pointer must survive until its click
   followMarks();
   drawing = true;      // a box being typed in, taken away by the redraw, loses its focus: that is not someone leaving it
   try { renderTop(); (VIEWS[state.mode] || VIEWS.show).left(); (VIEWS[state.mode] || VIEWS.show).centre(); renderRight(); } finally { drawing = false; }
