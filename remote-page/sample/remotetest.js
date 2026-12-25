@@ -75,6 +75,7 @@
     app.library = () => take({ library: { ...was.library, rev: `${9000 + ++rev}-1` } });      // some song was changed
     app.read = async k => { const done = await until(() => app.deck(k) && app.deck(k).song.loaded && !REMOTE.waiting.size); await wait(60); return done; };
     app.sends = async g => { const i = REMOTE.sent.length; await g(); await wait(20); return sentSince(i).filter(x => /^(go|next|audience|stage|message|prop|timer) /.test(x)).join('|'); };
+    app.up = (k, n) => take({ live: { ...REMOTE.parts.live, live_item: app.order.indexOf(k) + 1, live: { id: sid(k), kind: 'song', number: 1, song: k, slide: n, slides: app.songs[k].length, words: app.songs[k][n - 1].words, item: null, playlist: null } } });
     app.enter = () => app.sends(() => runKeyAction('showSelected'));
     app.tap = (k, n) => app.sends(() => click(`go:ru${uid(k)},${n}`));
     try { REMOTE.library = null; REMOTE.libs = {}; take({ live: { ...was.live, live: null, live_item: null, next_item: null, last_item: null, audience_on: true } }); await f(app); }
@@ -162,6 +163,12 @@
     ok(`the list stays where it was, while they are read and after (${top} · ${during} · ${after})`, top > 0 && near(during, top) && near(after, top));
     const sent = await app.sends(() => { q(tile).dispatchEvent(new PointerEvent('pointerup', at)); q(tile).dispatchEvent(new MouseEvent('click', at)); }); ok(`and the slide pressed goes up (${sent})`, sent === `go --aim ${app.uid('A')} #${id(20)}`);
     box.scrollTop = box.scrollHeight; await wait(60); const end = box.scrollTop; render(); ok(`at its end too, drawn anew (${end} · ${box.scrollTop})`, end > top && near(box.scrollTop, end)); box.scrollTop = 0; if (phone) click('phTab:' + was);
+  }));
+  await run('The slide on screen is marked where it is, also when another is switched off', () => atComputer(async app => {
+    const was = state.phTab, phone = matchMedia(PH_QUERY).matches, song = app.songs.A, on = () => all('#slides .live[data-a^="go"]').map(e => e.dataset.a).join('|'), third = `go:ru${app.uid('A')},2`; if (phone) click('phTab:slides');
+    app.put(['A']); await app.read('A'); app.up('A', 3); await wait(40); ok(`the third is on screen (${on()})`, on() === third);
+    for (const [says, enabled] of [['off', false], ['on again', true]]) { app.songs.A = [song[0], { ...song[1], enabled }, song[2]]; app.library(); await app.read('A'); ok(`the second switched ${says}: the third is still the one marked (${on()})`, on() === third); }
+    if (phone) click('phTab:' + was);
   }));
   await run('A switch somebody else has just switched is left as it is', () => atComputer(async app => {
     const L = () => REMOTE.parts.live, at = { bubbles: true, cancelable: true, button: 0, detail: 1 }, tab = state.tab;

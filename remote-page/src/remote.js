@@ -651,7 +651,7 @@ function remotePump() {
         if (place && listed !== REMOTE.listed) { REMOTE.queue.push(job); return remotePump(); }      // one no longer in the playlist is let go there
         const slides = r.data.map(x => wordsSlideFrom(x)); REMOTE.slides.set(job.id, { slides, item: place, at: Date.now() });
         const now = byId(DOC.songs, job.id); if (now) { now.slides = slides; now.loaded = true; }
-        remoteLive(); render();
+        deckCache = null; remoteLive(); render();      // a slide switched off or on has moved the others' places in the order
       } else if (job.tries < 3 && REMOTE.on) setTimeout(() => { REMOTE.queue.push({ ...job, tries: job.tries + 1 }); remotePump(); }, 800 * (job.tries + 1));
       remotePump();
     });
