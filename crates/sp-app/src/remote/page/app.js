@@ -1371,10 +1371,11 @@ function scrollToDeck(id, smooth) {
 const VIEWS = {};
 let drawing = false, lastMode = null, pointerHeld = false, pointerEl = null, fromField = false, renderTimer = 0;      // pointerHeld: from a press until its click is through (main.js)
 // Nothing is drawn while a key is pressed or something is dragged: a key replaced under the pointer gets no click, and a thing dragged and replaced
-// never ends its drag. What was to be drawn waits here for the click (main.js), the end of a press that gives none, or the drop. Next, Previous and
-// the Clear keys are never replaced, so a finger resting on one holds nothing up.
-const waiting = new Set();
-const waits = draw => { const key = pointerHeld && pointerEl && pointerEl.closest && pointerEl.closest('[data-a]');
+// never ends its drag. What was to be drawn waits here for the click (main.js), the end of a press that gives none, or the drop; never longer than PRESS_HOLDS
+// for a press, as the page says what is on screen, and a finger may rest on a key or its release be lost. Next, Previous and the Clear keys are never replaced, and hold nothing up.
+const waiting = new Set(), PRESS_HOLDS = 1500;
+let pressHolds = false;
+const waits = draw => { const key = pointerHeld && pressHolds && pointerEl && pointerEl.closest && pointerEl.closest('[data-a]');
   if (!dragging && !(key && (!key.matches(STEP_KEYS) || key.matches('.vk')))) return false; waiting.add(draw); return true; };
 function flushRender() { const draws = [...waiting]; waiting.clear(); for (const draw of draws) draw(); }
 function render() {
@@ -5795,8 +5796,9 @@ document.addEventListener('dragstart', e => {
   try { e.dataTransfer.setData('text/plain', d.el.dataset.drag); e.dataTransfer.effectAllowed = 'copyMove'; } catch (_) { /* a scripted drag has no data transfer */ }
 });
 document.addEventListener('dragover', e => { if (dragging) { const o = dragOf(e.target); dragging.home = !!o && o.el === dragging.el; } const t = dropFor(e.target, e); clearDropMarks(); if (!t) return; e.preventDefault(); if (t.what === 'stay') return; t.el.classList.add('dropping'); if ('after' in t) { t.el.classList.toggle('drop-after', t.after); t.el.classList.toggle('drop-across', !!t.across); } else t.el.classList.add('drop-into'); });
-// A drag is over: at its drop, its end, or a new press, as a drag whose thing was taken off the page never says that it has ended
+// A drag is over: at its drop, its end, or the mouse moving or a key pressed after it, as a drag whose thing was taken off the page never says that it has ended
 function dragOver() { const d = dragging; dragging = null; clearDropMarks(); if (d) d.el.classList.remove('drag-src'); document.body.classList.remove('is-dragging', 'is-dragging-song', 'is-dragging-find'); pointerHeld = false; setTimeout(flushRender, 0); return d; }
+document.addEventListener('pointermove', e => { if (dragging && !e.buttons) dragOver(); }, true);      // while something is dragged the browser says nothing of the pointer: a mouse that moves with no button down has let go
 document.addEventListener('dragend', e => {
   const d = dragOver(); flushRender();
   if (d && Math.hypot(e.clientX - d.x, e.clientY - d.y) > 10) return;      // it really was dragged, then brought back: that is a change of mind, not a click
@@ -11641,12 +11643,13 @@ function clicked(e) {
 // event of its own, a moment later, and none comes after a long press: then the press is over CLICK_COMES after it lifts. A scroll or a drag cancels it at once, and so do a
 // menu and leaving the page, which can keep the release to themselves. Only the main button presses: another gives no click.
 const CLICK_COMES = 400;
-let lifted = 0, pointerId = null;      // the timer that runs from the release on; and whose press it is: a second finger neither takes nor ends the first one's
+let lifted = 0, rests = 0, pointerId = null;      // the timers that run from the release on, and from the press (PRESS_HOLDS); and whose press it is: a second finger neither takes nor ends the first one's
 // The keyboard doesn't stay on what was pressed, or Enter would press that again and not show the slide chosen. A key reached with Tab keeps it; and Next, Previous and
 // the Clear keys once clicked, as pressing them again does no harm, until a slide is marked for Enter (chosen, in core.js).
-const pointerGone = clicked => { let key = pointerEl && pointerEl.closest && pointerEl.closest('button, summary, a, [role="button"]'); if (key && clicked === true && key.matches(STEP_KEYS)) key = null; clearTimeout(lifted); lifted = 0; pointerHeld = false; pointerEl = null;
+const pointerGone = clicked => { let key = pointerEl && pointerEl.closest && pointerEl.closest('button, summary, a, [role="button"]'); if (key && clicked === true && key.matches(STEP_KEYS)) key = null; clearTimeout(lifted); clearTimeout(rests); lifted = 0; pointerHeld = false; pointerEl = null;
   setTimeout(() => { if (key && document.activeElement === key) key.blur(); flushRender(); }, 0); };
-document.addEventListener('pointerdown', e => { if (dragging) dragOver(); if (e.button > 0 || (pointerHeld && !lifted && e.pointerId !== pointerId && !e.isPrimary)) return; pointerId = e.pointerId; pressOf(e); clearTimeout(lifted); lifted = 0; pointerHeld = true; pointerEl = e.target; }, true);
+document.addEventListener('pointerdown', e => { if (dragging) dragOver(); if (e.button > 0 || (pointerHeld && !lifted && e.pointerId !== pointerId && !e.isPrimary)) return; pointerId = e.pointerId; pressOf(e); clearTimeout(lifted); clearTimeout(rests); lifted = 0; pointerHeld = pressHolds = true; pointerEl = e.target;
+  rests = setTimeout(() => { pressHolds = false; flushRender(); }, PRESS_HOLDS); }, true);
 document.addEventListener('pointerup', e => { if (e.pointerId !== pointerId) return; if (pressed) pressed.up = e.timeStamp; clearTimeout(lifted); lifted = setTimeout(pointerGone, e.pointerType === 'touch' || e.pointerType === 'pen' ? CLICK_COMES : 0); }, true);
 document.addEventListener('click', e => { if (lifted && e.detail) pointerGone(true); }, true);      // before the click does anything: what it changes is drawn at once
 const pressEnds = () => { pressed = null; pointerGone(); };

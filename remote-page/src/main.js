@@ -49,12 +49,13 @@ function clicked(e) {
 // event of its own, a moment later, and none comes after a long press: then the press is over CLICK_COMES after it lifts. A scroll or a drag cancels it at once, and so do a
 // menu and leaving the page, which can keep the release to themselves. Only the main button presses: another gives no click.
 const CLICK_COMES = 400;
-let lifted = 0, pointerId = null;      // the timer that runs from the release on; and whose press it is: a second finger neither takes nor ends the first one's
+let lifted = 0, rests = 0, pointerId = null;      // the timers that run from the release on, and from the press (PRESS_HOLDS); and whose press it is: a second finger neither takes nor ends the first one's
 // The keyboard doesn't stay on what was pressed, or Enter would press that again and not show the slide chosen. A key reached with Tab keeps it; and Next, Previous and
 // the Clear keys once clicked, as pressing them again does no harm, until a slide is marked for Enter (chosen, in core.js).
-const pointerGone = clicked => { let key = pointerEl && pointerEl.closest && pointerEl.closest('button, summary, a, [role="button"]'); if (key && clicked === true && key.matches(STEP_KEYS)) key = null; clearTimeout(lifted); lifted = 0; pointerHeld = false; pointerEl = null;
+const pointerGone = clicked => { let key = pointerEl && pointerEl.closest && pointerEl.closest('button, summary, a, [role="button"]'); if (key && clicked === true && key.matches(STEP_KEYS)) key = null; clearTimeout(lifted); clearTimeout(rests); lifted = 0; pointerHeld = false; pointerEl = null;
   setTimeout(() => { if (key && document.activeElement === key) key.blur(); flushRender(); }, 0); };
-document.addEventListener('pointerdown', e => { if (dragging) dragOver(); if (e.button > 0 || (pointerHeld && !lifted && e.pointerId !== pointerId && !e.isPrimary)) return; pointerId = e.pointerId; pressOf(e); clearTimeout(lifted); lifted = 0; pointerHeld = true; pointerEl = e.target; }, true);
+document.addEventListener('pointerdown', e => { if (dragging) dragOver(); if (e.button > 0 || (pointerHeld && !lifted && e.pointerId !== pointerId && !e.isPrimary)) return; pointerId = e.pointerId; pressOf(e); clearTimeout(lifted); clearTimeout(rests); lifted = 0; pointerHeld = pressHolds = true; pointerEl = e.target;
+  rests = setTimeout(() => { pressHolds = false; flushRender(); }, PRESS_HOLDS); }, true);
 document.addEventListener('pointerup', e => { if (e.pointerId !== pointerId) return; if (pressed) pressed.up = e.timeStamp; clearTimeout(lifted); lifted = setTimeout(pointerGone, e.pointerType === 'touch' || e.pointerType === 'pen' ? CLICK_COMES : 0); }, true);
 document.addEventListener('click', e => { if (lifted && e.detail) pointerGone(true); }, true);      // before the click does anything: what it changes is drawn at once
 const pressEnds = () => { pressed = null; pointerGone(); };

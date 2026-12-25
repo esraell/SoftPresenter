@@ -80,7 +80,9 @@
     app.tap = (k, n) => app.sends(() => click(`go:ru${uid(k)},${n}`));
     try { REMOTE.library = null; REMOTE.libs = {}; take({ live: { ...was.live, live: null, live_item: null, next_item: null, last_item: null, audience_on: true } }); await f(app); }
     finally { app.release(); delete sock.send; REMOTE.library = null; REMOTE.libs = {}; state.cue = null; state.picked = { deck: null, set: [] }; if (state.src.type !== 'pl') state.src = { type: 'pl', id: frontPl().id };
-      take(Object.fromEntries(['playlist', 'playlists', 'library', 'live', 'messages', 'props', 'timers'].filter(k => was[k] !== undefined).map(k => [k, was[k]]))); await until(() => !REMOTE.waiting.size); await wait(120); }
+      take(Object.fromEntries(['playlist', 'playlists', 'library', 'live', 'messages', 'props', 'timers'].filter(k => was[k] !== undefined).map(k => [k, was[k]]))); await until(() => !REMOTE.waiting.size);
+      for (const key of [...REMOTE.slides.keys()]) if (Object.keys(app.songs).some(k => key.includes(uid(k)) || key.includes(sid(k)))) REMOTE.slides.delete(key);      // the next check has other songs under these ids, at the library's old revision
+      await wait(120); }
   };
   await run('An item’s slides are its own, whatever changes while they are read', () => atComputer(async app => {
     app.held = []; app.put(['A', 'B']); await until(() => app.held.length === 2); app.order = ['C', 'A', 'B']; app.release(); await wait(20); app.put(['C', 'A', 'B']); await app.read('A'); await app.read('B');
@@ -190,8 +192,9 @@
     ev('dragstart', row); ok('a song is dragged', !!dragging && dragging.el === row); app.library(); await read(); await wait(60); ok('the library is read again meanwhile: what is dragged stays on the page', row.isConnected);
     app.listed = ['X', 'Y', 'A']; app.library(); await until(() => librarySongs().length === 3 && !REMOTE.waiting.size); await wait(40);
     // it is taken off the page all the same, so its end never reaches it
-    row.remove(); ev('dragend', row); ok('its end is not told then', !!dragging); $('slides').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); $('slides').dispatchEvent(new PointerEvent('pointerup', { bubbles: true })); await wait(60);
-    const left = !!dragging; if (left) { dragging = null; render(); } ok('the next press ends it, and the page is drawn again', !left && !document.body.classList.contains('is-dragging') && all('#left [data-a^="openSong:"]').length === 3);
+    ev('dragstart', q(`#left [data-drag="song:${id('X')}"]`) || row); document.body.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, buttons: 1 })); const still = !!dragging; document.body.dispatchEvent(new PointerEvent('pointermove', { bubbles: true })); await wait(40); const over = !dragging, row2 = q(`#left [data-drag="song:${id('Y')}"]`); ok('a mouse that moves with no button down has let go of it', still && over && all('#left [data-a^="openSong:"]').length === 3); ev('dragstart', row2); app.listed = ['X', 'Y']; app.library(); await until(() => librarySongs().length === 2 && !REMOTE.waiting.size); await wait(40);
+    row2.remove(); ev('dragend', row2); ok('its end is not told then', !!dragging); $('slides').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); $('slides').dispatchEvent(new PointerEvent('pointerup', { bubbles: true })); await wait(60);
+    const left = !!dragging; if (left) { dragging = null; render(); } ok('the next press ends it, and the page is drawn again', !left && !document.body.classList.contains('is-dragging') && all('#left [data-a^="openSong:"]').length === 2);
   }));
   await run('The slides stay where they are scrolled to while a song is read again', () => atComputer(async app => {
     const was = state.phTab, phone = matchMedia(PH_QUERY).matches, id = n => `41${String(n + 10).padStart(6, '0')}-0000-4000-8000-000000000000`, tile = `[data-a="go:ru${app.uid('A')},20"]`, box = $('slides'), at = { bubbles: true, cancelable: true, button: 0, detail: 1 };
@@ -274,6 +277,7 @@
       down({ button: 2 }); ok('the right button holds nothing', await shows('Right'));
       down({ ctrlKey: true }); ok('(the main one does)', !(await shows('Main'))); ev(tile('A', 0), MouseEvent, 'contextmenu'); closeMenu(); await wait(40); ok('a menu ends the press', q(tile('A', 0)).textContent.includes('Main'));
       down(); const held = !(await shows('Held')); Object.defineProperty(document, 'hidden', { value: true, configurable: true }); try { document.dispatchEvent(new Event('visibilitychange')); } finally { delete document.hidden; } await wait(40); ok('and so does leaving the page', held && q(tile('A', 0)).textContent.includes('Held'));
+      down(); const rests = !(await shows('Rests')); await wait(1700); ok('and one that never ends holds the page for a moment only', rests && q(tile('A', 0)).textContent.includes('Rests'));
       ev(tile('A', 0), PointerEvent, 'pointercancel'); app.songs.A = song; app.library(); await app.read('A'); await wait(40); }
     // a finger's press is its own: neither a second finger, nor the keyboard, nor the computer's clock being set ends it
     { const down = (sel, id) => ev(sel, PointerEvent, 'pointerdown', { pointerId: id, pointerType: 'touch' }), up = (sel, id) => ev(sel, PointerEvent, 'pointerup', { pointerId: id, pointerType: 'touch' }), go = async f => { const i = REMOTE.sent.length; await f(); await wait(20); return sentSince(i).filter(x => /^go /.test(x)).join('|'); };

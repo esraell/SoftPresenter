@@ -927,10 +927,11 @@ function scrollToDeck(id, smooth) {
 const VIEWS = {};
 let drawing = false, lastMode = null, pointerHeld = false, pointerEl = null, fromField = false, renderTimer = 0;      // pointerHeld: from a press until its click is through (main.js)
 // Nothing is drawn while a key is pressed or something is dragged: a key replaced under the pointer gets no click, and a thing dragged and replaced
-// never ends its drag. What was to be drawn waits here for the click (main.js), the end of a press that gives none, or the drop. Next, Previous and
-// the Clear keys are never replaced, so a finger resting on one holds nothing up.
-const waiting = new Set();
-const waits = draw => { const key = pointerHeld && pointerEl && pointerEl.closest && pointerEl.closest('[data-a]');
+// never ends its drag. What was to be drawn waits here for the click (main.js), the end of a press that gives none, or the drop; never longer than PRESS_HOLDS
+// for a press, as the page says what is on screen, and a finger may rest on a key or its release be lost. Next, Previous and the Clear keys are never replaced, and hold nothing up.
+const waiting = new Set(), PRESS_HOLDS = 1500;
+let pressHolds = false;
+const waits = draw => { const key = pointerHeld && pressHolds && pointerEl && pointerEl.closest && pointerEl.closest('[data-a]');
   if (!dragging && !(key && (!key.matches(STEP_KEYS) || key.matches('.vk')))) return false; waiting.add(draw); return true; };
 function flushRender() { const draws = [...waiting]; waiting.clear(); for (const draw of draws) draw(); }
 function render() {
