@@ -578,6 +578,25 @@ pub fn mark_to_check(slides: &mut [sp_model::Slide], check: &[(usize, Vec<String
     }
 }
 
+/// Slides by their numbers in a sentence, the first few of many: "2 and 5".
+pub fn slides_named(numbers: &[usize]) -> String {
+    const NAMED: usize = 8;
+    let named: Vec<String> = numbers.iter().take(NAMED).map(usize::to_string).collect();
+    let more = numbers.len() - named.len();
+    match named.as_slice() {
+        [] => String::new(),
+        [one] => one.clone(),
+        [list @ .., last] if more == 0 => {
+            tf("notices.deck.which_and", "{list} and {last}", &[("list", &list.join(", ")), ("last", last)])
+        }
+        named => tf(
+            "notices.deck.which_more",
+            "{list} and {more} more",
+            &[("list", &named.join(", ")), ("more", &more.to_string())],
+        ),
+    }
+}
+
 /// What the notice says when a presentation came in as slides: how many, and which of them to
 /// check, with why: "“Sermon” came in as 24 slides. Check slides 3 and 7: a chart came in as
 /// its picture; a table came in as its picture." Reasons are named once
@@ -596,22 +615,7 @@ pub fn came_in_note(title: &str, count: usize, cut: Option<String>, check: &[(us
     if check.is_empty() {
         return said;
     }
-    const NAMED: usize = 8;
-    let numbers: Vec<String> = check.iter().take(NAMED).map(|(number, _)| number.to_string()).collect();
-    let more = check.len().saturating_sub(NAMED);
-    let which = match (numbers.as_slice(), more) {
-        ([one], 0) => one.clone(),
-        (numbers, 0) => tf(
-            "notices.deck.which_and",
-            "{list} and {last}",
-            &[("list", &numbers[..numbers.len() - 1].join(", ")), ("last", &numbers[numbers.len() - 1])],
-        ),
-        (numbers, more) => tf(
-            "notices.deck.which_more",
-            "{list} and {more} more",
-            &[("list", &numbers.join(", ")), ("more", &more.to_string())],
-        ),
-    };
+    let which = slides_named(&check.iter().map(|(number, _)| *number).collect::<Vec<_>>());
     let mut reasons: Vec<&str> = Vec::new();
     for reason in check.iter().flat_map(|(_, why)| why.iter()) {
         if !reasons.contains(&reason.as_str()) {

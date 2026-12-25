@@ -2456,7 +2456,7 @@ fn fit(
         let lowest = (style.size * KEEP_LINES_DOWN_TO).max(floor);
         let mut trial = size;
         while trial > lowest {
-            trial = (trial * 0.96).max(lowest);
+            trial = (trial * SHRINK_STEP).max(lowest);
             let smaller = lay_out(fonts, text, spans, style, trial, rect.w);
             if !wraps(&smaller, text) {
                 (size, layout) = (trial, smaller);
@@ -2466,7 +2466,7 @@ fn fit(
     }
     if too_big(&layout, size) {
         while shrinks && too_big(&layout, size) && size > floor {
-            size = (size * 0.96).max(floor);
+            size = (size * SHRINK_STEP).max(floor);
             layout = lay_out(fonts, text, spans, style, size, rect.w);
         }
     } else if grows && !text.trim().is_empty() {
@@ -2484,6 +2484,10 @@ fn fit(
     fonts.remember_fit(text, spans, style, box_size, size);
     (layout, overflow, size)
 }
+
+/// Each step words are made smaller by until they fit their box: those that would fit at a size are
+/// drawn at more than this share of it.
+pub const SHRINK_STEP: f32 = 0.96;
 
 /// How far below its size text is made smaller to keep each written line on one row, before
 /// it is left to wrap.
@@ -2687,6 +2691,29 @@ pub(crate) fn place_text(
 /// Whether any of a slide's words don't fit their box, as [`Built::overflow`] says of it drawn
 /// with the theme, drawing nothing: no picture, video or web page of the slide is asked for.
 pub fn words_overflow(fonts: &mut Fonts, slide: &Slide, theme: &Theme) -> bool {
+    measure_words(fonts, slide, theme, &mut |_, words| words.overflow)
+}
+
+/// The words of one box of a slide as they are drawn ([`measure_words`]).
+pub struct MeasuredWords<'a> {
+    pub object: &'a Object,
+    /// The look they have in the slide's template.
+    pub look: &'a BoxStyle,
+    /// The size they come to in their box, in slide units.
+    pub size: f32,
+    /// They don't fit it all the same.
+    pub overflow: bool,
+}
+
+/// Fits the words of each box that is shown to it, as they are drawn, and hands them to `each` until
+/// that says true, which is then what this says. Draws nothing: no picture, video or web page of
+/// the slide is asked for.
+pub fn measure_words(
+    fonts: &mut Fonts,
+    slide: &Slide,
+    theme: &Theme,
+    each: &mut dyn FnMut(&mut Fonts, MeasuredWords) -> bool,
+) -> bool {
     let Some(template) = theme.template_for(slide) else { return false };
     let shown = template.shown(slide);
     let slide: &Slide = &shown;
@@ -2712,7 +2739,8 @@ pub fn words_overflow(fonts: &mut Fonts, slide: &Slide, theme: &Theme) -> bool {
             Some(cut) => SlideRect { h: (rect.h - cut).max(1.0), ..rect },
             None => rect,
         };
-        measure_text_box(fonts, (text, spans), &look, rect, 0.0, object.shown_paragraphs).0
+        let Placed { size, overflow, .. } = place_text(fonts, (text, spans), &look, rect, 0.0);
+        each(fonts, MeasuredWords { object, look: &look, size, overflow })
     })
 }
 
@@ -3029,6 +3057,32 @@ mod tests {
             assert!(!words_overflow(&mut fonts, &hidden, &theme), "words not shown spill nothing");
         }
         assert!(told.contains(&true) && told.contains(&false), "both were tried: {told:?}");
+    }
+
+    /// The size said of each box's words is the one they are drawn at, in one language and in two.
+    #[test]
+    fn the_size_measured_is_the_size_drawn() {
+        let theme = Theme::builtin();
+        let mut fonts = Fonts::bundled_only();
+        let (few, many) = ("Amazing grace", "Amazing grace how sweet the sound\n".repeat(8));
+        let mut shrunk = 0;
+        for (first, second) in [(few, None), (many.trim_end(), None), (few, Some(many.trim_end()))] {
+            let slide = slide(first, second);
+            let mut sizes = Vec::new();
+            let stopped = measure_words(&mut fonts, &slide, &theme, &mut |_, words| {
+                shrunk += usize::from(words.size < words.look.size);
+                sizes.push((words.object.id, words.size, words.overflow));
+                false
+            });
+            assert!(!stopped);
+            assert_eq!(sizes.len(), 1 + usize::from(second.is_some()));
+            for (id, size, overflow) in sizes {
+                let (placed, ..) =
+                    place_object_words(&mut Fonts::bundled_only(), &slide, &theme, id, 0.0).expect("words");
+                assert_eq!((size, overflow), (placed.size, placed.overflow));
+            }
+        }
+        assert_eq!(shrunk, 2);
     }
 
     /// The slides' own face draws an x 0.432 of its size high in every cut, though its Regular

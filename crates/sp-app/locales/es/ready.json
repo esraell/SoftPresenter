@@ -190,5 +190,12 @@
   "ready.airplay_trouble.room": "AirPlay está activado, pero no funciona. En el propio ordenador de la sala, “sp mirror” dice por qué.",
   "ready.unchecked.airplay": "AirPlay: nadie muestra su pantalla todavía. Conecta el iPhone, iPad o Mac y comprueba de nuevo.",
   "ready.seen.airplay_open": "AirPlay deja entrar a cualquier dispositivo de esta red sin preguntarte",
-  "ready.seen.airplay": "AirPlay: un dispositivo está mostrando su pantalla"
+  "ready.seen.airplay": "AirPlay: un dispositivo está mostrando su pantalla",
+  "ready.hard_to_read": "{name}: la diapositiva {slides} se lee mal desde la última fila. Pon menos líneas en ella o agranda el texto en el tema.",
+  "ready.hard_to_read_many": "{name}: las diapositivas {slides} se leen mal desde la última fila. Pon menos líneas en ellas o agranda el texto en el tema.",
+  "ready.hard_to_read_own": "{name}: la diapositiva {slides} se lee mal desde la última fila. Pon menos líneas en ella o agranda el texto.",
+  "ready.hard_to_read_own_many": "{name}: las diapositivas {slides} se leen mal desde la última fila. Pon menos líneas en ellas o agranda el texto.",
+  "ready.theme_too_small": "El texto es demasiado pequeño para la última fila. Agrándalo en el tema.",
+  "ready.theme_second_too_small": "El segundo idioma es demasiado pequeño para la última fila. Agrándalo en el tema.",
+  "ready.theme_bible_too_small": "El texto de la Biblia es demasiado pequeño para la última fila. Agranda el texto o su cuadro en la plantilla del tema para la Biblia."
 }

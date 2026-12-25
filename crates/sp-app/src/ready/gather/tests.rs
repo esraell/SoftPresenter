@@ -845,3 +845,33 @@ fn airplay_is_said_as_itself_and_only_where_something_shows_it() {
     let none = of_items(&show, &state, &items);
     assert_eq!((codes(&none), unchecked(&none)), (vec![], vec![]), "nothing shows it");
 }
+
+/// A song is asked for what the strictest screen that shows it in its usual look needs, and for
+/// nothing while no screen has measures.
+#[test]
+fn the_screen_that_needs_the_largest_words_decides_for_a_song() {
+    let (show, mut state, items) = with_song(|_| {});
+    let own = Arc::new(Theme { id: Uuid::new_v4(), ..Theme::builtin() });
+    let tv = |name: &str, metres: f32| {
+        let picture = sp_model::PictureSize::Diagonal(75.0 * 0.0254);
+        let last_row = Some(sp_model::LastRow { picture, distance: metres });
+        Screen { last_row, ..Screen::new(name.to_owned(), Output::Display(name.to_owned())) }
+    };
+    let asked = |state: &HomeState| {
+        with(std::slice::from_ref(&own), |themes| {
+            let mut gather = Gather::new(&show, state, themes);
+            gather.items(&items);
+            gather.facts.decks.iter().map(|deck| (deck.screen.is_some(), deck.last_row)).collect::<Vec<_>>()
+        })
+    };
+    let needs = |screen: Screen| crate::screens::letters_needed(&[screen], |_| false);
+    state.screens = vec![Screen { last_row: None, ..tv("Hall", 1.0) }];
+    assert_eq!(asked(&state), [(false, None)]);
+    for order in [[6.0, 10.0], [10.0, 6.0]] {
+        state.screens = vec![tv("Hall", order[0]), tv("Balcony", order[1])];
+        assert_eq!(asked(&state), [(false, needs(tv("Balcony", 10.0)))]);
+    }
+    // One with a theme of its own shows other sizes, and is measured in that theme.
+    state.screens = vec![tv("Hall", 6.0), Screen { theme: Some(own.id), ..tv("Lobby", 30.0) }];
+    assert_eq!(asked(&state), [(true, None), (false, needs(tv("Hall", 6.0)))]);
+}

@@ -335,6 +335,7 @@ impl<'a> Gather<'a> {
             theme,
             version: None,
             screen: None,
+            last_row: None,
         });
         true
     }
@@ -472,6 +473,7 @@ impl Gather<'_> {
                     theme: theme.clone(),
                     version: saved.show_with.map(|with: ShowWith| with.version),
                     screen: None,
+                    last_row: None,
                 });
             }
             Item::Song { key, title, show_with } => match self.library.song(show, state, key) {
@@ -513,7 +515,10 @@ impl Gather<'_> {
             self.found(Fault::ThemeGone { name: song.title.clone() }, goto);
         }
         self.theme(theme);
+        // A screen whose own theme is another shows the words in other sizes.
+        let own_theme = |id: Uuid| id != theme.id && themes.others.iter().any(|other| other.id == id);
         self.deck(DeckUse {
+            last_row: crate::screens::letters_needed(&state.screens, own_theme),
             goto,
             own: item.is_some(),
             name: song.title.clone(),
@@ -541,6 +546,7 @@ impl Gather<'_> {
                     deck: again,
                     theme: theme.clone(),
                     screen: Some(screen.name.clone()),
+                    last_row: None,
                     name: deck.name.clone(),
                     ..deck
                 });

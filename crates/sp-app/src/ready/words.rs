@@ -191,6 +191,17 @@ pub enum Fault {
         stage: bool,
         slides: Vec<usize>,
     },
+    /// The last row can hardly read these slides of a song or a presentation.
+    HardToRead {
+        name: String,
+        slides: Vec<usize>,
+        /// Words of them have a size of their own (as those of a PowerPoint file do), not the theme's.
+        own_size: bool,
+    },
+    /// Words of a theme that the last row can hardly read even where they are as large as it has them.
+    ThemeTooSmall {
+        what: TooSmall,
+    },
     FontMissing {
         name: String,
         font: String,
@@ -234,6 +245,14 @@ pub enum Fault {
     AboutToRestart,
     /// For an AI assistant or a program, in place of a fault of something it isn't told of ([`Reader`]).
     AtTheComputer,
+}
+
+/// The words of a theme that are too small for the last row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum TooSmall {
+    Words,
+    SecondLanguage,
+    Bible,
 }
 
 /// Who a command's reply goes to, and so what it is told.
@@ -347,6 +366,8 @@ impl Fault {
             Fault::WordsTooLongOn { .. } => "words_dont_fit_screen",
             Fault::PassageTooLong { .. } => "passage_doesnt_fit",
             Fault::PassageTooLongOn { .. } => "passage_doesnt_fit_screen",
+            Fault::HardToRead { .. } => "hard_to_read",
+            Fault::ThemeTooSmall { .. } => "theme_too_small",
             Fault::FontMissing { .. } => "font_missing",
             Fault::DiskFull { .. } => "disk_full",
             Fault::DiskLow { .. } => "disk_low",
@@ -420,6 +441,8 @@ impl Fault {
             | Fault::WordsTooLongOn { .. }
             | Fault::PassageTooLong { .. }
             | Fault::PassageTooLongOn { .. }
+            | Fault::HardToRead { .. }
+            | Fault::ThemeTooSmall { .. }
             | Fault::FontMissing { .. } => Area::Words,
             Fault::DiskFull { .. }
             | Fault::DiskLow { .. }
@@ -453,6 +476,8 @@ impl Fault {
             | Fault::WordsTooLongOn { .. }
             | Fault::PassageTooLong { .. }
             | Fault::PassageTooLongOn { .. }
+            | Fault::HardToRead { .. }
+            | Fault::ThemeTooSmall { .. }
             | Fault::FontMissing { .. }
             | Fault::DiskLow { .. }
             | Fault::Notices { .. }
@@ -776,6 +801,43 @@ impl Fault {
                 "{name}: on {screen}, the words don't fit on {n} slides. Choose a stage layout with more room for them.",
                 &[("name", &quoted(name)), ("screen", &quoted(screen))],
             ),
+            Fault::HardToRead { name, slides, own_size } => {
+                let which = crate::deck::slides_named(slides);
+                let (key, english) = match (slides.len(), own_size) {
+                    (1, false) => tk(
+                        "ready.hard_to_read",
+                        "{name}: slide {slides} is hard to read from the last row. Put fewer lines on it, or make the words larger in the theme.",
+                    ),
+                    (_, false) => tk(
+                        "ready.hard_to_read_many",
+                        "{name}: slides {slides} are hard to read from the last row. Put fewer lines on them, or make the words larger in the theme.",
+                    ),
+                    (1, true) => tk(
+                        "ready.hard_to_read_own",
+                        "{name}: slide {slides} is hard to read from the last row. Put fewer lines on it, or make the words larger.",
+                    ),
+                    (_, true) => tk(
+                        "ready.hard_to_read_own_many",
+                        "{name}: slides {slides} are hard to read from the last row. Put fewer lines on them, or make the words larger.",
+                    ),
+                };
+                tf(key, english, &[("name", &quoted(name)), ("slides", &which)])
+            }
+            Fault::ThemeTooSmall { what } => match what {
+                TooSmall::Words => t(
+                    "ready.theme_too_small",
+                    "The words are too small for the last row. Make them larger in the theme.",
+                ),
+                TooSmall::SecondLanguage => t(
+                    "ready.theme_second_too_small",
+                    "The second language is too small for the last row. Make it larger in the theme.",
+                ),
+                TooSmall::Bible => t(
+                    "ready.theme_bible_too_small",
+                    "The Bible words are too small for the last row. Make them or their box larger in the theme's Bible template.",
+                ),
+            }
+            .to_owned(),
             Fault::FontMissing { name, font } => tf(
                 "ready.font_missing",
                 "{name} uses the font {font}, which isn't on this computer, so it looks different. Install the font.",

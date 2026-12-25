@@ -48,10 +48,10 @@ pub use pictures::{
 pub use pictures::{pictures_stuck, watch_picture_readers};
 pub use readers::{AtFile, AtWork, Line, MOST_LEFT, Readers, Reads, ask};
 pub use scene::{
-    Built, EditorBackdrop, Layers, MarkLeftOut, Parts, Placement, ScreenPicture, UnderOf, build_layer_parts,
-    build_layers, build_layers_for_editor, build_overlay, build_scene, build_under, cross_fade, draws_nothing,
-    draws_picture, fade_cacheable, fit_rect, input_behind, layout_objects, object_frame, plain_black, scrolls,
-    scrolls_in_layout, set_ndi_tag_words, set_web_stand_in, shade_empty_boxes, show_placeholders,
+    Built, EditorBackdrop, Layers, MarkLeftOut, MeasuredWords, Parts, Placement, SHRINK_STEP, ScreenPicture, UnderOf,
+    build_layer_parts, build_layers, build_layers_for_editor, build_overlay, build_scene, build_under, cross_fade,
+    draws_nothing, draws_picture, fade_cacheable, fit_rect, input_behind, layout_objects, measure_words, object_frame,
+    plain_black, scrolls, scrolls_in_layout, set_ndi_tag_words, set_web_stand_in, shade_empty_boxes, show_placeholders,
     small_letter, take_end_mark_left_out, transition, under_of, with_screen_pictures, words_overflow,
 };
 pub use see_through::{Solid, SolidPass, see_through_transition, see_through_weights};
