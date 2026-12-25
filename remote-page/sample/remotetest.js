@@ -648,6 +648,10 @@
     ok('it isn’t marked as on screen before the app says so', !all('#brBody .live').length); await p.fresh();
     i = REMOTE.sent.length; await p.verse(18); ok('the verse open already goes up by the mark it has', sentSince(i).join('|') === putsUp(18)); await p.fresh();
     i = REMOTE.sent.length; await p.verse(19, { after: 0 }); await p.verse(19); ok('a double-click is one show', shown(i).join('|') === putsUp(19)); await p.fresh();
+    // on a tablet: a finger that only stops the page as it runs on from a swipe, then the same tap once it has come to rest
+    { const swipe = async rest => { q('#brBody .verse').dispatchEvent(new Event('touchmove', { bubbles: true })); $('slides').dispatchEvent(new Event('scroll')); await wait(rest); };
+      await swipe(40); i = REMOTE.sent.length; await p.verse(12, { pointerType: 'touch' }); ok('a finger that only stops the page as it scrolls shows nothing', !shown(i).length); await p.fresh();
+      await swipe(260); i = REMOTE.sent.length; await p.verse(12, { pointerType: 'touch' }); ok('once it has come to rest the same tap shows the verse', shown(i).join('|') === putsUp(12)); await p.fresh(); }
     await p.look('Johannes 3,16'); i = REMOTE.sent.length; await p.verse(17); ok('in the language and form it was typed in', sentSince(i).join('|') === 'bible text Johannes 3,17|bible Johannes 3,17 --show --expect mark:Johannes 3,17'); await p.fresh();
     click('bibleView:slides'); await wait(80); await p.look('John 3:16'); i = REMOTE.sent.length; await p.verse(20); ok('a slide clicked too', sentSince(i).join('|') === `${asked(20)}|${putsUp(20)}`);
   }));
