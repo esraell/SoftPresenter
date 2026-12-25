@@ -12,6 +12,9 @@ use crate::{Placing, SLIDE_HEIGHT, SLIDE_WIDTH};
 /// everybody below 0.15 degrees (Legge and Bigelow 2011, "Does print size matter for reading?").
 pub const READABLE_ANGLE: f32 = 0.15;
 
+/// The picture sizes and distances a room can have, in metres.
+const MEASURES: std::ops::RangeInclusive<f32> = 0.1..=1000.0;
+
 /// How the size of a screen's picture is given: a TV is known by its diagonal, a projection by
 /// its width.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -53,16 +56,28 @@ impl LastRow {
         (slide.is_finite() && slide > 0.0).then_some(slide)
     }
 
-    /// The smallest size of words, in slide units, that the last row can read on this screen.
-    /// `small_letter` is the height of the font's x as a share of its size. `None` when something
-    /// it is worked out from can't be.
-    pub fn least_size(&self, shape: (u32, u32), placing: Placing, small_letter: f32) -> Option<f32> {
-        if !(self.distance > 0.0 && small_letter > 0.0) {
+    /// How high a small letter must be, in slide units, for the last row to read it on this
+    /// screen. `None` when something it is worked out from can't be.
+    pub fn letter_height(&self, shape: (u32, u32), placing: Placing) -> Option<f32> {
+        if !self.is_real() {
             return None;
         }
         let unit = self.slide_height(shape, placing)? / SLIDE_HEIGHT;
-        let size = self.distance * READABLE_ANGLE.to_radians().tan() / unit / small_letter;
-        size.is_finite().then_some(size)
+        let height = self.distance * READABLE_ANGLE.to_radians().tan() / unit;
+        height.is_finite().then_some(height)
+    }
+
+    /// The smallest size of words, in slide units, that the last row can read on this screen.
+    /// `small_letter` is the height of the font's x as a share of its size.
+    pub fn least_size(&self, shape: (u32, u32), placing: Placing, small_letter: f32) -> Option<f32> {
+        let size = self.letter_height(shape, placing)? / small_letter;
+        (size.is_finite() && size > 0.0).then_some(size)
+    }
+
+    /// Whether they are measures a room can have. A file changed by hand may hold any.
+    pub fn is_real(&self) -> bool {
+        let (PictureSize::Diagonal(picture) | PictureSize::Width(picture)) = self.picture;
+        [picture, self.distance].iter().all(|metres| MEASURES.contains(metres))
     }
 }
 
@@ -128,8 +143,12 @@ mod tests {
             (PictureSize::Width(4.0), -1.0),
             (PictureSize::Width(4.0), f32::NAN),
             (PictureSize::Width(4.0), f32::INFINITY),
+            (PictureSize::Width(4.0), 1e30),
+            (PictureSize::Width(1e-30), 10.0),
+            (PictureSize::Diagonal(1e30), 10.0),
         ] {
             let room = LastRow { picture, distance };
+            assert!(!room.is_real(), "{room:?}");
             assert_eq!(room.least_size(HD, Placing::Whole, SANS), None, "{room:?}");
         }
         assert_eq!(tv(75.0, 10.0).least_size((0, 1080), Placing::Whole, SANS), None);

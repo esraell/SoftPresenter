@@ -2716,6 +2716,37 @@ pub fn words_overflow(fonts: &mut Fonts, slide: &Slide, theme: &Theme) -> bool {
     })
 }
 
+/// How high the small letters of a box's font are (its x), as a share of the size: measured on
+/// one drawn, in the font found here for the box's words, as what a font says of itself can be
+/// wrong. `None` when none can be drawn. Reads the font's file: not for the screens' thread.
+pub fn small_letter(fonts: &mut Fonts, style: &BoxStyle) -> Option<f32> {
+    // The picture ends at the letter's baseline, with room on both sides.
+    const SIZE: u32 = 200;
+    let size = SIZE as f32;
+    let layout = lay_out_within(fonts, "x", &[], style, size, None);
+    let line = layout.lines().next()?;
+    let run = line.items().find_map(|item| match item {
+        PositionedLayoutItem::GlyphRun(run) => Some(run),
+        _ => None,
+    })?;
+    let coords: Vec<i16> = run.run().normalized_coords().iter().map(|c| c.to_bits()).collect();
+    let letter = run.positioned_glyphs().next().map(|g| Glyph { id: g.id, x: size / 2.0, y: size })?;
+    let mut scene = Scene::new();
+    scene
+        .draw_glyphs(run.run().font())
+        .font_size(size)
+        .normalized_coords(&coords)
+        .brush(Color::WHITE)
+        .draw(Fill::NonZero, std::iter::once(letter));
+    let mut painter = crate::ProcessorPainter::new();
+    let pixels = painter.paint(&scene, SIZE * 2, SIZE, false, &[]).ok()?;
+    // Its topmost row is covered in part.
+    let (rows, _) = pixels.as_chunks::<{ SIZE as usize * 2 * 4 }>();
+    let covered = rows.iter().map(|row| row.iter().step_by(4).copied().max().unwrap_or(0));
+    let (above, top) = covered.enumerate().find(|(_, covered)| *covered > 0)?;
+    Some((size - 1.0 - above as f32 + f32::from(top) / 255.0) / size)
+}
+
 /// The words of one text object of a slide, fitted and placed as [`draw_objects`] draws them:
 /// in the slide's template, without the words the template has no box for, in the box fitted to
 /// its text when it is set so, and in the shorter box that makes room for the end of a song's
@@ -2987,6 +3018,23 @@ mod tests {
             assert!(!words_overflow(&mut fonts, &hidden, &theme), "words not shown spill nothing");
         }
         assert!(told.contains(&true) && told.contains(&false), "both were tried: {told:?}");
+    }
+
+    /// The slides' own face draws an x 0.432 of its size high in every cut, though its Regular
+    /// says 0.460 of itself.
+    #[test]
+    fn a_fonts_small_letters_are_as_high_as_they_are_drawn() {
+        let mut fonts = Fonts::bundled_only();
+        let style = Theme::builtin().templates[0].boxes[0].clone();
+        for weight in [400, 700] {
+            for italic in [false, true] {
+                for size in [12.0, 96.0] {
+                    let style = BoxStyle { weight, italic, size, ..style.clone() };
+                    let height = small_letter(&mut fonts, &style).expect("drawn");
+                    assert!((height - 0.432).abs() < 0.004, "{weight} {italic} {size}: {height}");
+                }
+            }
+        }
     }
 
     /// In two languages, the words of either are enough for them not to fit.
