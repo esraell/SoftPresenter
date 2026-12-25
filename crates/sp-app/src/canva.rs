@@ -2474,6 +2474,8 @@ pub struct View {
     pub status: Status,
     pub sign_in_denied: bool,
     pub phase: Phase,
+    /// The phase in words, as the window last drew it (see [`View::take_phase`]).
+    pub doing: String,
     pub client_hint: Option<String>,
     pub settings: Settings,
     pub pages: Vec<PageView>,
@@ -2485,6 +2487,19 @@ pub struct View {
     /// What the top bar says while a sync is under way.
     pub quiet: Option<String>,
     pub redirect: String,
+}
+
+impl View {
+    /// Takes in how far a job has got: true when what the window says of it has changed, so the
+    /// window is to be drawn. Only then: the app's loop comes here at each pass, and a drawing is
+    /// followed by a pass, so one asked for at each made the window draw without a stop while a
+    /// sync ran (over a thousand times a second where it was covered and no display paced it).
+    fn take_phase(&mut self, phase: &Phase) -> bool {
+        let doing = phase.words();
+        let changed = self.doing != doing || self.phase.busy() != phase.busy();
+        (self.phase, self.doing) = (phase.clone(), doing);
+        changed
+    }
 }
 
 impl crate::App {
@@ -2553,9 +2568,8 @@ impl crate::App {
                 view.said = client.said.as_ref().map(|(words, good, _)| (words.clone(), *good));
                 view.redirect = client.places.redirect(client.places.redirect_port);
             }
-            view.phase = client.phase.clone();
             view.quiet = quiet;
-            if changed || client.phase.busy() {
+            if view.take_phase(&client.phase) || changed {
                 running.home_window.request_redraw();
             }
         }
