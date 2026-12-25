@@ -4057,6 +4057,9 @@ struct Output {
     ndi_pictures: NdiPictures,
     /// How long a capture input's pictures take to reach the screens, for the log.
     input_delay: InputDelay,
+    /// Whether a build was still moving, or waiting to, as the last whole drawing of the screens
+    /// began: they may be without its last step (see `building`).
+    build_unfinished: bool,
     /// Restrict a drawing from a picture poll to the inputs that changed.
     drawing_picture_changes: bool,
     video_changed: bool,
@@ -5624,6 +5627,7 @@ impl Output {
             video_came_at: None,
             ndi_pictures: NdiPictures::default(),
             input_delay: InputDelay::default(),
+            build_unfinished: false,
             drawing_picture_changes: false,
             video_changed: false,
             preview_shown: None,
@@ -7525,8 +7529,15 @@ impl Output {
     }
 
     /// True while a build on the slide on screen is moving, or waiting to, so it is drawn again
-    /// at each refresh.
+    /// at each refresh; and when it has ended since the screens were last drawn whole, until they
+    /// are once more. A build that ends in a jump (text a paragraph at a time, or one that takes
+    /// no time) would else stay without its last step, when it ended just after that drawing.
     fn building(&self) -> bool {
+        self.build_unfinished || self.build_moves()
+    }
+
+    /// Whether a build on the slide on screen moves at this moment, or waits to.
+    fn build_moves(&self) -> bool {
         self.frame.enabled
             && self.frame.slide.as_ref().is_some_and(|slide| {
                 let clock = self.build_clock();
@@ -9439,6 +9450,8 @@ impl Output {
 
     fn draw_now(&mut self, new_picture: bool, which: Which<'_>) {
         if which == Which::All {
+            // (Before anything is built of it: one that ends meanwhile is drawn once more.)
+            self.build_unfinished = self.build_moves();
             // An ordinary frame can carry the latest value text without a second drawing.
             if let Some(changed) = self.take_live_value_changes() {
                 self.trace_values_came(&changed);
@@ -14596,6 +14609,55 @@ mod tests {
             assert_eq!(output.steady.len(), 0, "{what}: a whole drawing keeps none");
             assert!(output.painter.moving_pictures() <= textures, "{what}: no more textures are kept");
         }
+    }
+
+    /// Two paragraphs that come one after the other by themselves, a second each.
+    fn slide_built_by_paragraph() -> Arc<Slide> {
+        let mut text = sp_model::Object::text(sp_model::Role::primary(), "Morning light\nEvening light");
+        let build = sp_model::Build::of(sp_model::BuildEffect::Dissolve);
+        text.build_in = Some(sp_model::Build { seconds: 1.0, by_paragraph: true, ..build });
+        Arc::new(Slide::new(vec![text]))
+    }
+
+    /// The defect: a build that ended just after a drawing was no longer moving at the next look, so
+    /// nothing drew its last paragraph.
+    #[test]
+    fn a_build_that_ends_between_two_drawings_is_drawn_to_its_end() {
+        let test = "a_build_that_ends_between_two_drawings_is_drawn_to_its_end";
+        let Some((mut output, device)) = with_no_screens(test) else { return };
+        output.targets = vec![screen_that_refuses(&device, "Builds", [])];
+        output.look = sp_model::Transition::of(sp_model::TransitionKind::Cut);
+        output.frame.enabled = true;
+        output.frame.slide = Some(slide_built_by_paragraph());
+        output.slide_on = Instant::now();
+        output.draw(true);
+        assert!(output.building(), "the second paragraph is to come");
+        // As if its second had begun since.
+        output.slide_on = Instant::now().checked_sub(Duration::from_secs(10)).expect("a moment ago");
+        assert!(!output.build_moves() && output.building(), "its last step is still to be drawn");
+        output.draw(false);
+        assert!(!output.building(), "and is drawn once, not for ever");
+    }
+
+    /// The same over a playing video, for an NDI source that doesn't show the video: the video's next
+    /// pictures leave it out, so nothing else would bring its last paragraph.
+    #[test]
+    fn a_build_that_ends_over_a_video_is_drawn_to_its_end_where_the_video_is_not_shown() {
+        let test = "a_build_that_ends_over_a_video_is_drawn_to_its_end_where_the_video_is_not_shown";
+        let Some((mut output, _)) = film_on_ndi(test) else { return };
+        let lower = add_watched_source(&mut output, "Lower thirds");
+        output.looks = vec![(lower, crate::screens::Look { media: false, ..Default::default() })];
+        output.frame.slide = Some(slide_built_by_paragraph());
+        output.slide_on = Instant::now();
+        output.draw(true);
+        let first = ndi_picture(&output, lower);
+        come_back(&mut output);
+        output.slide_on = Instant::now().checked_sub(Duration::from_secs(10)).expect("a moment ago");
+        film_picture(&mut output, 120);
+        output.draw_video();
+        let came = ndi_picture(&output, lower);
+        assert!(came.is_some() && !alike(&came, &first), "the second paragraph has come");
+        assert!(alike(&came, &drawn_whole(&mut output, lower)));
     }
 
     /// A picture read while a fade runs: a screen that doesn't fade is drawn with it afterwards.
