@@ -683,9 +683,9 @@ function followMarks() {
 const enterWaits = () => { followMarks(); return Date.now() < enterFrom || (!!tileOn && beingRead(tileOn.deck) && !deckByKey(tileOn.deck).slides.length); };
 const beingRead = key => { const d = deckByKey(key); return onApp() && !!d && !!d.song && !d.song.loaded; };      // a mark there waits as well
 // Until the app has said it is up, and for a second after it says no, Enter waits too
-function goMarked(key, q, s) {
-  const sent = go(key, q, s); if (!sent || !sent.then) return;
-  const mine = enterFrom = Date.now() + 6000; sent.then(r => { if (enterFrom === mine) enterFrom = r.ok ? 0 : Date.now() + 1000; });
+function goMarked(key, q, s, read) {
+  const sent = go(key, q, s, read); if (!sent || !sent.then) return;
+  const mine = enterFrom = Date.now() + 6000; return sent.then(r => { if (enterFrom === mine) enterFrom = r.ok ? 0 : Date.now() + 1000; return r; });
 }
 function goCue() { const c = state.cue; if (beingRead(c.deck)) return; state.cue = null; goMarked(c.deck, c.q, c.s); }
 // Enter with a slide picked shows that one. With several it shows none, and never the open item's first. False: none is picked here.

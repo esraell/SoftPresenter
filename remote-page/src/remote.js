@@ -666,21 +666,21 @@ const frontPl = () => DOC.playlists.find(p => p.front) || DOC.playlists[0];
 // page's open item, never left to be the computer's.
 const aimOf = key => { const it = ((frontPl() || {}).items || []).find(i => i.id === key); if (!it) return null;
   return it.uid ? ['--aim', it.uid] : it.num ? ['--aim', it.num, '--rev', REMOTE.parts.playlist ? REMOTE.parts.playlist.rev : ''] : null; };
-// `read`: the slide meant, when its song may be being read again. `next`: Next puts it up, and says itself what comes of it.
-remoteWrap('go', (orig, key, q, s, read, next) => {
+// `read`: the slide meant, when its song may be being read again
+remoteWrap('go', (orig, key, q, s, read) => {
   const d = deckByKey(key); if (!d || !d.slides) return;
   if (q == null) q = d.seq.indexOf(s);
   const aim = aimOf(key), none = (!d.song || d.song.loaded) && !d.slides.length;      // a presentation with no slides: no slide to name, and the app puts nothing on screen
   // The slide read here is named by its id: another may have its number at the computer by now, and the app shows this one or says it has gone
   const at = q >= 0 ? d.seq[q] : s, x = d.slides[at], id = slideId(d, x || read);
   if (!none && !id && (!x || (d.song && !d.song.loaded))) return;      // being read again, the number it had says nothing
-  const n = none ? [] : [id ? '#' + id : at + 1], how = next ? 'change' : false;
+  const n = none ? [] : [id ? '#' + id : at + 1];
   state.cue = null;
   // the tapped slide's item is open at once, so a Next pressed before the app answers is aimed at it (see remoteOpen)
   // A passage's slides are counted as this page last read them: split another way since, the number would be another verse's
   if (aim) { const was = [state.openItem, REMOTE.lined]; state.openItem = key; remoteOpen('opened');
-    return remoteSend(['go', aim[0], aim[1], ...n, ...aim.slice(2)], how, undefined, undefined, d.song && d.song.passage && REMOTE.parts.passages ? ['passages'] : null).then(r => { if (!r.ok && state.openItem === key) { [state.openItem, REMOTE.lined] = was; remoteOpen(''); render(); } return r; }); }      // not put up: what was open before the tap is open again
-  if (d.song && (d.song.appId || d.song.num)) { remoteOpen('shown'); return remoteSend(['go', d.song.appId || d.song.num, ...n], how).then(r => { if (!r.ok) remoteOpen(''); return r; }); }      // not put up: Next is aimed as before
+    return remoteSend(['go', aim[0], aim[1], ...n, ...aim.slice(2)], false, undefined, undefined, d.song && d.song.passage && REMOTE.parts.passages ? ['passages'] : null).then(r => { if (!r.ok && state.openItem === key) { [state.openItem, REMOTE.lined] = was; remoteOpen(''); render(); } return r; }); }      // not put up: what was open before the tap is open again
+  if (d.song && (d.song.appId || d.song.num)) { remoteOpen('shown'); return remoteSend(['go', d.song.appId || d.song.num, ...n]).then(r => { if (!r.ok) remoteOpen(''); return r; }); }      // not put up: Next is aimed as before
   refuse('That can’t be put on screen from here yet.');
 });
 remoteWrap('step', (orig, dir, at = Date.now(), waited = false) => {
@@ -689,13 +689,13 @@ remoteWrap('step', (orig, dir, at = Date.now(), waited = false) => {
   // is told as well (--going-on), and refuses the press unless a slide is on screen when it comes. waited: pressed there and let go now, maybe after a change to Service.
   const here = phBOpen(), bible = here || waited;
   if (bible && !state.on && !REMOTE.stepping) return here && dir > 0 ? refuse(phBHeld()) : undefined;
-  followMarks();
+  const marked = cueHere(); followMarks(); if (!bible && !state.on && marked && !cueHere()) return render();      // gone just now: as when the app says so
   if (!bible && cueHere() && !state.on) { if (dir < 0) return moveCue(-1);
-    // Next puts the marked slide up; if that has gone by now, it is the Next it would be with none marked
-    const c = state.cue, sent = go(c.deck, c.q, c.s, c.read, true);
+    // Next puts the marked slide up. When the app says it has gone, that is all this press does: nothing else goes up later, past a Clear maybe; the next press is a plain Next
+    const c = state.cue, sent = goMarked(c.deck, c.q, c.s, c.read);
     if (!sent && beingRead(c.deck)) return;      // no id to name it by until it is read (a passage's): the mark stays, and a plain Next would start the item from its first slide
     state.cue = null;
-    if (sent) return sent.then(r => { if (r.code === 'not_found') return step(dir, at); const says = remoteSays(r); if (says) refuse(says); }); }
+    if (sent) return sent; }
   if (Date.now() - REMOTE.lastStep < 90) return;      // a held key repeats faster than the server takes messages
   // A press waits until what the one before did is on this page: sent sooner, it would be aimed at the item on screen before
   // it (at a song's end, the song Continuous has just left) and start that one again. One press waits, the last one; anything else pressed or opened after it drops it, so it can't move
