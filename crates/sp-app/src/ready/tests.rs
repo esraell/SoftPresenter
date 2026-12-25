@@ -508,7 +508,26 @@ fn a_long_passage_is_measured_as_it_is_split_and_told_what_a_passage_can_do() {
         assert_eq!(report.findings[0].goto, Goto::Theme(theme.id));
         assert!(report.findings[0].fault.text().contains("Bible template"), "{}", report.findings[0].fault.text());
     }
-    state.bible.splits.set_letters(None);
+    // As it is today: shown in a version of the theme with a lower box, words made small by it are
+    // missed, for passages are split by the usual template. Words too small in full are seen there too.
+    for (low, found) in [(true, vec![]), (false, vec!["theme_too_small"])] {
+        let mut theme = Theme::builtin();
+        let mut template = theme.templates[theme.bible_template_index()].clone();
+        template.id = Uuid::new_v4();
+        for style in &mut template.boxes {
+            style.min_size = 1.0;
+            if low { style.rect.h = 90.0 } else { style.size = 40.0 }
+        }
+        let version = sp_model::ThemeVersion { id: Uuid::new_v4(), name: "Low".to_owned(), templates: vec![template] };
+        let shown_in = Some(version.id);
+        theme.versions.push(version);
+        let theme = Arc::new(theme);
+        state.bible.splits = crate::passage_split::Splits::starting(&theme, &egui::Context::default());
+        state.bible.splits.set_letters(a_tv(10.0));
+        let deck = DeckUse { version: shown_in, ..passage(&state, &theme, None) };
+        assert_eq!(codes(&checked(Facts { decks: vec![deck], ..seen() }, bundled())), found);
+    }
+    state.bible.splits = crate::passage_split::Splits::starting(&theme, &egui::Context::default());
 
     // A screen with a theme of its own, and the stage, show those same slides.
     let mut strip = Theme { id: Uuid::new_v4(), ..Theme::builtin() };
