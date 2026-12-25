@@ -1957,6 +1957,28 @@ function keepTile(ds) {
   tileOn = tileNow(t); if (!tileOn) { enterFrom = Date.now() + 1000; return; }
   const el = document.querySelector(`#slides [data-a="${tileOn.a}"]`); if (el && !state.sheet && !state.menu) el.focus({ preventScroll: true });
 }
+// What is in sight stays where it is on the glass when something above it is put in, taken out, or comes to have its slides: a finger is on its way to it. By the slide, as the
+// keyboard's place goes; with none, by an item's start. Where they no longer stand together, the middle one's way is gone, so that most of them stay. An item at the top of what is
+// in sight that comes to have its slides stays at the top. One whose slides are gone while they are read again is waited for: until then its place is the one to go back to.
+let heldPlace = null;
+function placeBefore() {
+  const box = $('slides'), b = box.getBoundingClientRect(), src = `${state.mode} ${state.src.type} ${state.src.id}`; if (!b.height) return null;
+  if (heldPlace && heldPlace.src === src && Math.abs(heldPlace.at - box.scrollTop) < 1) return heldPlace;
+  const seen = []; let above = null;
+  for (const el of box.querySelectorAll(`.sh-at, ${TILE}`)) { const r = el.getBoundingClientRect(), mark = el.matches('.sh-at'); if (r.top >= b.bottom) continue; const p = { id: mark && el.id, tile: mark ? null : tileRead(el.dataset.a), top: r.top - b.top }; if (mark) p.bare = !(drawnDecks.get(el.id.slice(3)) || { slides: [] }).slides.length;
+    if (r.bottom >= b.top) seen.push(p); else if (mark) above = p; }
+  return { src, seen, above };
+}
+function placeAfter(p) {
+  heldPlace = null; if (!p || p.src !== `${state.mode} ${state.src.type} ${state.src.id}`) return;
+  const box = $('slides'), top = box.getBoundingClientRect().top; let waits = false;
+  const moved = x => { const now = x.tile && tileNow(x.tile), el = x.id ? $(x.id) : now && (now.deck === x.tile.deck || state.src.type === 'lib') && box.querySelector(`[data-a="${now.a}"]`); return el ? el.getBoundingClientRect().top - top - x.top : null; };
+  const tiles = [], marks = [], first = p.seen[0], came = first && first.bare && ((deckByKey(first.id.slice(3)) || {}).slides || []).length > 0;
+  for (const x of p.seen) { const d = moved(x); if (d !== null) (x.id ? marks : tiles).push(d); else if (x.tile && beingRead(x.tile.deck)) waits = true; }
+  const by = came ? moved(first) : tiles.length ? tiles.sort((a, b) => a - b)[tiles.length >> 1] : marks.length ? marks[0] : p.above && moved(p.above);
+  if (by && Math.abs(by) > .1) box.scrollTop += by;
+  if (waits) heldPlace = Object.assign(p, { at: box.scrollTop });
+}
 function slideTile(d, sl, s, at) {      // `at`, when the song has an arrangement: where this tile stands in the order sung
   const q = at ? at.q : -1, again = !!(at && at.again), num = two((q >= 0 ? q : s) + 1);
   const first = at ? at.prev !== sl.group : s === 0 || d.slides[s - 1].group !== sl.group, name = [sl.group, sl.label].filter(Boolean).join(' · ');
@@ -2044,12 +2066,12 @@ function renderShowCentre() {
   $('media').hidden = false; $('foot').hidden = state.mediaLook === 3;
   $('slides').className = 'slides';
   document.documentElement.style.setProperty('--tile', st.size + 'px');
-  const ds = decks(); tileBefore();
+  const ds = decks(), place = placeBefore(); tileBefore();
   put('slides', ds.length ? [ds.map(deckHTML), html`<i class="sh-tail" aria-hidden="true" style="height:${tailRoom}px"></i>`] : state.src.type === 'pl'
     ? html`<div class="sh-empty"><b>${playlist().name} is empty</b><span>A playlist is the running order of a service: songs, Bible passages, pictures and videos, in the order they come.</span>
         ${!hasMenu('addItem') ? '' : html`<div><button class="btn primary" data-a="emptyAdd:song">${I.plus} Add a song</button>${onApp() ? '' : html`<button class="btn" data-a="emptyAdd:passage">Add a Bible passage</button>`}<button class="btn" data-a="emptyAdd:header">Add a header</button>${onApp() ? '' : html`<button class="btn" data-a="importSheet">Import…</button>`}</div>`}</div>`
     : html`<div class="sh-empty"><b>No song is open</b><span>${librarySongs().length ? 'Pick a song on the left to see its slides.' : 'This library has no songs yet.'}</span><div>${canMake() ? html`<button class="btn primary" data-a="newSong">${I.plus} New song</button>` : ''}${onApp() ? '' : html`<button class="btn" data-a="importSheet">Import…</button>`}</div></div>`);
-  keepTile(ds); sizeTail();
+  keepTile(ds); sizeTail(); placeAfter(place);
   if (state.mediaLook === 3) put('foot', '');
   else if (state.mediaLook === 2) put('foot', html`<button class="mh-key mh-pick" data-a="menu:transAll" aria-haspopup="menu" title="How slides and media go on screen"><span>Transitions</span>${I.chev}</button>
     ${DOC.versions.length ? html`<button class="btn sh-vbtn ${state.version ? 'lit' : ''}" data-a="menu:version" title="Theme version: ${state.version ? `the ${versionName(state.version.id)} version is on` : 'the usual look'}" aria-label="Theme version">${I.theme}<i class="chev">▾</i></button>` : ''}<span class="sp"></span>

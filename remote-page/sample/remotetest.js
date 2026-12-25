@@ -455,7 +455,27 @@
     if (!phone) { state.openItem = 'ru' + app.uid('A'); render(); await held(q(`#left [data-a="openItem:ru${app.uid('B')}"]`)); ok('an item held opens its menu, and isn’t opened itself', !!state.menu && state.openItem === 'ru' + app.uid('A')); closeMenu(); $('transport').style.display = ''; }
     else click('phTab:' + was);
   }));
-  await run('What is in sight stays in its place when the es, or when its split comes late: they are read again, and a tap says
+  await run('What is in sight stays in its place when the list changes above it', () => atComputer(async app => {
+    const was = state.phTab, phone = matchMedia(PH_QUERY).matches, box = $('slides'), id = (k, n) => `${k.charCodeAt(0).toString(16)}${String(n + 10).padStart(6, '0')}-0000-4000-8000-000000000000`, make = (k, n) => Array.from({ length: n }, (_, i) => ({ id: id(k, i), group: `Verse ${i + 1}`, words: `${k} ${i + 1}` }));
+    const tile = (k, n) => q(`#slides [data-a="go:ru${app.uid(k)},${n}"]`), at = (k, n) => tile(k, n) ? tile(k, n).getBoundingClientRect().top : NaN, near = (a, b) => Math.abs(a - b) <= 2.5; if (phone) click('phTab:slides');
+    for (const [k, n] of [['A', 24], ['B', 24], ['C', 6], ['D', 6]]) app.songs[k] = make(k, n); const put = async list => { app.put(list); const first = at('B', 10); for (const k of list) await app.read(k); return first; };
+    await put(['A', 'B', 'D']); tile('B', 10).scrollIntoView({ block: 'center' }); await wait(60); let top, x, y; const aim = () => { const r = tile('B', 10).getBoundingClientRect(); top = r.top; x = r.left + r.width / 2; y = r.top + r.height / 2; };      // (an open item's mark is two pixels)
+    // pressed where it stood before the change, without another look
+    const press = () => app.sends(() => { const e = { bubbles: true, cancelable: true, button: 0, pointerId: 32, pointerType: 'touch', clientX: x, clientY: y, detail: 1 }, el = document.elementFromPoint(x, y) || document.body; el.dispatchEvent(new PointerEvent('pointerdown', e)); el.dispatchEvent(new PointerEvent('pointerup', e)); el.dispatchEvent(new MouseEvent('click', e)); }), wants = `go --aim ${app.uid('B')} #${id('B', 10)}`;
+    for (const [says, list] of [['a song put in above', ['C', 'A', 'B', 'D']], ['and taken out', ['A', 'B', 'D']], ['the song above moved below', ['B', 'A', 'D']], ['and back', ['A', 'B', 'D']], ['the song above taken out', ['B', 'D']], ['two put in at once', ['C', 'A', 'B', 'D']], ['one below taken out', ['C', 'A', 'B']]]) { aim(); const first = await put(list), then = at('B', 10), sent = await press();
+      ok(`${says}: the slide stays under the finger, at once and once the song is read, and is the one shown (${top} · ${first} · ${then} · ${sent})`, near(first, top) && near(then, top) && sent === wants); }
+    { const had = app.songs.A; for (const [says, slides] of [['slides put in a song above', [...make('E', 3), ...had]], ['and taken out', had]]) { aim(); app.songs.A = slides; app.library(); await app.read('A'); await app.read('B'); ok(`${says} (${top} · ${at('B', 10)})`, near(at('B', 10), top)); } }
+    // a song put in between: the last slide of the one above it is only just in sight, and the finger is on its way to one below
+    { await put(['A', 'B', 'D']); box.scrollTop += tile('A', 23).getBoundingClientRect().bottom - box.getBoundingClientRect().top - 12; await wait(60); const last = at('B', 2), e = tile('B', 2).getBoundingClientRect(); await put(['A', 'C', 'B', 'D']); ok(`one put in between, with little of the one above it in sight: the slides below stay (${last} · ${at('B', 2)})`, e.top < box.getBoundingClientRect().bottom && near(at('B', 2), last)); }
+    // at the start the songs' slides may come in any order: the list stays at its top
+    { app.held = []; app.put(['X', 'Y']); app.songs.X = make('X', 24); app.songs.Y = make('Y', 24); box.scrollTop = 0; await until(() => app.held.length === 2); await wait(40); const [one, two] = app.held.splice(0); app.answer(two); await wait(60); app.answer(one); app.release(); await app.read('X'); await app.read('Y'); ok(`the first song's slides come last: the list is at its top (${box.scrollTop})`, box.scrollTop < 1 && !!tile('X', 0)); }
+    app.songs.X = make('X', 3); app.songs.Y = make('Y', 3); await put(['A', 'B', 'D']); tile('B', 10).scrollIntoView({ block: 'center' }); await wait(60);
+    if (phone) { aim(); const had = app.songs.B, first = had.findIndex((_, n) => tile('B', n).getBoundingClientRect().bottom > box.getBoundingClientRect().top + 1); app.songs.B = had.filter((_, n) => n !== first); app.library(); await app.read('B'); await app.read('A'); const el = all('#slides [data-a^="go:"]').find(e => e.textContent.includes('B 11')); ok(`the first one in sight deleted: the others stay (${first} · ${top} · ${el.getBoundingClientRect().top})`, first < 10 && near(el.getBoundingClientRect().top, top)); app.songs.B = had; app.library(); await app.read('A'); await app.read('B'); }
+    // a passage has no slides while it is read again: it is gone back to
+    { app.kinds.E = 'passage'; app.songs.E = Array.from({ length: 24 }, (_, i) => ({ group: `John 3:${i + 1}`, words: `E ${i + 1}` })); app.take({ passages: { split: 1 } }); app.put(['A', 'E', 'D']); for (const k of 'AED') await app.read(k); tile('E', 12).scrollIntoView({ block: 'center' }); await wait(60); const t = at('E', 12); app.held = []; app.take({ passages: { split: 2 } }); await until(() => app.held.length > 0); await wait(60); const gone = !tile('E', 12); app.release(); await app.read('E'); ok(`a passage read again comes back where it was (${t} · ${at('E', 12)})`, gone && near(at('E', 12), t)); delete app.kinds.E; app.take({ passages: null }); }
+    box.scrollTop = 0; if (phone) click('phTab:' + was);
+  }));
+  // A passage's slides change in number when the theme does, or when its split comes late: they are read again, and a tap says
   // what it was counted in, so the app never answers it with another verse.
   await run('A passage split another way', async () => {
     const P = REMOTE.parts.playlist, uid = '0a0a0a0a-0000-4000-8000-0000000000e8', num = P.items.length + 1, sock = REMOTE.socket, sent = [];
@@ -2154,6 +2174,7 @@ r0 = refusals; s = await since(() => asRole('buttons', () => { const is = pageRo
 
     list = items; rev = 'f2'; show(7, 1);
     ok('put back: the item on screen is open', state.openItem === kid(7));
+    await until(() => !REMOTE.waiting.size); await wait();      // a song above that still comes to have its slides keeps what is in sight in place, by scrolling
     { const box = $('slides'), tab = state.phTab, src = JSON.stringify(state.src); if (box) box.scrollTop = 60; const top = box ? box.scrollTop : 0;
       state.itemPick = [kid(4)]; setCue(kid(2), 1); const cue = JSON.stringify(state.cue);
       show(2, 1); await wait(30);
