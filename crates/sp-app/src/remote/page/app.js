@@ -1957,6 +1957,28 @@ function keepTile(ds) {
   tileOn = tileNow(t); if (!tileOn) { enterFrom = Date.now() + 1000; return; }
   const el = document.querySelector(`#slides [data-a="${tileOn.a}"]`); if (el && !state.sheet && !state.menu) el.focus({ preventScroll: true });
 }
+// What is in sight stays where it is on the glass when something above it is put in, taken out, or comes to have its slides: a finger is on its way to it. By the slide, as the
+// keyboard's place goes; with none, by an item's start. Where they no longer stand together, the middle one's way is gone, so that most of them stay. An item at the top of what is
+// in sight that comes to have its slides stays at the top (scrolled there, its start can be a pixel above the edge). One whose slides are gone while they are read again is waited for: until then its place is the one to go back to.
+let heldPlace = null;
+function placeBefore() {
+  const box = $('slides'), b = box.getBoundingClientRect(), src = `${state.mode} ${state.src.type} ${state.src.id}`; if (!b.height) return null;
+  if (heldPlace && heldPlace.src === src && Math.abs(heldPlace.at - box.scrollTop) < 1) return heldPlace;
+  const seen = []; let above = null;
+  for (const el of box.querySelectorAll(`.sh-at, ${TILE}`)) { const r = el.getBoundingClientRect(), mark = el.matches('.sh-at'); if (r.top >= b.bottom) continue; const p = { id: mark && el.id, tile: mark ? null : tileRead(el.dataset.a), top: r.top - b.top }; if (mark) p.bare = !(drawnDecks.get(el.id.slice(3)) || { slides: [] }).slides.length;
+    if (r.bottom >= b.top - (mark ? 2 : 0)) seen.push(p); else if (mark) above = p; }
+  return { src, seen, above };
+}
+function placeAfter(p) {
+  heldPlace = null; if (!p || p.src !== `${state.mode} ${state.src.type} ${state.src.id}`) return;
+  const box = $('slides'), top = box.getBoundingClientRect().top; let waits = false;
+  const moved = x => { const now = x.tile && tileNow(x.tile), el = x.id ? $(x.id) : now && (now.deck === x.tile.deck || state.src.type === 'lib') && box.querySelector(`[data-a="${now.a}"]`); return el ? el.getBoundingClientRect().top - top - x.top : null; };
+  const tiles = [], marks = [], first = p.seen[0], came = first && first.bare && ((deckByKey(first.id.slice(3)) || {}).slides || []).length > 0;
+  for (const x of p.seen) { const d = moved(x); if (d !== null) (x.id ? marks : tiles).push(d); else if (x.tile && beingRead(x.tile.deck)) waits = true; }
+  const by = came ? moved(first) : tiles.length ? tiles.sort((a, b) => a - b)[tiles.length >> 1] : marks.length ? marks[0] : p.above && moved(p.above);
+  if (by && Math.abs(by) > .1) box.scrollTop += by;
+  if (waits) heldPlace = Object.assign(p, { at: box.scrollTop });
+}
 function slideTile(d, sl, s, at) {      // `at`, when the song has an arrangement: where this tile stands in the order sung
   const q = at ? at.q : -1, again = !!(at && at.again), num = two((q >= 0 ? q : s) + 1);
   const first = at ? at.prev !== sl.group : s === 0 || d.slides[s - 1].group !== sl.group, name = [sl.group, sl.label].filter(Boolean).join(' · ');
@@ -2044,12 +2066,12 @@ function renderShowCentre() {
   $('media').hidden = false; $('foot').hidden = state.mediaLook === 3;
   $('slides').className = 'slides';
   document.documentElement.style.setProperty('--tile', st.size + 'px');
-  const ds = decks(); tileBefore();
+  const ds = decks(), place = placeBefore(); tileBefore();
   put('slides', ds.length ? [ds.map(deckHTML), html`<i class="sh-tail" aria-hidden="true" style="height:${tailRoom}px"></i>`] : state.src.type === 'pl'
     ? html`<div class="sh-empty"><b>${playlist().name} is empty</b><span>A playlist is the running order of a service: songs, Bible passages, pictures and videos, in the order they come.</span>
         ${!hasMenu('addItem') ? '' : html`<div><button class="btn primary" data-a="emptyAdd:song">${I.plus} Add a song</button>${onApp() ? '' : html`<button class="btn" data-a="emptyAdd:passage">Add a Bible passage</button>`}<button class="btn" data-a="emptyAdd:header">Add a header</button>${onApp() ? '' : html`<button class="btn" data-a="importSheet">Import…</button>`}</div>`}</div>`
     : html`<div class="sh-empty"><b>No song is open</b><span>${librarySongs().length ? 'Pick a song on the left to see its slides.' : 'This library has no songs yet.'}</span><div>${canMake() ? html`<button class="btn primary" data-a="newSong">${I.plus} New song</button>` : ''}${onApp() ? '' : html`<button class="btn" data-a="importSheet">Import…</button>`}</div></div>`);
-  keepTile(ds); sizeTail();
+  keepTile(ds); sizeTail(); placeAfter(place);
   if (state.mediaLook === 3) put('foot', '');
   else if (state.mediaLook === 2) put('foot', html`<button class="mh-key mh-pick" data-a="menu:transAll" aria-haspopup="menu" title="How slides and media go on screen"><span>Transitions</span>${I.chev}</button>
     ${DOC.versions.length ? html`<button class="btn sh-vbtn ${state.version ? 'lit' : ''}" data-a="menu:version" title="Theme version: ${state.version ? `the ${versionName(state.version.id)} version is on` : 'the usual look'}" aria-label="Theme version">${I.theme}<i class="chev">▾</i></button>` : ''}<span class="sp"></span>
@@ -5801,6 +5823,7 @@ function dropFor(el, e = {}) {      // what dropping here would do, or null
 const clearDropMarks = () => document.querySelectorAll('.dropping').forEach(x => x.classList.remove('dropping', 'drop-after', 'drop-across', 'drop-into'));
 document.addEventListener('dragstart', e => {
   const d = dragOf(e.target); if (!d) return;
+  if (d.kind === 'slide' && onApp() && byFinger()) { pressed.long = true; return e.preventDefault(); }      // slides are put in another order at the computer: a finger held on one is a press (longPress, in main.js)
   d.x = e.clientX; d.y = e.clientY;
   dragging = d; d.list = state.src.id; d.el.classList.add('drag-src'); document.body.classList.add('is-dragging'); if (d.kind === 'song') document.body.classList.add('is-dragging-song'); if (d.kind === 'find') document.body.classList.add('is-dragging-find');      // the find list stays open; the chooser shows for songs from the song list only
   try { e.dataTransfer.setData('text/plain', d.el.dataset.drag); e.dataTransfer.effectAllowed = 'copyMove'; } catch (_) { /* a scripted drag has no data transfer */ }
@@ -10288,7 +10311,7 @@ UI.set(window.SP_LANGUAGE || new URLSearchParams(location.search).get('uilang') 
 
 const REMOTE_MODE = window.SP_REMOTE === true ? 'app' : window.SP_REMOTE === 'fixture' || new URLSearchParams(location.search).get('remote') === 'fixture' ? 'fixture' : null;
 const REMOTE = { uploads: [], queue: [], lastStep: 0, libs: {}, on: false, mode: null, socket: null, epoch: null, version: 0, parts: {}, you: null, offset: 0, nextId: 1, waiting: new Map(), overdue: new Set(), clock: null, heard: 0, since: 0, retry: 500,
-  preview: null, lastBeat: 0, watch: 0, status: 'off', sent: [], slides: new Map(), loading: new Set(), lists: {}, library: null, refusedEdit: false };
+  preview: null, lastBeat: 0, watch: 0, status: 'off', sent: [], slides: new Map(), loading: new Set(), lists: {}, library: null, refusedEdit: false, gone: { from: 0, until: 0, slide: null } };
 // A press the app hasn't answered for NO_ANSWER ms: the page says so and takes no more presses until it is answered, except what
 // takes something off the screens (takesOff). It is longer than
 // the 5 seconds the app itself may wait for a video input's first picture or for a track, and than the time after which the app refuses a press that was on its way too long (LATE_AFTER, 3 seconds): a press this page has given up on
@@ -10357,6 +10380,12 @@ function remoteAgainIn(ms) {
   clearTimeout(REMOTE.again);
   REMOTE.again = setTimeout(() => { REMOTE.again = 0; if (REMOTE.on && !REMOTE.socket && REMOTE.status !== 'stopped' && !REMOTE.out) remoteConnect(); }, ms);
 }
+// How long this page missed what went on: out of sight or without a connection since `from`, until it has caught up (the first state on a new connection; on
+// the one it had, the answer to remoteWake's beat, which comes after all that waited) and that is drawn. The phone's list goes by it (main.js): `slide` is the one on screen as it went, and where it stood, if it was in sight.
+const REMOTE_DRAWN = 1000;
+const remoteAway = () => { const g = REMOTE.gone; if (g.until !== Infinity) Object.assign(g, { slide: phStands() || (Date.now() < g.until ? g.slide : null), from: Date.now() }); g.until = Infinity; };      // (gone again before what it missed was drawn: as it went the first time)
+const remoteCaughtUp = () => { if (REMOTE.gone.until === Infinity && document.visibilityState !== 'hidden') REMOTE.gone.until = Date.now() + REMOTE_DRAWN; };
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') remoteAway(); });
 document.addEventListener('visibilitychange', remoteWake); window.addEventListener('online', remoteWake);
 window.addEventListener('pageshow', e => { if (e.persisted) remoteWake(); });      // brought back whole by the browser's Back; a page just loaded is connecting already
 function remoteConnect() {
@@ -10375,8 +10404,9 @@ function remoteConnect() {
     ws.heard = true;
     if (typeof e.data !== 'string') return remotePicture(e.data);
     let m; try { m = JSON.parse(e.data); } catch (_) { return; }
-    if (ws.asked && m.id === ws.asked && m.type !== 'reply') ws.asked = 0;      // remoteWake's beat, or an app from before it saying that it doesn't know it
-    remoteTake(m);
+    let caught = !ws.told && (m.type === 'snapshot' || m.type === 'change'); if (caught) ws.told = true;
+    if (ws.asked && m.id === ws.asked && m.type !== 'reply') { ws.asked = 0; caught = true; }      // remoteWake's beat, or an app from before it saying that it doesn't know it
+    remoteTake(m); if (caught) remoteCaughtUp();
   });
   ws.addEventListener('close', e => {
     // Disconnected or signed out at the computer while the network was silent: it is said on the connection this page let go of,
@@ -10386,7 +10416,7 @@ function remoteConnect() {
   });
 }
 function remoteGone(ws, code) {
-  if (REMOTE.socket !== ws) return;
+  if (REMOTE.socket !== ws) return; remoteAway();
   for (const [, done] of REMOTE.waiting) done({ ok: false, text: 'Not connected to SoftPresenter.' });      // not that they didn't get there: one may have, with only its answer lost
   REMOTE.waiting.clear(); REMOTE.overdue.clear(); REMOTE.stepAgain = 0; REMOTE.socket = null; REMOTE.left = remoteItemUp();
   if (REMOTE.out) return;      // this page is signed out of the room already: nothing to reconnect
@@ -11629,7 +11659,7 @@ const samePress = (p, el) => { const name = el.dataset.a.split(':')[0]; if (p.a 
   if (!PRESS_STEPS.has(name) && !PRESS_SHOWS.has(name)) return true;
   if (PRESS_STEPS.has(name)) return !p.a || p.a === el.dataset.a;      // a tap just beside a key: a phone gives it to the nearest one
   return p.a === el.dataset.a && (p.text === el.textContent && (!p.pic || !pressPic(el) || p.pic === pressPic(el))); };
-const pressOf = e => { const el = e.target.closest && e.target.closest('[data-a]'); pressed = el ? { a: el.dataset.a, ref: el.dataset.ref, text: el.textContent, pic: pressPic(el), on: switchOn(el.dataset.a), up: 0 } : { a: '', up: 0 }; };
+const pressOf = e => { const el = e.target.closest && e.target.closest('[data-a]'); pressed = el ? { a: el.dataset.a, ref: el.dataset.ref, text: el.textContent, pic: pressPic(el), on: switchOn(el.dataset.a), up: 0, by: e.pointerType } : { a: '', up: 0 }; };
 document.addEventListener('keydown', () => { if (pressed && pressed.up && !lifted) pressed = null; }, true);      // a press dragged off its key isn't held against the keyboard
 // The key pressed, once what waited for the press is drawn: the page may stand otherwise by now, and what a key does is said by the page of now. A slide is
 // found again by its id (tileNow) and a verse by its reference, wherever they stand, if they still have the words that were read; any other key is the one that does the same.
@@ -11656,32 +11686,50 @@ function clicked(e) {
   if (!el) { if (e.target.id === 'scrim') document.body.classList.remove('nav-open'); if (e.target.id === 'sheet') closeSheet(); return; }
   if (el.disabled) return;
   if (pressed && !samePress(pressed, el)) { pressed = null; return render(); }      // nothing goes up, and the next tap finds the page as it is
-  const now = pressedNow(el); if (!now || now.el.disabled || (pressed && !samePress(pressed, now.el))) { pressed = null; return; }
+  const early = pressed && pressed.early, now = pressedNow(el); if (!now || now.el.disabled || (pressed && !samePress(pressed, now.el))) { pressed = null; return; }
+  if (early && now.el.closest('#slides') && PRESS_SHOWS.has(now.a.split(':')[0])) { pressed = null; Object.assign(slidePress, { gap: FOLLOW_MOST / 2, again: true }); return; }      // the page has just moved the list: the finger was on its way to what stood there (as with a verse: phBTap). The list then stays the longest, also after another try: how soon that comes is no rhythm
   act(now.a, now.el, e); pressed = null;
   flushRender();
 }
 // A press lasts until its click: what waits for it (flushRender) would else take the key away in between. A mouse's click comes with its release; a finger's or a pen's is an
 // event of its own, a moment later, and none comes after a long press: then the press is over CLICK_COMES after it lifts. A scroll or a drag cancels it at once, and so do a
 // menu and leaving the page, which can keep the release to themselves. Only the main button presses: another gives no click.
+// A finger held on a key for half a second is a long press to Chrome on Android: it says so with a contextmenu, and gives no click as the finger lifts. It is still that
+// press: let go on the key it began on, it gets its click from here (letGo), and one of the browser's own after that is the same press again. Where the long press opened a menu
+// of the page's, began a drag, or the finger went elsewhere, there is none.
 const CLICK_COMES = 400;
-let lifted = 0, rests = 0, pointerId = null;      // the timers that run from the release on, and from the press (PRESS_HOLDS); and whose press it is: a second finger neither takes nor ends the first one's
+// Presses on the list of slides, as the page may move it only when none is about to come (phFollow, below): one is down, which fingers are on it (one that scrolls is no press any more),
+// when the last one was over, when it began and how long after the one before it, that this one showed nothing and is made again, and when the page moved the list
+const slidePress = { on: false, fingers: new Set(), at: 0, began: 0, gap: 0, again: false, moved: 0 };
+let given = null, lifted = 0, rests = 0, pointerId = null;      // the timers that run from the release on, and from the press (PRESS_HOLDS); and whose press it is: a second finger neither takes nor ends the first one's
 // The keyboard doesn't stay on what was pressed, or Enter would press that again and not show the slide chosen. A key reached with Tab keeps it; and Next, Previous and
 // the Clear keys once clicked, as pressing them again does no harm, until a slide is marked for Enter (chosen, in core.js).
-const pointerGone = clicked => { let key = pointerEl && pointerEl.closest && pointerEl.closest('button, summary, a, [role="button"]'); if (key && clicked === true && key.matches(STEP_KEYS)) key = null; clearTimeout(lifted); clearTimeout(rests); lifted = 0; pointerHeld = false; pointerEl = null;
+const pointerGone = clicked => { let key = pointerEl && pointerEl.closest && pointerEl.closest('button, summary, a, [role="button"]'); if (key && clicked === true && key.matches(STEP_KEYS)) key = null; clearTimeout(lifted); clearTimeout(rests); lifted = 0; pointerHeld = false; pointerEl = null; if (slidePress.on) Object.assign(slidePress, { on: false, at: Date.now() });
   setTimeout(() => { if (key && document.activeElement === key) key.blur(); flushRender(); }, 0); };
-document.addEventListener('pointerdown', e => { if (dragging) dragOver(); if (e.button > 0 || (pointerHeld && !lifted && e.pointerId !== pointerId && !e.isPrimary)) return; pointerId = e.pointerId; pressOf(e); clearTimeout(lifted); clearTimeout(rests); lifted = 0; pointerHeld = pressHolds = true; pointerEl = e.target;
+document.addEventListener('pointerdown', e => { if (dragging) dragOver(); if (e.button > 0 || (pointerHeld && !lifted && e.pointerId !== pointerId && !e.isPrimary)) return; pointerId = e.pointerId; given = null; pressOf(e); const now = Date.now(); slidePress.on = !!(e.target.closest && e.target.closest('#slides')); if (slidePress.on) Object.assign(slidePress, { began: now, gap: slidePress.again ? slidePress.gap : now - slidePress.began, again: false }); pressed.early = now - slidePress.moved < PH_B_SHIFT; clearTimeout(lifted); clearTimeout(rests); lifted = 0; pointerHeld = pressHolds = true; pointerEl = e.target;
   rests = setTimeout(() => { pressHolds = false; flushRender(); }, PRESS_HOLDS); }, true);
 document.addEventListener('pointerup', e => { if (e.pointerId !== pointerId) return; if (pressed) pressed.up = e.timeStamp; clearTimeout(lifted); lifted = setTimeout(pointerGone, e.pointerType === 'touch' || e.pointerType === 'pen' ? CLICK_COMES : 0); }, true);
-document.addEventListener('click', e => { if (lifted && e.detail) pointerGone(true); }, true);      // before the click does anything: what it changes is drawn at once
+document.addEventListener('click', e => { if (given && e !== given && e.detail && e.timeStamp - given.timeStamp < 1000) { e.stopImmediatePropagation(); return e.preventDefault(); } if (lifted && e.detail) pointerGone(true); }, true);      // before the click does anything: what it changes is drawn at once
+// The end of a touch is told to what the finger came down on, which may be out of the page by then; and it can be lost: a finger that comes down alone, anywhere, is the only one there is.
+const fingerUp = e => { for (const t of e.changedTouches) slidePress.fingers.delete(t.identifier); if (!slidePress.fingers.size) slidePress.at = Date.now(); };
+document.addEventListener('touchstart', e => { if (e.touches.length === 1) slidePress.fingers.clear(); if (!e.target.closest || !e.target.closest('#slides')) return;
+  for (const t of e.changedTouches) slidePress.fingers.add(t.identifier); for (const how of ['touchend', 'touchcancel']) e.target.addEventListener(how, fingerUp); }, { capture: true, passive: true });
 const pressEnds = () => { pressed = null; pointerGone(); };
-document.addEventListener('pointercancel', e => { if (e.pointerId === pointerId) pressEnds(); }, true); document.addEventListener('contextmenu', e => { if (e.button === 2 && !pointerEl) pointerEl = e.target; pressEnds(); }, true);      // a right-click leaves the keyboard on a key too
-document.addEventListener('visibilitychange', () => { if (document.hidden) pressEnds(); }); window.addEventListener('blur', pointerGone);
+const byFinger = () => !!pressed && (pressed.by === 'touch' || pressed.by === 'pen');
+const longPress = e => { const el = e.target.closest && e.target.closest('[data-a]'); return !!el && byFinger() && pressed.a === el.dataset.a && pointerHeld && !lifted && e.button !== 2 && !e.target.closest('input, textarea, select'); };
+// (a finger's release is told to the key it pressed, wherever the finger is by then: so what is under it is asked for. One that began a drag and is let go where it was isn't told of the drag's end)
+const letGo = e => { if (dragging) dragOver(); if (e.pointerId !== pointerId || !pressed || !pressed.long) return; const at = document.elementFromPoint(e.clientX, e.clientY), el = at && at.closest('[data-a]');
+  if (el && el.dataset.a === pressed.a) { given = new MouseEvent('click', { bubbles: true, cancelable: true, view: window, detail: 1, clientX: e.clientX, clientY: e.clientY }); el.dispatchEvent(given); } };
+window.addEventListener('pointerup', letGo);      // after all that the release itself does, as a click is
+document.addEventListener('pointercancel', e => { if (e.pointerId === pointerId) pressEnds(); }, true); document.addEventListener('contextmenu', e => { if (longPress(e)) { pressed.long = true; return e.preventDefault(); } if (e.button === 2 && !pointerEl) pointerEl = e.target; pressEnds(); }, true);      // a right-click leaves the keyboard on a key too
+document.addEventListener('visibilitychange', () => { if (document.hidden) { pressEnds(); slidePress.fingers.clear(); } }); window.addEventListener('blur', pointerGone);
 document.addEventListener('contextmenu', e => {
   const el = e.target.closest('[data-m]'); if (!el) return;
   e.preventDefault();
   if (phApp()) return;      // a phone on the real page: a long press opens no menu
   const [kind, ...rest] = el.dataset.m.split(':'), args = rest.join(':').split(',');
-  if (M[kind]) openMenu(M[kind](args), e.clientX, e.clientY);
+  const was = state.menu; if (M[kind]) openMenu(M[kind](args), e.clientX, e.clientY);
+  if (state.menu !== was) pressEnds();      // a finger's long press was for the menu
 });
 document.addEventListener('change', e => {
   if (e.target.matches('select, input[type=range]') && !e.target.closest('#sheet') && !(Date.now() - (e.target.keyedAt || 0) < 1000)) setTimeout(() => e.target.blur(), 0);      // (a slider moved by its own keys keeps the keyboard: see keydown)      // so the arrow keys go back to running the show
@@ -12181,13 +12229,49 @@ const phView = v => { document.body.classList.toggle('ph-grid', v === 'grid'); t
   { const b = document.createElement('button'); b.textContent = 'Edit'; b.dataset.a = 'phWords'; b.className = 'ph-edkey' + (state.phWords ? ' on' : ''); b.setAttribute('aria-pressed', String(!!state.phWords)); box.append(b); } };
 A.phView = ([v]) => phView(v);
 // On the phone the slide Next goes to is marked, so the key's result is seen before it is pressed: the slide after the one on screen, in the order shown.
-{ let due = false, seen = ''; const mark = () => { due = false; if (!document.body.classList.contains('ph2')) return; const all = [...document.querySelectorAll('#slides .slide[data-a^="go"]')], at = all.findIndex(e => e.classList.contains('live')), next = at >= 0 ? all[at + 1] : null;
+// Once for each slide that goes on screen the one after it is brought into view too, as far as the one on screen stays in view. A tap on a slide may be followed by the next at once, aimed
+// where the list stood: so the list waits until no press and no scroll has come for a while, and no finger is on it. Next and the computer don't touch the list, and it goes along with
+// them at once if so, however far that is by then. Whoever scrolls the list meanwhile has chosen its place, until a slide goes up in what is in sight there, or right after it.
+// How long: twice the time between the last two presses, so that it never moves just before the next tap of a steady rhythm. Two presses further apart than FOLLOW_APART are no
+// rhythm, or one so slow that the list has moved long before the next.
+const FOLLOW_LEAST = 1500, FOLLOW_MOST = 5000, FOLLOW_APART = 4000, FOLLOW_NEW = 2500;
+const followRest = () => slidePress.gap > FOLLOW_APART ? FOLLOW_NEW : Math.max(FOLLOW_LEAST, Math.min(FOLLOW_MOST, 2 * slidePress.gap));
+const phTiles = () => { const all = [...document.querySelectorAll('#slides .slide[data-a^="go"]')], at = all.findIndex(e => e.classList.contains('live')); return { all, at, live: all[at], next: at >= 0 ? all[at + 1] : null, before: all[at - 1] }; };
+// The slide that went up since which the list waits, and where it stood: elsewhere by now, the list was scrolled, by hand or as an item was opened. (What is drawn anew above it leaves it there: placeAfter.)
+let follow = null, followLater = 0;
+const tileTop = a => { const el = document.querySelector(`#slides [data-a="${a}"]`), box = $('slides'); return el && box.clientHeight ? el.getBoundingClientRect().top - box.getBoundingClientRect().top : NaN; };
+const tileStays = p => { const now = p && tileNow(p.tile); return !!now && Math.abs(tileTop(now.a) - p.top) < 3; }, followStays = () => tileStays(follow);
+const inSight = e => { const b = $('slides').getBoundingClientRect(), r = e && e.getBoundingClientRect(); return !!r && r.bottom > b.top && r.top < b.bottom; };
+const tileAt = el => { const tile = tileRead(el.dataset.a); return tile && { tile, top: tileTop(tile.a) }; };
+const phStands = () => { const { live } = phTiles(); return followStays() ? follow : inSight(live) ? tileAt(live) : null; };      // the slide on screen, or the one the list waits by
+function phFollow() {
+  clearTimeout(followLater); if (!followStays()) { follow = null; return; }
+  const rest = slidePress.on || slidePress.fingers.size ? FOLLOW_LEAST : Math.max(slidePress.at, brNow.scrolled) + followRest() - Date.now(); if (rest > 0) { followLater = setTimeout(phFollow, rest); return; }
+  follow = null; phBring();
+}
+function phBring(up) {      // `up`: also when it is above
+  const box = $('slides'), { live, next } = phTiles(); if (!live || !box.clientHeight || !matchMedia(PH_QUERY).matches) return;
+  const b = box.getBoundingClientRect(), top = live.getBoundingClientRect().top - b.top - 60, by = up && top < 0 ? top : Math.min((next || live).getBoundingClientRect().bottom - b.bottom + 12, top), was = box.scrollTop, stood = tileStays(REMOTE.gone.slide);
+  if (by > 0 || up) { box.scrollTop += by; if (stood) REMOTE.gone.slide = phStands();      // moved by the page itself, nobody left it
+    if (Math.abs(box.scrollTop - was) > 1) slidePress.moved = Date.now(); }
+}
+// A slide that goes up elsewhere while the list waits, put up at the computer, is no reason to leave where a finger is about to tap: the list waits on only for one in sight, or next in order
+// (or a few on: several Nexts can come between two drawings). A phone that was locked or without the network, though, comes back to a slide that went out of its sight meanwhile: with what it
+// missed the list goes to it, at once, if the slide that was on screen as the phone went still stands where it stood in sight: who had left it before, or since, stays there, and so does who touches the list.
+let followWas = null;
+const FOLLOW_NEXTS = 3;
+const phReturned = () => { const g = REMOTE.gone; return Date.now() < g.until && !slidePress.on && !slidePress.fingers.size && slidePress.began <= g.from && tileStays(g.slide); };
+function phWentUp({ all, at, live, before }) {
+  const tile = tileRead(live.dataset.a);
+  const last = followWas && tileNow(followWas), was = last ? all.findIndex(e => e.dataset.a === last.a) : -1, onward = was >= 0 && at > was && at <= was + FOLLOW_NEXTS; followWas = tile;
+  if (followStays() && (inSight(live) || onward)) return;      // waited for since one before it, with no scroll in between
+  follow = inSight(live) || inSight(before) ? tileAt(live) : null; if (!follow && phReturned()) phBring(true);
+}
+{ let due = false, seen = ''; const mark = () => { due = false; if (!document.body.classList.contains('ph2')) return; const tiles = phTiles(), { at, live, next } = tiles;
     try { phRemoteDraw(); } catch (e) { console.error(e); }
     for (const e of document.querySelectorAll('#slides .ph-next')) if (e !== next) e.classList.remove('ph-next'); if (next && !next.classList.contains('ph-next')) next.classList.add('ph-next');
     const d = state.on && state.live, up = d ? `${d.deck.startsWith('lib-') ? state.on.title : d.deck},${state.on.n}` : '', fresh = up !== seen; if (!up || (at >= 0 && $('slides').clientHeight)) seen = up;      // by what it is: its tile is another at each redraw
-    if (fresh && next && matchMedia(PH_QUERY).matches && at >= 0) {      // once for each slide that goes on screen: bring the one after it into view too, as far as the one on screen stays in view
-      const box = $('slides'), b = box.getBoundingClientRect(), n = next.getBoundingClientRect(), l = all[at].getBoundingClientRect(), by = Math.min(n.bottom - b.bottom + 12, l.top - b.top - 60);
-      if (l.top >= b.top && l.bottom <= b.bottom && by > 0) box.scrollTop += by; } };
+    if (fresh && live && $('slides').clientHeight) phWentUp(tiles); if (fresh) phFollow(); };
   addEventListener('DOMContentLoaded', () => { new MutationObserver(() => { if (!due) { due = true; requestAnimationFrame(mark); } }).observe($('slides'), { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] }); mark(); }); if (document.readyState !== 'loading') dispatchEvent(new Event('DOMContentLoaded')); }
 // A tap on the phone's small picture of what is on screen makes it wide.
 const PH_NARROW = matchMedia(PH_QUERY); PH_NARROW.addEventListener('change', () => { if (!phBRemote()) return; if (state.mode === 'bible') render(); else if (!phApp() && document.body.dataset.ph === 'bible') A.mode(['bible']); });      // the Bible stays open as the window goes from one page to the other

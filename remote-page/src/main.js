@@ -21,7 +21,7 @@ const samePress = (p, el) => { const name = el.dataset.a.split(':')[0]; if (p.a 
   if (!PRESS_STEPS.has(name) && !PRESS_SHOWS.has(name)) return true;
   if (PRESS_STEPS.has(name)) return !p.a || p.a === el.dataset.a;      // a tap just beside a key: a phone gives it to the nearest one
   return p.a === el.dataset.a && (p.text === el.textContent && (!p.pic || !pressPic(el) || p.pic === pressPic(el))); };
-const pressOf = e => { const el = e.target.closest && e.target.closest('[data-a]'); pressed = el ? { a: el.dataset.a, ref: el.dataset.ref, text: el.textContent, pic: pressPic(el), on: switchOn(el.dataset.a), up: 0 } : { a: '', up: 0 }; };
+const pressOf = e => { const el = e.target.closest && e.target.closest('[data-a]'); pressed = el ? { a: el.dataset.a, ref: el.dataset.ref, text: el.textContent, pic: pressPic(el), on: switchOn(el.dataset.a), up: 0, by: e.pointerType } : { a: '', up: 0 }; };
 document.addEventListener('keydown', () => { if (pressed && pressed.up && !lifted) pressed = null; }, true);      // a press dragged off its key isn't held against the keyboard
 // The key pressed, once what waited for the press is drawn: the page may stand otherwise by now, and what a key does is said by the page of now. A slide is
 // found again by its id (tileNow) and a verse by its reference, wherever they stand, if they still have the words that were read; any other key is the one that does the same.
@@ -48,32 +48,50 @@ function clicked(e) {
   if (!el) { if (e.target.id === 'scrim') document.body.classList.remove('nav-open'); if (e.target.id === 'sheet') closeSheet(); return; }
   if (el.disabled) return;
   if (pressed && !samePress(pressed, el)) { pressed = null; return render(); }      // nothing goes up, and the next tap finds the page as it is
-  const now = pressedNow(el); if (!now || now.el.disabled || (pressed && !samePress(pressed, now.el))) { pressed = null; return; }
+  const early = pressed && pressed.early, now = pressedNow(el); if (!now || now.el.disabled || (pressed && !samePress(pressed, now.el))) { pressed = null; return; }
+  if (early && now.el.closest('#slides') && PRESS_SHOWS.has(now.a.split(':')[0])) { pressed = null; Object.assign(slidePress, { gap: FOLLOW_MOST / 2, again: true }); return; }      // the page has just moved the list: the finger was on its way to what stood there (as with a verse: phBTap). The list then stays the longest, also after another try: how soon that comes is no rhythm
   act(now.a, now.el, e); pressed = null;
   flushRender();
 }
 // A press lasts until its click: what waits for it (flushRender) would else take the key away in between. A mouse's click comes with its release; a finger's or a pen's is an
 // event of its own, a moment later, and none comes after a long press: then the press is over CLICK_COMES after it lifts. A scroll or a drag cancels it at once, and so do a
 // menu and leaving the page, which can keep the release to themselves. Only the main button presses: another gives no click.
+// A finger held on a key for half a second is a long press to Chrome on Android: it says so with a contextmenu, and gives no click as the finger lifts. It is still that
+// press: let go on the key it began on, it gets its click from here (letGo), and one of the browser's own after that is the same press again. Where the long press opened a menu
+// of the page's, began a drag, or the finger went elsewhere, there is none.
 const CLICK_COMES = 400;
-let lifted = 0, rests = 0, pointerId = null;      // the timers that run from the release on, and from the press (PRESS_HOLDS); and whose press it is: a second finger neither takes nor ends the first one's
+// Presses on the list of slides, as the page may move it only when none is about to come (phFollow, below): one is down, which fingers are on it (one that scrolls is no press any more),
+// when the last one was over, when it began and how long after the one before it, that this one showed nothing and is made again, and when the page moved the list
+const slidePress = { on: false, fingers: new Set(), at: 0, began: 0, gap: 0, again: false, moved: 0 };
+let given = null, lifted = 0, rests = 0, pointerId = null;      // the timers that run from the release on, and from the press (PRESS_HOLDS); and whose press it is: a second finger neither takes nor ends the first one's
 // The keyboard doesn't stay on what was pressed, or Enter would press that again and not show the slide chosen. A key reached with Tab keeps it; and Next, Previous and
 // the Clear keys once clicked, as pressing them again does no harm, until a slide is marked for Enter (chosen, in core.js).
-const pointerGone = clicked => { let key = pointerEl && pointerEl.closest && pointerEl.closest('button, summary, a, [role="button"]'); if (key && clicked === true && key.matches(STEP_KEYS)) key = null; clearTimeout(lifted); clearTimeout(rests); lifted = 0; pointerHeld = false; pointerEl = null;
+const pointerGone = clicked => { let key = pointerEl && pointerEl.closest && pointerEl.closest('button, summary, a, [role="button"]'); if (key && clicked === true && key.matches(STEP_KEYS)) key = null; clearTimeout(lifted); clearTimeout(rests); lifted = 0; pointerHeld = false; pointerEl = null; if (slidePress.on) Object.assign(slidePress, { on: false, at: Date.now() });
   setTimeout(() => { if (key && document.activeElement === key) key.blur(); flushRender(); }, 0); };
-document.addEventListener('pointerdown', e => { if (dragging) dragOver(); if (e.button > 0 || (pointerHeld && !lifted && e.pointerId !== pointerId && !e.isPrimary)) return; pointerId = e.pointerId; pressOf(e); clearTimeout(lifted); clearTimeout(rests); lifted = 0; pointerHeld = pressHolds = true; pointerEl = e.target;
+document.addEventListener('pointerdown', e => { if (dragging) dragOver(); if (e.button > 0 || (pointerHeld && !lifted && e.pointerId !== pointerId && !e.isPrimary)) return; pointerId = e.pointerId; given = null; pressOf(e); const now = Date.now(); slidePress.on = !!(e.target.closest && e.target.closest('#slides')); if (slidePress.on) Object.assign(slidePress, { began: now, gap: slidePress.again ? slidePress.gap : now - slidePress.began, again: false }); pressed.early = now - slidePress.moved < PH_B_SHIFT; clearTimeout(lifted); clearTimeout(rests); lifted = 0; pointerHeld = pressHolds = true; pointerEl = e.target;
   rests = setTimeout(() => { pressHolds = false; flushRender(); }, PRESS_HOLDS); }, true);
 document.addEventListener('pointerup', e => { if (e.pointerId !== pointerId) return; if (pressed) pressed.up = e.timeStamp; clearTimeout(lifted); lifted = setTimeout(pointerGone, e.pointerType === 'touch' || e.pointerType === 'pen' ? CLICK_COMES : 0); }, true);
-document.addEventListener('click', e => { if (lifted && e.detail) pointerGone(true); }, true);      // before the click does anything: what it changes is drawn at once
+document.addEventListener('click', e => { if (given && e !== given && e.detail && e.timeStamp - given.timeStamp < 1000) { e.stopImmediatePropagation(); return e.preventDefault(); } if (lifted && e.detail) pointerGone(true); }, true);      // before the click does anything: what it changes is drawn at once
+// The end of a touch is told to what the finger came down on, which may be out of the page by then; and it can be lost: a finger that comes down alone, anywhere, is the only one there is.
+const fingerUp = e => { for (const t of e.changedTouches) slidePress.fingers.delete(t.identifier); if (!slidePress.fingers.size) slidePress.at = Date.now(); };
+document.addEventListener('touchstart', e => { if (e.touches.length === 1) slidePress.fingers.clear(); if (!e.target.closest || !e.target.closest('#slides')) return;
+  for (const t of e.changedTouches) slidePress.fingers.add(t.identifier); for (const how of ['touchend', 'touchcancel']) e.target.addEventListener(how, fingerUp); }, { capture: true, passive: true });
 const pressEnds = () => { pressed = null; pointerGone(); };
-document.addEventListener('pointercancel', e => { if (e.pointerId === pointerId) pressEnds(); }, true); document.addEventListener('contextmenu', e => { if (e.button === 2 && !pointerEl) pointerEl = e.target; pressEnds(); }, true);      // a right-click leaves the keyboard on a key too
-document.addEventListener('visibilitychange', () => { if (document.hidden) pressEnds(); }); window.addEventListener('blur', pointerGone);
+const byFinger = () => !!pressed && (pressed.by === 'touch' || pressed.by === 'pen');
+const longPress = e => { const el = e.target.closest && e.target.closest('[data-a]'); return !!el && byFinger() && pressed.a === el.dataset.a && pointerHeld && !lifted && e.button !== 2 && !e.target.closest('input, textarea, select'); };
+// (a finger's release is told to the key it pressed, wherever the finger is by then: so what is under it is asked for. One that began a drag and is let go where it was isn't told of the drag's end)
+const letGo = e => { if (dragging) dragOver(); if (e.pointerId !== pointerId || !pressed || !pressed.long) return; const at = document.elementFromPoint(e.clientX, e.clientY), el = at && at.closest('[data-a]');
+  if (el && el.dataset.a === pressed.a) { given = new MouseEvent('click', { bubbles: true, cancelable: true, view: window, detail: 1, clientX: e.clientX, clientY: e.clientY }); el.dispatchEvent(given); } };
+window.addEventListener('pointerup', letGo);      // after all that the release itself does, as a click is
+document.addEventListener('pointercancel', e => { if (e.pointerId === pointerId) pressEnds(); }, true); document.addEventListener('contextmenu', e => { if (longPress(e)) { pressed.long = true; return e.preventDefault(); } if (e.button === 2 && !pointerEl) pointerEl = e.target; pressEnds(); }, true);      // a right-click leaves the keyboard on a key too
+document.addEventListener('visibilitychange', () => { if (document.hidden) { pressEnds(); slidePress.fingers.clear(); } }); window.addEventListener('blur', pointerGone);
 document.addEventListener('contextmenu', e => {
   const el = e.target.closest('[data-m]'); if (!el) return;
   e.preventDefault();
   if (phApp()) return;      // a phone on the real page: a long press opens no menu
   const [kind, ...rest] = el.dataset.m.split(':'), args = rest.join(':').split(',');
-  if (M[kind]) openMenu(M[kind](args), e.clientX, e.clientY);
+  const was = state.menu; if (M[kind]) openMenu(M[kind](args), e.clientX, e.clientY);
+  if (state.menu !== was) pressEnds();      // a finger's long press was for the menu
 });
 document.addEventListener('change', e => {
   if (e.target.matches('select, input[type=range]') && !e.target.closest('#sheet') && !(Date.now() - (e.target.keyedAt || 0) < 1000)) setTimeout(() => e.target.blur(), 0);      // (a slider moved by its own keys keeps the keyboard: see keydown)      // so the arrow keys go back to running the show
@@ -573,13 +591,49 @@ const phView = v => { document.body.classList.toggle('ph-grid', v === 'grid'); t
   { const b = document.createElement('button'); b.textContent = 'Edit'; b.dataset.a = 'phWords'; b.className = 'ph-edkey' + (state.phWords ? ' on' : ''); b.setAttribute('aria-pressed', String(!!state.phWords)); box.append(b); } };
 A.phView = ([v]) => phView(v);
 // On the phone the slide Next goes to is marked, so the key's result is seen before it is pressed: the slide after the one on screen, in the order shown.
-{ let due = false, seen = ''; const mark = () => { due = false; if (!document.body.classList.contains('ph2')) return; const all = [...document.querySelectorAll('#slides .slide[data-a^="go"]')], at = all.findIndex(e => e.classList.contains('live')), next = at >= 0 ? all[at + 1] : null;
+// Once for each slide that goes on screen the one after it is brought into view too, as far as the one on screen stays in view. A tap on a slide may be followed by the next at once, aimed
+// where the list stood: so the list waits until no press and no scroll has come for a while, and no finger is on it. Next and the computer don't touch the list, and it goes along with
+// them at once if so, however far that is by then. Whoever scrolls the list meanwhile has chosen its place, until a slide goes up in what is in sight there, or right after it.
+// How long: twice the time between the last two presses, so that it never moves just before the next tap of a steady rhythm. Two presses further apart than FOLLOW_APART are no
+// rhythm, or one so slow that the list has moved long before the next.
+const FOLLOW_LEAST = 1500, FOLLOW_MOST = 5000, FOLLOW_APART = 4000, FOLLOW_NEW = 2500;
+const followRest = () => slidePress.gap > FOLLOW_APART ? FOLLOW_NEW : Math.max(FOLLOW_LEAST, Math.min(FOLLOW_MOST, 2 * slidePress.gap));
+const phTiles = () => { const all = [...document.querySelectorAll('#slides .slide[data-a^="go"]')], at = all.findIndex(e => e.classList.contains('live')); return { all, at, live: all[at], next: at >= 0 ? all[at + 1] : null, before: all[at - 1] }; };
+// The slide that went up since which the list waits, and where it stood: elsewhere by now, the list was scrolled, by hand or as an item was opened. (What is drawn anew above it leaves it there: placeAfter.)
+let follow = null, followLater = 0;
+const tileTop = a => { const el = document.querySelector(`#slides [data-a="${a}"]`), box = $('slides'); return el && box.clientHeight ? el.getBoundingClientRect().top - box.getBoundingClientRect().top : NaN; };
+const tileStays = p => { const now = p && tileNow(p.tile); return !!now && Math.abs(tileTop(now.a) - p.top) < 3; }, followStays = () => tileStays(follow);
+const inSight = e => { const b = $('slides').getBoundingClientRect(), r = e && e.getBoundingClientRect(); return !!r && r.bottom > b.top && r.top < b.bottom; };
+const tileAt = el => { const tile = tileRead(el.dataset.a); return tile && { tile, top: tileTop(tile.a) }; };
+const phStands = () => { const { live } = phTiles(); return followStays() ? follow : inSight(live) ? tileAt(live) : null; };      // the slide on screen, or the one the list waits by
+function phFollow() {
+  clearTimeout(followLater); if (!followStays()) { follow = null; return; }
+  const rest = slidePress.on || slidePress.fingers.size ? FOLLOW_LEAST : Math.max(slidePress.at, brNow.scrolled) + followRest() - Date.now(); if (rest > 0) { followLater = setTimeout(phFollow, rest); return; }
+  follow = null; phBring();
+}
+function phBring(up) {      // `up`: also when it is above
+  const box = $('slides'), { live, next } = phTiles(); if (!live || !box.clientHeight || !matchMedia(PH_QUERY).matches) return;
+  const b = box.getBoundingClientRect(), top = live.getBoundingClientRect().top - b.top - 60, by = up && top < 0 ? top : Math.min((next || live).getBoundingClientRect().bottom - b.bottom + 12, top), was = box.scrollTop, stood = tileStays(REMOTE.gone.slide);
+  if (by > 0 || up) { box.scrollTop += by; if (stood) REMOTE.gone.slide = phStands();      // moved by the page itself, nobody left it
+    if (Math.abs(box.scrollTop - was) > 1) slidePress.moved = Date.now(); }
+}
+// A slide that goes up elsewhere while the list waits, put up at the computer, is no reason to leave where a finger is about to tap: the list waits on only for one in sight, or next in order
+// (or a few on: several Nexts can come between two drawings). A phone that was locked or without the network, though, comes back to a slide that went out of its sight meanwhile: with what it
+// missed the list goes to it, at once, if the slide that was on screen as the phone went still stands where it stood in sight: who had left it before, or since, stays there, and so does who touches the list.
+let followWas = null;
+const FOLLOW_NEXTS = 3;
+const phReturned = () => { const g = REMOTE.gone; return Date.now() < g.until && !slidePress.on && !slidePress.fingers.size && slidePress.began <= g.from && tileStays(g.slide); };
+function phWentUp({ all, at, live, before }) {
+  const tile = tileRead(live.dataset.a);
+  const last = followWas && tileNow(followWas), was = last ? all.findIndex(e => e.dataset.a === last.a) : -1, onward = was >= 0 && at > was && at <= was + FOLLOW_NEXTS; followWas = tile;
+  if (followStays() && (inSight(live) || onward)) return;      // waited for since one before it, with no scroll in between
+  follow = inSight(live) || inSight(before) ? tileAt(live) : null; if (!follow && phReturned()) phBring(true);
+}
+{ let due = false, seen = ''; const mark = () => { due = false; if (!document.body.classList.contains('ph2')) return; const tiles = phTiles(), { at, live, next } = tiles;
     try { phRemoteDraw(); } catch (e) { console.error(e); }
     for (const e of document.querySelectorAll('#slides .ph-next')) if (e !== next) e.classList.remove('ph-next'); if (next && !next.classList.contains('ph-next')) next.classList.add('ph-next');
     const d = state.on && state.live, up = d ? `${d.deck.startsWith('lib-') ? state.on.title : d.deck},${state.on.n}` : '', fresh = up !== seen; if (!up || (at >= 0 && $('slides').clientHeight)) seen = up;      // by what it is: its tile is another at each redraw
-    if (fresh && next && matchMedia(PH_QUERY).matches && at >= 0) {      // once for each slide that goes on screen: bring the one after it into view too, as far as the one on screen stays in view
-      const box = $('slides'), b = box.getBoundingClientRect(), n = next.getBoundingClientRect(), l = all[at].getBoundingClientRect(), by = Math.min(n.bottom - b.bottom + 12, l.top - b.top - 60);
-      if (l.top >= b.top && l.bottom <= b.bottom && by > 0) box.scrollTop += by; } };
+    if (fresh && live && $('slides').clientHeight) phWentUp(tiles); if (fresh) phFollow(); };
   addEventListener('DOMContentLoaded', () => { new MutationObserver(() => { if (!due) { due = true; requestAnimationFrame(mark); } }).observe($('slides'), { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] }); mark(); }); if (document.readyState !== 'loading') dispatchEvent(new Event('DOMContentLoaded')); }
 // A tap on the phone's small picture of what is on screen makes it wide.
 const PH_NARROW = matchMedia(PH_QUERY); PH_NARROW.addEventListener('change', () => { if (!phBRemote()) return; if (state.mode === 'bible') render(); else if (!phApp() && document.body.dataset.ph === 'bible') A.mode(['bible']); });      // the Bible stays open as the window goes from one page to the other
