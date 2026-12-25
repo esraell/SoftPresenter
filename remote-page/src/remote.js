@@ -430,7 +430,7 @@ function remoteLive() {
   const V = (REMOTE.parts.versions || {}).on; state.version = V && V.id ? { id: V.id, keep: !!V.keep, from: null } : null;
   if (!on) { state.on = null; state.live = null; }
   else {
-    const all = decks();
+    deckCache = null; const all = decks();      // never those of the last drawing: their songs may be under way again
     const deck = (Number.isInteger(L.live_item) && all.find(d => d.item && d.item.num === L.live_item)) || (on.id && all.find(d => d.song && d.song.appId === on.id)) || null;
     const s = (on.slide || 1) - 1, song = deck && deck.song, there = song && song.slides[s];
     const old = !!there && !song.loaded && slideWords(there) !== slideWords(wordsSlideFrom({ words: on.words })), sl = old ? null : there;      // slides from before: the one with this number may be another by now
