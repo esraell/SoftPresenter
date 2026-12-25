@@ -816,13 +816,21 @@ fn history(ui: &mut egui::Ui, page: &mut BiblePage, live: Option<usize>) -> Opti
     let bibles = page.bibles_in_use();
     let in_use: Vec<&Bible> = bibles.iter().map(|bible| bible.as_ref()).collect();
     let language = page.names_language();
+    // What each passage is counted in, and that Bible, which may no longer be in use.
+    let kept: Vec<_> = page.history.iter().map(|entry| entry.kept_in()).collect();
+    let kept: Vec<_> = (kept.into_iter())
+        .map(|kept_in| {
+            let own = kept_in.as_ref().and_then(|kept_in| page.counting_bible(kept_in));
+            (kept_in, own)
+        })
+        .collect();
     let today = jiff::ZonedDateTime::now().date();
     let mut chosen = None;
     let mut clear = false;
     egui::ScrollArea::vertical().id_salt("bible history").auto_shrink([false, false]).show(ui, |ui| {
         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
         let width = ui.available_width();
-        for (at, entry) in page.history.iter().enumerate() {
+        for (at, (entry, (kept_in, own))) in page.history.iter().zip(&kept).enumerate() {
             let rect = ui.allocate_space(vec2(width, 34.0)).1;
             if !ui.is_rect_visible(rect) {
                 continue;
@@ -839,12 +847,12 @@ fn history(ui: &mut egui::Ui, page: &mut BiblePage, live: Option<usize>) -> Opti
                 TEXT_FAINT,
             );
             // Named in the operator's language and its numbering, from what it was counted in.
-            let kept_in = entry.kept_in();
             let name = match in_use.first() {
                 None => entry.passage.clone(),
                 Some(lead) => {
-                    let counted =
-                        kept_in.as_ref().map_or((*lead).into(), |kept_in| kept_in.among(&entry.passage, &in_use));
+                    let counted = kept_in
+                        .as_ref()
+                        .map_or((*lead).into(), |kept_in| kept_in.among(&entry.passage, own.as_deref(), &in_use));
                     crate::bible::named_in(&entry.passage, counted, &language, &in_use, true)
                 }
             };
@@ -852,7 +860,7 @@ fn history(ui: &mut egui::Ui, page: &mut BiblePage, live: Option<usize>) -> Opti
             let galley = one_line(ui, &name, FontId::proportional(13.5), ink, when.min.x - 8.0 - rect.min.x - 10.0);
             ui.painter().galley(pos2(rect.min.x + 10.0, rect.center().y - galley.size().y / 2.0), galley, ink);
             if response.clicked() {
-                chosen = Some((entry.passage.clone(), kept_in));
+                chosen = Some((entry.passage.clone(), kept_in.clone()));
             }
         }
         ui.add_space(10.0);

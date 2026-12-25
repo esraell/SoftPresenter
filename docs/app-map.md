@@ -406,7 +406,8 @@ show from here. Only the keys that clear reach the screens (`home_key_command` i
   operator reads is numbered as its language numbers (`bible::named_in`). A playlist's passage
   and a history entry keep their numbering and the Bible they are counted in, which may have a few
   chapters in another numbering (`bible::KeptIn`, read by `SavedPassage::kept_in` and
-  `HistoryEntry::kept_in`; one kept before the Bible was is read by the first numbered so).
+  `HistoryEntry::kept_in`; a Bible no longer in use is still asked while it is installed, and one
+  kept before the Bible was noted is read by the one in use that names the book so).
 - What the operator reads (the reference field after a lookup, the books in the keypad and the
   lists, the page, the verses found, the find box's Bible rows) is in the language chosen with Аа
   (kept with the preferences, `bible_language`), or on Auto in the language the reference was

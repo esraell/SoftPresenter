@@ -92,6 +92,8 @@ impl BibleReader {
 pub struct PassageToMake {
     pub saved: crate::service::SavedPassage,
     pub rows: Vec<(BibleReader, BibleTarget, BibleTarget)>,
+    /// The Bible it is counted in, when it is installed.
+    pub counted_by: Option<BibleReader>,
     pub options: BibleOptions,
     pub template: Option<Uuid>,
     /// The translations it was saved with that aren't on this computer, in capitals.
@@ -110,24 +112,28 @@ impl PassageToMake {
         read: &mut std::collections::HashMap<String, Result<Arc<Bible>, String>>,
         asking: &mut Asking,
     ) -> Result<Presentation, String> {
+        let mut read = |reader: &BibleReader| match read.get(&reader.id) {
+            Some(bible) => bible.clone(),
+            None => {
+                let bible = reader.read();
+                read.insert(reader.id.clone(), bible.clone());
+                bible
+            }
+        };
         let mut choices = Vec::new();
         for (reader, verse, reference) in &self.rows {
-            let bible = match read.get(&reader.id) {
-                Some(bible) => bible.clone(),
-                None => {
-                    let bible = reader.read();
-                    read.insert(reader.id.clone(), bible.clone());
-                    bible
-                }
-            }?;
+            let bible = read(reader)?;
             choices.push(RowChoice { bible, verse: verse.clone(), reference: reference.clone() });
         }
         let in_use: Vec<&Bible> = choices.iter().map(|choice| choice.bible.as_ref()).collect();
         let Some(first) = in_use.first() else {
             return Err(t("bible.message.no_row", "Choose a Bible for at least one row.").to_owned());
         };
-        let counted =
-            self.saved.kept_in().map_or(Counted::from(*first), |kept_in| kept_in.among(&self.saved.lookup, &in_use));
+        let own = self.counted_by.as_ref().and_then(|reader| read(reader).ok());
+        let counted = self
+            .saved
+            .kept_in()
+            .map_or(Counted::from(*first), |kept_in| kept_in.among(&self.saved.lookup, own.as_deref(), &in_use));
         let lookup = renumbered(&self.saved.lookup, counted, &in_use);
         build_passage(&lookup, &choices, &self.options, self.template, asking)
     }
@@ -343,12 +349,15 @@ impl KeptIn {
         Some(KeptIn { numbering, bible: bible.map(str::to_owned) })
     }
 
-    /// What the verses of the passage kept as `name` are counted in, among the Bibles in use: its
-    /// own Bible, or for one kept before that was noted, the one that named it. Else its numbering
-    /// alone.
-    pub fn among<'a>(&self, name: &str, bibles: &[&'a Bible]) -> Counted<'a> {
+    /// What the verses of the passage kept as `name` are counted in: its own Bible, among those in
+    /// use or `installed` (the Bible of its id, no longer in use), or for one kept before that was
+    /// noted, the one in use that named it. Else its numbering alone.
+    pub fn among<'a>(&self, name: &str, installed: Option<&'a Bible>, bibles: &[&'a Bible]) -> Counted<'a> {
         let own = match &self.bible {
-            Some(id) => bibles.iter().copied().find(|bible| bible.info.id == *id && self.numbers(bible)),
+            Some(id) => {
+                let mut all = bibles.iter().copied().chain(installed);
+                all.find(|bible| bible.info.id == *id && self.numbers(bible))
+            }
             None => self.named_by(name, bibles),
         };
         own.map_or_else(|| Counted::among(self.numbering, bibles), Counted::from)
@@ -2817,8 +2826,12 @@ mod tests {
             ("2. Mose 22,5", &old, &[kjv.as_ref(), &french][..], "Exodus 22:6"),
             ("2. Mose 22,5", &german_kept, &[kjv.as_ref()][..], "Exodus 22:6"),
         ] {
-            assert_eq!(renumbered(name, kept_in.among(name, bibles), bibles), english, "{name} {kept_in:?}");
+            assert_eq!(renumbered(name, kept_in.among(name, None, bibles), bibles), english, "{name} {kept_in:?}");
         }
+        // No longer in use but still installed: its own numbers still.
+        let bibles = [kjv.as_ref(), &german];
+        let counted = french_kept.among("Exodus 22:5", Some(&french), &bibles);
+        assert_eq!(renumbered("Exodus 22:5", counted, &bibles), "Exodus 22:5");
         // Back in each language, the same verse.
         let kjv = Counted::among(English, &all);
         assert_eq!(renumber(last, kjv, &french), last);
@@ -2850,7 +2863,8 @@ mod tests {
             let typed = numbering_of("en", &bibles);
             let now = KeptIn::from(typed);
             let old = KeptIn { numbering: English, bible: None };
-            for counted in [typed, now.among("1 Samuel 24:1", &bibles), old.among("1 Samuel 24:1", &bibles)] {
+            for counted in [typed, now.among("1 Samuel 24:1", None, &bibles), old.among("1 Samuel 24:1", None, &bibles)]
+            {
                 assert_eq!(renumbered("1 Samuel 24:1", counted, &bibles), label(at(24, 2)));
             }
             assert!(matches!(hold_reference(read("1 Samuel 23:29"), typed), HeldReference::Valid(_)));
@@ -2858,7 +2872,7 @@ mod tests {
             assert_eq!((whole.start, whole.end), (at(23, 1), at(24, 1)));
             // In Ukrainian: that Bible's own numbers.
             let name = ukrainian.label(at(24, 1), at(24, 1));
-            for counted in [numbering_of("uk", &bibles), old.among(&name, &bibles)] {
+            for counted in [numbering_of("uk", &bibles), old.among(&name, None, &bibles)] {
                 assert_eq!(renumbered(&name, counted, &bibles), label(at(24, 1)));
             }
         }
