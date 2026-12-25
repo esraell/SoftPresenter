@@ -671,32 +671,70 @@ pub fn fader_fraction(bar: Rect, x: f32, cap: f32) -> f32 {
     ((x - bar.min.x - cap / 2.0) / (bar.width() - cap).max(1.0)).clamp(0.0, 1.0)
 }
 
+/// How a fader is held, while what the press is for isn't settled, or once it isn't the fader's.
+#[derive(Clone, Copy)]
+enum FaderHeld {
+    /// Pressed on its cap, here, and not moved since.
+    OnCap(egui::Pos2),
+    /// A finger came down here, and may yet be tapping it, moving it or swiping past it.
+    Finger(egui::Pos2),
+    /// That finger went up or down: it was scrolling, and moves nothing until it is lifted.
+    Swipe,
+}
+
+/// How far a finger goes, in points, before it is moving and not tapping: as far as the toolkit
+/// lets a click go.
+const FINGER_MOVES: f32 = 6.0;
+
 /// Where a fader's cap goes for the pointer, as a range's thumb does: pressed on the groove, its
 /// middle goes to the pointer at once; pressed on the cap itself (`cap`, where it stands), it
 /// stays until the pointer moves, and then its middle follows the pointer. The pointer's x while
 /// it moves the cap, from the press to the frame it is let go in; None otherwise, and when it is
 /// let go on the cap without having moved.
+///
+/// A finger on a touch screen begins to scroll the same way it begins to move a fader, so its
+/// coming down moves nothing: the cap follows it once it goes sideways, and goes there when a tap
+/// is lifted. One that goes up or down first is scrolling, and never moves the cap.
 pub fn fader_pointer(ui: &egui::Ui, response: &egui::Response, cap: Rect) -> Option<f32> {
-    let still = response.id.with("pressed on its cap");
-    let kept: Option<egui::Pos2> = ui.data(|data| data.get_temp(still));
+    let id = response.id.with("how it is held");
+    let kept: Option<FaderHeld> = ui.data(|data| data.get_temp(id));
     let at = response.interact_pointer_pos();
     let pressed = response.is_pointer_button_down_on();
-    let (just_pressed, origin, let_go) =
-        ui.input(|input| (input.pointer.any_pressed(), input.pointer.press_origin(), input.pointer.any_released()));
-    let stays = match (at, kept) {
-        (Some(at), Some(there)) => at == there,
+    let (just_pressed, origin, let_go, finger) = ui.input(|input| {
+        let pointer = &input.pointer;
+        (pointer.any_pressed(), pointer.press_origin(), pointer.any_released(), input.any_touches())
+    });
+    // A press begins afresh: what was kept is of one whose fader went before it was let go.
+    let kept = kept.filter(|_| !just_pressed);
+    let (held, to) = match (at, kept) {
+        (None, _) => (None, None),
+        (Some(at), Some(FaderHeld::OnCap(there))) if at == there => (kept, None),
+        (Some(at), Some(FaderHeld::Finger(from))) => {
+            let moved = at - from;
+            if moved.length() <= FINGER_MOVES {
+                (kept, (!pressed && !cap.contains(from)).then_some(at.x))
+            } else if moved.y.abs() > moved.x.abs() {
+                (Some(FaderHeld::Swipe), None)
+            } else {
+                (None, Some(at.x))
+            }
+        }
+        (Some(_), Some(FaderHeld::Swipe)) => (kept, None),
+        (Some(at), None) if just_pressed && pressed && finger => (Some(FaderHeld::Finger(origin.unwrap_or(at))), None),
         // Pressed on the cap and not moved in the same frame, or pressed and let go on it in one
         // frame (a quick tap).
-        (Some(at), None) => just_pressed && cap.contains(at) && if pressed { origin == Some(at) } else { let_go },
-        (None, _) => false,
-    };
-    ui.data_mut(|data| match at.filter(|_| stays && pressed) {
-        Some(at) => {
-            data.insert_temp(still, at);
+        (Some(at), None) if just_pressed && cap.contains(at) && if pressed { origin == Some(at) } else { let_go } => {
+            (Some(FaderHeld::OnCap(at)), None)
         }
-        None => data.remove::<egui::Pos2>(still),
+        (Some(at), _) => (None, Some(at.x)),
+    };
+    ui.data_mut(|data| match held.filter(|_| pressed) {
+        Some(held) => {
+            data.insert_temp(id, held);
+        }
+        None => data.remove::<FaderHeld>(id),
     });
-    at.filter(|_| !stays).map(|at| at.x)
+    to
 }
 
 // ───────────────────────────── lamps ─────────────────────────────

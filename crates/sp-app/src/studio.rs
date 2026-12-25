@@ -12160,6 +12160,62 @@ pub mod tests {
         assert_eq!(asked[2], Some(VideoRequest::Volume(level)), "{asked:?}");
     }
 
+    /// On a touch screen a swipe that began on VOLUME, to scroll the box it is in, set the level
+    /// where the finger came down, for every later video too. (Found by reading, after a tester's
+    /// VOLUME stood at 0; whether it was this isn't known.) A swipe up or down moves nothing now,
+    /// however it goes on; a finger that goes sideways, or taps, still sets the level, and the
+    /// wheel never does.
+    #[test]
+    fn a_swipe_that_begins_on_a_video_fader_moves_nothing() {
+        use crate::home::VideoRequest;
+        let video = crate::home::VideoLive { duration: Some(100.0), ..announced_video("Walk-in") };
+        // As the window system's touches reach the window: each with the pointer it stands for.
+        let finger = |at: egui::Pos2, phase: egui::TouchPhase| {
+            let touch = Event::Touch {
+                device_id: egui::TouchDeviceId(1),
+                id: egui::TouchId(1),
+                phase,
+                pos: at,
+                force: None,
+            };
+            match phase {
+                egui::TouchPhase::Start => vec![touch, Event::PointerMoved(at), press(at, true)],
+                egui::TouchPhase::Move => vec![touch, Event::PointerMoved(at)],
+                _ => vec![touch, press(at, false), Event::PointerGone],
+            }
+        };
+        let swipe = |way: &[egui::Pos2]| {
+            let mut frames = vec![vec![], finger(way[0], egui::TouchPhase::Start)];
+            frames.extend(way[1..].iter().map(|at| finger(*at, egui::TouchPhase::Move)));
+            frames.extend([finger(way[way.len() - 1], egui::TouchPhase::End), vec![]]);
+            video_frames(&video, &frames)
+        };
+        for name in ["video volume", "video bar"] {
+            let from = on_the_groove(video_place(&video, name), 0.3);
+            for down in [-1.0, 1.0] {
+                let way = [vec2(0.0, 0.0), vec2(1.0, 4.0 * down), vec2(3.0, 30.0 * down), vec2(80.0, 40.0 * down)];
+                let asked = swipe(&way.map(|by| from + by));
+                assert!(asked.iter().all(Option::is_none), "{name}, {down}: {asked:?}");
+            }
+        }
+        let volume = video_place(&video, "video volume");
+        let (from, to) = (on_the_groove(volume, 0.3), on_the_groove(volume, 0.6));
+        let asked = swipe(&[from, to]);
+        assert_eq!(asked[1], None, "it may be a swipe yet: {asked:?}");
+        assert_eq!(asked[2], Some(VideoRequest::Volume(60)), "sideways, the cap follows: {asked:?}");
+        let asked: Vec<_> = swipe(&[from]).into_iter().flatten().collect();
+        assert_eq!(asked, [VideoRequest::Volume(30)], "a tap, once it is lifted");
+        let wheel = Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, -120.0),
+            modifiers: Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+        };
+        let asked = video_frames(&video, &[vec![], vec![Event::PointerMoved(from)], vec![wheel], vec![]]);
+        assert!(asked.iter().all(Option::is_none), "the wheel: {asked:?}");
+    }
+
     /// The groove held, then its row gone (the video ended with CLEAR or NEXT, cleared from a
     /// phone or a key, Identify on) and let go of meanwhile: the next video whose row is drawn
     /// is not sent to the old video's place, nor when another press is let go in its first frame.
