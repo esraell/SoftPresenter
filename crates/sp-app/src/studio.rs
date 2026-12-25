@@ -11967,13 +11967,8 @@ pub mod tests {
         let video = crate::home::VideoLive { duration: Some(100.0), ..announced_video("Walk-in") };
         // As the window system's touches reach the window: each with the pointer it stands for.
         let finger = |at: egui::Pos2, phase: egui::TouchPhase| {
-            let touch = Event::Touch {
-                device_id: egui::TouchDeviceId(1),
-                id: egui::TouchId(1),
-                phase,
-                pos: at,
-                force: None,
-            };
+            let touch =
+                Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(1), phase, pos: at, force: None };
             match phase {
                 egui::TouchPhase::Start => vec![touch, Event::PointerMoved(at), press(at, true)],
                 egui::TouchPhase::Move => vec![touch, Event::PointerMoved(at)],
@@ -16236,6 +16231,71 @@ pub mod tests {
             let to = cap - vec2(5.0, 0.0);
             column_frame_after(&ctx, show, &mut state, size, vec![Event::PointerMoved(to), press(to, false)]);
             assert_eq!(state.video_level < 100, !early, "{what}: {}", state.video_level);
+        }
+    }
+
+    /// A finger on VOLUME in the whole column: a tap sets the level once it is lifted, also with the
+    /// next video begun under it, but not a tap as the box opens; sideways the level follows, into
+    /// the next video too; and a swipe up or down leaves it.
+    #[test]
+    fn a_finger_on_volume_in_the_open_box_taps_moves_and_swipes() {
+        use egui::TouchPhase::{End, Move, Start};
+        let size = vec2(1440.0, 1000.0);
+        let shows = [two_videos(0), two_videos(1)];
+        let finger = |at: egui::Pos2, phase: egui::TouchPhase| {
+            let touch =
+                Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(1), phase, pos: at, force: None };
+            match phase {
+                Start => vec![touch, Event::PointerMoved(at), press(at, true)],
+                Move => vec![touch, Event::PointerMoved(at)],
+                _ => vec![touch, press(at, false), Event::PointerGone],
+            }
+        };
+        // (How far the finger goes, whether it comes down as the box opens, whether the next video
+        // begins under it, and the level then.)
+        let cases = [
+            (vec2(0.0, 0.0), false, false, 50),
+            (vec2(0.0, 0.0), false, true, 50),
+            (vec2(0.0, 0.0), true, false, 100),
+            (vec2(-60.0, 0.0), false, false, 0),
+            (vec2(-60.0, 0.0), false, true, 0),
+            (vec2(2.0, 40.0), false, false, 100),
+            (vec2(2.0, -40.0), false, true, 100),
+        ];
+        for (by, early, goes_on, level) in cases {
+            let what = format!("by {by:?}, as the box opens: {early}, the next video begins: {goes_on}");
+            let ctx = styled();
+            let mut state = HomeState {
+                video_live: Some(announced_video("Walk-in.mp4")),
+                video_controls_open: true,
+                ..HomeState::default()
+            };
+            (0..12).for_each(|_| column_frame_after(&ctx, &shows[0], &mut state, size, vec![]));
+            let at = on_the_groove(ctx.read_response(egui::Id::unique("video volume")).expect("VOLUME").rect, 0.5);
+            if early {
+                state.video_controls_open = false;
+                (0..12).for_each(|_| column_frame_after(&ctx, &shows[0], &mut state, size, vec![]));
+                state.video_controls_open = true;
+                column_frame_after(&ctx, &shows[0], &mut state, size, vec![]);
+            }
+            column_frame_after(&ctx, &shows[0], &mut state, size, finger(at, Start));
+            assert_eq!(state.video_level, 100, "{what}: its coming down sets nothing");
+            let mut show = &shows[0];
+            if goes_on {
+                state.video_live = Some(announced_video("Sermon clip.mp4"));
+                show = &shows[1];
+            }
+            for part in [0.0, 0.5, 1.0] {
+                column_frame_after(&ctx, show, &mut state, size, finger(at + by * part, Move));
+            }
+            column_frame_after(&ctx, show, &mut state, size, finger(at + by, End));
+            (0..3).for_each(|_| column_frame_after(&ctx, show, &mut state, size, vec![]));
+            if level == 0 {
+                // (How far a sideways move takes it is the groove's length's to say.)
+                assert!(state.video_level < 50, "{what}: {}", state.video_level);
+            } else {
+                assert_eq!(state.video_level, level, "{what}");
+            }
         }
     }
 
