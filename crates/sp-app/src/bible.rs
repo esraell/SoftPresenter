@@ -351,7 +351,7 @@ impl KeptIn {
 
     /// What the verses of the passage kept as `name` are counted in: its own Bible, among those in
     /// use or `installed` (the Bible of its id, no longer in use), or for one kept before that was
-    /// noted, the one in use that named it. Else its numbering alone.
+    /// noted, the one in use it is read by. Else its numbering alone.
     pub fn among<'a>(&self, name: &str, installed: Option<&'a Bible>, bibles: &[&'a Bible]) -> Counted<'a> {
         let own = match &self.bible {
             Some(id) => {
@@ -367,29 +367,29 @@ impl KeptIn {
         bible.info.numbering == self.numbering
     }
 
-    /// The Bible that named a passage kept without one: the first numbered so whose language has
-    /// that name for the book, the first translation before all. A name in the language the
-    /// numbering is that of ("1 Samuel", English) was as likely typed with no Bible in it
-    /// ([`numbering_of`]), though Spanish has it too: no Bible of another language is taken for
-    /// that, and where one may have named it, it opens as it always did.
+    /// The Bible a passage kept without one is read by: the first translation, if it is numbered
+    /// so, as it always was (its own chapters are what was on the screens); else the first numbered
+    /// so whose language has that name for the book. A name in the language the numbering is that
+    /// of ("1 Samuel", English) was as likely typed with no Bible in it ([`numbering_of`]), though
+    /// Spanish has it too: no Bible of another language is taken for that.
     fn named_by<'a>(&self, name: &str, bibles: &[&'a Bible]) -> Option<&'a Bible> {
         let lead = *bibles.first()?;
-        let book = parse_reference_in(name, &lead.info.language).ok()?.start.book;
-        let language = |bible: &Bible| crate::bible_language::language_of(&bible.info.language);
-        let names_it = |language: &str| name.starts_with(sp_bible::book_name(book, language));
-        let named = |bible: &Bible| self.numbers(bible) && names_it(&language(bible));
-        if named(lead) {
+        if self.numbers(lead) {
             return Some(lead);
         }
+        let book = parse_reference_in(name, &lead.info.language).ok()?.start.book;
+        let names_it = |language: &str| name.starts_with(sp_bible::book_name(book, language));
         let plain = match self.numbering {
             Numbering::English => Some("en"),
             Numbering::Synodal => Some("ru"),
             Numbering::Original => None,
         };
         let plain = plain.filter(|language| names_it(language));
-        let own = bibles.iter().find(|bible| named(bible) && plain.is_none_or(|plain| language(bible) == plain));
-        let unsure = || Some(lead).filter(|lead| self.numbers(lead) && bibles.iter().any(|bible| named(bible)));
-        own.copied().or_else(unsure)
+        let named = |bible: &Bible| {
+            let language = crate::bible_language::language_of(&bible.info.language);
+            self.numbers(bible) && names_it(&language) && plain.is_none_or(|plain| language == plain)
+        };
+        bibles.iter().copied().find(|bible| named(bible))
     }
 }
 
@@ -2859,14 +2859,18 @@ mod tests {
         let at = |chapter, verse| VerseRef { book, chapter, verse };
         for bibles in [[syn.as_ref(), &ukrainian], [&ukrainian, syn.as_ref()]] {
             let label = |verse| bibles[0].label(verse, verse);
-            // Typed in English, and kept so with and without what it is counted in.
+            // Typed in English, and kept so.
             let typed = numbering_of("en", &bibles);
             let now = KeptIn::from(typed);
             let old = KeptIn { numbering: English, bible: None };
-            for counted in [typed, now.among("1 Samuel 24:1", None, &bibles), old.among("1 Samuel 24:1", None, &bibles)]
-            {
+            for counted in [typed, now.among("1 Samuel 24:1", None, &bibles)] {
                 assert_eq!(renumbered("1 Samuel 24:1", counted, &bibles), label(at(24, 2)));
             }
+            // Kept before that was noted: with the Ukrainian Bible first, what was on the screens
+            // then, its own 24:1; it is numbered as the English are.
+            let shown = if std::ptr::eq(bibles[0], &ukrainian) { at(24, 1) } else { at(24, 2) };
+            let counted = old.among("1 Samuel 24:1", None, &bibles);
+            assert_eq!(renumbered("1 Samuel 24:1", counted, &bibles), label(shown));
             assert!(matches!(hold_reference(read("1 Samuel 23:29"), typed), HeldReference::Valid(_)));
             let whole = renumber(read("1 Samuel 23"), typed, bibles[0]);
             assert_eq!((whole.start, whole.end), (at(23, 1), at(24, 1)));
