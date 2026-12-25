@@ -17937,10 +17937,15 @@ fn a_slides_picture_is_sharp_past_a_file_that_hangs(name: &'static str, hangs_on
         let added = copy.ok(&["slide", "add", "Words", "--media", file]);
         assert!(added.text.contains(&format!("added slide {at}")), "{}", added.text);
         if at == 2 && hangs_on_a_slide {
-            let images = std::fs::read_dir(run.data.join("Images")).expect("the library's pictures");
-            let names: Vec<_> = images.flatten().map(|file| file.file_name().to_string_lossy().into_owned()).collect();
-            assert_eq!(names.len(), 1, "{names:?}");
-            std::fs::write(run.file("slow name"), &names[0]).expect("its name");
+            // (None where the media bin's own copy was in the library by then: the slide shows that one, "Slow.png".)
+            let images = std::fs::read_dir(run.data.join("Images")).into_iter().flatten().flatten();
+            let names: Vec<_> = images.map(|file| file.file_name().to_string_lossy().into_owned()).collect();
+            assert!(names.len() <= 1, "{names:?}");
+            if let Some(name) = names.first() {
+                std::fs::write(run.file("slow name"), name).expect("its name");
+            } else {
+                assert!(run.data.join("Media").join("Slow.png").is_file(), "the library has its picture");
+            }
         }
     }
     let more: Vec<String> = (0..more).map(|n| format!("Slow {}.png", n + 2)).collect();
@@ -28429,6 +28434,17 @@ fn two_items_with_the_same_video_both_stay_and_wait_while_a_video_is_on() {
     copy.quit().assert_clean(&run);
 }
 
+/// Adds the picture, and takes its stick out as the copy into the library begins. `media add` answers only
+/// once the picture is read too, when a slowed copy may have read the file whole.
+fn add_and_take_the_stick_out(run: &Run, red: &Path, stick: &Path, away: &Path) {
+    std::thread::scope(|scope| {
+        let added = scope.spawn(|| run.sp(&["media", "add", &red.to_string_lossy()]));
+        wait_for_log(run, 0, "Red.png into the library", Duration::from_secs(60));
+        std::fs::rename(stick, away).expect("the stick taken out");
+        let _ = added.join().expect("its reply");
+    });
+}
+
 /// A stick taken out before its picture is copied: that is said, nothing part written is left, and after a
 /// restart the copying goes on by itself once the stick is back.
 #[test]
@@ -28441,9 +28457,7 @@ fn a_stick_taken_out_part_way_is_copied_from_once_it_is_back() {
     let (red, drive) = (stick.join("Red.png").to_string_lossy().into_owned(), stick.to_string_lossy().into_owned());
     // Testing aid: SOFTPRESENTER_SLOW_FILES holds the copy up as it begins, long enough to take the stick out.
     let copy = run.start(&[("SOFTPRESENTER_OTHER_DRIVE", &drive), ("SOFTPRESENTER_SLOW_FILES", "3000")]);
-    copy.ok(&["media", "add", &red]);
-    wait_for_log(&run, 0, "Red.png into the library", Duration::from_secs(60));
-    std::fs::rename(&stick, &away).expect("the stick taken out");
+    add_and_take_the_stick_out(&run, Path::new(&red), &stick, &away);
     wait_for(&run, "that its drive is gone is said", &|| {
         notices_said(&copy).iter().any(|text| text.starts_with("Red.png isn't in the library yet"))
     });
@@ -28473,9 +28487,7 @@ fn a_file_saved_again_while_the_app_was_closed_is_copied_when_asked_for() {
     let drive = stick.to_string_lossy().into_owned();
     // Testing aid: SOFTPRESENTER_SLOW_FILES holds the copy up as it begins, long enough to take the stick out.
     let copy = run.start(&[("SOFTPRESENTER_OTHER_DRIVE", &drive), ("SOFTPRESENTER_SLOW_FILES", "3000")]);
-    copy.ok(&["media", "add", &red.to_string_lossy()]);
-    wait_for_log(&run, 0, "Red.png into the library", Duration::from_secs(60));
-    std::fs::rename(&stick, &away).expect("the stick taken out");
+    add_and_take_the_stick_out(&run, &red, &stick, &away);
     wait_for(&run, "that its drive is gone is said", &|| {
         notices_said(&copy).iter().any(|text| text.starts_with("Red.png isn't in the library yet"))
     });
