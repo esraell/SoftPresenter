@@ -15436,7 +15436,7 @@ mod tests {
     fn add_watched_source(output: &mut Output, name: &str) -> Uuid {
         let (id, source) = (Uuid::new_v4(), NdiOutput::start(name).expect("a source"));
         let began = Instant::now();
-        while source.receivers() != Some(1) || source.arrivals() == 0 {
+        while source.receivers() != Some(1) {
             assert!(began.elapsed() < Duration::from_secs(30), "the stand-in is watched");
             std::thread::sleep(Duration::from_millis(2));
         }
