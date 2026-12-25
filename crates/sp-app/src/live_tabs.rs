@@ -4549,6 +4549,56 @@ mod tests {
         }
     }
 
+    /// The timers' cards keep their shape while a longer name is typed in a timer's field, and while
+    /// timers run; they take the one the new name needs once it is kept.
+    #[test]
+    fn the_timers_cards_keep_their_shape_while_a_name_is_typed_or_a_timer_runs() {
+        let ctx = crate::studio::tests::styled();
+        let show = show();
+        let mut state = HomeState::default();
+        state.timers.extend(["Sermon", "Offering"].map(|name| Timer::new(name.to_owned())));
+        let ids = [state.timers[0].id, state.timers[1].id];
+        state.timer_open = Some(ids[0]);
+        // Of each card: its height and the places of its keys in it, in tenths of a point.
+        let shape = |ctx: &egui::Context| {
+            ids.map(|id| {
+                let place = |id: egui::Id| ctx.read_response(id).expect("drawn").rect;
+                let card = place(egui::Id::unique(("timer card", id)).with("card"));
+                let tenths = |length: f32| (length * 10.0).round() as i32;
+                let keys = ["timer reset", "timer start", "timer more"].map(|key| {
+                    let at = place(egui::Id::unique((key, id))).min - card.min;
+                    (tenths(at.x), tenths(at.y))
+                });
+                (tenths(card.height()), keys)
+            })
+        };
+        let key = |key, modifiers| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+        (0..3).for_each(|_| drop(frame(&ctx, &show, &mut state, vec![], next(&ctx))));
+        let usual = shape(&ctx);
+        // Running, one of them for hours.
+        state.timers[1].kind = timers::Kind::Countdown { seconds: 12 * 3600 };
+        state.timers[1].reset(0);
+        state.timers.iter_mut().for_each(|timer| timer.start(Instant::now()));
+        (0..3).for_each(|_| drop(frame(&ctx, &show, &mut state, vec![], next(&ctx))));
+        assert_eq!(shape(&ctx), usual, "running");
+        // Typed letter by letter over the whole name.
+        ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique(("timer name", ids[0]))));
+        frame(&ctx, &show, &mut state, vec![], next(&ctx));
+        frame(&ctx, &show, &mut state, vec![key(egui::Key::A, Modifiers::COMMAND)], next(&ctx));
+        let long = "Предупреждение";
+        for letter in long.chars() {
+            frame(&ctx, &show, &mut state, vec![Event::Text(letter.to_string())], next(&ctx));
+            assert_eq!(shape(&ctx), usual, "typed as far as {letter}");
+        }
+        assert_eq!(state.timers[0].name, "Sermon", "not kept yet");
+        frame(&ctx, &show, &mut state, vec![key(egui::Key::Enter, Modifiers::NONE)], next(&ctx));
+        (0..2).for_each(|_| drop(frame(&ctx, &show, &mut state, vec![], next(&ctx))));
+        assert_eq!(state.timers[0].name, long);
+        let kept = shape(&ctx);
+        assert_eq!(kept[0], kept[1], "alike");
+        assert!(kept[0].0 > usual[0].0, "a line for the name");
+    }
+
     /// A Translation screen's name, which may take two rows, breaks between words only too.
     #[test]
     fn a_translation_screens_name_never_breaks_inside_a_word() {
