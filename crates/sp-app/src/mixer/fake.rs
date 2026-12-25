@@ -234,7 +234,9 @@ fn serve(listener: TcpListener, desk: Arc<Mutex<Desk>>, stop: Arc<AtomicBool>) {
 /// a desk holding its one connection doesn't serve a second.
 fn talk(mut stream: TcpStream, mode: Mode, desk: &Mutex<Desk>, stop: &AtomicBool) {
     let lock = || desk.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(2)));
+    // Never the system's limit on a read, as in the app. (On Windows an accepted connection is
+    // nonblocking already, as its listener is; elsewhere it isn't.)
+    let _ = stream.set_nonblocking(true);
     let mut pending: Vec<u8> = Vec::new();
     let mut buffer = [0u8; 1024];
     // Answers waiting for their time, and what the stream last carried (for the compact form).
@@ -276,7 +278,10 @@ fn talk(mut stream: TcpStream, mode: Mode, desk: &Mutex<Desk>, stop: &AtomicBool
                 lock().reads.push(buffer[..n].to_vec());
                 pending.extend_from_slice(&buffer[..n]);
             }
-            Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => continue,
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(2));
+                continue;
+            }
             Err(_) => return,
         }
         let mut reply = Vec::new();
