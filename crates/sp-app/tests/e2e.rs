@@ -2075,7 +2075,8 @@ fn a_bible_is_removed_and_replaced_when_the_trash_refuses_its_file() {
 }
 
 /// The app was killed while it replaced a Bible, the earlier copy waiting beside: the start puts that back
-/// where the new one isn't in, and puts it away where it is. The church has the Bible, once, either way.
+/// where the new one isn't in, or is damaged, and puts it away where it is. The church has the Bible, once,
+/// each way.
 #[test]
 fn a_bible_whose_replacing_was_cut_short_is_there_at_the_next_start() {
     let Some(run) = Run::new("a_bible_whose_replacing_was_cut_short_is_there_at_the_next_start") else { return };
@@ -2111,7 +2112,15 @@ fn a_bible_whose_replacing_was_cut_short_is_there_at_the_next_start() {
     let copy = run.start(&[("SOFTPRESENTER_TRASH_REFUSES", "1")]);
     wait_until(&run, "the earlier copy put away", Duration::from_secs(15), || !waiting.exists() && kept.exists());
     assert_eq!(std::fs::read(&kept).ok(), Some(earlier));
-    assert_eq!(std::fs::read(&file).ok(), Some(new));
+    assert_eq!(std::fs::read(&file).ok(), Some(new.clone()));
+    assert_eq!(copy.ok(&["bibles"]).text.matches("Test Bible uk").count(), 1);
+    copy.quit().assert_clean(&run);
+
+    let earlier = bible("The earlier words.");
+    std::fs::write(&waiting, &earlier).expect("the earlier copy");
+    std::fs::write(&file, &new[..new.len() - 4]).expect("the new one, cut short");
+    let copy = run.start(&[("SOFTPRESENTER_TRASH_REFUSES", "1")]);
+    assert!(!waiting.exists() && std::fs::read(&file).is_ok_and(|holds| holds == earlier), "back{}", run.context());
     assert_eq!(copy.ok(&["bibles"]).text.matches("Test Bible uk").count(), 1);
     copy.quit().assert_clean(&run);
 }

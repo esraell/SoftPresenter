@@ -262,7 +262,7 @@ impl Shelf {
                 ));
             }
             Kept::File(path) => {
-                crate::bible_store::put_away(path, &shelved.name)
+                crate::bible_store::remove(path, &shelved.name)
                     .map_err(|error| {
                         tf(
                             "bibles.not_trashed",
