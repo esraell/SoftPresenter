@@ -3,7 +3,8 @@
 //! the tests drive it with made-up times, so none of them sleeps.
 //!
 //! - **Hello:** a hello with an id of ours; the switcher answers accepted (`0x02`) or no room
-//!   (`0x03`); we acknowledge, and take the session id its packets then carry.
+//!   (`0x03`); we acknowledge, again until its state comes (it may wait for that and say nothing),
+//!   and take the session id its packets then carry.
 //! - **Packets** that ask for it are acknowledged (within a few milliseconds, or at once after
 //!   16), handed on in order, kept when they come early and acknowledged again when they come
 //!   twice.
@@ -58,6 +59,9 @@ impl Default for Timing {
 
 /// Packets acknowledged at once when this many wait.
 const ACK_AT_ONCE: u32 = 16;
+/// The switcher's "accepted" is acknowledged again this often while nothing has come after it, and
+/// this many times at most.
+const ACCEPTED_AGAIN: (Duration, u32) = (Duration::from_millis(200), 10);
 /// How far ahead of its turn a packet may come and be kept.
 const EARLY_KEPT: u16 = 256;
 /// How many of our packets may wait for their acknowledgement.
@@ -115,6 +119,9 @@ pub struct Session {
     said_hello_as: u16,
     /// The session id the switcher gave, once one of its packets carried it.
     session: Option<u16>,
+    /// While nothing has come after "accepted": its packet's id, when it is acknowledged again, and
+    /// how many times more.
+    accepted: Option<(u16, Instant, u32)>,
     next_id: u16,
     last_received: u16,
     early: BTreeMap<u16, Vec<u8>>,
@@ -139,6 +146,7 @@ impl Session {
             hello_id: seed & 0x7fff,
             said_hello_as: 0,
             session: None,
+            accepted: None,
             next_id: 1,
             last_received: 0,
             early: BTreeMap::new(),
@@ -181,11 +189,13 @@ impl Session {
     pub fn goodbye(&mut self) {
         self.say_goodbye();
         self.phase = Phase::Closed;
+        self.accepted = None;
         self.in_flight.clear();
         self.early.clear();
     }
 
     fn forget(&mut self) {
+        self.accepted = None;
         self.next_id = 1;
         self.last_received = 0;
         self.early.clear();
@@ -299,6 +309,7 @@ impl Session {
                 self.last_heard = now;
                 self.last_received = header.id % wire::MAX_ID;
                 self.to_send.push(wire::ack(self.said_hello_as, header.id));
+                self.accepted = Some((header.id, now + ACCEPTED_AGAIN.0, ACCEPTED_AGAIN.1));
                 out.push(Out::Opened);
             }
         }
@@ -319,6 +330,7 @@ impl Session {
             None if header.session == self.said_hello_as => {}
             None => self.session = Some(header.session),
         }
+        self.accepted = None;
         self.last_heard = now;
         if header.flags & wire::RESEND_REQUEST != 0 && !self.resend_from(header.resend_from % wire::MAX_ID, now) {
             self.lost(Lost::AskedToRestart, now, out);
@@ -374,6 +386,12 @@ impl Session {
             Phase::Open => {
                 if self.ack_due.is_some_and(|due| now >= due) {
                     self.ack_now();
+                }
+                if let Some((id, due, left)) = self.accepted
+                    && now >= due
+                {
+                    self.to_send.push(wire::ack(self.said_hello_as, id));
+                    self.accepted = (left > 1).then_some((id, now + ACCEPTED_AGAIN.0, left - 1));
                 }
                 let silence = self.timing.silence;
                 let overdue = |since: Instant| now.saturating_duration_since(since) >= silence;
