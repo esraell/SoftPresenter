@@ -1232,6 +1232,56 @@ mod tests {
         assert_eq!(outcome.notice().as_deref(), Some("Tidied the library: 1 leftover file went to the Trash."));
     }
 
+    /// The Trash takes nothing: what would have gone there is in the library's "Removed" folder, all of it
+    /// in one run, though making that folder changes the library's own as a save does. Said once: the next
+    /// run finds nothing to move, and what is in there, damaged too, never stops it.
+    #[test]
+    fn what_the_trash_refuses_is_kept_in_the_library_and_the_tidy_goes_on() {
+        let library = library("refused");
+        write(&library.join(format!("Images/{UNUSED}.png")), "picture");
+        write(&library.join(format!("Images/{RECENT}.png")), "picture");
+        write(&library.join(format!("Media/{VIDEO}.mp4")), "video");
+        write(&library.join(".opening-pack-2/abc.png"), "picture");
+        let mut refuses = |_: &Path| Err("no Trash here".to_owned());
+        let outcome = run(&library, &[], month_on(), &mut refuses);
+        assert!(outcome.stopped.is_none(), "{outcome:?}");
+        let kept = library.join("Removed");
+        for file in [format!("{UNUSED}.png"), format!("{RECENT}.png"), format!("{VIDEO}.mp4")] {
+            assert!(kept.join("Pictures and videos").join(&file).is_file(), "{file}: {outcome:?}");
+        }
+        assert!(kept.join("Leftovers/opening-pack-2/abc.png").is_file(), "in sight there: {outcome:?}");
+        let said = outcome.notice().expect("a notice");
+        assert!(said.contains("3 unused pictures and videos") && said.contains("1 leftover file"), "{said}");
+        assert!(said.contains("\u{201c}Removed\u{201d} folder") && !said.contains("went to the Trash"), "{said}");
+        // A damaged song among what is kept stops nothing, and nothing there is moved again.
+        write(&kept.join("Deleted songs/Harbour.sppres"), "{\"half");
+        let outcome = run(&library, &[], month_on(), &mut refuses);
+        assert!(outcome.stopped.is_none() && outcome.notice().is_none(), "{outcome:?}");
+        assert!(outcome.log_lines().contains(&"nothing to move".to_owned()), "{:?}", outcome.log_lines());
+    }
+
+    /// One file that can't be moved anywhere stays, and the rest go: it isn't tried first every day with
+    /// everything behind it left lying.
+    #[test]
+    fn a_file_that_cant_be_moved_doesnt_stop_the_tidy() {
+        let library = library("stuck");
+        write(&library.join("Removed"), "a file in the folder's place");
+        write(&library.join(format!("Images/{UNUSED}.png")), "picture");
+        write(&library.join(format!("Images/{RECENT}.png")), "picture");
+        let mut moved = Vec::new();
+        let outcome = run(&library, &[], month_on(), &mut |path: &Path| {
+            if file_name(path).starts_with(UNUSED) {
+                return Err("not this one".to_owned());
+            }
+            moved.push(file_name(path));
+            Ok(())
+        });
+        assert_eq!(moved, [format!("{RECENT}.png")], "{outcome:?}");
+        assert!(library.join(format!("Images/{UNUSED}.png")).is_file());
+        assert_eq!(outcome.notice().as_deref(), Some("Tidied the library: 1 unused picture (1 KB) went to the Trash."));
+        assert!(outcome.log_lines().join("\n").contains("not this one"), "{:?}", outcome.log_lines());
+    }
+
     #[test]
     fn the_notice_is_short_and_only_when_something_went() {
         let mut outcome = Outcome::default();

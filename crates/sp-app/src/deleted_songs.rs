@@ -255,7 +255,7 @@ mod tests {
         let became: Vec<(usize, bool)> = left.iter().map(|one| (one.song.at, one.aside)).collect();
         assert_eq!(became, [(0, true), (1, true), (2, true)]);
         assert!(files.iter().all(|file| !file.exists()), "none is a song of the library any more");
-        let kept = library.join(FOLDER);
+        let kept = library.join("Removed/Deleted songs");
         let read = |name: &str| std::fs::read_to_string(kept.join(name)).unwrap_or_default();
         assert_eq!([read("Harbour.sppres"), read("Harbour 2.sppres")], ["song 0", "song 1"]);
         assert_eq!(std::fs::read_dir(&kept).unwrap().count(), 3, "all in the folder itself");
@@ -267,13 +267,47 @@ mod tests {
     #[test]
     fn a_file_that_cant_be_moved_stays_and_one_already_gone_is_no_trouble() {
         let library = folder("stays");
-        std::fs::write(library.join(FOLDER), "in the way").unwrap();
+        std::fs::write(library.join("Removed"), "in the way").unwrap();
         let songs = vec![deleted(&library, 4, "Harbour"), deleted(&library, 5, "Dawn")];
         let file = songs[0].file.clone();
         std::fs::remove_file(&songs[1].file).unwrap();
         let left = put_away(songs, &library, refuses);
         assert_eq!(left.iter().map(|one| (one.song.at, one.aside)).collect::<Vec<_>>(), [(4, false)]);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "song 4");
+        let _ = std::fs::remove_dir_all(&library);
+    }
+
+    /// The Songs folder isn't there (its drive or share is away): nobody can say the file is gone, and the
+    /// song would be back with the folder. It stays, and that is said.
+    #[test]
+    fn a_song_whose_folder_is_away_stays() {
+        let library = folder("away");
+        let song = deleted(&library, 3, "Harbour");
+        std::fs::rename(library.join("Songs"), library.join("Songs away")).unwrap();
+        let left = put_away(vec![song], &library, refuses);
+        assert_eq!(left.iter().map(|one| (one.song.at, one.aside)).collect::<Vec<_>>(), [(3, false)]);
+        assert!(!library.join("Songs").exists(), "nothing is made in its place");
+        // Nor with the whole library away: no library is made where it was.
+        let gone = library.join("Drive");
+        let mut song = deleted(&library, 4, "Dawn");
+        song.file = gone.join("Songs/a.sppres");
+        let left = put_away(vec![song], &gone, refuses);
+        assert!(left.len() == 1 && !left[0].aside && !gone.exists());
+        let _ = std::fs::remove_dir_all(&library);
+    }
+
+    /// A title longer than a file's name may be (counted in bytes: three for each of these letters): the
+    /// file keeps its own name. One that begins with dots isn't hidden there.
+    #[test]
+    fn a_title_too_long_for_a_file_leaves_it_its_own_name() {
+        let library = folder("long");
+        let songs = vec![deleted(&library, 0, &"光".repeat(130)), deleted(&library, 1, "...And So It Is")];
+        let own = songs[0].file.file_name().unwrap().to_owned();
+        let left = put_away(songs, &library, refuses);
+        assert!(left.len() == 2 && left.iter().all(|one| one.aside), "{left:?}");
+        let kept = library.join("Removed/Deleted songs");
+        assert_eq!(std::fs::read_to_string(kept.join(own)).unwrap(), "song 0");
+        assert_eq!(std::fs::read_to_string(kept.join("And So It Is.sppres")).unwrap(), "song 1");
         let _ = std::fs::remove_dir_all(&library);
     }
 

@@ -14042,13 +14042,15 @@ mod tests {
     fn removing_a_bible_no_row_shows_keeps_every_translations_boxes() {
         let role = |name: &str| Some(sp_model::Role(name.to_owned()));
         let mut page = BiblePage { shelf: crate::bible::Shelf::shipped(), ..BiblePage::default() };
-        // Two Bibles installed from files that are not there (so removing one moves nothing to
-        // the Trash): Extra, then Other.
+        // Two Bibles installed whose files have gone from their folder (so removing one moves nothing
+        // to the Trash): Extra, then Other.
+        let folder = crate::test_folder::folder().join("Bibles");
+        std::fs::create_dir_all(&folder).unwrap();
         let bytes = include_bytes!("../../../assets/bibles/web.spbible");
         for id in ["extra", "other"] {
             let mut info = sp_bible::Bible::read_info(bytes).unwrap();
             info.id = id.to_owned();
-            page.shelf.add_file(format!("/nonexistent/softpresenter-test/{id}.spbible").into(), info);
+            page.shelf.add_file(folder.join(format!("{id}.spbible")), info);
         }
         let (kjv, extra, other) = (
             page.shelf.position("kjv").unwrap(),
