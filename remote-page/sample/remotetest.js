@@ -964,12 +964,12 @@
       ok('found nowhere: it says so, with All Songs under it', /Nothing found/.test(says()) && !!k && /All Songs/.test(k.textContent) && k.offsetHeight >= (onPhone ? 44 : 20) && k.scrollWidth <= k.clientWidth + 1);
       { const keys = DOC.settings.keyDoes, i = REMOTE.sent.length, press = key => find.dispatchEvent(new KeyboardEvent('keydown', { key, code: key, bubbles: true, cancelable: true })); DOC.settings.keyDoes = { ...keys, F5: 'showSelected' };
         try { press('F5'); press('Enter'); await wait(80); ok('neither Enter nor Show Selected takes that key for a result', state.src.type === 'pl' && !q('#found').hidden && !sentSince(i).some(x => /^(go|songs)\b/.test(x))); } finally { DOC.settings.keyDoes = keys; } }
-      { const press = key => find.dispatchEvent(new KeyboardEvent('keydown', { key, code: key, bubbles: true, cancelable: true })), front = DOC.playlists.find(p => p.front).id, i = REMOTE.sent.length, up = REMOTE.parts.live, moon = { ok: true, data: [hit(7, 'Moon over Water', true)] };
-        type('moon'); press('Enter'); await until(() => last().words === 'moon'); const still = !q('#found').hidden; last().done(moon); await wait(120);
-        ok('Return before the answer opens the first one as it comes, and shows nothing', still && find.value === '' && (songById(state.openSong) || {}).title === 'Moon over Water' && REMOTE.parts.live === up && !sentSince(i).some(x => /^(go|show|select)\b/.test(x)));
+      { const press = key => find.dispatchEvent(new KeyboardEvent('keydown', { key, code: key, bubbles: true, cancelable: true })), front = DOC.playlists.find(p => p.front).id, i = REMOTE.sent.length, up = REMOTE.parts.live, xylo = { ok: true, data: [hit(7, 'Xylo over Water', true)] };
+        type('xylo'); ok('(no song open here has the word)', !libs().length && !q('#found [data-a^="findSong:"]')); press('Enter'); await until(() => last().words === 'xylo'); const still = !q('#found').hidden; last().done(xylo); await wait(120);
+        ok('Return before the answer opens the first one as it comes, and shows nothing', still && find.value === '' && (songById(state.openSong) || {}).title === 'Xylo over Water' && REMOTE.parts.live === up && !sentSince(i).some(x => /^(go|show|select)\b/.test(x)));
         A.src(['pl', front]); REMOTE.library = REMOTE.found = null; if (onPhone) click('phTab:remote'); await wait();
-        type('moo'); press('Enter'); type('moor'); await until(() => last().words === 'moor'); last().done(moon); await wait(120);
-        ok('but not once something else is typed', find.value === 'moor' && !q('#found').hidden && state.src.type === 'pl');
+        type('xyl'); press('Enter'); type('xyle'); await until(() => last().words === 'xyle'); last().done(xylo); await wait(120);
+        ok('but not once something else is typed', find.value === 'xyle' && !q('#found').hidden && state.src.type === 'pl');
         type('zzz'); await until(() => last().words === 'zzz'); last().done(none); await wait(60); }
       const j = REMOTE.sent.length, k2 = q('#found [data-a="findAll"]'); if (k2) click(k2); await wait(150);
       ok('which opens All Songs and shows nothing', state.src.type === 'lib' && state.src.id === 'all' && find.value === '' && q('#found').hidden && (!onPhone || document.body.dataset.ph === 'playlist') && sentSince(j).every(x => /^(slides|songs)\b/.test(x)));
@@ -1821,7 +1821,7 @@ r0 = refusals; s = await since(() => asRole('buttons', () => { const is = pageRo
         for (let n = 0; n < 5; n++) wake(); await wait(1800); wake('online'); await wait(100); delete ws.send;
         const asked = sends.filter(m => m.type === 'beat');
         ok('a connection that lives is asked once each time, with something that changes nothing, and kept', asked.length === 2 && asked.every(m => m.id > 0) && REMOTE.socket === ws && !made.length && REMOTE.status === 'on'); }
-      for (const type of ['visibilitychange', 'online', 'pageshow']) { const ws = dead(); REMOTE.lastBeat = Date.now(); wake(type); const t = await took(() => back(ws), 2600);
+      for (const type of ['visibilitychange', 'online', 'pageshow']) { await until(() => !REMOTE.waiting.size); await wait(100); const ws = dead(); REMOTE.lastBeat = Date.now(); wake(type); const t = await took(() => back(ws), 2600);
         ok(`a connection that died is noticed in a second and a half (${type})`, t > 1200 && t < 2300 && ws.readyState === 3 && one()); }
       { // the app stands still: the connection answers, a Next sent does not
         const ws = REMOTE.socket; let said = null; ws.send = text => { if (JSON.parse(text).type === 'beat') Real.prototype.send.call(ws, text); };
