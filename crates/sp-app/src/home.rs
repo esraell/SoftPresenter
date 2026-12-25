@@ -1468,9 +1468,6 @@ pub struct BiblePage {
     /// Whether the list of books is open under Scripture Lookup, as the window was last drawn:
     /// Escape closes it then, and does nothing else.
     pub books_offered: bool,
-    /// Whether Scripture Lookup had the keyboard as Escape last went down: held down, it did what
-    /// it does there, and its repeats do nothing (`held_escape_ignored` in `main.rs`).
-    pub escape_typed: bool,
     /// When the operator last typed in Scripture Lookup, until what is typed is looked up or its
     /// passage goes on screen ([`BiblePage::begun`]).
     pub begun_at: Option<std::time::Instant>,
@@ -1585,7 +1582,6 @@ impl Default for BiblePage {
             live_words: None,
             typing: None,
             books_offered: false,
-            escape_typed: false,
             begun_at: None,
             focus_lookup: false,
             history: Vec::new(),
