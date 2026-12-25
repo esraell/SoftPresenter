@@ -624,9 +624,9 @@ function runKeyAction(does, e) {
   // Show Again: back what Hide the Words or a clear last took off, if nothing has gone up since; else nothing
   if (does === 'showAgain') { took(); if (state.on && state.on.hidden) { state.on.hidden = false; render(); } else if (!state.on && state.lastOff) { state.on = state.lastOff; state.lastOff = null; render(); } return true; }
   // Show Selected: what Enter puts on screen: the cued slide or verse, else the picked slide, else the open item from its first slide
-  if (does === 'showSelected') { took(); 
+  if (does === 'showSelected') { took(); if (e && e.repeat) return true;      // held, it shows once
     if (state.mode === 'bible' && phBRemote()) return brEnter(e), true;
-    if (phBOpen()) { if (!(e && e.repeat)) A.phBShow(); return true; }      // the passage named on the page, as its Show key does
+    if (phBOpen()) return A.phBShow(), true;      // the passage named on the page, as its Show key does
     if (enterWaits()) return true;
     if (cueHere()) return goCue(), true;
     if (goPicked()) return true;
@@ -767,6 +767,7 @@ document.addEventListener('keydown', e => {
       else { DOC.media = DOC.media.filter(m => !ids.includes(m.id)); DOC.mediaPlaylists.forEach(pl => { pl.items = pl.items.filter(x => !ids.includes(x)); }); state.mediaPick = []; } }));
   }
   if ((k === 'Delete' || k === 'Backspace') && d && d.song && p.set.length) { e.preventDefault(); const key = p.deck, s = p.set[0], n = p.set.length; return undoable(n > 1 ? `Delete ${n} slides?` : 'Delete this slide?', 'Undo brings them back.', 'Delete', () => slideOp(key, s, 'delete')); }
+  if (k === 'Enter' && e.repeat && !(el.closest && el.closest('button, a, summary'))) return e.preventDefault();      // held since something else took it: it shows nothing
   // a key's row goes by its place (keyIdOf); in Bible, letters and digits type a reference whatever a row says
   const does = state.mode === 'bible' && (/^[a-z0-9]$/i.test(pk) || /^[\p{L}\p{N}]$/u.test(k)) ? undefined :      // …or the letter a key types there (ю on the . key of a Russian layout)
      keyAction(keyIdOf(e)) || keyAction(pk) || keyAction(k);

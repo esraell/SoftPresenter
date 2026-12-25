@@ -700,7 +700,7 @@ remoteWrap('step', (orig, dir, at = Date.now(), waited = false) => {
   if (bible && !state.on && !REMOTE.stepping) return here && dir > 0 ? refuse(phBHeld()) : undefined;
   const marked = cueHere(); followMarks(); 
   if (!bible && !state.on && (dir > 0 ? Date.now() < enterFrom : marked && !cueHere())) return render();      // the marked slide has gone just now, or is on its way up: Next waits as Enter does
-  if (!bible && cueHere() && !state.on) { if (dir < 0) return moveCue(-1);
+  if (!bible && cueHere() && !state.on) { if (dir < 0) return moveCue(-1, true);
     // Next puts the marked slide up. When the app says it has gone, that is all this press does: nothing else goes up later, past a Clear maybe; the next press is a plain Next
     const c = state.cue, sent = goMarked(c.deck, c.q, c.s, c.read);
     if (!sent && beingRead(c.deck)) return;      // no id to name it by until it is read (a passage's): the mark stays, and a plain Next would start the item from its first slide

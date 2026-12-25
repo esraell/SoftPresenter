@@ -1097,10 +1097,10 @@ const cueIsLive = () => !!state.cue && !!state.live && !!state.on && state.live.
 // a cue belongs to the view it was made in: a verse in Bible, a slide in Service
 const cueHere = () => !!state.cue && !cueIsLive() && (state.mode === 'bible' ? state.cue.deck === 'bible' : state.mode === 'show' && state.cue.deck !== 'bible');
 const isCued = (key, q, s) => !!state.cue && !cueIsLive() && state.cue.deck === key && (q >= 0 ? state.cue.q === q : state.cue.s === s);
-function moveCue(dir) {
+function moveCue(dir, byStep) {
   const c = state.cue, d = c && deckByKey(c.deck); if (!d) return;
   const q = c.q + dir; if (q < 0 || q >= d.seq.length) return;      // at either end nothing moves and nothing is said (the owner: those notices are not needed)
-  chosen(); state.cue = { deck: c.deck, q, s: d.seq[q], read: d.slides[d.seq[q]] }; render(); followLive('.cued');
+  chosen(byStep); state.cue = { deck: c.deck, q, s: d.seq[q], read: d.slides[d.seq[q]] }; render(); followLive('.cued');
 }
 // The id the app finds a song's slide by, wherever it stands by now; '' for one it can't: a passage's slides are made anew, ids and all, each
 // time it is read, and a song's file changed by hand can have one id twice.
@@ -1115,7 +1115,7 @@ const slideNow = (d, r, s) => { const near = is => d.slides.reduce((a, x, i) => 
 // second Enter puts nothing up: meant for that slide, it would show the open item's first.
 let enterFrom = 0, tabbed = false, tileOn = null;      // tabbed, tileOn: the slide the keyboard was moved to (keepTile, in show.js)
 const STEP_KEYS = '[data-a^="step:"], [data-a^="clear:"]';
-const chosen = () => { enterFrom = 0; tabbed = false; tileOn = null; const key = document.activeElement; if (key && key.matches(STEP_KEYS)) key.blur(); };      // something is chosen for Enter in another way
+const chosen = byStep => { enterFrom = 0; tabbed = false; tileOn = null; const key = document.activeElement; if (!byStep && key && key.matches(STEP_KEYS)) key.blur(); };      // something is chosen for Enter in another way; byStep: by Previous itself, which keeps the keyboard, or the next Enter would put the slide up
 function followMarks() {
   if (!onApp()) return;
   const c = state.cue, p = state.picked, was = p.set.length, unread = d => d && (!d.song || !d.song.loaded);
@@ -1142,7 +1142,7 @@ function cueFirst(key) { const d = deckByKey(key); if (!d || !d.slides || !d.seq
 function step(dir) {
   // With nothing on screen, Space puts the cue on (the arrows only move it: see the key handler). With something on screen,
   // Space and the arrows keep running that, so a song can be finished; Enter takes the cue.
-  if (cueHere()) { if (!state.on) return dir > 0 ? goCue() : moveCue(-1); }
+  if (cueHere()) { if (!state.on) return dir > 0 ? goCue() : moveCue(-1, true); }
   const aim = cueHere() ? null : aimed(dir);
   if (aim) return aim.slides ? go(aim.key, 0) : aim.kind === 'media' ? showMedia(aim.media.id) : playMediaPlaylist(aim.mp.id);
   let d = state.live && deckByKey(state.live.deck);
@@ -10968,7 +10968,7 @@ remoteWrap('step', (orig, dir, at = Date.now(), waited = false) => {
   if (bible && !state.on && !REMOTE.stepping) return here && dir > 0 ? refuse(phBHeld()) : undefined;
   const marked = cueHere(); followMarks(); 
   if (!bible && !state.on && (dir > 0 ? Date.now() < enterFrom : marked && !cueHere())) return render();      // the marked slide has gone just now, or is on its way up: Next waits as Enter does
-  if (!bible && cueHere() && !state.on) { if (dir < 0) return moveCue(-1);
+  if (!bible && cueHere() && !state.on) { if (dir < 0) return moveCue(-1, true);
     // Next puts the marked slide up. When the app says it has gone, that is all this press does: nothing else goes up later, past a Clear maybe; the next press is a plain Next
     const c = state.cue, sent = goMarked(c.deck, c.q, c.s, c.read);
     if (!sent && beingRead(c.deck)) return;      // no id to name it by until it is read (a passage's): the mark stays, and a plain Next would start the item from its first slide
@@ -12220,9 +12220,9 @@ function runKeyAction(does, e) {
   // Show Again: back what Hide the Words or a clear last took off, if nothing has gone up since; else nothing
   if (does === 'showAgain') { took(); if (state.on && state.on.hidden) { state.on.hidden = false; render(); } else if (!state.on && state.lastOff) { state.on = state.lastOff; state.lastOff = null; render(); } return true; }
   // Show Selected: what Enter puts on screen: the cued slide or verse, else the picked slide, else the open item from its first slide
-  if (does === 'showSelected') { took(); 
+  if (does === 'showSelected') { took(); if (e && e.repeat) return true;      // held, it shows once
     if (state.mode === 'bible' && phBRemote()) return brEnter(e), true;
-    if (phBOpen()) { if (!(e && e.repeat)) A.phBShow(); return true; }      // the passage named on the page, as its Show key does
+    if (phBOpen()) return A.phBShow(), true;      // the passage named on the page, as its Show key does
     if (enterWaits()) return true;
     if (cueHere()) return goCue(), true;
     if (goPicked()) return true;
@@ -12363,6 +12363,7 @@ document.addEventListener('keydown', e => {
       else { DOC.media = DOC.media.filter(m => !ids.includes(m.id)); DOC.mediaPlaylists.forEach(pl => { pl.items = pl.items.filter(x => !ids.includes(x)); }); state.mediaPick = []; } }));
   }
   if ((k === 'Delete' || k === 'Backspace') && d && d.song && p.set.length) { e.preventDefault(); const key = p.deck, s = p.set[0], n = p.set.length; return undoable(n > 1 ? `Delete ${n} slides?` : 'Delete this slide?', 'Undo brings them back.', 'Delete', () => slideOp(key, s, 'delete')); }
+  if (k === 'Enter' && e.repeat && !(el.closest && el.closest('button, a, summary'))) return e.preventDefault();      // held since something else took it: it shows nothing
   // a key's row goes by its place (keyIdOf); in Bible, letters and digits type a reference whatever a row says
   const does = state.mode === 'bible' && (/^[a-z0-9]$/i.test(pk) || /^[\p{L}\p{N}]$/u.test(k)) ? undefined :      // …or the letter a key types there (ю on the . key of a Russian layout)
      keyAction(keyIdOf(e)) || keyAction(pk) || keyAction(k);

@@ -653,10 +653,10 @@ const cueIsLive = () => !!state.cue && !!state.live && !!state.on && state.live.
 // a cue belongs to the view it was made in: a verse in Bible, a slide in Service
 const cueHere = () => !!state.cue && !cueIsLive() && (state.mode === 'bible' ? state.cue.deck === 'bible' : state.mode === 'show' && state.cue.deck !== 'bible');
 const isCued = (key, q, s) => !!state.cue && !cueIsLive() && state.cue.deck === key && (q >= 0 ? state.cue.q === q : state.cue.s === s);
-function moveCue(dir) {
+function moveCue(dir, byStep) {
   const c = state.cue, d = c && deckByKey(c.deck); if (!d) return;
   const q = c.q + dir; if (q < 0 || q >= d.seq.length) return;      // at either end nothing moves and nothing is said (the owner: those notices are not needed)
-  chosen(); state.cue = { deck: c.deck, q, s: d.seq[q], read: d.slides[d.seq[q]] }; render(); followLive('.cued');
+  chosen(byStep); state.cue = { deck: c.deck, q, s: d.seq[q], read: d.slides[d.seq[q]] }; render(); followLive('.cued');
 }
 // The id the app finds a song's slide by, wherever it stands by now; '' for one it can't: a passage's slides are made anew, ids and all, each
 // time it is read, and a song's file changed by hand can have one id twice.
@@ -671,7 +671,7 @@ const slideNow = (d, r, s) => { const near = is => d.slides.reduce((a, x, i) => 
 // second Enter puts nothing up: meant for that slide, it would show the open item's first.
 let enterFrom = 0, tabbed = false, tileOn = null;      // tabbed, tileOn: the slide the keyboard was moved to (keepTile, in show.js)
 const STEP_KEYS = '[data-a^="step:"], [data-a^="clear:"]';
-const chosen = () => { enterFrom = 0; tabbed = false; tileOn = null; const key = document.activeElement; if (key && key.matches(STEP_KEYS)) key.blur(); };      // something is chosen for Enter in another way
+const chosen = byStep => { enterFrom = 0; tabbed = false; tileOn = null; const key = document.activeElement; if (!byStep && key && key.matches(STEP_KEYS)) key.blur(); };      // something is chosen for Enter in another way; byStep: by Previous itself, which keeps the keyboard, or the next Enter would put the slide up
 function followMarks() {
   if (!onApp()) return;
   const c = state.cue, p = state.picked, was = p.set.length, unread = d => d && (!d.song || !d.song.loaded);
@@ -698,7 +698,7 @@ function cueFirst(key) { const d = deckByKey(key); if (!d || !d.slides || !d.seq
 function step(dir) {
   // With nothing on screen, Space puts the cue on (the arrows only move it: see the key handler). With something on screen,
   // Space and the arrows keep running that, so a song can be finished; Enter takes the cue.
-  if (cueHere()) { if (!state.on) return dir > 0 ? goCue() : moveCue(-1); }
+  if (cueHere()) { if (!state.on) return dir > 0 ? goCue() : moveCue(-1, true); }
   const aim = cueHere() ? null : aimed(dir);
   if (aim) return aim.slides ? go(aim.key, 0) : aim.kind === 'media' ? showMedia(aim.media.id) : playMediaPlaylist(aim.mp.id);
   let d = state.live && deckByKey(state.live.deck);
