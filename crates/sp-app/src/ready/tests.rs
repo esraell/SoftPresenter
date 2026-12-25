@@ -1084,6 +1084,7 @@ fn a_verse_in_a_box_of_its_own_is_measured() {
         theme.templates[at].boxes.push(own);
         let theme = Arc::new(theme);
         let mut state = crate::home::HomeState::default();
+        state.bible.boxes = crate::home::layout_boxes(&theme, at);
         state.bible.template = Some(sp_model::BIBLE_TEMPLATE);
         state.bible.splits = crate::passage_split::Splits::starting(&theme, &egui::Context::default());
         state.bible.splits.set_letters(a_tv(10.0));
@@ -1174,18 +1175,18 @@ fn a_powerpoint_files_words_are_measured_and_pictures_are_passed_over() {
         assert_eq!(finding.fault.code(), "hard_to_read");
         finding.fault.text()
     };
+    // There is room for larger words in its box.
     let said = hard(&made);
-    // Its box is no larger than its words, so making them larger isn't all there is to do.
-    assert!(said.contains("slide 2 is hard to read") && said.contains("fewer lines on a slide, break"), "{said}");
-    // With room for them it is.
-    let mut roomy = made.clone();
-    for object in &mut roomy.groups[0].slides[1].objects {
+    assert!(said.contains("slide 2 is hard to read") && said.ends_with(" Make the words larger."), "{said}");
+    // In one no larger than its words, making them larger isn't all there is to do.
+    let mut tight = made.clone();
+    for object in &mut tight.groups[0].slides[1].objects {
         if let (sp_model::ObjectKind::Text { .. }, Some(frame)) = (&object.kind, &mut object.frame) {
-            (frame.w, frame.h) = (1400.0, 700.0);
+            frame.h = 130.0;
         }
     }
-    let said = hard(&roomy);
-    assert!(said.contains("slide 2 is hard to read") && said.ends_with(" Make the words larger."), "{said}");
+    let said = hard(&tight);
+    assert!(said.contains("slide 2 is hard to read") && said.contains("fewer lines on a slide, break"), "{said}");
     // The same words higher up are words like any other.
     made.groups[0].slides[0].objects.push(footer(500.0));
     let said = hard(&made);
