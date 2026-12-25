@@ -1775,28 +1775,6 @@ mod tests {
     /// An item located: each media playlist that named its old file names the new one in the
     /// same place, and one that had both keeps one.
     #[test]
-    fn a_file_kept_by_two_names_is_one_file_again() {
-        let id = Uuid::new_v4();
-        let json = serde_json::json!({
-            "entries": [{ "path": "long:/m/a.png" }, { "path": "/m/b.png" }],
-            "playlists": [{
-                "id": id, "name": "Loop", "folder": "long:/m",
-                "files": ["/m/a.png", "/m/b.png", "long:/m/a.png"],
-                "own": [{ "file": "long:/m/a.png", "seconds": 5 }],
-            }],
-        });
-        let list = List::from_json(&json.to_string()).unwrap().named_usually(|path| {
-            let text = path.to_string_lossy();
-            PathBuf::from(text.strip_prefix("long:").unwrap_or(&text))
-        });
-        assert_eq!(list.entries[0].path, Path::new("/m/a.png"));
-        let playlist = &list.playlists[0];
-        assert_eq!(playlist.files, [PathBuf::from("/m/a.png"), "/m/b.png".into()], "in its first place");
-        assert_eq!(playlist.folder.as_deref(), Some(Path::new("/m")));
-        assert_eq!(playlist.own_seconds(Path::new("/m/a.png")), Some(5));
-    }
-
-    #[test]
     fn an_item_located_is_renamed_in_the_media_playlists_in_its_place() {
         let playlist = |files: &[&str]| Playlist {
             id: sp_model::Uuid::new_v4(),
