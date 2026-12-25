@@ -2692,7 +2692,7 @@ mod tests {
             };
             let mut seen = (None, false);
             ctx.run_ui(input, |ui| {
-                let at = drawn_at(ui.ctx(), id);
+                let at = super::drawn_at(ui.ctx(), id);
                 seen = (at, ui.memory(|memory| memory.has_focus(id)));
                 let field = ui.put(
                     Rect::from_min_size(pos2(10.0, 10.0), vec2(100.0, 20.0)),
