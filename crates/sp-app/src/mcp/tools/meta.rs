@@ -21,7 +21,7 @@
 use serde_json::{Value, json};
 
 use super::{Answer, App, Args, Plan, Tool, bad, find, note, optional_word, quoted_name, seen_of, word};
-use crate::commands::catalog::{Access, CATALOG, Param, Spec, Undo, Unit};
+use crate::commands::catalog::{Access, CATALOG, Param, Spec, Undo};
 use crate::commands::codes::Code;
 use crate::commands::structured::{self, Giver};
 use crate::control::McpCall;
@@ -737,7 +737,6 @@ fn param_words(param: &Param) -> String {
             let of = format!("{of:?}").to_lowercase();
             format!("{key}: a {of} by its id, number or name")
         }
-        Param::Number { key, unit: Unit::Slide, .. } => format!("{key}: a number from 1, or a song slide's #ID"),
         Param::Number { key, min, max, .. } if max == f64::MAX => format!("{key}: a number from {min}"),
         Param::Number { key, min, max, .. } => format!("{key}: a number from {min} to {max}"),
         Param::Choice { key, values } => format!("{key}: one of {}", values.join(", ")),
@@ -973,6 +972,12 @@ mod tests {
         }
         let many: Vec<String> = (0..65).map(|n| n.to_string()).collect();
         assert!(command_words(&args(json!({"words": many}))).is_err());
+    }
+
+    #[test]
+    fn an_assistant_is_told_of_a_slides_number_alone() {
+        let go = CATALOG.iter().find(|spec| spec.id == "go").expect("go");
+        assert_eq!(param_words(&go.params[1]), "slide: a number from 1 (may be left out)");
     }
 
     #[test]

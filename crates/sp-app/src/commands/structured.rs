@@ -361,7 +361,10 @@ fn put(
             before(words);
             words.push(text);
         }
-        Param::Number { unit: Unit::Slide, .. } if value.as_str().is_some_and(|text| id_typed(text).is_some()) => {
+        // An assistant names a slide by its number alone, as it is told.
+        Param::Number { unit: Unit::Slide, .. }
+            if giver != Giver::Assistant && value.as_str().is_some_and(|text| id_typed(text).is_some()) =>
+        {
             let text = one_word(spec, key, value)?;
             before(words);
             words.push(text);
@@ -974,6 +977,8 @@ mod tests {
         // A slide's id where it takes one, whole or its start; nothing that only looks like one.
         let id = "#5e3ef509-315c-4805-bd8c-66638fb8308c";
         assert_eq!(made("go", json!({"song": "x", "slide": id})).unwrap(), ["go", "x", id]);
+        let assistants = words_of("go", Some(&json!({"song": "x", "slide": id})), Giver::Assistant).unwrap_err();
+        assert_eq!(said(&assistants), (Code::Usage, Some("slide".to_owned())));
         assert_eq!(
             made("go.aim", json!({"--aim": "2", "slide": "#5e3ef509"})).unwrap(),
             ["go", "--aim", "2", "#5e3ef509"]
