@@ -668,8 +668,8 @@ remoteWrapA('mode', (orig, [m]) => REASON[m] ? refuse(REASON[m]) : orig([m]));  
 // A key that switches something on and off does what it said when the press began. Switched by somebody else since, it would undo that (Audience stays the
 // same key under a finger, and a phone's tap lands on whatever key stands there as the finger lifts): then it does nothing.
 const SWITCHES = { out: k => !!state[k], message: id => state.message === id, prop: id => state.propsOn.includes(id), timer: (what, id) => what === 'run' && !!(byId(DOC.timers, id) || {}).run };
-let switchPress = null; document.addEventListener('pointerdown', e => { const el = e.target.closest && e.target.closest('[data-a]'), a = el ? el.dataset.a : '', [name, args] = a.split(':'); switchPress = Object.hasOwn(SWITCHES, name) && args ? { a, on: SWITCHES[name](...args.split(',')) } : null; }, true);
-const switched = (name, args) => { const p = switchPress; switchPress = null; return !!p && p.a === `${name}:${args}` && p.on !== SWITCHES[name](...args); };
+const switchOn = a => { const [name, args] = a.split(':'); return Object.hasOwn(SWITCHES, name) && args ? SWITCHES[name](...args.split(',')) : null; };
+const switched = (name, args) => !!pressed && pressed.a === `${name}:${args}` && pressed.on !== SWITCHES[name](...args);      // (pressed: main.js)
 remoteWrapA('out', (orig, a) => { const [k] = a; if (!switched('out', a)) remoteSend([k, state[k] ? 'off' : 'on']); });
 remoteWrapA('identify', () => remoteSend(['identify', state.identify ? 'off' : 'on']));
 remoteWrapA('test', (orig, [k]) => remoteSend(['test', k]));

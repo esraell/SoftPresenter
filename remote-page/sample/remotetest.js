@@ -107,7 +107,7 @@
     click(`openSong:${y.id}`); await read(); setCue('lib-' + y.id, 2); render(); app.library(); await read(); await wait(40); const sent = await app.enter(); ok(`one cued in All Songs is still the one after the library has changed (${sent})`, sent === `go ${app.sid('Y')} 3`);
   }));
   await run('A switch somebody else has just switched is left as it is', () => atComputer(async app => {
-    const L = () => REMOTE.parts.live, at = { bubbles: true, cancelable: true, button: 0 }, tab = state.tab;
+    const L = () => REMOTE.parts.live, at = { bubbles: true, cancelable: true, button: 0, detail: 1 }, tab = state.tab;
     app.take({ props: [{ name: 'Logo', clears_after: null, showing: false }] }); const M = REMOTE.parts.messages.find(m => !m.quick).name, T = REMOTE.parts.timers[0], P = 'Logo';
     const each = [['Audience', '#outAudience', on => ({ live: { ...L(), audience_on: on } }), 'audience on', 'audience off'], ['Stage', '#outStage', on => ({ live: { ...L(), stage_on: on } }), 'stage on', 'stage off'],
       ['a message', `#tabbody [data-a="message:${nameId('rm', M)}"]`, on => ({ live: { ...L(), message: on ? M : null } }), `message show ${M}`, 'message hide', 'Messages'],
@@ -117,7 +117,33 @@
       // the click lands on the key that stands there as the finger lifts
       const press = mid => app.sends(async () => { q(sel).dispatchEvent(new PointerEvent('pointerdown', at)); if (mid) { mid(); await wait(20); } q(sel).dispatchEvent(new PointerEvent('pointerup', at)); q(sel).dispatchEvent(new MouseEvent('click', at)); if (state.sheet && state.sheet.cls === 'ph-ask-off') { if (mid) closeSheet(); else click('sheetBtn:0'); } });      // (a phone asks before it switches Audience or Stage off)
       for (const on of [true, false]) { app.take(parts(on)); let sent = await press(() => app.take(parts(!on))); ok(`${what}, ${on ? 'off' : 'on'} under the finger, isn’t switched back (${sent})`, !sent); sent = await press(); ok(`${what}: the next press does what the key says then (${sent})`, sent === (on ? onSays : offSays)); } }
+    { const parts = each[0][2], sel = '#outAudience'; app.take(parts(true)); q(sel).dispatchEvent(new PointerEvent('pointerdown', at)); app.take(parts(false)); await wait();      // a press dragged off its key, and the key used from the keyboard afterwards
+      const sent = await app.sends(() => q(sel).click()); ok(`a press that came to nothing isn’t held against the keyboard (${sent})`, sent === 'audience on'); q(sel).dispatchEvent(new PointerEvent('pointercancel', at)); }
     click('tab:' + tab);
+  }));
+  await run('A tap shows what was pressed, or nothing', () => atComputer(async app => {
+    const at = { bubbles: true, cancelable: true, button: 0, detail: 1 }, tile = (k, n) => `[data-a="go:ru${app.uid(k)},${n}"]`, aim = (k, n) => `go --aim ${app.uid(k)} ${n + 1}`, ev = (sel, C, type, more) => q(sel).dispatchEvent(new C(type, { ...at, ...more }));
+    // the click lands on what stands there as the finger lifts: `on`
+    const tap = async (sel, mid, on = sel) => { const i = REMOTE.sent.length; ev(sel, PointerEvent, 'pointerdown'); if (mid) await mid(); ev(on, PointerEvent, 'pointerup'); ev(on, MouseEvent, 'click'); await wait(20); return sentSince(i).filter(x => /^(go|next|previous|clear|macro|media) ?/.test(x)).join('|'); };
+    app.put(['A', 'B']); await app.read('A'); await app.read('B');
+    let sent = await tap(tile('A', 1), async () => { app.put(['B', 'A']); await app.read('A'); await app.read('B'); }, tile('B', 1)); ok(`another slide has come under the finger: nothing goes up (${sent})`, !sent);
+    sent = await tap(tile('B', 1)); ok(`the next tap shows it (${sent})`, sent === aim('B', 1));
+    const other = async words => { app.songs.A = app.songs.A.map((s, n) => n === 1 ? { ...s, words } : s); app.library(); await app.read('A'); };
+    sent = await tap(tile('A', 1), () => other('A changed')); ok(`the same key with other words: nothing goes up (${sent})`, !sent); sent = await tap(tile('A', 1)); ok(`the next tap shows it (${sent})`, sent === aim('A', 1));
+    { const el = q(tile('A', 1)); sent = await tap(tile('A', 1), () => { const e = q(tile('A', 1)); e.replaceWith(e.cloneNode(true)); }); ok(`the same slide drawn anew goes up (${sent})`, sent === aim('A', 1) && q(tile('A', 1)) !== el); }
+    { const i = REMOTE.sent.length; ev('#slides', PointerEvent, 'pointerdown'); ev(tile('A', 0), PointerEvent, 'pointerup'); ev(tile('A', 0), MouseEvent, 'click'); await wait(20); ok('a slide that has come where nothing was pressed doesn’t go up', !sentSince(i).some(x => /^go /.test(x))); }
+    // Clear, Next and Previous go through, whatever they say by now
+    for (const [sel, says] of [...new Set(all('[data-a^="clear:"]').map(e => e.dataset.a))].map(a => [`[data-a="${a}"]`, `clear ${a.slice(6)}`]).concat([['[data-a="step:1"]', 'next'], ['[data-a="step:-1"]', 'previous']])) { REMOTE.lastStep = 0; await stepped(); let was, now;
+      sent = await tap(sel, () => { was = q(sel); now = was.cloneNode(true); now.append(' other words'); was.replaceWith(now); }); if (now.isConnected) now.replaceWith(was); ok(`${says} goes through with other words under the finger (${sent})`, sent.startsWith(says)); }
+    await stepped();
+    // with no press behind it: a screen reader, a press before the page was there, one cancelled or long over, and the keyboard
+    const bare = async (how, sel = tile('A', 2)) => { const i = REMOTE.sent.length; how(sel); await wait(20); return sentSince(i).filter(x => /^go /.test(x)).join('|'); }, lone = sel => ev(sel, MouseEvent, 'click');
+    pressed = null; sent = await bare(lone); ok(`a click with no press shows its slide (${sent})`, sent === aim('A', 2));
+    ev(tile('A', 0), PointerEvent, 'pointerdown'); ev(tile('A', 0), PointerEvent, 'pointercancel'); sent = await bare(lone); ok(`and after a press that was cancelled (${sent})`, sent === aim('A', 2));
+    ev(tile('A', 0), PointerEvent, 'pointerdown'); ev('#slides', PointerEvent, 'pointerup'); sent = await bare(sel => q(sel).click()); ok(`and by the keyboard after one dragged off its key (${sent})`, sent === aim('A', 2));
+    ev(tile('A', 0), PointerEvent, 'pointerdown'); ev('#slides', PointerEvent, 'pointerup'); await wait(1050); sent = await bare(lone); ok(`and later (${sent})`, sent === aim('A', 2));
+    // ordinary taps while the time and the stream redraw the page
+    { let got = 0; for (let n = 0; n < 100; n++) { const L = REMOTE.parts.live; sent = await tap(tile(n % 2 ? 'A' : 'B', n % 3), async () => { app.take({ live: { ...L, stream: n }, timers: REMOTE.parts.timers.map(t => ({ ...t })) }); render(); await wait(1); }); if (sent === aim(n % 2 ? 'A' : 'B', n % 3)) got++; } ok(`a hundred taps while the page is drawn anew: none lost (${got})`, got === 100); }
   }));
   // A passage's slides change in number when the theme does, or when its split comes late: they are read again, and a tap says
   // what it was counted in, so the app never answers it with another verse.

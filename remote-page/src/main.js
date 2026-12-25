@@ -6,14 +6,28 @@
 document.addEventListener('keydown', e => { const c = e.target; if ((e.key === 'Enter' || e.key === ' ') && c.matches && c.matches('[role="button"][data-a]') && !e.metaKey && !e.ctrlKey && !e.altKey) { e.preventDefault(); e.stopPropagation(); const a = c.dataset.a; act(a, c, e); flushRender(); const again = document.querySelector(`[role="button"][data-a="${a}"]`); if (again) again.focus(); } }, true);
 // Enter in a field marked data-enter does that field's main action (the stage message: show it)
 document.addEventListener('keydown', e => { const f = e.target.closest && e.target.closest('input[data-enter]'); if (f && e.key === 'Enter' && !e.isComposing) { e.preventDefault(); act(f.dataset.enter, f, e); flushRender(); } });
+// What a press took hold of: its key, and what that read. A touch's click goes to whatever stands under the finger as it lifts, and the list may have been drawn anew
+// under it: a key that changes the screens acts only when it is the one that was pressed and reads the same. Clear, Next and Previous go by what they do alone (Next names what
+// comes, so its words change just then). A click with no press behind it (a key, a screen reader, the page's own) isn't asked. A scroll doesn't let go of the press: the list
+// drawn anew scrolls too, and a finger's own scroll cancels the press.
+let pressed = null;
+const PRESS_STEPS = new Set(['clear', 'step']), PRESS_SHOWS = new Set(['go', 'goAt', 'arrGo', 'media', 'playMp', 'brVerse', 'bnShow', 'phBShow', 'phBVerse', 'pickSongRow', 'vox', 'macro', 'message', 'messageQuick', 'stageMsg', 'prop', 'timer', 'out', 'test',
+  'identify', 'video', 'annVideo', 'audio', 'remoteAnswer', 'sheetBtn', 'menuPick']);
+const pressPic = el => { const i = el.querySelector('img'); return i ? i.getAttribute('src') : ''; };
+const samePress = (p, el) => { const name = el.dataset.a.split(':')[0]; if (!PRESS_STEPS.has(name) && !PRESS_SHOWS.has(name)) return true;
+  return p.a === el.dataset.a && (PRESS_STEPS.has(name) || (p.text === el.textContent && (!p.pic || !pressPic(el) || p.pic === pressPic(el)))); };
+document.addEventListener('pointerdown', e => { const el = e.target.closest && e.target.closest('[data-a]'); pressed = el ? { a: el.dataset.a, text: el.textContent, pic: pressPic(el), on: switchOn(el.dataset.a), up: 0 } : { a: '', up: 0 }; }, true);
+document.addEventListener('pointerup', () => { if (pressed) pressed.up = Date.now(); }, true); document.addEventListener('pointercancel', () => { pressed = null; }, true);
 document.addEventListener('click', e => {
+  if (!e.detail || (pressed && pressed.up && Date.now() - pressed.up > 1000)) pressed = null;      // a press that came to nothing (dragged off its key) isn't this click's
   if (e.target.closest && e.target.closest('.renaming')) return;      // a click inside a name being retyped places the caret, nothing else
   const el = e.target.closest('[data-a]'), inMenu = e.target.closest('#menu');
   if (el) lastAct = { rect: el.getBoundingClientRect(), at: Date.now() };      // where a refusal's cue goes
   if (state.menu && !inMenu && !(el && el.dataset.a.startsWith('menu:'))) closeMenu();
   if (!el) { if (e.target.id === 'scrim') document.body.classList.remove('nav-open'); if (e.target.id === 'sheet') closeSheet(); return; }
   if (el.disabled) return;
-  act(el.dataset.a, el, e);
+  if (pressed && !samePress(pressed, el)) { pressed = null; return render(); }      // nothing goes up, and the next tap finds the page as it is
+  act(el.dataset.a, el, e); pressed = null;
   flushRender();
 });
 document.addEventListener('pointerdown', e => { pointerHeld = true; pointerEl = e.target; }, true);
