@@ -10,7 +10,7 @@ use sp_model::{Group, Object, Presentation, Rgba, Role, Slide, Uuid};
 
 use crate::home::BibleTarget;
 use crate::i18n::{t, tf, tk, tn};
-use crate::passage_split::{Asking, Piece};
+use crate::passage_split::{Asking, Piece, SplitBy};
 use crate::quick_help::Hint;
 
 /// Where a Bible's file is.
@@ -98,9 +98,9 @@ pub struct PassageToMake {
     pub template: Option<Uuid>,
     /// The translations it was saved with that aren't on this computer, in capitals.
     pub missing: Vec<String>,
-    /// The theme it is split by into slides its words fit on, whatever theme shows them; `None`
-    /// when passages aren't split.
-    pub splitting_by: Option<Arc<sp_model::Theme>>,
+    /// What it is split by into slides its words fit on, whatever theme shows them; `None` when
+    /// passages aren't split.
+    pub splitting_by: Option<SplitBy>,
 }
 
 impl PassageToMake {

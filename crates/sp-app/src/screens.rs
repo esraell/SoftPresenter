@@ -2,7 +2,7 @@
 //! in `screens.json` in the app's folder.
 
 use serde::{Deserialize, Serialize};
-use sp_model::{Placing, Rgba, Uuid};
+use sp_model::{LastRow, Placing, Rgba, SLIDE_HEIGHT, SLIDE_WIDTH, Uuid};
 
 use crate::displays::{DisplayInfo, Kept, NO_OPERATOR, Placement, choose_output, for_automatic, kept_for_operator};
 use crate::i18n::{t, tf, tgf};
@@ -207,6 +207,10 @@ pub struct Screen {
     /// until one is given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub part: Option<Part>,
+    /// How large its picture is and how far from it the last row sits, once given: Bible
+    /// passages are split into words that row can read ([`letters_needed`]).
+    #[serde(default, deserialize_with = "read_last_row", skip_serializing_if = "is_no_last_row")]
+    pub last_row: Option<LastRow>,
     /// For an audience screen, the theme its slides are drawn with, by its id: the same words
     /// laid out another way (a lower third for the stream, say). `None` uses the main theme, or
     /// a song's own.
@@ -296,6 +300,17 @@ fn sound_on() -> bool {
 
 fn is_on(on: &bool) -> bool {
     *on
+}
+
+/// Measures no room can have, and anything that isn't measures, count as none given, so that they
+/// don't cost the rest of the file.
+fn read_last_row<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<LastRow>, D::Error> {
+    let written = serde_json::Value::deserialize(from)?;
+    Ok(serde_json::from_value(written).ok().filter(LastRow::is_real))
+}
+
+fn is_no_last_row(last_row: &Option<LastRow>) -> bool {
+    !last_row.as_ref().is_some_and(LastRow::is_real)
 }
 
 /// How an audience screen shows the show: which layers (a lobby screen might show only the
@@ -503,6 +518,55 @@ pub fn room_screen(screens: &[Screen]) -> Option<&Screen> {
     screens.iter().find(|screen| screen.kind == Kind::Audience && screen.look.key_of.is_none() && !screen.is_off())
 }
 
+/// How many pixels wide and high each screen's display or window was when last seen. A display
+/// that isn't connected keeps its shape, so one that goes for a moment has no passage split anew.
+#[derive(Debug, Default)]
+pub struct Shapes(Vec<(Uuid, Output, (u32, u32))>);
+
+impl Shapes {
+    /// Takes in the displays connected now, and the `sizes` of the screens' own windows.
+    pub fn note(&mut self, screens: &[Screen], sizes: &[Option<(u32, u32)>], displays: &[DisplayInfo]) {
+        self.0.retain(|(id, output, _)| screens.iter().any(|screen| screen.id == *id && screen.output == *output));
+        for (at, screen) in screens.iter().enumerate() {
+            let size = match &screen.output {
+                Output::Display(name) => displays.iter().find(|d| d.is_named(name)).map(|d| (d.w, d.h)),
+                // With no display at all it has a window only until one is back.
+                Output::Automatic if displays.is_empty() => None,
+                Output::Automatic | Output::Window => sizes.get(at).copied().flatten(),
+                Output::Ndi(_) | Output::DeckLink(_) | Output::Off => None,
+            };
+            let Some(size) = size.filter(|(wide, high)| *wide > 0 && *high > 0) else { continue };
+            match self.0.iter_mut().find(|(id, ..)| *id == screen.id) {
+                Some((.., known)) => *known = size,
+                None => self.0.push((screen.id, screen.output.clone(), size)),
+            }
+        }
+    }
+
+    /// The shape of a screen's picture. One never seen is taken to be as a slide is.
+    fn of(&self, screen: &Screen) -> Option<(u32, u32)> {
+        let seen = self.0.iter().find(|(id, output, _)| *id == screen.id && *output == screen.output);
+        screen.picture_size(Some(seen.map_or((SLIDE_WIDTH as u32, SLIDE_HEIGHT as u32), |(.., size)| *size)))
+    }
+}
+
+/// How high the small letters of a Bible slide must be, in slide units, for the last row to read
+/// them on every screen: what the screen that needs the largest asks for. `None` while no screen
+/// asks. One that is switched off asks too, or switching it on would split a passage anew; one
+/// with a theme of its own (`own_theme`) shows words of other sizes, and doesn't.
+pub fn letters_needed(screens: &[Screen], shapes: &Shapes, own_theme: impl Fn(Uuid) -> bool) -> Option<f32> {
+    let asks = |screen: &&Screen| {
+        screen.kind == Kind::Audience
+            && matches!(screen.output, Output::Automatic | Output::Display(_) | Output::Window)
+            && screen.look.slides
+            && screen.look.key_of.is_none()
+            && !screen.theme.is_some_and(&own_theme)
+    };
+    (screens.iter().filter(asks))
+        .filter_map(|screen| screen.last_row?.letter_height(shapes.of(screen)?, screen.picture))
+        .reduce(f32::max)
+}
+
 /// Why a screen doesn't show the Backdrop (the one picture that stands where the audience
 /// screens would be black; `backdrop.rs`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -634,6 +698,7 @@ impl Screen {
             look: Look::default(),
             picture: Placing::Whole,
             part: None,
+            last_row: None,
             theme: None,
             sound: true,
             rate: NdiRate::default(),
@@ -1685,6 +1750,127 @@ mod tests {
         wall.part = Some(part);
         assert_eq!(wall.picture_size(Some((1920, 1080))), Some((1920, 384)));
         assert_eq!(wall.picture_size(None), None);
+    }
+
+    /// A 75-inch TV with the last row so many metres away.
+    fn tv(name: &str, distance: f32) -> Screen {
+        let last_row = LastRow { picture: sp_model::PictureSize::Diagonal(75.0 * 0.0254), distance };
+        Screen { last_row: Some(last_row), ..Screen::new(name.to_owned(), Output::Display(name.to_owned())) }
+    }
+
+    fn display(name: &str, (w, h): (u32, u32)) -> DisplayInfo {
+        DisplayInfo { name: name.to_owned(), w, h, ..DisplayInfo::default() }
+    }
+
+    #[test]
+    fn a_screens_last_row_survives_its_file_and_one_without_is_written_as_before() {
+        let old = r#"{"format":"softpresenter-screens","version":1,"screens":[
+            {"id":"6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5e01","name":"Main","output":"window","kind":"audience"}]}"#;
+        let screens = from_json(old).expect("an old file opens");
+        assert_eq!(screens[0].last_row, None);
+        let as_value = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+        assert_eq!(as_value(&to_json(&screens)), as_value(old));
+        let hall = tv("Hall", 10.0);
+        assert_eq!(from_json(&to_json(std::slice::from_ref(&hall))).expect("read"), [hall]);
+    }
+
+    #[test]
+    fn a_last_row_no_room_has_is_none_and_costs_nothing_else_in_the_file() {
+        for nonsense in [
+            r#"{"picture":{"width":0.0},"distance":10.0}"#,
+            r#"{"picture":{"diagonal":-1.9},"distance":10.0}"#,
+            r#"{"picture":{"width":4.0},"distance":-3.0}"#,
+            r#"{"picture":{"width":4.0},"distance":1e60}"#,
+            r#"{"picture":{"width":1e30},"distance":10.0}"#,
+            r#"{"picture":{"width":4.0},"distance":null}"#,
+            r#"{"picture":{"height":4.0},"distance":10.0}"#,
+            r#""far""#,
+            "null",
+        ] {
+            let text = format!(
+                r#"{{"format":"softpresenter-screens","version":1,"screens":[
+                {{"id":"6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5e01","name":"Main","output":"window","last_row":{nonsense}}}]}}"#
+            );
+            let screens = from_json(&text).unwrap_or_else(|why| panic!("{nonsense}: {why}"));
+            assert_eq!((screens[0].name.as_str(), screens[0].last_row), ("Main", None), "{nonsense}");
+        }
+        // Nor does one that got into a screen some other way spoil the file it is saved in.
+        let saved = to_json(&[tv("Hall", f32::NAN)]);
+        assert!(!saved.contains("last_row"), "{saved}");
+        assert_eq!(letters_needed(&[tv("Hall", f32::NAN)], &Shapes::default(), |_| false), None);
+    }
+
+    #[test]
+    fn the_screen_that_needs_the_largest_words_decides_of_those_that_show_the_main_theme() {
+        let (main, stream) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let needed = |screens: &[Screen]| letters_needed(screens, &Shapes::default(), |id| id == stream);
+        let alone = |distance| needed(&[tv("Hall", distance)]).expect("measured");
+        assert_eq!(needed(&[Screen::new("Hall".to_owned(), Output::Window)]), None);
+        assert_eq!(needed(&[tv("Near", 6.0), tv("Far", 15.0), tv("Hall", 10.0)]), Some(alone(15.0)));
+        // Switched off, in a window, drawn with the main theme by its name or with one that has gone.
+        let far = tv("Far", 15.0);
+        for still in [
+            Screen { on: false, ..far.clone() },
+            Screen { output: Output::Window, ..far.clone() },
+            Screen { output: Output::Automatic, ..far.clone() },
+            Screen { theme: Some(main), ..far.clone() },
+            Screen { theme: Some(Uuid::from_u128(3)), ..far.clone() },
+        ] {
+            assert_eq!(needed(&[tv("Near", 6.0), still.clone()]), Some(alone(15.0)), "{still:?}");
+        }
+        let card = DeckLinkOut { device: "Card".to_owned(), id: None, mode: "1080p30".to_owned(), keyer: Keyer::Off };
+        for passed_over in [
+            Screen { kind: Kind::Stage, ..far.clone() },
+            Screen { output: Output::Ndi("Far".to_owned()), ..far.clone() },
+            Screen { output: Output::DeckLink(card), ..far.clone() },
+            Screen { output: Output::Off, ..far.clone() },
+            Screen { theme: Some(stream), ..far.clone() },
+            Screen { look: Look { slides: false, ..Look::default() }, ..far.clone() },
+            Screen { look: Look { key_of: Some(main), ..Look::default() }, ..far.clone() },
+        ] {
+            assert_eq!(needed(std::slice::from_ref(&passed_over)), None, "{passed_over:?}");
+            assert_eq!(needed(&[tv("Near", 6.0), passed_over]), Some(alone(6.0)));
+        }
+    }
+
+    #[test]
+    fn a_display_that_goes_and_comes_back_leaves_the_letters_needed_as_they_were() {
+        let screens = [tv("Hall", 10.0)];
+        let mut shapes = Shapes::default();
+        let needed = |shapes: &Shapes| letters_needed(&screens, shapes, |_| false).expect("measured");
+        let unseen = needed(&shapes);
+        shapes.note(&screens, &[None], &[display("Hall", (1920, 1080))]);
+        assert_eq!(needed(&shapes), unseen, "never seen, it is taken to be as a slide is");
+        // Of the same diagonal, a 4:3 picture is narrower, and so is the slide on it.
+        shapes.note(&screens, &[None], &[display("Hall", (1024, 768))]);
+        let seen = needed(&shapes);
+        assert!(seen > unseen * 1.05, "{seen} {unseen}");
+        for (sizes, displays) in [(None, vec![]), (Some((960, 540)), vec![display("Desk", (2560, 1440))])] {
+            shapes.note(&screens, &[sizes], &displays);
+            assert_eq!(needed(&shapes), seen, "gone");
+        }
+        shapes.note(&screens, &[None], &[display("Hall", (1920, 1080))]);
+        assert_eq!(needed(&shapes), unseen, "another in its place");
+        // Sent to another display, it is that one's.
+        shapes.note(&screens, &[None], &[display("Hall", (1024, 768))]);
+        let moved = [Screen { output: Output::Display("Lobby".to_owned()), ..screens[0].clone() }];
+        assert_eq!(letters_needed(&moved, &shapes, |_| false), Some(unseen));
+    }
+
+    /// The width given is that of the part that is lit.
+    #[test]
+    fn a_part_of_a_display_has_its_own_shape() {
+        let last_row = LastRow { picture: sp_model::PictureSize::Width(5.0), distance: 10.0 };
+        let part = Part { used: true, wide: 1920, high: 384, left: 0, top: 348 };
+        let wall = Screen { last_row: Some(last_row), part: Some(part), ..tv("Wall", 10.0) };
+        let whole = Screen { part: None, ..wall.clone() };
+        let needed = |screen: &Screen| {
+            letters_needed(std::slice::from_ref(screen), &Shapes::default(), |_| false).expect("measured")
+        };
+        // The slide is 384 pixels high there and not 1080, on a picture as wide.
+        assert!((needed(&wall) / needed(&whole) - 1080.0 / 384.0).abs() < 0.01);
+        let filled = Screen { picture: Placing::Fill(sp_model::Keep::Middle), ..wall };
+        assert!((needed(&filled) / needed(&whole) - 1.0).abs() < 0.01);
     }
 
     #[test]

@@ -504,7 +504,10 @@ impl Facts {
     fn basis(&self) -> Basis {
         let slides = |deck: &DeckUse| match &deck.deck {
             Deck::Song(song) => Slides::Song(song.clone()),
-            Deck::Passage(passage) => Slides::Passage(passage.saved.clone(), passage.missing.clone()),
+            Deck::Passage(passage) => {
+                let letters = passage.splitting_by.as_ref().and_then(|by| by.letters);
+                Slides::Passage(passage.saved.clone(), passage.missing.clone(), letters)
+            }
             Deck::Prop(slide) => Slides::Prop(slide.clone()),
             Deck::Message { words, look } => Slides::Message(words.clone(), *look),
         };
@@ -536,7 +539,8 @@ pub struct Basis {
 
 enum Slides {
     Song(Arc<Presentation>),
-    Passage(crate::service::SavedPassage, Vec<String>),
+    /// With the translations missing, and how high the last row needs its small letters.
+    Passage(crate::service::SavedPassage, Vec<String>, Option<f32>),
     Prop(Box<sp_model::Slide>),
     Message(String, crate::messages::Look),
 }
@@ -545,7 +549,9 @@ impl PartialEq for Slides {
     fn eq(&self, other: &Slides) -> bool {
         match (self, other) {
             (Slides::Song(one), Slides::Song(other)) => Arc::ptr_eq(one, other) || one == other,
-            (Slides::Passage(one, missing), Slides::Passage(other, lacks)) => one == other && missing == lacks,
+            (Slides::Passage(one, missing, letters), Slides::Passage(other, lacks, needed)) => {
+                one == other && missing == lacks && letters == needed
+            }
             (Slides::Prop(one), Slides::Prop(other)) => one == other,
             (Slides::Message(one, look), Slides::Message(other, looks)) => one == other && look == looks,
             _ => false,
@@ -824,7 +830,7 @@ fn slides_of(
             }
             let mut go_on = || look.on();
             let mut asking = match &passage.splitting_by {
-                Some(theme) => Asking::measuring_while(fonts, theme, &mut go_on),
+                Some(by) => Asking::measuring_while(fonts, by, &mut go_on),
                 None => Asking::nothing(),
             };
             match passage.make(&mut passages.bibles, &mut asking) {

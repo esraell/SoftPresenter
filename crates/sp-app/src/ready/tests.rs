@@ -451,6 +451,25 @@ fn a_long_passage_is_measured_as_it_is_split_and_told_what_a_passage_can_do() {
     let split = slides(&report);
     assert!(split > 2, "{split}");
 
+    // For a last row that needs larger words, in the slides the window has then; and what was
+    // found before is taken back.
+    let before = Facts { decks: vec![passage(&state, &theme, None)], ..seen() }.basis();
+    state.bible.splits.set_letters(Some(theme.templates[theme.bible_template_index()].boxes[0].size));
+    let facts = Facts { decks: vec![passage(&state, &theme, None)], ..seen() };
+    assert!(before != facts.basis());
+    let larger = slides(&checked(facts, well()));
+    assert!(larger > split, "{larger} {split}");
+    let began = Instant::now();
+    let window = loop {
+        let (made, missed) = state.bible.item_made(&saved, true).expect("made");
+        if !missed {
+            break made.slides.slide_count();
+        }
+        assert!(began.elapsed() < Duration::from_secs(60), "the split never came");
+    };
+    assert_eq!(larger, window);
+    state.bible.splits.set_letters(None);
+
     // A screen with a theme of its own, and the stage, show those same slides.
     let mut strip = Theme { id: Uuid::new_v4(), ..Theme::builtin() };
     for style in strip.templates.iter_mut().flat_map(|template| &mut template.boxes) {
