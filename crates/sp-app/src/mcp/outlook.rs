@@ -156,7 +156,7 @@ pub(super) fn leans_on(id: &str) -> Option<&'static [Part]> {
         // or away from it.
         "room.take" | "room.main-disconnect" | "room.main-connect" => UP,
         "stage.message-clear" => &[Part::StageMessage],
-        "mirror.stop" => &[Part::Mirror],
+        "mirror.stop" | "mirror.switch" => &[Part::Mirror],
         // One thing after another, each found as it comes round.
         "media-playlist.play" | "announce.media-playlist" => &[Part::Kept],
         "version.off" | "version.keep" => &[Part::Version],

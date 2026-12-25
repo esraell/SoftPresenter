@@ -185,7 +185,9 @@
   "ready.seen.part": "{seen}, зайнято лише {size}",
   "ready.airplay_missing": "У цій копії SoftPresenter немає AirPlay, тому показати чийсь екран не можна. Приберіть його зі списку.",
   "ready.airplay_off": "AirPlay вимкнено, тому ніхто не зможе показати свій екран. Увімкніть його в Налаштування › AirPlay.",
+  "ready.airplay_off.room": "AirPlay вимкнено, тому ніхто не зможе показати свій екран. Адміністратор зали вмикає його на компʼютері самої зали командою «sp mirror on».",
   "ready.airplay_trouble": "AirPlay увімкнено, але він не працює. Чому, сказано в Налаштування › AirPlay.",
+  "ready.airplay_trouble.room": "AirPlay увімкнено, але він не працює. Чому, скаже команда «sp mirror» на компʼютері самої зали.",
   "ready.unchecked.airplay": "AirPlay: поки ніхто не показує екран. Підключіть iPhone, iPad або Mac і перевірте знову.",
   "ready.seen.airplay_open": "AirPlay впускає будь-який пристрій у цій мережі, не питаючи вас",
   "ready.seen.airplay": "AirPlay: пристрій показує свій екран"

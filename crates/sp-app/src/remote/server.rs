@@ -3774,7 +3774,10 @@ async fn take_message(
                 state.noted = Instant::now();
                 shared.seen(&caller.device, caller.ip);
             }
-            if let Some((code, refusal)) = shared.said(|| policy::refusal_by_coded(caller.role, caller.via, &args)) {
+            let room_box = shared.is_room_box();
+            if let Some((code, refusal)) =
+                shared.said(|| policy::refusal_here(caller.role, caller.via, room_box, &args))
+            {
                 return Some(reply_message(&id, &Reply::refused(code, refusal)));
             }
             // Its age is what it was as it came, never once the app gets to it: a busy app is no

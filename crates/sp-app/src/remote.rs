@@ -2357,7 +2357,8 @@ impl crate::App {
                 // Read once: what the command is let in for is what it is carried out by.
                 let main_connected = self.room_main_in_control();
                 let main_drives = crate::room::follow::refused_while_main_drives(asker, &args, main_connected);
-                match policy::refusal_by_coded(caller.role, caller.via, &args)
+                let room_box = self.remote.shared().is_some_and(|shared| shared.is_room_box());
+                match policy::refusal_here(caller.role, caller.via, room_box, &args)
                     .or_else(|| {
                         policy::refusal_on_screen(caller.role, &args, ndi_on_screen)
                             .map(|refused| (Code::RefusedRole, refused))

@@ -696,10 +696,11 @@ fn who_may_words(spec: &Spec) -> String {
     };
     let mut may = vec!["the computer".to_owned()];
     let mut never = Vec::new();
+    let boxed = if spec.opens.only_at_a_box { " (at a Room box)" } else { "" };
     match (sent(Role::Control, Via::Password), sent(Role::Control, Via::Paired)) {
         (0, _) => never.push("a page"),
-        (open, 0) => may.push(format!("a page signed in with the password{}", some(open))),
-        (open, _) => may.push(format!("a page with Control{}", some(open))),
+        (open, 0) => may.push(format!("a page signed in with the password{boxed}{}", some(open))),
+        (open, _) => may.push(format!("a page with Control{boxed}{}", some(open))),
     }
     // Most of what a room phone may do it may anywhere; some rows, only at a Room box.
     let at_a_box = spec.opens.room_at_a_box || spec.opens.only_at_a_box;

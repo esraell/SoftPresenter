@@ -19,7 +19,8 @@
 //!
 //! In the media bin it is one of the video inputs (`ndi_in`, `sp_model::AIRPLAY_SOURCE`): its
 //! tile, the Media layer and the thumbnails take what [`Shared`] has. Adding the tile switches
-//! this on, and deleting the last one switches it off when no box is left for it either.
+//! this on, and deleting the last one switches it off when no box is left for it either; at a Room
+//! box a tile never does either, only the switch itself, which is its admin's.
 //!
 //! A device can never put itself on a screen: its picture shows only where the operator has put
 //! a box and taken the slide live, or has clicked the tile while that device was showing its
@@ -2015,10 +2016,15 @@ impl crate::App {
 
     /// Switches AirPlay on for a tile just made (or given this input), when there was none
     /// (`had`), if whoever makes it may ([`Saved::tile_switches_on`]): one switched off with its
-    /// tile there is switched on again only as it is switched off, not by another tile.
+    /// tile there is switched on again only as it is switched off, not by another tile. At a Room
+    /// box no tile does, whoever makes it: only its admin's `mirror on` (the owner, 24 Dec 2026).
     /// [`App::airplay_still_off`] says it when it stays off.
     pub(crate) fn airplay_for_tile(&mut self, had: bool) {
-        if had || self.mirror.saved.is_on() || !self.mirror.saved.tile_switches_on(self.asked_by()) {
+        if had
+            || crate::screens_only::on()
+            || self.mirror.saved.is_on()
+            || !self.mirror.saved.tile_switches_on(self.asked_by())
+        {
             return;
         }
         if let Err(problem) = self.mirror_switch(Switch::On)
@@ -2031,13 +2037,20 @@ impl crate::App {
     /// Said of a tile just made (or given this input) while AirPlay is off: who switches it on.
     /// `None` when it is on.
     pub(crate) fn airplay_still_off(&self) -> Option<&'static str> {
+        use crate::outputs::Asked;
         if self.mirror.saved.is_on() {
             None
-        } else if self.remote.shared().is_some_and(|shared| shared.is_room_box()) {
-            Some(t(
-                "mirror.still_off.room",
-                "AirPlay is still switched off. Only the room\u{2019}s admin can switch it on, at the room\u{2019}s computer.",
-            ))
+        } else if crate::screens_only::on() {
+            Some(match self.asked_by() {
+                Asked::Computer | Asked::Page => t(
+                    "mirror.still_off.admin",
+                    "AirPlay is off for this room. It is switched on at the room\u{2019}s own computer, with \u{201c}sp mirror on\u{201d}.",
+                ),
+                Asked::Device | Asked::Assistant => t(
+                    "mirror.still_off.room",
+                    "AirPlay is off for this room. Only the room\u{2019}s admin can switch it on, at the room\u{2019}s own computer.",
+                ),
+            })
         } else {
             Some(t("mirror.still_off", "AirPlay is still switched off. It has to be switched on at the computer."))
         }
@@ -2091,6 +2104,7 @@ impl crate::App {
         if std::mem::replace(&mut self.mirror.tile, tile)
             && !tile
             && self.mirror.saved.is_on()
+            && !crate::screens_only::on()
             && !self.airplay_box_anywhere()
         {
             let _ = self.mirror_switch(Switch::Resting);

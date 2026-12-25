@@ -2952,7 +2952,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   (Control Center on the device). **Unofficial:** it works with Screen Mirroring (AirPlay) from
   an iPhone, iPad or Mac, but isn't made or supported by Apple, and an Apple update may stop it
   working; Settings says so beside the switch, and on Windows that SoftPresenter can't receive AirPlay there yet. It is off until switched on in **Settings ›
-  AirPlay**, where the name devices see ("SoftPresenter — " and the computer's name
+  AirPlay** (on a SoftPresenter Room box only its admin switches it on and off, with `mirror on` and
+  `mirror off` at the box or from a page signed in with the password; a tile added or deleted there
+  changes nothing, and a room phone that adds one is told that AirPlay is off for the room), where the name devices see ("SoftPresenter — " and the computer's name
   unless changed), **Ask me each time** (on unless changed), who is connected (with Stop) and
   the ports are. A device can never put itself on a screen: its picture shows only in a box the
   operator put on a slide, while that slide is on screen (and in the Edit view and thumbnails).

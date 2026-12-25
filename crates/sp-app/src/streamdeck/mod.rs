@@ -1047,7 +1047,8 @@ impl App {
             }
             let ndi_on_screen = self.live_ndi_item().is_some();
             // Refused as a page's command is, and said with its code as its reply would be.
-            let refused = key_refusal(role, args, ndi_on_screen)
+            let room_box = self.remote.shared().is_some_and(|shared| shared.is_room_box());
+            let refused = key_refusal(role, room_box, args, ndi_on_screen)
                 .or_else(|| self.refused_at_a_room_box(role, policy::Via::Deck, args));
             if let Some((code, refused)) = refused {
                 applog::problem("streamdeck", &format!("key {} ({}): {refused}", key + 1, code.word()));
@@ -1200,11 +1201,11 @@ impl App {
 }
 
 /// Why a key's command is refused, with the code a page's reply would carry
-/// (`policy::refusal_by_coded`, then what is on screen, as `remote_event` asks): a key is pressed
+/// (`policy::refusal_here`, then what is on screen, as `remote_event` asks): a key is pressed
 /// by anyone at the deck, so it is never the admin, whatever its layout's role. `None` when it
 /// may be carried out.
-fn key_refusal(role: policy::Role, args: &[String], ndi_on_screen: bool) -> Option<(Code, String)> {
-    policy::refusal_by_coded(role, policy::Via::Deck, args)
+fn key_refusal(role: policy::Role, room_box: bool, args: &[String], ndi_on_screen: bool) -> Option<(Code, String)> {
+    policy::refusal_here(role, policy::Via::Deck, room_box, args)
         .or_else(|| policy::refusal_on_screen(role, args, ndi_on_screen).map(|refused| (Code::RefusedRole, refused)))
 }
 
@@ -1274,8 +1275,9 @@ mod tests {
         }
         // Nor, in a layout the file gives Control, setting up the outputs: a password sign-in's
         // alone, refused_role as a paired device's. Listing them is open.
-        let control =
-            |text: &str| with_language(Language::English, || key_refusal(policy::Role::Control, &words(text), false));
+        let control = |text: &str| {
+            with_language(Language::English, || key_refusal(policy::Role::Control, false, &words(text), false))
+        };
         for admin in ["output add osc 192.168.1.20:8000", "output remove webhook-1", "output pause osc-1"] {
             let (code, why) = control(admin).unwrap_or_else(|| panic!("{admin}"));
             assert_eq!(code, Code::RefusedRole, "{admin}");
@@ -1285,7 +1287,7 @@ mod tests {
         // owner, 24 Dec 2026), in any role a file can give a deck.
         for text in ["mixer follow 1 unmute 1", "mixer link 1", "atem audio 2 afv"] {
             for role in [policy::Role::Control, policy::Role::Buttons, policy::Role::Room, policy::Role::Read] {
-                assert!(key_refusal(role, &words(text), false).is_some(), "{text}: {role:?}");
+                assert!(key_refusal(role, false, &words(text), false).is_some(), "{text}: {role:?}");
             }
         }
         assert_eq!(control("output list"), None);
@@ -1293,7 +1295,7 @@ mod tests {
         // A key's refusals carry the codes a page's do: what no page may is refused_here, what
         // the Buttons role may not is refused_role, as is muting an NDI item's sound kept with it.
         let buttons =
-            |text: &str, ndi: bool| key_refusal(policy::Role::Buttons, &words(text), ndi).map(|(code, _)| code);
+            |text: &str, ndi: bool| key_refusal(policy::Role::Buttons, false, &words(text), ndi).map(|(code, _)| code);
         assert_eq!(buttons("remote off", false), Some(Code::RefusedHere));
         assert_eq!(buttons("song delete 1", false), Some(Code::RefusedRole));
         assert_eq!(buttons("video mute", true), Some(Code::RefusedRole));

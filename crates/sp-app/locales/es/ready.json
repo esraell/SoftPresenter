@@ -185,7 +185,9 @@
   "ready.seen.part": "{seen}, solo {size} de él",
   "ready.airplay_missing": "AirPlay no se puede usar en esta copia de SoftPresenter, así que nadie puede mostrar su pantalla. Quítalo de la lista.",
   "ready.airplay_off": "AirPlay está desactivado, así que nadie puede mostrar su pantalla. Actívalo en Ajustes › AirPlay.",
+  "ready.airplay_off.room": "AirPlay está desactivado, así que nadie puede mostrar su pantalla. El administrador de la sala lo activa en el propio ordenador de la sala, con “sp mirror on”.",
   "ready.airplay_trouble": "AirPlay está activado, pero no funciona. En Ajustes › AirPlay se dice por qué.",
+  "ready.airplay_trouble.room": "AirPlay está activado, pero no funciona. En el propio ordenador de la sala, “sp mirror” dice por qué.",
   "ready.unchecked.airplay": "AirPlay: nadie muestra su pantalla todavía. Conecta el iPhone, iPad o Mac y comprueba de nuevo.",
   "ready.seen.airplay_open": "AirPlay deja entrar a cualquier dispositivo de esta red sin preguntarte",
   "ready.seen.airplay": "AirPlay: un dispositivo está mostrando su pantalla"
