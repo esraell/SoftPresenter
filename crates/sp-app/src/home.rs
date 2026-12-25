@@ -1893,13 +1893,24 @@ impl BiblePage {
     }
 
     /// The same, only when every Bible it takes has been read already: reading one for the first
-    /// time holds the window's thread, which nobody asked for here.
-    pub fn passage_if_read(&mut self, saved: &crate::service::SavedPassage) -> Option<sp_model::Presentation> {
+    /// time holds the window's thread, which nobody asked for here. The Bible it is counted in is
+    /// read on a thread of its own meanwhile (`read_soon`), as it may not be in use; one that
+    /// can't be read is gone on without, as it is when the passage is opened.
+    pub fn passage_if_read(
+        &mut self,
+        saved: &crate::service::SavedPassage,
+        ctx: &egui::Context,
+    ) -> Option<sp_model::Presentation> {
         let (rows, _, _) = self.saved_choices(saved);
         let rows = if rows.is_empty() { &self.rows } else { &rows };
         let read = |at: usize| self.shelf.reader(at).is_some_and(|reader| reader.loaded.is_some());
+        let all_read = rows.iter().filter_map(|row| row.bible).all(read);
         let counted_by = saved.counted_by.as_deref().and_then(|id| self.shelf.position(id));
-        if !rows.iter().filter_map(|row| row.bible).chain(counted_by).all(read) {
+        if let Some(at) = counted_by.filter(|at| self.shelf.read_so_far(*at).is_none()) {
+            self.read_soon(&[at], ctx);
+            return None;
+        }
+        if !all_read {
             return None;
         }
         self.passage_in_passing(saved).ok().map(|(passage, _)| passage)
@@ -1929,10 +1940,11 @@ impl BiblePage {
 
     /// Everything a saved passage's slides are made with beside the passage itself, as text, so a
     /// change to any of it can be noticed: the page's choices, the boxes and the Bibles there are,
-    /// which of them have been read, whether one was put in another's place, and the splits known.
+    /// which of them have been read or can't be, whether one was put in another's place, and the
+    /// splits known.
     pub fn passages_made_with(&self) -> String {
-        let bibles: Vec<(&str, bool)> = (self.shelf.bibles.iter().enumerate())
-            .map(|(at, bible)| (bible.id.as_str(), self.shelf.reader(at).is_some_and(|reader| reader.loaded.is_some())))
+        let bibles: Vec<(&str, Option<bool>)> = (self.shelf.bibles.iter().enumerate())
+            .map(|(at, bible)| (bible.id.as_str(), self.shelf.read_so_far(at).map(Result::is_ok)))
             .collect();
         format!(
             "{} {:?} {:?} {} {bibles:?} {:?}",
@@ -2494,13 +2506,18 @@ impl BiblePage {
     }
 
     /// Keeps the Bibles read ahead that have come since (see `read_soon`), and has those asked for
-    /// meanwhile read. Called each frame; once all have come it does nothing.
-    pub fn keep_read_ahead(&mut self, ctx: &egui::Context) {
-        let Some(coming) = &self.read_ahead else { return };
+    /// meanwhile read. Called each frame, and as the app's loop waits, for a window that isn't
+    /// drawn; once all have come it does nothing. True when one came.
+    pub fn keep_read_ahead(&mut self, ctx: &egui::Context) -> bool {
+        let Some(coming) = &self.read_ahead else { return false };
         let mut done = false;
+        let mut came = false;
         loop {
             match coming.try_recv() {
-                Ok((from, tried)) => self.shelf.keep_tried(&from, tried),
+                Ok((from, tried)) => {
+                    self.shelf.keep_tried(&from, tried);
+                    came = true;
+                }
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     done = true;
@@ -2512,6 +2529,7 @@ impl BiblePage {
             self.read_ahead = None;
             self.read_soon(&[], ctx);
         }
+        came
     }
 
     /// How the operator's language is decided now: the session's, and the language chosen with
@@ -14665,7 +14683,7 @@ mod tests {
         let saved = crate::service::SavedPassage { lookup: "John 3:16".to_owned(), ..page.settings() };
         let words = |page: &mut BiblePage| {
             page.shelf.get(at).unwrap();
-            let passage = page.passage_if_read(&saved).expect("its Bible has been read");
+            let passage = page.passage_if_read(&saved, &egui::Context::default()).expect("its Bible has been read");
             crate::running::PageNext::slide(&passage, 0).json()["words"].to_string()
         };
         assert!(words(&mut page).contains("Words for a test."), "{}", words(&mut page));
@@ -14693,6 +14711,42 @@ mod tests {
         assert!(words(&mut page).contains("Words put right."), "{}", words(&mut page));
         assert_ne!(page.passages_made_with(), before, "what was made with the old one is old");
         std::fs::remove_file(path).unwrap();
+    }
+
+    /// Counted in a Bible not in use: not known while that is read on a thread of its own, then
+    /// what opening it makes; and so when it can't be read.
+    #[test]
+    fn a_passage_next_waits_for_the_bible_it_is_counted_in_and_not_for_one_that_cant_be_read() {
+        let ctx = egui::Context::default();
+        let ready = |page: &mut BiblePage, saved: &crate::service::SavedPassage| {
+            assert!(page.passage_if_read(saved, &ctx).is_none(), "its Bible hasn't been read");
+            let before = page.passages_made_with();
+            let began = std::time::Instant::now();
+            while page.read_ahead.is_some() && began.elapsed() < std::time::Duration::from_secs(30) {
+                page.keep_read_ahead(&ctx);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert_ne!(page.passages_made_with(), before, "looked at again");
+            let passage = page.passage_if_read(saved, &ctx).expect("known now");
+            assert_eq!(slides_as_shown(&passage), slides_as_shown(&page.passage_in_passing(saved).unwrap().0));
+        };
+        let mut page = page_with_one_bible_in("nl");
+        page.shelf.get(page.rows[0].bible.unwrap()).unwrap();
+        let saved = |id: &str, page: &BiblePage| crate::service::SavedPassage {
+            lookup: "John 3:16".to_owned(),
+            numbering: Some("english".to_owned()),
+            counted_by: Some(id.to_owned()),
+            ..page.settings()
+        };
+        let counted = saved("web", &page);
+        ready(&mut page, &counted);
+        // Installed, but its file is gone.
+        let web = page.shelf.get(page.shelf.position("web").unwrap()).unwrap();
+        let info = sp_bible::Info { id: "gone".to_owned(), ..web.info.clone() };
+        page.shelf.put_installed(crate::test_folder::folder().join("no-such-bible.spbible"), info);
+        let counted = saved("gone", &page);
+        ready(&mut page, &counted);
+        assert!(page.shelf.read_so_far(page.shelf.position("gone").unwrap()).is_some_and(Result::is_err));
     }
 
     #[test]

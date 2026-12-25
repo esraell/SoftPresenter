@@ -10162,7 +10162,8 @@ impl App {
     /// next.
     fn work_out_page_next(&mut self, aim: Option<usize>) -> (running::PageNext, Option<String>) {
         let Some((decided, stops, _)) = self.next_decided(aim) else { return (running::PageNext::Unknown, None) };
-        let Some(state) = self.running.as_mut().map(|running| &mut running.home_state) else {
+        let Some((state, ctx)) = self.running.as_mut().map(|running| (&mut running.home_state, &running.egui_ctx))
+        else {
             return (running::PageNext::Unknown, None);
         };
         let mut made_with = None;
@@ -10172,7 +10173,7 @@ impl App {
             };
             made_with = Some(state.bible.passages_made_with());
             // As going into it makes it; not known while a Bible it takes hasn't been read.
-            let passage = state.bible.passage_if_read(&saved);
+            let passage = state.bible.passage_if_read(&saved, ctx);
             passage.map_or(running::PageNext::Unknown, |passage| running::PageNext::slide(&passage, 0))
         });
         (next, made_with)
@@ -10300,12 +10301,15 @@ impl App {
     fn passage_ahead(&mut self, item: usize) -> (Option<output::Ahead>, Option<String>) {
         let theme = self.theme_for_bible.clone();
         let song = self.bible_slots[0];
-        let Some(state) = self.running.as_mut().map(|running| &mut running.home_state) else { return (None, None) };
+        let Some((state, ctx)) = self.running.as_mut().map(|running| (&mut running.home_state, &running.egui_ctx))
+        else {
+            return (None, None);
+        };
         let Some(service::Item::Passage(saved)) = state.services.front().items.get(item).cloned() else {
             return (None, None);
         };
         let made_with = Some(state.bible.passages_made_with());
-        let Some(passage) = state.bible.passage_if_read(&saved) else { return (None, made_with) };
+        let Some(passage) = state.bible.passage_if_read(&saved, ctx) else { return (None, made_with) };
         let after =
             Show::new(vec![Arc::new(passage)]).after(Command::GoTo(sp_engine::SlideRef { presentation: 0, slide: 0 }));
         let version = state.version_once_shown(versions::Showing { song, item: Some(item) });
@@ -22203,6 +22207,10 @@ impl App {
             // the notice below, whatever it shows.
             if running.output.as_ref().is_some_and(OutputHandle::is_finished) {
                 running.home_state.output_has_stopped();
+            }
+            // Nor do Bibles being read, which what Next puts up may wait for.
+            if running.home_state.bible.keep_read_ahead(&running.egui_ctx) {
+                self.remote.stir();
             }
             let commands = take_off_commands(&mut running.home_state, running.output.as_ref());
             if !commands.is_empty() {
