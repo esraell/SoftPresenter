@@ -3572,9 +3572,10 @@ fn home_key_goes(
 /// Whether something asked of the home window is still to be done as it next draws, which changes
 /// what any key does (`key_waits_for_drawing`): a key's Show Selected or Add to Playlist typed in a
 /// field (`HomeState::typed_key`), a reference typed and left (`HomeState::typed_and_left`), or the
-/// keyboard asked for by Scripture Lookup (Command-2 from the menu, `BiblePage::focus_lookup`).
+/// keyboard asked for by Scripture Lookup (Command-2 from the menu, `BiblePage::focus_lookup`),
+/// unless another view was asked for since: the field isn't drawn there.
 fn asked_of_the_next_drawing(state: &home::HomeState, ctx: &egui::Context) -> bool {
-    state.typed_key.is_some() || state.typed_and_left(ctx) || state.bible.focus_lookup
+    state.typed_key.is_some() || state.typed_and_left(ctx) || (state.bible.focus_lookup && state.bible_view_now())
 }
 
 /// Whether a key pressed in the home window waits for the window to draw what it was given before
@@ -31753,6 +31754,57 @@ mod tests {
         keyboard.press(Key::Named(NamedKey::Enter));
         assert!(keyboard.entered.is_empty(), "the open item isn't started");
         assert!(scripture_lookup_has_the_keyboard(&keyboard));
+    }
+
+    /// The Bible view asked for, then the Service view before the window has drawn: Scripture Lookup
+    /// never gets the keyboard, and no key waits for it, then or later.
+    #[test]
+    fn no_key_waits_for_scripture_lookup_once_another_view_is_asked_for() {
+        let mut keyboard = listed_keyboard(|_| {});
+        keyboard.act(KeyAction::GoToBible);
+        assert!(asked_of_the_next_drawing(&keyboard.state, &keyboard.ctx), "the field is about to have it");
+        keyboard.act(KeyAction::GoToService);
+        for _ in 0..3 {
+            assert!(!asked_of_the_next_drawing(&keyboard.state, &keyboard.ctx));
+            keyboard.draw();
+        }
+        assert!(!keyboard.state.bible_open);
+    }
+
+    /// No passage looked up yet, words searched for in the Bible view with a song on screen: the
+    /// verses found hide no verse, so with the song cleared Next goes on with it, and is said to.
+    #[test]
+    fn a_song_cleared_goes_on_with_verses_found_and_no_passage_looked_up() {
+        let mut keyboard = Keyboard::new(home::HomeState { bible_open: true, ..home::HomeState::default() });
+        type_keys(&mut keyboard, "valley of the shadow");
+        keyboard.pause();
+        assert!(!keyboard.state.bible.found.is_empty() && keyboard.state.bible.shown.is_empty());
+        keyboard.click(beside_the_field(&keyboard));
+        keyboard.draw();
+        assert!(!scripture_lookup_has_the_keyboard(&keyboard));
+        assert_eq!(keyboard.live(), Some((0, 0)), "Alpha is up");
+        keyboard.act(KeyAction::ClearSlide);
+        keyboard.draw();
+        assert_eq!(keyboard.live(), None);
+        // The line under the preview: a slide, the one Next puts on (`App::next_up`).
+        assert!(matches!(next_said(&keyboard), running::NextUp::Slide { .. }), "{:?}", next_said(&keyboard));
+        let next = sp_engine::SlideRef { presentation: 0, slide: 1 };
+        assert_eq!(keyboard.show.next_on_screen(), Some(next));
+        keyboard.press(Key::Named(NamedKey::Space));
+        assert_eq!(keyboard.live(), Some((0, 1)));
+        assert_eq!(keyboard.state.notices.refused(), None);
+    }
+
+    /// With the words of the verse on screen hidden, Enter says that there is nothing for it, rather
+    /// than nothing over an empty screen.
+    #[test]
+    fn enter_with_the_words_hidden_is_not_silent() {
+        let mut keyboard = verse_up_and_the_next_typed("", false);
+        keyboard.show.apply(Command::HideWords);
+        keyboard.draw();
+        keyboard.press(Key::Named(NamedKey::Enter));
+        let said = "No verse is picked. Click a verse, or type one and press Return.";
+        assert_eq!(keyboard.state.notices.refused(), Some(said));
     }
 
     /// A repeat of Escape alone, its first press never told to the window (it ended the composing of

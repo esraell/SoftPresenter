@@ -4598,10 +4598,12 @@ impl HomeState {
     }
 
     /// Whether the slide on screen is one of the passage the Bible view shows, with nothing else typed
-    /// in Scripture Lookup and no verses found listed over it.
+    /// in Scripture Lookup and no verses found listed over it. Not with its words hidden: nothing is
+    /// to be read then.
     fn shown_passage_is_up(&self, show: &Show) -> bool {
         let page = &self.bible;
         page.found.is_empty()
+            && !show.words_hidden()
             && page.lookup.trim() == page.reading.trim()
             && show.live().is_some_and(|live| {
                 page.slots.is_some_and(|slots| slots[page.showing] == live.presentation)
@@ -4705,7 +4707,7 @@ impl HomeState {
     /// screen or the verse cleared. While a passage just made waits to go into its place, nothing
     /// (`Stay`). With nothing on screen and the verses found listed over the passage, the verse
     /// picked, or the passage's first, is out of sight: neither puts it on, and they say that none is
-    /// picked.
+    /// picked. (With no passage looked up there is none to hide: a song cleared goes on.)
     pub fn bible_step(&self, show: &Show, forward: bool) -> crate::running::Do {
         // A passage just made still waits to go into its place (`sp playlist go`, then `sp next`
         // before the window draws): nothing steps from the cursor the place held before.
@@ -4716,7 +4718,7 @@ impl HomeState {
         if let Some(said) = crate::running::held_for_enter(self.picked_word(show), showing) {
             return said;
         }
-        let covered = self.bible_arrows_pick(show) && !self.bible.found.is_empty();
+        let covered = self.bible_arrows_pick(show) && !self.bible.found.is_empty() && !self.bible.shown.is_empty();
         if covered && (self.pick_kept(show).is_some() || self.cleared_verse(show).is_none()) {
             return crate::running::Do::Say(crate::running::none_picked().to_owned());
         }
