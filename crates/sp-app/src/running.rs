@@ -165,6 +165,11 @@ pub fn held_for_enter(picked: Option<&str>, showing: bool) -> Option<Do> {
     }))
 }
 
+/// Said when Enter, or Next with nothing on screen, has no verse in sight to put on.
+pub fn none_picked() -> &'static str {
+    t("notices.enter.none_picked", "No verse is picked. Click a verse, or type one and press Return.")
+}
+
 /// What Next (`forward`) or Previous does.
 pub fn step(situation: &Situation, forward: bool) -> Do {
     let command = if forward { Command::Next } else { Command::Previous };

@@ -2908,9 +2908,10 @@ fn held_escape(key: &Key, repeat: bool) -> bool {
 }
 
 /// Whether `key`, typed in a field (`KeyGoes::Typed`), only leaves the field: Escape, with nothing
-/// on the screens (`up`) for it to clear. Sound isn't on the screens, and plays on.
+/// on the audience's screens (`up`) for it to clear. The stage message isn't on those and stays;
+/// nor is sound, which plays on.
 fn only_leaves_the_field(key: &Pressed, up: on_screen::OnScreen) -> bool {
-    matches!(key.logical, Key::Named(NamedKey::Escape)) && up.is_empty()
+    matches!(key.logical, Key::Named(NamedKey::Escape)) && up.kinds().all(|kind| kind == on_screen::Up::StageMessage)
 }
 
 /// What an F row set to `action` does while the find box or Scripture Lookup has the keyboard
@@ -3556,6 +3557,14 @@ fn home_key_goes(
     KeyGoes::Window
 }
 
+/// Whether something asked of the home window is still to be done as it next draws, which changes
+/// what any key does (`key_waits_for_drawing`): a key's Show Selected or Add to Playlist typed in a
+/// field (`HomeState::typed_key`), a reference typed and left (`HomeState::typed_and_left`), or the
+/// keyboard asked for by Scripture Lookup (Command-2 from the menu, `BiblePage::focus_lookup`).
+fn asked_of_the_next_drawing(state: &home::HomeState, ctx: &egui::Context) -> bool {
+    state.typed_key.is_some() || state.typed_and_left(ctx) || state.bible.focus_lookup
+}
+
 /// Whether a key pressed in the home window waits for the window to draw what it was given before
 /// it (`waiting`, not drawn yet): when that may change where keys go or what they act on (a key
 /// that isn't typing: Return, Escape, Tab, an arrow, Delete, one held with Command, Control or
@@ -3569,7 +3578,8 @@ fn home_key_goes(
 /// (`asked`, `HomeState::typed_key`), every key waits: a Space straight after F5 goes on from
 /// what it showed, and letters typed straight after F2 don't change what it adds. So it does while a
 /// reference typed waits to be picked, an F row having taken the keyboard from the field to clear a
-/// screen (`HomeState::typed_and_left`). A key held down goes on at once.
+/// screen (`HomeState::typed_and_left`), and while Scripture Lookup is about to have the keyboard
+/// (all three: `asked_of_the_next_drawing`). A key held down goes on at once.
 fn key_waits_for_drawing(
     waiting: &[egui::Event],
     asked: bool,
@@ -4869,6 +4879,8 @@ struct NextLineAt {
     picked_word: Option<&'static str>,
     editing: bool,
     bible_open: bool,
+    // The verses found listed over the passage: Next puts on nothing under them.
+    verses_found: bool,
     playlist_open: bool,
     playlist: usize,
     chosen: Option<usize>,
@@ -4937,6 +4949,7 @@ impl NextLineAt {
             picked_word: state.picked_word(show),
             editing: state.edit_kind().is_some(),
             bible_open: state.bible_open,
+            verses_found: !state.bible.found.is_empty(),
             playlist_open: state.playlist_open,
             playlist: state.services.current,
             chosen: state.services.chosen,
@@ -10413,7 +10426,7 @@ impl App {
         if self.enter_does().is_none()
             && let Some(running) = self.running.as_mut()
         {
-            running.home_state.say_nothing_picked();
+            running.home_state.say_nothing_picked(&self.show);
         }
     }
 
@@ -21965,7 +21978,7 @@ impl App {
             && let Some(parts) = running.home_parts.as_ref()
             && key_waits_for_drawing(
                 &parts.egui_state.egui_input().events,
-                running.home_state.typed_key.is_some() || running.home_state.typed_and_left(&running.egui_ctx),
+                asked_of_the_next_drawing(&running.home_state, &running.egui_ctx),
                 &Pressed::of(key, self.held),
                 key.repeat,
                 &running.home_state.keys,
@@ -26890,7 +26903,7 @@ mod tests {
             if let Some(running::Do::Show(command)) = running::enter(&[], listed, picked) {
                 self.show.apply(picked_command.unwrap_or(command));
             } else {
-                self.state.say_nothing_picked();
+                self.state.say_nothing_picked(&self.show);
             }
         }
 
@@ -26942,7 +26955,7 @@ mod tests {
             if held_escape(&key.logical, repeat) {
                 return;
             }
-            let asked = self.state.typed_key.is_some() || self.state.typed_and_left(&self.ctx);
+            let asked = asked_of_the_next_drawing(&self.state, &self.ctx);
             if key_waits_for_drawing(&self.waiting, asked, &key, repeat, &self.state.keys, &self.show, self.f_keys) {
                 self.draw();
             }

@@ -4584,16 +4584,32 @@ impl HomeState {
     }
 
     /// Says why Enter did nothing, in the Bible view, where only a verse picked goes on screen.
-    /// (Elsewhere it has the open item or the song chosen, or nothing is open, as anyone sees.)
-    pub(crate) fn say_nothing_picked(&mut self) {
-        if !self.bible_open {
+    /// (Elsewhere it has the open item or the song chosen, or nothing is open, as anyone sees.) Not
+    /// for the Enter after the one that put a verse of the passage shown on screen.
+    pub(crate) fn say_nothing_picked(&mut self, show: &Show) {
+        if !self.bible_open || self.shown_passage_is_up(show) {
             return;
         }
         self.notices.refuse(if self.bible.shown.is_empty() && self.bible.found.is_empty() {
             t("notices.bible.look_up_first", "Look a passage up first.")
         } else {
-            t("notices.enter.none_picked", "No verse is picked. Click a verse, or type one and press Return.")
+            crate::running::none_picked()
         });
+    }
+
+    /// Whether the slide on screen is one of the passage the Bible view shows, with nothing else typed
+    /// in Scripture Lookup and no verses found listed over it.
+    fn shown_passage_is_up(&self, show: &Show) -> bool {
+        let page = &self.bible;
+        page.found.is_empty()
+            && page.lookup.trim() == page.reading.trim()
+            && show.live().is_some_and(|live| {
+                page.slots.is_some_and(|slots| slots[page.showing] == live.presentation)
+                    && show
+                        .presentations()
+                        .get(live.presentation)
+                        .is_some_and(|passage| passage.title == page.held[page.showing].deck)
+            })
     }
 
     /// Whether a reference typed in Scripture Lookup waits to be looked up now that the field no
@@ -4616,8 +4632,20 @@ impl HomeState {
     /// The slide picked to go on screen next by Enter, while it still can be: in the view open
     /// now (in the Bible view, in the passage shown; in the Service view, in the song chosen), there
     /// and switched on, and not on screen (but see `live_waits`). A slide of its passage or song
-    /// gone on screen since it was picked (by Enter, a click or a key) has taken its place.
+    /// gone on screen since it was picked (by Enter, a click or a key) has taken its place. Nor a
+    /// verse out of sight, under the verses found listed over its passage; it is picked again once
+    /// they are put away.
     pub fn pick(&self, show: &Show) -> Option<SlideRef> {
+        self.pick_kept(show).filter(|_| !self.pick_covered())
+    }
+
+    /// Whether what is picked is a verse of a passage the verses found are listed over.
+    fn pick_covered(&self) -> bool {
+        !self.bible.found.is_empty() && self.picked.as_ref().is_some_and(|picked| picked.passage.is_some())
+    }
+
+    /// The slide picked, as [`HomeState::pick`] has it, in sight or not.
+    fn pick_kept(&self, show: &Show) -> Option<SlideRef> {
         let picked = self.picked.as_ref()?;
         let at = picked.at;
         let editing = self.view_request.is_none() && self.edit_kind().is_some();
@@ -4675,7 +4703,9 @@ impl HomeState {
     /// after the slide on screen last, and Previous does nothing: going back puts no new words on
     /// screen (the owner's rules, 2026-11-28); otherwise the show steps, on from the slide on
     /// screen or the verse cleared. While a passage just made waits to go into its place, nothing
-    /// (`Stay`).
+    /// (`Stay`). With nothing on screen and the verses found listed over the passage, the verse
+    /// picked, or the passage's first, is out of sight: neither puts it on, and they say that none is
+    /// picked.
     pub fn bible_step(&self, show: &Show, forward: bool) -> crate::running::Do {
         // A passage just made still waits to go into its place (`sp playlist go`, then `sp next`
         // before the window draws): nothing steps from the cursor the place held before.
@@ -4685,6 +4715,10 @@ impl HomeState {
         let showing = show.live().is_some();
         if let Some(said) = crate::running::held_for_enter(self.picked_word(show), showing) {
             return said;
+        }
+        let covered = self.bible_arrows_pick(show) && !self.bible.found.is_empty();
+        if covered && (self.pick_kept(show).is_some() || self.cleared_verse(show).is_none()) {
+            return crate::running::Do::Say(crate::running::none_picked().to_owned());
         }
         if self.cleared_verse(show).is_none()
             && let Some(first) = self.bible_arrow_pick(show, forward)
@@ -4701,9 +4735,13 @@ impl HomeState {
     /// Where → or ← picks while the arrows only move the pick (`bible_arrows_pick`) and nothing
     /// is picked, `forward` for one doing Next: the verse after or before the one cleared
     /// (`cleared_verse`), else the passage's first verse (among its chapter's slides). `None` at
-    /// either end, or with no passage shown.
+    /// either end, with no passage shown, or with the verses found listed over it.
     pub fn bible_arrow_pick(&self, show: &Show, forward: bool) -> Option<SlideRef> {
-        if !self.bible_arrows_pick(show) || self.pick(show).is_some() || self.bible.shown.is_empty() {
+        if !self.bible_arrows_pick(show)
+            || self.pick(show).is_some()
+            || self.bible.shown.is_empty()
+            || !self.bible.found.is_empty()
+        {
             return None;
         }
         let slot = self.bible.slots.map(|slots| slots[self.bible.showing])?;
@@ -4820,7 +4858,7 @@ impl HomeState {
     /// Lets the slide picked go once it can no longer be put on screen (see [`HomeState::pick`]),
     /// so it never comes back later to be put on by surprise.
     fn let_go_of_old_pick(&mut self, show: &Show) {
-        if self.picked.is_some() && self.pick(show).is_none() {
+        if self.picked.is_some() && self.pick_kept(show).is_none() {
             self.picked = None;
         }
     }
@@ -12879,7 +12917,7 @@ fn bible_field(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, rect: Rect
         // box: Enter puts the verse on screen; with nothing on screen the arrows pick another (with
         // something on screen they go on with it; see `bible_pick_keys`). A reference not understood
         // keeps the keyboard, its words selected, to be put right.
-        if !look_up_typed(show, state) {
+        if !look_up_typed(show, state, live) {
             lookup.request_focus();
             select_all_text(ui.ctx(), lookup_id, &state.bible.lookup);
             if asked == Some(KeyAction::AddToPlaylist) {
@@ -12930,8 +12968,9 @@ fn bible_field(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, rect: Rect
 /// Looks up the reference typed in Scripture Lookup and picks its first verse for Enter: Return
 /// there, and leaving the field with a reference typed (`scripture_lookup_left`). Nothing goes on
 /// screen. Returns whether there was a verse to pick; the page says why not.
-fn look_up_typed(show: &Show, state: &mut HomeState) -> bool {
-    state.bible.look_up_returned(show.live().map(|at| at.presentation));
+/// `leave` is the place whose passage stays as it is, if any: the one on screen.
+fn look_up_typed(show: &Show, state: &mut HomeState, leave: Option<usize>) -> bool {
+    state.bible.look_up_returned(leave);
     state.bible.log_opened("a reference typed");
     let picked = state.pick_passage(show);
     if picked {
@@ -12945,19 +12984,23 @@ fn look_up_typed(show: &Show, state: &mut HomeState) -> bool {
 /// looks it up, so that the verse the page marks is the one Enter shows. Words, or a book with no
 /// chapter yet, mark nothing and are left alone. Run once the page has been drawn, and not while
 /// the mouse is down: a verse clicked on the page is what was asked for then
-/// (`BiblePage::verse_clicked`), and nothing moves under the pointer.
+/// (`BiblePage::verse_clicked`), and nothing moves under the pointer. The key that left the field may
+/// have cleared the screens too: the verse it took off keeps its place, for Show Again.
 fn scripture_lookup_left(ui: &egui::Ui, show: &Show, state: &mut HomeState) {
     if !state.typed_and_left(ui.ctx()) || ui.input(|input| input.pointer.any_down()) {
         return;
     }
-    let shown = state.bible.typing.take() == Some(Typing::Paused);
     if !has_chapter(&state.bible.lookup) {
+        state.bible.typing = None;
         return;
     }
+    // (What is typed stays marked as typed until it is looked up: `look_up_returned` asks.)
+    let shown = state.bible.typing == Some(Typing::Paused);
+    let leave = show.live().or(show.shown_again()).map(|at| at.presentation);
     // Left by the mouse with the passage on the page already, the page stays where it is: the
     // operator is at work there (its scroll bar, say).
     let stays = state.bible.search_centre.filter(|_| shown && ui.input(|input| input.pointer.any_released()));
-    if look_up_typed(show, state) && stays.is_some() {
+    if look_up_typed(show, state, leave) && stays.is_some() {
         state.bible.search_centre = stays;
         state.pick_scroll = 0;
     }
