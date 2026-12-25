@@ -491,6 +491,10 @@ mod tests {
 
     #[test]
     fn the_systems_settings_name_a_card_by_alsas_variables_or_a_settings_file() {
+        // (With `/` where these tests run on Windows too, which joins paths with `\`.)
+        fn named_by(var: impl Fn(&str) -> Option<String>, exists: impl Fn(&Path) -> bool) -> Option<String> {
+            super::named_by(var, exists).map(|name| name.replace('\\', "/"))
+        }
         let none = |_: &Path| false;
         let vars = |set: &'static [(&'static str, &'static str)]| {
             move |name: &str| set.iter().find(|(key, _)| *key == name).map(|(_, value)| (*value).to_owned())

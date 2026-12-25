@@ -18,7 +18,7 @@
 //! `lib/raop_ntp.c` (copyright (C) 2011-2012 Juho Vähä-Herttua, (C) 2019 dsafa22, modified by
 //! Florian Draschbacher, (C) 2021-2026 F. Duncanh; LGPL-2.1-or-later).
 
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -163,6 +163,8 @@ impl Video {
     }
 
     /// Has it end, whatever its thread waits for: the network, or its FFmpeg. Doesn't wait.
+    /// (Shutting the connection wakes its reader at once on a Mac and on Linux; on Windows the
+    /// reader finds out as it next looks, [`Reading`].)
     fn stop(&self) {
         let mut life = self.life();
         life.over = true;
@@ -186,6 +188,29 @@ impl Video {
     fn ended(&self, most: Duration) -> bool {
         let waited = self.changed.wait_timeout_while(self.life(), most, |life| !life.gone);
         waited.unwrap_or_else(PoisonError::into_inner).0.gone
+    }
+}
+
+/// How often the reader of a video stream that brings nothing looks whether it is to end.
+const LOOKS_EVERY: Duration = Duration::from_millis(200);
+
+/// A video stream's connection, for its thread to read from: at its end once the stream is to
+/// end. On Windows, shutting a connection doesn't wake a thread that is reading from it: it would
+/// read on until the sender closed its side.
+struct Reading<'a>(&'a Video);
+
+impl Read for Reading<'_> {
+    fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+        loop {
+            match (&self.0.stream).read(into) {
+                Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                    if self.0.life().over {
+                        return Ok(0);
+                    }
+                }
+                other => return other,
+            }
+        }
     }
 }
 
@@ -1176,7 +1201,8 @@ fn video_connection(shared: &Arc<Shared>, stream: TcpStream, peer: SocketAddr) {
         return;
     }
     let _ = stream.set_nodelay(true);
-    let mut reader = &stream;
+    let _ = stream.set_read_timeout(Some(LOOKS_EVERY));
+    let mut reader = Reading(&video);
     let mut way: Option<Way> = None;
     let mut settings: Option<stream::Settings> = None;
     let mut payload = Vec::new();
