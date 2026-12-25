@@ -470,6 +470,13 @@ impl Downloads {
         }
     }
 
+    /// As if a download begun had ended so, for a test.
+    #[cfg(test)]
+    pub fn end(&mut self, id: &'static str, result: Result<(PathBuf, Info), String>) {
+        self.busy.push(id);
+        self.tx.send((id, result)).expect("the other end is kept here");
+    }
+
     /// The downloads that have ended since the last look.
     pub fn finished(&mut self) -> Vec<Finished> {
         let done: Vec<Finished> = self.rx.try_iter().collect();

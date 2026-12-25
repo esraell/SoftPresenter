@@ -3602,6 +3602,13 @@ impl HomeState {
     pub fn take_answers(&mut self) {
         self.bible.splits.take_in();
         self.ndi_download.poll();
+        // Bibles finished downloading go on the shelf whether or not the Bibles window is open.
+        let bible = &mut self.bible;
+        crate::bible::collect_downloads(&mut bible.options, &mut bible.shelf, &mut bible.downloads);
+        // One the setup chose takes its row once it is here; one that didn't come is said.
+        for name in crate::setup::place_downloaded(&mut self.bible) {
+            self.notices.trouble(crate::setup::bible_failed_words(&name));
+        }
     }
 
     /// Why a picture, video or video input of the media bin can't be shown now, in words: the file is
@@ -5851,15 +5858,6 @@ fn home_view(
     // The Free Songbooks window, from the File menu (its downloads go on when it is closed).
     if state.free_songbooks.open {
         crate::free_songbooks::window(ui.ctx(), &mut state.free_songbooks);
-    }
-    // Bibles finished downloading go on the shelf whether or not the Bibles window is open.
-    {
-        let bible = &mut state.bible;
-        crate::bible::collect_downloads(&mut bible.options, &mut bible.shelf, &mut bible.downloads);
-    }
-    // One the setup chose takes its row once it is here; one that didn't come is said.
-    for name in crate::setup::place_downloaded(&mut state.bible) {
-        state.notices.trouble(crate::setup::bible_failed_words(&name));
     }
     {
         let bible = &mut state.bible;
