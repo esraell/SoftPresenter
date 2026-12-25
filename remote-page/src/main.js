@@ -16,7 +16,7 @@ document.addEventListener('keydown', e => { const el = e.key === 'Enter' && e.re
 const PRESS_STEPS = new Set(['clear', 'step']), PRESS_SHOWS = new Set(['go', 'goAt', 'arrGo', 'media', 'playMp', 'brVerse', 'bnShow', 'phBShow', 'phBTap', 'phBVerse', 'pickSongRow', 'vox', 'macro', 'message', 'messageQuick', 'stageMsg', 'prop', 'timer', 'out', 'test',
   'identify', 'video', 'annVideo', 'audio', 'remoteAnswer', 'sheetBtn', 'menuPick']);
 const pressPic = el => { const i = el.querySelector('img'); return i ? i.getAttribute('src') : ''; };
-// data-ref: what a key is of, where two can read alike or its name is only its place in a list (a verse's reference, a slide's id)
+// data-ref: what a key is of, where two can read alike or its name is only its place in a list (a verse's reference, a slide's id, the video that is on)
 const samePress = (p, el) => { const name = el.dataset.a.split(':')[0]; if (p.a === el.dataset.a && (p.ref !== el.dataset.ref || p.on !== switchOn(p.a))) return false;      // of something else by now, or switched by somebody else since (SWITCHES, in remote.js)
   if (!PRESS_STEPS.has(name) && !PRESS_SHOWS.has(name)) return true;
   if (PRESS_STEPS.has(name)) return !p.a || p.a === el.dataset.a;      // a tap just beside a key: a phone gives it to the nearest one
@@ -30,7 +30,8 @@ function pressedNow(el) {
   const { a, ref } = el.dataset, says = el.textContent, tile = el.matches(TILE) && tileRead(a), held = pointerHeld, key = el => el && { a: el.dataset.a, el };
   if (!waiting.size || (held && !tile)) return key(el);
   const like = (how, is = () => true) => { const keys = [...document.querySelectorAll(how)].filter(is); return keys.find(k => k.getClientRects().length) || keys[0]; }; if (!held) flushRender();
-  if (ref) { const same = like(`[data-a^="${a.split(':')[0]}:"][data-ref="${CSS.escape(ref)}"]`, k => k.textContent === says); if (same) pressed = null; return key(same); }
+  if (ref) { const does = a => a.replace(/\d+$/, ''), of = `[data-ref="${CSS.escape(ref)}"]`, reads = k => k.textContent === says, same = like(`[data-a="${CSS.escape(a)}"]${of}`, reads) || like(`[data-a]${of}`, k => reads(k) && does(k.dataset.a) === does(a));
+    if (same) pressed = null; return key(same); }      // the same key, or the one that does the same at another place in its list
   if (!tile) return key(el.isConnected && el.dataset.a === a ? el : like(`[data-a="${CSS.escape(a)}"]`));
   const now = tileNow(tile); if (!now || slideWords(now.read) !== slideWords(tile.read)) return null; if (held) return { a: now.a, el };
   const there = tileRead(now.a); if (!there || there.s !== now.s) return null;
