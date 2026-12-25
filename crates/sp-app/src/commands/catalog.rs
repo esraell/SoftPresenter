@@ -3170,8 +3170,8 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["song loop Announcements on", "song loop Announcements off"]).seen(Seen::WhenUp(Kind::Song)),
     row("search", Songs, &["search"], Read, Everyone)
         .room()
-        .params(&[TEXT])
-        .says("Songs with those words in their title or slides.")
+        .params(&[TEXT, Param::Optional(&Param::Number { key: "--limit", min: 1.0, max: 200.0, unit: Unit::Count })])
+        .says("Songs with those words in their title or slides. With a limit: the best that many, as the find box finds them.")
         .ex(&["search grace"]),
     row("song.arrangements", Songs, &["song", "arrangements"], Read, Everyone)
         .room()

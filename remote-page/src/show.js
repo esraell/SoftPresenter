@@ -80,18 +80,29 @@ function twoLines(text, room) {
   return { lines: [first, `${rest.slice(0, n).trimEnd()}…`], cut: true };
 }
 const titleTags = new WeakMap();      // a title's tags, kept so that it can be laid out again when its room changes
+// Every title is put as drawn first, then all are measured, and then all are fitted: measured between two changes, each row would have the
+// browser lay the whole list out again, and All Songs with thousands of songs stood still for minutes.
 function fitTitles(root) {
-  for (const tt of root.querySelectorAll('.rowbtn .tt')) {
+  const rows = [...root.querySelectorAll('.rowbtn .tt')].map(tt => {
     const t = tt.parentElement, row = t.closest('.rowbtn');
     if (!tt.dataset.full) { tt.dataset.full = tt.textContent.replace(/\s+/g, ' ').trim(); titleTags.set(tt, [...t.querySelectorAll(':scope > .sh-slot')]); }
     const full = tt.dataset.full, tags = titleTags.get(tt);
-    tt.textContent = full; t.append(...tags); t.classList.remove('two'); row.removeAttribute('title');      // as drawn, before it is fitted
-    const room = t.clientWidth;
-    if (room <= 0 || !full) continue;
-    const cs = getComputedStyle(tt);
-    titleRuler.font = `600 ${cs.fontSize} ${cs.fontFamily}`;
-    const tail = tags.reduce((w, g) => w + g.getBoundingClientRect().width + parseFloat(getComputedStyle(g).marginLeft || 0), 0);
-    const { lines, cut } = twoLines(full, room), lastFits = titleRuler.measureText(lines[lines.length - 1]).width + tail <= room;
+    tt.textContent = full; t.append(...tags); t.classList.remove('two'); row.removeAttribute('title');
+    return { tt, t, row, full, tags };
+  });
+  for (const r of rows) {
+    r.room = r.t.clientWidth; if (r.room <= 0 || !r.full) continue;
+    const cs = getComputedStyle(r.tt); r.font = `600 ${cs.fontSize} ${cs.fontFamily}`;
+    r.tail = r.tags.reduce((w, g) => w + g.getBoundingClientRect().width + parseFloat(getComputedStyle(g).marginLeft || 0), 0);
+  }
+  let font = '';      // the ruler measures too: Safari brings every style up to date for each word it is asked about after a change
+  for (const r of rows) {
+    if (!r.font) continue;
+    if (font !== r.font) titleRuler.font = font = r.font;
+    Object.assign(r, twoLines(r.full, r.room)); r.lastFits = titleRuler.measureText(r.lines[r.lines.length - 1]).width + r.tail <= r.room;
+  }
+  for (const { tt, t, row, full, tags, lines, cut, lastFits } of rows) {
+    if (!lines) continue;
     const line = text => { const ln = document.createElement('span'); ln.className = 'ln'; ln.textContent = text; return ln; };
     tt.replaceChildren(...lines.map(line));
     let left = [];

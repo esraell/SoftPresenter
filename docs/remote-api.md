@@ -771,7 +771,9 @@ last had, and `seq`, the last event it had, to be sent the events it missed. `pa
 name the page makes up, at most 64 characters: the same each time it connects again by itself, a
 new one when a person loads it again or asks to connect. A page disconnected at the computer while
 its network was silent never heard so; with the same `page` it is closed with 4000 when it comes
-back, for up to an hour. The answer is a snapshot, or (resuming) a change with exactly what was
+back, for up to an hour. An older connection of the same device with the same `page` is closed with
+4009, and its place is free at once: give each page or program connected at the same time a name of
+its own. The answer is a snapshot, or (resuming) a change with exactly what was
 missed.
 Commands can run and receive replies as soon as the WebSocket opens. The 10-second deadline
 for `hello` still applies, and state updates begin after it.
@@ -1250,6 +1252,10 @@ to keep the clock offset fresh, and to notice a dead connection: no beat for 30 
 and reconnect). The server closes a page it has heard nothing from (no message, no pong; a
 browser answers pings by itself) for 45 seconds.
 
+To know at once whether the connection still lives (a phone back from its lock), send
+`{"type": "beat", "id": 7}`. The server answers `{"type": "beat", "now": …, "id": 7}` itself, however
+busy the app is. `id` is a number of your own, or left out.
+
 ### Close codes
 
 | Code | Why | The page should |
@@ -1259,6 +1265,7 @@ browser answers pings by itself) for 45 seconds.
 | 1001 | Remote Control was switched off | reconnect with the usual pauses |
 | 1009 | A message exceeded 64 KB | reduce the message size before retrying |
 | 4008 | Too slow to take what it was sent, silent too long, or no hello in time | reconnect and resume |
+| 4009 | The same page connected again (its `hello` had the same `page`): this is its old connection | nothing: the new one goes on |
 | 1013 | Too many pages connected | try again later |
 | 4409 | Another phone joined the room: this room phone is forgotten | say so, and offer nothing to reconnect; the person scans the room's code to join again |
 | 4410 | The room was let go at the computer (`sp remote room release`): this room phone is forgotten | say so, and offer nothing to reconnect; the room's code is on its screen again |
@@ -1715,7 +1722,8 @@ With editing allowed, `["playlist", "move", "2", "1", "--rev", REV]` moves the w
 
 **`library`** — `{"songs": 214, "rev": "…", "libraries": […]}`. The songs come on demand:
 `["songs"]` (all; fetch again when `rev` changes; each `{"number": 2, "title": "Harbour Lights", "id": "829a…", "changed_outside": false}`, where `id` is the song's stable id), `["library", "NAME"]`,
-`["search", "WORDS"]`. A song's slides: `["slides", "<song id>"]` (`go` and `slide` take the id too); a playlist item's:
+`["search", "WORDS"]` (what a page asks while somebody types: `["search", "--limit", "6", "WORDS"]`, the best six, found as the
+find box finds them). A song's slides: `["slides", "<song id>"]` (`go` and `slide` take the id too); a playlist item's:
 `["slides", "item", "3"]` (each slide with `id` and `thumb`).
 
 **`bin`** — the media bin: `{"items": [{"number", "id", "name", "kind": "picture|video", "fit",

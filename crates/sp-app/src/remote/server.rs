@@ -139,6 +139,9 @@ pub mod close {
     pub const TOO_SLOW: u16 = 4008;
     /// Too many pages connected.
     pub const FULL: u16 = 1013;
+    /// The same page of the same device connected again ([`Shared::is_called`]): this is its old
+    /// connection, over. Nothing to reconnect.
+    pub const REPLACED: u16 = 4009;
     /// Another phone joined the room (scanned its code), and this room phone is forgotten: the
     /// last to scan runs the room. Scan the room's code again to take it back.
     pub const TAKEN_OVER: u16 = 4409;
@@ -661,8 +664,8 @@ impl Shared {
 
     /// Closes one page's connection (its device stays remembered).
     pub fn disconnect(&self, id: u64) {
-        // A page whose network was silent has connected again before its old connection is given up,
-        // and is listed twice meanwhile: both go, whichever was pressed.
+        // A page can be listed twice for a moment, when its old connection's hello is read after its
+        // new one's (`is_called` lets go of the old one otherwise): both go, whichever was pressed.
         let mut ids = vec![id];
         if let Ok(pages) = self.pages.lock()
             && let Some((device, called)) = called(&pages, id)
@@ -681,17 +684,42 @@ impl Shared {
 
     /// Notes what a page calls itself. Whether it was disconnected at the computer and may not know:
     /// it is disconnected again then, and told so.
+    ///
+    /// Otherwise the page's connections from before are let go of, and their places are free at
+    /// once: a phone back from its lock has left one that would count for [`SILENT_FOR`] more, and a
+    /// few phones back together would find no place. Only connections of the same device, which is
+    /// told by its token and never by what the page says, and only of the same name: a page makes up
+    /// its own when it is loaded, so another tab of the device has another.
     fn is_called(&self, id: u64, name: &str) -> bool {
+        let mut replaced = false;
         let known = self.pages.lock().is_ok_and(|mut pages| {
             let Some(connected) = pages.iter_mut().find(|c| c.page.id == id) else { return false };
             connected.called = Some(name.to_owned());
-            self.disconnected.lock().is_ok_and(|mut gone| {
+            let device = connected.page.device.clone();
+            let known = self.disconnected.lock().is_ok_and(|mut gone| {
                 gone.retain(|(_, _, since)| since.elapsed() < DISCONNECTED_FOR);
-                gone.iter().any(|(device, called, _)| *device == connected.page.device && called == name)
-            })
+                gone.iter().any(|(whose, called, _)| *whose == device && called == name)
+            });
+            if !known && !name.is_empty() {
+                pages.retain(|c| {
+                    // One already being closed is told why by that.
+                    let old =
+                        c.page.id < id && c.active() && c.page.device == device && c.called.as_deref() == Some(name);
+                    if old {
+                        c.kick.kick(close::REPLACED);
+                        replaced = true;
+                    }
+                    !old
+                });
+                self.update_page_count(&pages);
+            }
+            known
         });
         if known {
             self.disconnect(id);
+        }
+        if replaced {
+            self.backend.pages_changed();
         }
         known
     }
@@ -3492,6 +3520,7 @@ async fn page(shared: Arc<Shared>, mut socket: WebSocket, caller: Caller) {
             close::SIGNED_OUT => "Signed out.",
             close::TAKEN_OVER => "Another phone joined the room.",
             close::RELEASED => "The room was let go at the computer.",
+            close::REPLACED => "This page connected again.",
             _ => "Disconnected at the computer.",
         };
         if close_with(&mut socket, code, reason).await && code == close::DISCONNECTED {
@@ -3669,6 +3698,14 @@ async fn take_message(
             state.version = Some(hub.version());
             state.epoch = hub.epoch().to_owned();
             Some(out)
+        }
+        // Whether the connection lives: answered here, however busy the app is.
+        Some("beat") => {
+            let mut beat = serde_json::json!({"type": "beat", "now": now_ms()});
+            if let Some(id) = message.get("id").filter(|id| id.is_number()) {
+                beat["id"] = id.clone();
+            }
+            Some(beat.to_string())
         }
         Some("preview") => {
             registered.watch(message.get("on").and_then(serde_json::Value::as_bool).unwrap_or(false));

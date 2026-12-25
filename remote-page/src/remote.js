@@ -47,23 +47,57 @@ function remoteStart(mode = REMOTE_MODE) {
 function remoteWatch() {
   const ws = REMOTE.socket, now = Date.now(); if (!ws) return;
   if (now - (REMOTE.status === 'on' ? REMOTE.lastBeat : REMOTE.since) <= (ws.readyState === 0 ? OPEN_WITHIN : SILENT_FOR)) return;
-  ws.letGo = true; remoteGone(ws, 0); ws.close();
+  remoteLetGo(ws);
 }
+// Back in front after a phone's lock or another tab, or the network is there again: the page doesn't wait for its next look or its next
+// try. Not connected, it tries at once, though never twice within a second, however quickly it is shown and hidden. Connected as far
+// as it knows, it asks for a beat, which the connection's other end answers itself however busy the app is: neither that nor anything else
+// heard within WAKE_ANSWER, and the connection died meanwhile. (What else is heard may have come before the lock: it only buys as long again.)
+// The first two tries after waking are given up when they don't open within WAKE_OPEN (sent while the Wi-Fi was still coming back, they may
+// never); after those a slow network has its usual time.
+const WAKE_ANSWER = 1500, WAKE_OPEN = 2000;
+function remoteWake() {
+  if (!REMOTE.on || REMOTE.hold || REMOTE.out || document.visibilityState === 'hidden' || !['on', 'lost', 'connecting'].includes(REMOTE.status)) return;
+  const ws = REMOTE.socket; REMOTE.quickTries = 2;
+  if (!ws) { REMOTE.retry = 1000;
+    if (REMOTE.asking && Date.now() - REMOTE.asking.since > WAKE_OPEN) REMOTE.asking.stop.abort();      // a room phone's question from before the lock: left unanswered it would hold up the next try
+    if (REMOTE.again) remoteAgainIn(Math.max(0, 1000 - (Date.now() - REMOTE.since))); return; }      // none is waited for while a room phone asks whether it is still known: that goes first
+  if (ws.readyState === 0) return remoteHurry(ws, Math.max(0, WAKE_OPEN - (Date.now() - REMOTE.since)));
+  if (ws.readyState !== 1 || ws.asked) return;
+  ws.asked = REMOTE.nextId++; ws.heard = false; ws.send(JSON.stringify({ type: 'beat', id: ws.asked }));
+  const look = () => setTimeout(() => { if (!ws.asked || REMOTE.socket !== ws) return; if (!ws.heard) return remoteLetGo(ws, 0); ws.heard = false; look(); }, WAKE_ANSWER);
+  look();
+}
+function remoteLetGo(ws, wait) { ws.letGo = true; if (wait !== undefined) REMOTE.retry = 500; remoteGone(ws, 0); ws.close(); if (wait !== undefined && REMOTE.again) remoteAgainIn(wait); }
+// One of the first tries after waking: opened within `ms`, or given up and tried again
+function remoteHurry(ws, ms) {
+  if (!REMOTE.quickTries || ws.hurried) return; ws.hurried = true; REMOTE.quickTries--;
+  setTimeout(() => { if (REMOTE.socket === ws && ws.readyState === 0) remoteLetGo(ws, 0); }, ms);
+}
+// The next try: one is waited for at a time
+function remoteAgainIn(ms) {
+  clearTimeout(REMOTE.again);
+  REMOTE.again = setTimeout(() => { REMOTE.again = 0; if (REMOTE.on && !REMOTE.socket && REMOTE.status !== 'stopped' && !REMOTE.out) remoteConnect(); }, ms);
+}
+document.addEventListener('visibilitychange', remoteWake); window.addEventListener('online', remoteWake);
+window.addEventListener('pageshow', e => { if (e.persisted) remoteWake(); });      // brought back whole by the browser's Back; a page just loaded is connecting already
 function remoteConnect() {
   const ws = REMOTE.mode === 'fixture' ? new FixtureSocket() : new WebSocket('wss://' + location.host + '/api/ws');
-  REMOTE.socket = ws; ws.binaryType = 'blob'; REMOTE.since = Date.now(); REMOTE.clock = null; REMOTE.heard = 0;
+  REMOTE.socket = ws; ws.binaryType = 'blob'; REMOTE.since = Date.now(); REMOTE.clock = null; REMOTE.heard = 0; remoteHurry(ws, WAKE_OPEN);
   REMOTE.page ||= [...crypto.getRandomValues(new Uint32Array(4))].map(n => n.toString(36)).join('');
   ws.addEventListener('open', () => {
     if (REMOTE.socket !== ws) return ws.close();
-    ws.opened = true; REMOTE.retry = 500; REMOTE.lastBeat = REMOTE.since = Date.now();
+    ws.opened = true; REMOTE.retry = 500; REMOTE.lastBeat = REMOTE.since = Date.now(); REMOTE.quickTries = 0;
     const hello = { type: 'hello', preview: true, page: REMOTE.page };      // the same name when it connects again by itself: disconnected at the computer while the network was silent, it is told then
     if (REMOTE.epoch) hello.resume = { epoch: REMOTE.epoch, version: REMOTE.version };
     ws.send(JSON.stringify(hello));
   });
   ws.addEventListener('message', e => {
     if (REMOTE.socket !== ws) return;      // let go of (remoteWatch)
+    ws.heard = true;
     if (typeof e.data !== 'string') return remotePicture(e.data);
     let m; try { m = JSON.parse(e.data); } catch (_) { return; }
+    if (ws.asked && m.id === ws.asked && m.type !== 'reply') ws.asked = 0;      // remoteWake's beat, or an app from before it saying that it doesn't know it
     remoteTake(m);
   });
   ws.addEventListener('close', e => {
@@ -86,7 +120,7 @@ function remoteGone(ws, code) {
   if (code === 4000) { REMOTE.status = 'stopped'; renderTop(); return trouble('Disconnected at the computer. Click Connect in the top bar to connect again.'); }
   REMOTE.status = 'lost'; renderTop();
   if (REMOTE.hold) return;      // ?away=lost: the look of a lost connection, held to be looked at
-  const again = () => { setTimeout(() => { if (REMOTE.on && !REMOTE.socket && REMOTE.status !== 'stopped' && !REMOTE.out) remoteConnect(); }, REMOTE.retry);
+  const again = () => { remoteAgainIn(REMOTE.retry);
     REMOTE.retry = Math.min(REMOTE.retry * 2, 8000); };
   // A room phone coming back whose connection never opened: the app may have forgotten it while it was away (its WebSocket is
   // refused before it opens, so no code says why). The page's own address tells: a browser the app no longer knows is sent on
@@ -101,8 +135,9 @@ const remoteRoomPage = () => typeof isRoom === 'function' && isRoom();
 // Refused on a return: away longer than the app holds the room ('away', another phone could join meanwhile), or not ('out').
 // Measured from the last word this page had from the app, which a locked phone's frozen page can't move on.
 function remoteRoomRefused() {
-  return fetch('/', { redirect: 'manual', cache: 'no-store', credentials: 'same-origin' })
-    .then(r => r.type === 'opaqueredirect' ? (Date.now() - REMOTE.lastBeat > ROOM_HELD_MS ? 'away' : 'out') : null, () => null);
+  const stop = new AbortController(), asking = REMOTE.asking = { since: Date.now(), stop };
+  return fetch('/', { redirect: 'manual', cache: 'no-store', credentials: 'same-origin', signal: stop.signal })
+    .then(r => r.type === 'opaqueredirect' ? (Date.now() - REMOTE.lastBeat > ROOM_HELD_MS ? 'away' : 'out') : null, () => null).finally(() => { if (REMOTE.asking === asking) REMOTE.asking = null; });
 }
 // This phone runs the room no more: the whole page gives way to one card saying why (main.js, phRoomDraw), and nothing reconnects.
 // Only a room phone is sent 4409 and 4410, so a page closed with them is a room page even if its snapshot hadn't come.
@@ -151,7 +186,7 @@ function remoteClock(now) {
 }
 // The app started again: what was read from the one before is dropped and read again. Its slides' pictures have new addresses,
 // so a slide kept from before would show a picture that is no longer there (the app's test, 14 December).
-function remoteForget() { REMOTE.slides.clear(); REMOTE.queue.length = 0; REMOTE.loading.clear(); REMOTE.libs = {}; REMOTE.library = null; REMOTE.lists = {}; REMOTE.tracks = null; REMOTE.tracksAsked = false; }
+function remoteForget() { REMOTE.slides.clear(); REMOTE.queue.length = 0; REMOTE.loading.clear(); REMOTE.libs = {}; REMOTE.library = null; REMOTE.found = null; REMOTE.find = null; REMOTE.lists = {}; REMOTE.tracks = null; REMOTE.tracksAsked = false; }
 // The live preview: the first byte says what the picture is (1: what the audience sees), a JPEG after it.
 function remotePicture(blob) {
   blob.slice(0, 1).arrayBuffer().then(head => {
@@ -541,9 +576,44 @@ function remoteFetchSongs() {
 const libKey = id => { const rev = (REMOTE.parts.library || {}).rev; return `sg${id}r${okId(rev) ? rev : 'x'}`; };
 function remoteLibrarySongs() {      // every song in a list open here, once each
   const seen = new Map();
-  for (const list of [REMOTE.library, ...Object.values(REMOTE.libs)]) for (const x of (list && list.songs) || []) if (!seen.has(x.id)) seen.set(x.id, songObject(libKey(x.id), x.title, { appId: x.id, num: x.num }));
+  for (const list of [REMOTE.library, ...Object.values(REMOTE.libs), REMOTE.found]) for (const x of (list && list.songs) || []) if (!seen.has(x.id)) seen.set(x.id, songObject(libKey(x.id), x.title, { appId: x.id, num: x.num }));
   return [...seen.values()];
 }
+// The find box: the app looks through the whole library, titles and words, as this page has only the songs it has opened. It is asked once
+// typing rests, one question at a time, and an answer counts only for what is typed now. It gives the best FIND_ROOM, as its own find box does.
+// Returns what is known for these words: { songs, wait } (wait: the app hasn't answered yet).
+const FIND_AFTER = 300, FIND_ROOM = 6;
+function remoteFind(want) {
+  if (!REMOTE.on || (want.length < 2 && !/^\d$/.test(want))) return null;      // one letter is in every song
+  const rev = (REMOTE.parts.library || {}).rev, f = REMOTE.find;
+  if (f && f.want === want && f.rev === rev) return f;
+  REMOTE.find = { want, rev, songs: [], wait: true };
+  clearTimeout(REMOTE.findSoon); REMOTE.findSoon = setTimeout(remoteFindAsk, FIND_AFTER);
+  return REMOTE.find;
+}
+// What the app is still looking for: the words in the box now
+const remoteLooking = () => { const f = REMOTE.find; return REMOTE.on && f && f.wait && f.want === $('find').value.trim() ? f : null; };
+function remoteFindAsk() {
+  const f = REMOTE.find; if (!f || !f.wait || REMOTE.finding || $('find').value.trim() !== f.want) return;
+  const asked = REMOTE.finding = remoteSend(['search', '--limit', FIND_ROOM, f.want], true); asked.then(r => {
+    REMOTE.finding = null;
+    if (REMOTE.find !== f) return remoteFindAsk();      // something else is typed by now: its turn
+    if (r.busy || r.code === 'rate_limited' || r.text === 'Not connected to SoftPresenter.') { REMOTE.findSoon = setTimeout(remoteFindAsk, 1000); return; }      // not asked, so nothing is known
+    const all = r.ok && Array.isArray(r.data) ? r.data.filter(x => x && okId(x.id) && typeof x.song === 'string') : [];
+    f.songs = all.slice(0, FIND_ROOM).map(x => ({ id: x.id, num: x.number, title: x.song, at: Array.isArray(x.slides) && x.slides[0] > 0 ? x.slides[0] - 1 : 0 }));
+    f.wait = false; if ($('find').value.trim() !== f.want) return;
+    renderFind(); const first = f.enter && document.activeElement === $('find') && firstFound(); if (first) first.click();      // Return was pressed while it was looked for; opened only, as Return does
+  });
+}
+// A song found there opens as one found on the page does: nothing goes on screen. One that is an item of the open playlist opens there.
+A.findLib = ([id, at]) => {
+  const x = ((REMOTE.find || {}).songs || []).find(s => s.id === id); if (!x) return;
+  const here = state.src.type === 'pl' && DOC.songs.find(s => s.notInLibrary && s.appId === id);
+  if (here) return A.findSong([here.id, at]);
+  REMOTE.found = { songs: [x] }; remotePlaylists(); fixState(); state.src = { type: 'lib', id: 'all' }; A.findSong([libKey(id), at]);
+  if (!REMOTE.library) remoteFetchSongs();      // All Songs is beside it now, with every song
+};
+A.findAll = () => { const f = $('find'); f.value = ''; renderFind(); f.blur(); if (state.mode !== 'show') A.mode(['show']); if (phApp()) phGo('playlist'); A.src(['lib', 'all']); };
 // A library of its own: its songs, each with its id (a song that can't be found has none, and isn't listed)
 function remoteFetchLibrary(name) {
   const rev = (REMOTE.parts.library || {}).rev;
@@ -929,6 +999,7 @@ class FixtureSocket extends EventTarget {
     if (m.type === 'hello') { window.fixtureEmit = key => this.emit(JSON.stringify((first && first[key]) || AU[key] || F[key]));
       if (md === 'audio' && AU.snapshotAudio) { this.emit(JSON.stringify(AU.snapshotAudio)); if (m.preview) this.picture(); return; }      // a test sends a change or an error
       this.emit(JSON.stringify(first ? (es ? first.snapshotSpanish : first.snapshot) : es && F.snapshotSpanish ? F.snapshotSpanish : F.snapshot)); if (m.preview) this.picture(); return; }
+    if (m.type === 'beat') return this.emit(JSON.stringify({ type: 'beat', now: Date.now(), id: m.id }));
     if (m.type !== 'command') return;
     const a = m.args, reply = r => this.emit(JSON.stringify({ type: 'reply', id: m.id, reply: r }));
     // The app publishes its state right after a command, so a change often reaches the page before the command's reply

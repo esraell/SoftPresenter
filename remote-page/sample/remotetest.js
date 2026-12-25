@@ -554,6 +554,17 @@
     state.openItem = open; REMOTE.lined = false; remoteOpen('');
     await p.up({ next: null }); ok('and what the app doesn’t know isn’t said', !says());
   }));
+  await run('All slides leads to what is on the screens', () => phoneBible(async p => {
+    const open = async () => { click('phTab:remote'); await wait(); const i = REMOTE.sent.length; click('#phRemote .phr-item'); await wait(80); return sentSince(i).filter(x => !/^slides /.test(x)).join('|'); };
+    await p.up();
+    ok('a passage that isn’t in the service opens on the Bible page, at its chapter, and nothing is shown', await open() === 'bible text John 3' && document.body.dataset.ph === 'bible' && all('#phBible .ph-b-v').length === 2);
+    await p.up({}); await p.live({ ...REMOTE.parts.live.live, song: 'Johannes 3,36-4,2' });
+    ok('one over two chapters opens the first, named as it is on the screens', await open() === 'bible text Johannes 3' && document.body.dataset.ph === 'bible');
+    await p.live({ ...REMOTE.parts.live.live, song: '1. Mose 1' }); ok('a chapter alone is named whole', await open() === 'bible text 1. Mose 1');
+    await p.up({ live_item: 4 }); ok('one that is in the service opens the Service’s slides', await open() === '' && document.body.dataset.ph === 'slides');
+    await p.live(REMOTE_FIXTURE.snapshot.parts.live.live, REMOTE_FIXTURE.snapshot.parts.live); ok('and so does a song', await open() === '' && document.body.dataset.ph === 'slides');
+    await p.live(null); ok('and nothing on the screens', await open() === '' && document.body.dataset.ph === 'slides');
+  }));
   await run('The phone’s search box finds a reference', () => phoneBible(async p => {
     click('phTab:remote'); await wait(); const find = q('#find'), i = REMOTE.sent.length;
     const type = async t => { find.focus(); find.value = t; find.dispatchEvent(new Event('input', { bubbles: true })); await wait(60); }, row = () => q('#found [data-a="phBFind"]');
@@ -899,6 +910,72 @@
     find.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); await wait(80);
     ok('Enter opens the Bible page and looks it up, and shows nothing', state.mode === 'bible' && sentSince(i)[0] === 'bible text Romans 8:28' && shown(i).length === 0 && find.value === '');
   }));
+  await run('A search result clicked with a mouse', async () => {
+    const find = q('#find'), was = { item: state.openItem, tab: document.body.dataset.ph }; A.src(['pl', DOC.playlists.find(p => p.front).id]); if (phApp()) click('phTab:remote'); await wait();
+    try { find.focus(); find.value = 'harbour'; find.dispatchEvent(new Event('input', { bubbles: true })); await wait(); state.openItem = null;
+      const row = q('#found [data-a^="findSong:"]'), say = type => row.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerType: 'mouse' }));
+      say('pointerdown'); find.blur(); await wait(120); ok('the row stays under the mouse while it is pressed', row.isConnected && !q('#found').hidden);
+      say('pointerup'); if (row.isConnected) click(row); await wait(60); ok('and opens the song', state.openItem === HK() && q('#found').hidden && find.value === '');
+      find.focus(); find.value = 'harbour'; find.dispatchEvent(new Event('input', { bubbles: true })); const r2 = q('#found [data-a^="findSong:"]'); r2.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); find.blur(); await wait(60); document.body.dispatchEvent(new PointerEvent('pointerup', { bubbles: true })); await wait(60);
+      ok('let go elsewhere, the list is drawn again as before', q('#found').classList.contains('resting') && !r2.isConnected);
+    } finally { find.value = ''; renderFind(); find.blur(); state.openItem = was.item; state.cue = null; if (phApp()) click('phTab:' + was.tab); render(); await wait(); }
+  });
+  await run('A long list of songs', async () => {
+    const box = document.createElement('div'), row = (title, tag) => { const b = document.createElement('button'), t = document.createElement('span'), tt = document.createElement('span'); b.className = 'rowbtn'; t.className = 't'; tt.className = 'tt'; tt.textContent = title; t.append(tt); if (tag) { const g = document.createElement('i'); g.className = 'sh-slot'; g.textContent = tag; t.append(g); } b.append(t); return b; };
+    const long = 'A song with a title far too long for the two lines a row of this list has for it, however wide the list may be drawn here, and so it is cut';
+    box.style.width = '260px'; box.append(...Array.from({ length: 2000 }, (_, n) => row(`Song number ${n + 1}`)), row(long), row('Short', 'changed'));
+    document.body.append(box);
+    try { const t = performance.now(); fitTitles(box); void box.offsetHeight; const took = performance.now() - t, two = box.children[2000], tag = box.children[2001];
+      ok(`2,000 titles are fitted at once (${Math.round(took)} ms)`, took < 1500 && [...box.querySelectorAll('.ln')].length >= 2002);
+      ok('a long one still takes two lines and is whole in its tooltip', two.querySelectorAll('.ln').length === 2 && /…$/.test(two.querySelector('.tt').textContent) && two.title === long);
+      ok('and a tag still follows a short one', tag.querySelector('.tt .sh-slot').textContent === 'changed' && tag.querySelector('.tt').dataset.full === 'Short');
+      fitTitles(box); ok('fitted again it stays the same', two.title === long && tag.querySelectorAll('.sh-slot').length === 1);
+    } finally { box.remove(); }
+  });
+  await run('The search box finds songs of the whole library', async () => {
+    const find = q('#find'), orig = window.remoteSend, asked = [], was = { src: { ...state.src }, item: state.openItem, song: state.openSong, tab: document.body.dataset.ph }, onPhone = phApp();
+    const id = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`, hit = (n, song, title, slides = []) => ({ id: id(n), number: n, song, title, slides }), none = { ok: false, code: 'refused', text: 'No song has that in its title or words.' };
+    window.remoteSend = (args, ...more) => { if (args[0] !== 'search') return args[0] === 'songs' && many ? Promise.resolve(many) : orig(args, ...more); REMOTE.sent.push(args); return new Promise(done => asked.push({ words: args[3], limit: args.slice(1, 3).join(' '), done })); };
+    const type = t => { find.focus(); find.value = t; find.dispatchEvent(new Event('input', { bubbles: true })); }, last = () => asked[asked.length - 1], libs = () => all('#found [data-a^="findLib:"]'), says = () => q('#found').textContent;
+    let many = null; const harbour = DOC.songs.find(s => s.title === 'Harbour Lights' && s.notInLibrary);
+    try {
+      if (state.mode !== 'show') A.mode(['show']); REMOTE.library = REMOTE.found = null; A.src(['pl', DOC.playlists.find(p => p.front).id]); if (onPhone) click('phTab:remote'); await wait();
+      for (const t of ['w', 'wo', 'won', 'wond']) { type(t); await wait(40); }
+      ok('until the app has looked it doesn’t say that nothing was found', !/Nothing found/.test(says()) && !!q('#found .none') && !asked.length);
+      ok('the app is asked once, when typing rests, for no more than are shown', await until(() => asked.length === 1) && last().words === 'wond' && last().limit === '--limit 6');
+      type('wonder'); await wait(500); ok('one question at a time', asked.length === 1);
+      asked[0].done({ ok: true, data: [hit(1, 'Old Answer', true)] }); ok('then what is typed now is asked', await until(() => asked.length === 2) && last().words === 'wonder');
+      ok('and a late answer to what was typed before isn’t shown', !/Old Answer/.test(says()));
+      last().done({ ok: true, data: [hit(2, 'Second by Its Words', false, [3, 4]), hit(3, 'Wonder of the Morning', true), ...Array.from({ length: 6000 }, (_, n) => hit(10 + n, `Song ${n}`, false, [1])), { id: 'a,b', song: 'Bad', title: true, slides: [] }] }); await wait(60);
+      ok('its songs are listed as the app puts them, and never more than a few', libs().length === 6 && /Second by Its Words/.test(libs()[0].textContent) && /Wonder of the Morning/.test(libs()[1].textContent) && !/Bad/.test(says()));
+      many = { ok: true, data: Array.from({ length: 6000 }, (_, n) => ({ id: id(n + 1), number: n + 1, title: n === 2 ? 'Wonder of the Morning' : `Song number ${n + 1}` })) };
+      const i = REMOTE.sent.length, up = REMOTE.parts.live; if (libs()[1]) click(libs()[1]); await wait(200);
+      const open = () => songById(state.openSong) || {};
+      ok('one opens in All Songs, with the whole list beside it', state.src.type === 'lib' && state.src.id === 'all' && open().title === 'Wonder of the Morning' && await until(() => librarySongs().length >= 6000) && open().title === 'Wonder of the Morning' && find.value === '' && q('#found').hidden);
+      ok('and nothing is put on the screens', REMOTE.parts.live === up && sentSince(i).every(x => /^(slides|songs)\b/.test(x)) && (!onPhone || document.body.dataset.ph === 'slides'));
+      A.src(['pl', DOC.playlists.find(p => p.front).id]); many = null; REMOTE.library = REMOTE.found = null; await wait();
+      if (harbour && harbour.appId) { type('zq'); await until(() => last().words === 'zq'); last().done({ ok: true, data: [{ ...hit(1, 'Harbour Lights', true), id: harbour.appId }] }); await wait(60); if (libs()[0]) click(libs()[0]); await wait(80);
+        ok('a song of the service opens there', state.src.type === 'pl' && state.openItem === HK()); }
+      type('zzz'); await until(() => last().words === 'zzz'); last().done({ ok: false, busy: true, text: 'x' }); await wait(60); const n = asked.length;
+      ok('not asked for being busy, it is asked again, and nothing is said to be missing', !/Nothing found/.test(says()) && await until(() => asked.length === n + 1, 2000) && last().words === 'zzz');
+      const heard = () => q('#foundSay').textContent, looking = heard();
+      last().done(none); await wait(60); const k = q('#found [data-a="findAll"]');
+      ok('a screen reader hears that it is looked for, and that nothing was found', looking === 'Looking…' && heard() === 'Nothing found' && q('#foundSay').getAttribute('role') === 'status');
+      ok('found nowhere: it says so, with All Songs under it', /Nothing found/.test(says()) && !!k && /All Songs/.test(k.textContent) && k.offsetHeight >= (onPhone ? 44 : 20) && k.scrollWidth <= k.clientWidth + 1);
+      { const keys = DOC.settings.keyDoes, i = REMOTE.sent.length, press = key => find.dispatchEvent(new KeyboardEvent('keydown', { key, code: key, bubbles: true, cancelable: true })); DOC.settings.keyDoes = { ...keys, F5: 'showSelected' };
+        try { press('F5'); press('Enter'); await wait(80); ok('neither Enter nor Show Selected takes that key for a result', state.src.type === 'pl' && !q('#found').hidden && !sentSince(i).some(x => /^(go|songs)\b/.test(x))); } finally { DOC.settings.keyDoes = keys; } }
+      { const press = key => find.dispatchEvent(new KeyboardEvent('keydown', { key, code: key, bubbles: true, cancelable: true })), front = DOC.playlists.find(p => p.front).id, i = REMOTE.sent.length, up = REMOTE.parts.live, moon = { ok: true, data: [hit(7, 'Moon over Water', true)] };
+        type('moon'); press('Enter'); await until(() => last().words === 'moon'); const still = !q('#found').hidden; last().done(moon); await wait(120);
+        ok('Return before the answer opens the first one as it comes, and shows nothing', still && find.value === '' && (songById(state.openSong) || {}).title === 'Moon over Water' && REMOTE.parts.live === up && !sentSince(i).some(x => /^(go|show|select)\b/.test(x)));
+        A.src(['pl', front]); REMOTE.library = REMOTE.found = null; if (onPhone) click('phTab:remote'); await wait();
+        type('moo'); press('Enter'); type('moor'); await until(() => last().words === 'moor'); last().done(moon); await wait(120);
+        ok('but not once something else is typed', find.value === 'moor' && !q('#found').hidden && state.src.type === 'pl');
+        type('zzz'); await until(() => last().words === 'zzz'); last().done(none); await wait(60); }
+      const j = REMOTE.sent.length, k2 = q('#found [data-a="findAll"]'); if (k2) click(k2); await wait(150);
+      ok('which opens All Songs and shows nothing', state.src.type === 'lib' && state.src.id === 'all' && find.value === '' && q('#found').hidden && (!onPhone || document.body.dataset.ph === 'playlist') && sentSince(j).every(x => /^(slides|songs)\b/.test(x)));
+      const m = asked.length; type('John 3:16'); await wait(450); ok('a Bible verse is not looked for among the songs, nor is one letter', asked.length === m && (type('a'), await wait(450), asked.length === m));
+    } finally { window.remoteSend = orig; for (const a of asked) a.done(none); find.value = ''; renderFind(); find.blur(); REMOTE.found = REMOTE.library = null; A.src([was.src.type, was.src.id]); state.openItem = was.item; state.openSong = was.song; if (onPhone) click('phTab:' + was.tab); render(); await wait(60); }
+  });
   await run('The app’s values are checked where they come in', async () => {
     const v = REMOTE.version;
     remoteTake({ type: 'change', version: v + 1, parts: { timers: [{ id: 'a,b', name: 'Bad', kind: { type: 'countdown', seconds: 60 }, running: false, counted_ms: 0, started_at: null }, ...REMOTE.parts.timers],
@@ -1726,6 +1803,53 @@ r0 = refusals; s = await since(() => asRole('buttons', () => { const is = pageRo
       click('remoteAgain'); ok('until Connect Again', await until(() => REMOTE.status === 'on' && q('#rmAway').hidden)); }
     REMOTE.socket.close(1006); await until(() => REMOTE.status === 'on' && hellos.length === 3); FixtureSocket.prototype.send = sendF;
     ok('connecting by itself it says the same name, by which the app tells it that it was disconnected; after Connect Again another', hellos.length === 3 && hellos.every(p => /^\w{8,64}$/.test(p)) && hellos[0] !== hellos[1] && hellos[1] === hellos[2]);
+    await until(() => !REMOTE.waiting.size);
+  });
+  await run('Back after the phone’s lock', async () => {
+    // The page's timers stand still while a phone is locked, and nobody tells it that its connection died meanwhile.
+    if (REMOTE.status !== 'on') { REMOTE.hold = false; remoteConnect(); } await until(() => REMOTE.status === 'on' && !REMOTE.waiting.size);
+    const Real = FixtureSocket, made = []; let net = 'up';      // up: a new connection opens; refused: it is closed before it opens; silent: nothing is ever heard of it
+    FixtureSocket = class extends Real {
+      constructor() { super(); made.push(this); if (net === 'up') return; const how = net; let st = 0; this.shutOut = true;
+        Object.defineProperty(this, 'readyState', { get: () => st, set: v => { if (v === 3) st = 3; } }); if (how === 'refused') setTimeout(() => this.close(1006), 5); }
+      dispatchEvent(e) { return this.shutOut && e.type === 'open' ? true : super.dispatchEvent(e); } };
+    const wake = (type = 'visibilitychange') => type === 'visibilitychange' ? document.dispatchEvent(new Event(type)) : type === 'pageshow' ? window.dispatchEvent(new PageTransitionEvent(type, { persisted: true })) : window.dispatchEvent(new Event(type));
+    const dead = () => { const ws = REMOTE.socket; ws.send = () => {}; ws.emit = () => {}; return ws; }, back = ws => REMOTE.status === 'on' && !!REMOTE.socket && REMOTE.socket !== ws;
+    const one = () => made.filter(x => x.readyState !== 3).length <= 1, took = async (f, ms) => { const t = Date.now(); return await until(f, ms) ? Date.now() - t : Infinity; };
+    try {
+      { const ws = REMOTE.socket, sends = []; ws.send = text => { sends.push(JSON.parse(text)); return Real.prototype.send.call(ws, text); };
+        for (let n = 0; n < 5; n++) wake(); await wait(1800); wake('online'); await wait(100); delete ws.send;
+        const asked = sends.filter(m => m.type === 'beat');
+        ok('a connection that lives is asked once each time, with something that changes nothing, and kept', asked.length === 2 && asked.every(m => m.id > 0) && REMOTE.socket === ws && !made.length && REMOTE.status === 'on'); }
+      for (const type of ['visibilitychange', 'online', 'pageshow']) { const ws = dead(); REMOTE.lastBeat = Date.now(); wake(type); const t = await took(() => back(ws), 2600);
+        ok(`a connection that died is noticed in a second and a half (${type})`, t > 1200 && t < 2300 && ws.readyState === 3 && one()); }
+      { // the app stands still: the connection answers, a Next sent does not
+        const ws = REMOTE.socket; let said = null; ws.send = text => { if (JSON.parse(text).type === 'beat') Real.prototype.send.call(ws, text); };
+        remoteSend(['next'], true).then(r => { said = r; }); wake(); await wait(3300);
+        ok('an app that stands still keeps its phones, and a Next sent isn’t said to have failed', REMOTE.socket === ws && !made.some(x => x.shutOut) && said === null && REMOTE.status === 'on');
+        delete ws.send; for (const [id, done] of REMOTE.waiting) { done({ ok: true, text: 'Done.' }); REMOTE.waiting.delete(id); } }
+      { // what was on its way before the lock is read on waking, from a connection that has died since
+        const ws = dead(); wake(); await wait(300); ws.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ type: 'beat', now: Date.now() }) }));
+        await wait(1500); const kept = REMOTE.socket === ws; ok('something else heard buys a second and a half more, not a living connection', kept && await until(() => back(ws), 2600)); }
+      { const ws = dead(), was = Object.getOwnPropertyDescriptor(document, 'visibilityState'), n = made.length; Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+        try { wake(); await wait(1800); ok('going out of sight asks nothing and drops nothing', REMOTE.socket === ws && made.length === n); } finally { if (was) Object.defineProperty(document, 'visibilityState', was); else delete document.visibilityState; }
+        REMOTE.retry = 8000; REMOTE.since = Date.now() - 60000; ws.close(1006); await wait(100); wake();
+        ok('waiting eight seconds for its next try, it tries at once', await took(() => back(ws), 1000) < 400 && made.length === n + 1 && one()); }
+      { net = 'refused'; REMOTE.since = Date.now() - 60000; REMOTE.socket.close(1006); const n = made.length; for (let k = 0; k < 60; k++) { wake(); await wait(50); }
+        ok('shown and hidden quickly it tries no more than once a second', made.length - n >= 2 && made.length - n <= 5 && one());
+        net = 'up'; await until(() => REMOTE.status === 'on', 9000); }
+      { net = 'silent'; REMOTE.since = Date.now() - 60000; const n = made.length, ws = REMOTE.socket; REMOTE.retry = 8000; ws.close(1006); wake(); await wait(100); const first = REMOTE.socket;
+        await wait(2300); ok('a try that hangs after waking is given up in two seconds, and the next one sent', made.length === n + 2 && first.readyState === 3 && one());
+        await wait(2000); const third = REMOTE.socket; await wait(2300);
+        ok('the third has its usual time, for a slow network', made.length === n + 3 && REMOTE.socket === third && third.readyState === 0);
+        net = 'up'; third.close(1006); await until(() => REMOTE.status === 'on', 9000); }
+      { // a room phone asks whether it is still known before it tries again: that goes first
+        const ws = REMOTE.socket, n = made.length; REMOTE.socket = null; REMOTE.status = 'lost'; let stopped = 0; REMOTE.asking = { since: Date.now(), stop: { abort: () => { stopped++; } } };
+        wake(); await wait(100); const young = stopped; REMOTE.asking.since -= 60000; wake(); await wait(100);
+        ok('a room phone’s own question goes before a try, and one left from before the lock is given up', made.length === n && young === 0 && stopped === 1);
+        REMOTE.asking = null; REMOTE.socket = ws; REMOTE.status = 'on'; renderTop(); }
+      { const n = made.length; REMOTE.socket.close(4000); await wait(50); wake(); await wait(1200); ok('disconnected at the computer, it stays so', made.length === n && REMOTE.status === 'stopped'); click('remoteAgain'); await until(() => REMOTE.status === 'on'); }
+    } finally { FixtureSocket = Real; net = 'up'; if (REMOTE.status !== 'on') { REMOTE.status = 'connecting'; if (!REMOTE.socket) remoteConnect(); await until(() => REMOTE.status === 'on', 9000); } }
     await until(() => !REMOTE.waiting.size);
   });
   await run('Pictures, videos and video inputs from this device', async () => {

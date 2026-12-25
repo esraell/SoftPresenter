@@ -1517,18 +1517,29 @@ function twoLines(text, room) {
   return { lines: [first, `${rest.slice(0, n).trimEnd()}…`], cut: true };
 }
 const titleTags = new WeakMap();      // a title's tags, kept so that it can be laid out again when its room changes
+// Every title is put as drawn first, then all are measured, and then all are fitted: measured between two changes, each row would have the
+// browser lay the whole list out again, and All Songs with thousands of songs stood still for minutes.
 function fitTitles(root) {
-  for (const tt of root.querySelectorAll('.rowbtn .tt')) {
+  const rows = [...root.querySelectorAll('.rowbtn .tt')].map(tt => {
     const t = tt.parentElement, row = t.closest('.rowbtn');
     if (!tt.dataset.full) { tt.dataset.full = tt.textContent.replace(/\s+/g, ' ').trim(); titleTags.set(tt, [...t.querySelectorAll(':scope > .sh-slot')]); }
     const full = tt.dataset.full, tags = titleTags.get(tt);
-    tt.textContent = full; t.append(...tags); t.classList.remove('two'); row.removeAttribute('title');      // as drawn, before it is fitted
-    const room = t.clientWidth;
-    if (room <= 0 || !full) continue;
-    const cs = getComputedStyle(tt);
-    titleRuler.font = `600 ${cs.fontSize} ${cs.fontFamily}`;
-    const tail = tags.reduce((w, g) => w + g.getBoundingClientRect().width + parseFloat(getComputedStyle(g).marginLeft || 0), 0);
-    const { lines, cut } = twoLines(full, room), lastFits = titleRuler.measureText(lines[lines.length - 1]).width + tail <= room;
+    tt.textContent = full; t.append(...tags); t.classList.remove('two'); row.removeAttribute('title');
+    return { tt, t, row, full, tags };
+  });
+  for (const r of rows) {
+    r.room = r.t.clientWidth; if (r.room <= 0 || !r.full) continue;
+    const cs = getComputedStyle(r.tt); r.font = `600 ${cs.fontSize} ${cs.fontFamily}`;
+    r.tail = r.tags.reduce((w, g) => w + g.getBoundingClientRect().width + parseFloat(getComputedStyle(g).marginLeft || 0), 0);
+  }
+  let font = '';      // the ruler measures too: Safari brings every style up to date for each word it is asked about after a change
+  for (const r of rows) {
+    if (!r.font) continue;
+    if (font !== r.font) titleRuler.font = font = r.font;
+    Object.assign(r, twoLines(r.full, r.room)); r.lastFits = titleRuler.measureText(r.lines[r.lines.length - 1]).width + r.tail <= r.room;
+  }
+  for (const { tt, t, row, full, tags, lines, cut, lastFits } of rows) {
+    if (!lines) continue;
     const line = text => { const ln = document.createElement('span'); ln.className = 'ln'; ln.textContent = text; return ln; };
     tt.replaceChildren(...lines.map(line));
     let left = [];
@@ -10211,23 +10222,57 @@ function remoteStart(mode = REMOTE_MODE) {
 function remoteWatch() {
   const ws = REMOTE.socket, now = Date.now(); if (!ws) return;
   if (now - (REMOTE.status === 'on' ? REMOTE.lastBeat : REMOTE.since) <= (ws.readyState === 0 ? OPEN_WITHIN : SILENT_FOR)) return;
-  ws.letGo = true; remoteGone(ws, 0); ws.close();
+  remoteLetGo(ws);
 }
+// Back in front after a phone's lock or another tab, or the network is there again: the page doesn't wait for its next look or its next
+// try. Not connected, it tries at once, though never twice within a second, however quickly it is shown and hidden. Connected as far
+// as it knows, it asks for a beat, which the connection's other end answers itself however busy the app is: neither that nor anything else
+// heard within WAKE_ANSWER, and the connection died meanwhile. (What else is heard may have come before the lock: it only buys as long again.)
+// The first two tries after waking are given up when they don't open within WAKE_OPEN (sent while the Wi-Fi was still coming back, they may
+// never); after those a slow network has its usual time.
+const WAKE_ANSWER = 1500, WAKE_OPEN = 2000;
+function remoteWake() {
+  if (!REMOTE.on || REMOTE.hold || REMOTE.out || document.visibilityState === 'hidden' || !['on', 'lost', 'connecting'].includes(REMOTE.status)) return;
+  const ws = REMOTE.socket; REMOTE.quickTries = 2;
+  if (!ws) { REMOTE.retry = 1000;
+    if (REMOTE.asking && Date.now() - REMOTE.asking.since > WAKE_OPEN) REMOTE.asking.stop.abort();      // a room phone's question from before the lock: left unanswered it would hold up the next try
+    if (REMOTE.again) remoteAgainIn(Math.max(0, 1000 - (Date.now() - REMOTE.since))); return; }      // none is waited for while a room phone asks whether it is still known: that goes first
+  if (ws.readyState === 0) return remoteHurry(ws, Math.max(0, WAKE_OPEN - (Date.now() - REMOTE.since)));
+  if (ws.readyState !== 1 || ws.asked) return;
+  ws.asked = REMOTE.nextId++; ws.heard = false; ws.send(JSON.stringify({ type: 'beat', id: ws.asked }));
+  const look = () => setTimeout(() => { if (!ws.asked || REMOTE.socket !== ws) return; if (!ws.heard) return remoteLetGo(ws, 0); ws.heard = false; look(); }, WAKE_ANSWER);
+  look();
+}
+function remoteLetGo(ws, wait) { ws.letGo = true; if (wait !== undefined) REMOTE.retry = 500; remoteGone(ws, 0); ws.close(); if (wait !== undefined && REMOTE.again) remoteAgainIn(wait); }
+// One of the first tries after waking: opened within `ms`, or given up and tried again
+function remoteHurry(ws, ms) {
+  if (!REMOTE.quickTries || ws.hurried) return; ws.hurried = true; REMOTE.quickTries--;
+  setTimeout(() => { if (REMOTE.socket === ws && ws.readyState === 0) remoteLetGo(ws, 0); }, ms);
+}
+// The next try: one is waited for at a time
+function remoteAgainIn(ms) {
+  clearTimeout(REMOTE.again);
+  REMOTE.again = setTimeout(() => { REMOTE.again = 0; if (REMOTE.on && !REMOTE.socket && REMOTE.status !== 'stopped' && !REMOTE.out) remoteConnect(); }, ms);
+}
+document.addEventListener('visibilitychange', remoteWake); window.addEventListener('online', remoteWake);
+window.addEventListener('pageshow', e => { if (e.persisted) remoteWake(); });      // brought back whole by the browser's Back; a page just loaded is connecting already
 function remoteConnect() {
   const ws = REMOTE.mode === 'fixture' ? new FixtureSocket() : new WebSocket('wss://' + location.host + '/api/ws');
-  REMOTE.socket = ws; ws.binaryType = 'blob'; REMOTE.since = Date.now(); REMOTE.clock = null; REMOTE.heard = 0;
+  REMOTE.socket = ws; ws.binaryType = 'blob'; REMOTE.since = Date.now(); REMOTE.clock = null; REMOTE.heard = 0; remoteHurry(ws, WAKE_OPEN);
   REMOTE.page ||= [...crypto.getRandomValues(new Uint32Array(4))].map(n => n.toString(36)).join('');
   ws.addEventListener('open', () => {
     if (REMOTE.socket !== ws) return ws.close();
-    ws.opened = true; REMOTE.retry = 500; REMOTE.lastBeat = REMOTE.since = Date.now();
+    ws.opened = true; REMOTE.retry = 500; REMOTE.lastBeat = REMOTE.since = Date.now(); REMOTE.quickTries = 0;
     const hello = { type: 'hello', preview: true, page: REMOTE.page };      // the same name when it connects again by itself: disconnected at the computer while the network was silent, it is told then
     if (REMOTE.epoch) hello.resume = { epoch: REMOTE.epoch, version: REMOTE.version };
     ws.send(JSON.stringify(hello));
   });
   ws.addEventListener('message', e => {
     if (REMOTE.socket !== ws) return;      // let go of (remoteWatch)
+    ws.heard = true;
     if (typeof e.data !== 'string') return remotePicture(e.data);
     let m; try { m = JSON.parse(e.data); } catch (_) { return; }
+    if (ws.asked && m.id === ws.asked && m.type !== 'reply') ws.asked = 0;      // remoteWake's beat, or an app from before it saying that it doesn't know it
     remoteTake(m);
   });
   ws.addEventListener('close', e => {
@@ -10250,7 +10295,7 @@ function remoteGone(ws, code) {
   if (code === 4000) { REMOTE.status = 'stopped'; renderTop(); return trouble('Disconnected at the computer. Click Connect in the top bar to connect again.'); }
   REMOTE.status = 'lost'; renderTop();
   if (REMOTE.hold) return;      // ?away=lost: the look of a lost connection, held to be looked at
-  const again = () => { setTimeout(() => { if (REMOTE.on && !REMOTE.socket && REMOTE.status !== 'stopped' && !REMOTE.out) remoteConnect(); }, REMOTE.retry);
+  const again = () => { remoteAgainIn(REMOTE.retry);
     REMOTE.retry = Math.min(REMOTE.retry * 2, 8000); };
   // A room phone coming back whose connection never opened: the app may have forgotten it while it was away (its WebSocket is
   // refused before it opens, so no code says why). The page's own address tells: a browser the app no longer knows is sent on
@@ -10265,8 +10310,9 @@ const remoteRoomPage = () => typeof isRoom === 'function' && isRoom();
 // Refused on a return: away longer than the app holds the room ('away', another phone could join meanwhile), or not ('out').
 // Measured from the last word this page had from the app, which a locked phone's frozen page can't move on.
 function remoteRoomRefused() {
-  return fetch('/', { redirect: 'manual', cache: 'no-store', credentials: 'same-origin' })
-    .then(r => r.type === 'opaqueredirect' ? (Date.now() - REMOTE.lastBeat > ROOM_HELD_MS ? 'away' : 'out') : null, () => null);
+  const stop = new AbortController(), asking = REMOTE.asking = { since: Date.now(), stop };
+  return fetch('/', { redirect: 'manual', cache: 'no-store', credentials: 'same-origin', signal: stop.signal })
+    .then(r => r.type === 'opaqueredirect' ? (Date.now() - REMOTE.lastBeat > ROOM_HELD_MS ? 'away' : 'out') : null, () => null).finally(() => { if (REMOTE.asking === asking) REMOTE.asking = null; });
 }
 // This phone runs the room no more: the whole page gives way to one card saying why (main.js, phRoomDraw), and nothing reconnects.
 // Only a room phone is sent 4409 and 4410, so a page closed with them is a room page even if its snapshot hadn't come.
@@ -10315,7 +10361,7 @@ function remoteClock(now) {
 }
 // The app started again: what was read from the one before is dropped and read again. Its slides' pictures have new addresses,
 // so a slide kept from before would show a picture that is no longer there (the app's test, 14 December).
-function remoteForget() { REMOTE.slides.clear(); REMOTE.queue.length = 0; REMOTE.loading.clear(); REMOTE.libs = {}; REMOTE.library = null; REMOTE.lists = {}; REMOTE.tracks = null; REMOTE.tracksAsked = false; }
+function remoteForget() { REMOTE.slides.clear(); REMOTE.queue.length = 0; REMOTE.loading.clear(); REMOTE.libs = {}; REMOTE.library = null; REMOTE.found = null; REMOTE.find = null; REMOTE.lists = {}; REMOTE.tracks = null; REMOTE.tracksAsked = false; }
 // The live preview: the first byte says what the picture is (1: what the audience sees), a JPEG after it.
 function remotePicture(blob) {
   blob.slice(0, 1).arrayBuffer().then(head => {
@@ -10705,9 +10751,44 @@ function remoteFetchSongs() {
 const libKey = id => { const rev = (REMOTE.parts.library || {}).rev; return `sg${id}r${okId(rev) ? rev : 'x'}`; };
 function remoteLibrarySongs() {      // every song in a list open here, once each
   const seen = new Map();
-  for (const list of [REMOTE.library, ...Object.values(REMOTE.libs)]) for (const x of (list && list.songs) || []) if (!seen.has(x.id)) seen.set(x.id, songObject(libKey(x.id), x.title, { appId: x.id, num: x.num }));
+  for (const list of [REMOTE.library, ...Object.values(REMOTE.libs), REMOTE.found]) for (const x of (list && list.songs) || []) if (!seen.has(x.id)) seen.set(x.id, songObject(libKey(x.id), x.title, { appId: x.id, num: x.num }));
   return [...seen.values()];
 }
+// The find box: the app looks through the whole library, titles and words, as this page has only the songs it has opened. It is asked once
+// typing rests, one question at a time, and an answer counts only for what is typed now. It gives the best FIND_ROOM, as its own find box does.
+// Returns what is known for these words: { songs, wait } (wait: the app hasn't answered yet).
+const FIND_AFTER = 300, FIND_ROOM = 6;
+function remoteFind(want) {
+  if (!REMOTE.on || (want.length < 2 && !/^\d$/.test(want))) return null;      // one letter is in every song
+  const rev = (REMOTE.parts.library || {}).rev, f = REMOTE.find;
+  if (f && f.want === want && f.rev === rev) return f;
+  REMOTE.find = { want, rev, songs: [], wait: true };
+  clearTimeout(REMOTE.findSoon); REMOTE.findSoon = setTimeout(remoteFindAsk, FIND_AFTER);
+  return REMOTE.find;
+}
+// What the app is still looking for: the words in the box now
+const remoteLooking = () => { const f = REMOTE.find; return REMOTE.on && f && f.wait && f.want === $('find').value.trim() ? f : null; };
+function remoteFindAsk() {
+  const f = REMOTE.find; if (!f || !f.wait || REMOTE.finding || $('find').value.trim() !== f.want) return;
+  const asked = REMOTE.finding = remoteSend(['search', '--limit', FIND_ROOM, f.want], true); asked.then(r => {
+    REMOTE.finding = null;
+    if (REMOTE.find !== f) return remoteFindAsk();      // something else is typed by now: its turn
+    if (r.busy || r.code === 'rate_limited' || r.text === 'Not connected to SoftPresenter.') { REMOTE.findSoon = setTimeout(remoteFindAsk, 1000); return; }      // not asked, so nothing is known
+    const all = r.ok && Array.isArray(r.data) ? r.data.filter(x => x && okId(x.id) && typeof x.song === 'string') : [];
+    f.songs = all.slice(0, FIND_ROOM).map(x => ({ id: x.id, num: x.number, title: x.song, at: Array.isArray(x.slides) && x.slides[0] > 0 ? x.slides[0] - 1 : 0 }));
+    f.wait = false; if ($('find').value.trim() !== f.want) return;
+    renderFind(); const first = f.enter && document.activeElement === $('find') && firstFound(); if (first) first.click();      // Return was pressed while it was looked for; opened only, as Return does
+  });
+}
+// A song found there opens as one found on the page does: nothing goes on screen. One that is an item of the open playlist opens there.
+A.findLib = ([id, at]) => {
+  const x = ((REMOTE.find || {}).songs || []).find(s => s.id === id); if (!x) return;
+  const here = state.src.type === 'pl' && DOC.songs.find(s => s.notInLibrary && s.appId === id);
+  if (here) return A.findSong([here.id, at]);
+  REMOTE.found = { songs: [x] }; remotePlaylists(); fixState(); state.src = { type: 'lib', id: 'all' }; A.findSong([libKey(id), at]);
+  if (!REMOTE.library) remoteFetchSongs();      // All Songs is beside it now, with every song
+};
+A.findAll = () => { const f = $('find'); f.value = ''; renderFind(); f.blur(); if (state.mode !== 'show') A.mode(['show']); if (phApp()) phGo('playlist'); A.src(['lib', 'all']); };
 // A library of its own: its songs, each with its id (a song that can't be found has none, and isn't listed)
 function remoteFetchLibrary(name) {
   const rev = (REMOTE.parts.library || {}).rev;
@@ -11093,6 +11174,7 @@ class FixtureSocket extends EventTarget {
     if (m.type === 'hello') { window.fixtureEmit = key => this.emit(JSON.stringify((first && first[key]) || AU[key] || F[key]));
       if (md === 'audio' && AU.snapshotAudio) { this.emit(JSON.stringify(AU.snapshotAudio)); if (m.preview) this.picture(); return; }      // a test sends a change or an error
       this.emit(JSON.stringify(first ? (es ? first.snapshotSpanish : first.snapshot) : es && F.snapshotSpanish ? F.snapshotSpanish : F.snapshot)); if (m.preview) this.picture(); return; }
+    if (m.type === 'beat') return this.emit(JSON.stringify({ type: 'beat', now: Date.now(), id: m.id }));
     if (m.type !== 'command') return;
     const a = m.args, reply = r => this.emit(JSON.stringify({ type: 'reply', id: m.id, reply: r }));
     // The app publishes its state right after a command, so a change often reaches the page before the command's reply
@@ -11643,6 +11725,10 @@ const phBVerseOf = group => { const s = String(group || '').replace(/\s*\([^()]*
 const phBIsRef = line => line.split('  ·  ').every(x => /^\S.{0,40} \d+[:,]\d+(-\d+([:,]\d+)?)?( \([^()]*\))?$/.test(x));
 // The words on the screens, while they are a passage's
 const phBUp = () => { const on = (REMOTE.parts.live || {}).live; return on && on.kind === 'passage' ? on.words : null; };
+// The chapter on the screens, when the passage is no item of the playlist in front ("John 3:1-36" → "John 3"): its slides are on no list
+// of the Service's, so the key over them opens it on the Bible page. One over two chapters opens the first.
+const phBChapter = () => { const L = REMOTE.parts.live || {}, on = L.live; return REMOTE.on && on && on.kind === 'passage' && !Number.isInteger(L.live_item) ? String(on.song || '').replace(/(\d)[:,]\d.*$/, '$1') : ''; };
+A.phBUpOpen = () => { const ref = phBChapter(); if (!ref) return A.phTab(['slides']); A.phBible(); phBAsk(ref); };
 const phBNextSays = nx => nx.end ? html`<span>This is the end: Next changes nothing.</span>` : html`<span>${nx.chapter ? 'Next goes on through the chapter:' : 'Next:'}</span> <b class="rm-content">${nx.name}</b>${nx.words ? html`<em class="rm-content">${nx.words}</em>` : ''}`;
 // Each part is drawn again only when what it says has changed: a change from the app never replaces a key under a finger.
 function phBPart(id, says, draw) { const el = $(id), sig = JSON.stringify(says); if (el.said === sig) return; el.said = sig; put(el, draw()); }
@@ -11790,10 +11876,11 @@ function phRemoteDraw() {
   const also = [state.message ? 'Messages' : '', (state.propsOn || []).length ? 'Props' : ''].filter(Boolean);      // the parts' own names, which every language already has
   const a = on ? { lbl: on.group || '', title: on.title || '', words: on.hidden ? '' : slideWords(on.slide), hidden: !!on.hidden } : null;
   const openName = (decks().find(x => x.key === state.openItem) || {}).title || '';
-  const sig = JSON.stringify([a, nx, other, also, openName, typeof REMOTE === 'object' && REMOTE.on]);
+  const verses = !!phBChapter();
+  const sig = JSON.stringify([a, nx, other, also, openName, verses, typeof REMOTE === 'object' && REMOTE.on]);
   if (box.dataset.sig === sig) return; box.dataset.sig = sig;
   const end = nx && nx.end, far = nx && !nx.end && a && nx.title && nx.title !== a.title;
-  put('phRemote', html`<button class="phr-item" data-a="phTab:slides"><b class="rm-content">${(a && a.title) || (nx && nx.title) || openName || 'Service'}</b><span>All slides ${I.next}</span></button>
+  put('phRemote', html`<button class="phr-item" data-a="${verses ? 'phBUpOpen' : 'phTab:slides'}"><b class="rm-content">${(a && a.title) || (nx && nx.title) || openName || 'Service'}</b><span>All slides ${I.next}</span></button>
     <div class="phr-now ${a || other ? 'on' : ''}"><span class="cap">${a ? html`On screen${a.lbl ? html` · <span class="rm-content">${a.lbl}</span>` : ''}${a.hidden ? html` · <span>words hidden</span>` : ''}` : other ? 'On screen' : also.length ? 'No slide on screen' : 'Nothing on screen'}</span><div class="phr-words rm-content">${a ? a.words : other}</div>${also.length ? html`<span class="phr-also"><span>Also on screen:</span> ${also.map((w, i) => html`${i ? ' · ' : ''}<span>${w}</span>`)}</span>` : ''}</div>
     <button class="phr-next" data-a="step:1" ${{ disabled: !!end }}><span class="cap">${nx && !end ? html`<span>Next</span>${nx.build ? html` · <span>more of this slide</span>` : html` · <span class="rm-content">${far ? nx.title + ' · ' : ''}${nx.group}</span>`}` : 'Next'}</span><span class="phr-words rm-content">${end ? (nx.item ? 'The end of this item' : 'The end of the service') : nx ? nx.words : ''}</span><span class="phr-go">Next ${I.next}</span></button>`);
 }
@@ -11928,7 +12015,7 @@ function typedKey(k, e, el) {
   const r = phBRemote() ? null : parseRef(el.value);      // the app reads references for the remote page, from the find box's own row
   if (el.id === 'find' && does === 'addToPlaylist') return findAdd(), true;
   if (r && !r.missing) { clearTimeout(brefTimer); if (el.id === 'find') { noteTyped(el.value); el.value = ''; renderFind(); } el.blur(); lookUp(r); return runKeyAction(does, e); }      // as Enter does in each
-  const first = el.id === 'find' && document.querySelector('#found [data-a]'); if (!first) { refuse(el.id === 'find' ? 'Nothing found to show' : 'Type a reference to show'); return true; }
+  const first = el.id === 'find' && firstFound(); if (!first) { refuse(el.id === 'find' ? (remoteLooking() ? 'Looking…' : 'Nothing found to show') : 'Type a reference to show'); return true; }
   first.click(); return runKeyAction(does, e);
 }
 document.addEventListener('keydown', e => {
@@ -11952,7 +12039,7 @@ document.addEventListener('keydown', e => {
     if (typedKey(k, e, el)) return;
     if (k === 'Escape') { el.value = ''; renderFind(); el.blur(); }
     if (k === 'Enter' && cmd) { e.preventDefault(); return findAdd(); }
-    if (k === 'Enter') { const r = !phBRemote() && parseRef(el.value); if (r && !r.missing) { noteTyped(el.value); el.value = ''; renderFind(); el.blur(); return lookUp(r); } const first = document.querySelector('#found [data-a]'); if (first) first.click(); }
+    if (k === 'Enter') { const r = !phBRemote() && parseRef(el.value); if (r && !r.missing) { noteTyped(el.value); el.value = ''; renderFind(); el.blur(); return lookUp(r); } const first = firstFound(), looking = remoteLooking(); if (first) first.click(); else if (looking) looking.enter = true; }      // still looked for: the first one opens as the answer comes
     return;
   }
   if (el.id === 'bRef' && phBRemote()) { const does = isFKey(k) && keyAction(k);      // the app reads what is typed: Enter asks it
@@ -12253,9 +12340,17 @@ A.keysSheet = () => {
 // number is a song's.
 const FIND_REF = /^\s*(?:[1-5]\s*\.?\s*)?\p{L}[\p{L}\p{M}\s.’'-]*\d+(?:(\s*[:.,]\s*|\s+)\d+[\d\s:.,;–-]*)?\s*$/u;
 A.phBFind = () => { const f = $('find'), ref = f.value.trim(); f.value = ''; renderFind(); f.blur(); if (!ref) return; A.mode(['bible']); phBAsk(ref); };
+// A result pressed with a mouse takes the keyboard from the box, which draws the list again: that waits until the mouse is let go (or the drag
+// is over), or the row would be gone from under it and the click would do nothing. The same for an answer that comes meanwhile.
+const foundPress = { on: false, drag: false, late: false };
+document.addEventListener('pointerdown', e => { foundPress.on = !!(e.target.closest && e.target.closest('#found')); foundPress.drag = false; }, true);
+document.addEventListener('dragstart', () => { foundPress.drag = true; }, true);
+for (const over of ['pointerup', 'pointercancel', 'dragend']) document.addEventListener(over, () => { if (over === 'pointercancel' && foundPress.drag) return;      // the mouse's, as its drag begins
+  setTimeout(() => { foundPress.on = false; if (foundPress.late) { foundPress.late = false; renderFind(); } }, 0); }, true);      // the click comes first
 function renderFind() {
   const box = $('found'), text = $('find').value, want = text.trim().toLowerCase(), ref = parseRef(text);
-  box.hidden = !want; if (!want) return;
+  if (want && foundPress.on) { foundPress.late = true; return; }
+  box.hidden = !want; if (!want) { $('foundSay').textContent = $('foundSay').said = ''; return; }
   // each result says what kind it is at a glance: a note in the library tint for a song, an open book in the scripture tint for the Bible
   const row = (a, title, tag, line) => { const kind = a.startsWith('bible') ? 'bible' : 'song', drag = kind === 'bible' ? 'passage,' + a.slice(10) : 'song,' + a.slice(9).split(',')[0];
     return html`<button class="fd-row ${kind}" data-a="${a}" draggable="true" data-drag="find:${drag}" title="Drag it into a playlist${kind === 'song' ? ' or a library' : ''}"><i class="fd-ico">${kind === 'bible' ? I.book : I.note}</i><b>${title}</b><span class="mono">${tag}</span><em>${line}</em></button>`; };
@@ -12264,18 +12359,22 @@ function renderFind() {
   const asks = noBible && FIND_REF.exec(text), askRow = asks && html`<button class="fd-row bible" data-a="phBFind"><i class="fd-ico">${I.book}</i><b>${text.trim()}</b><span class="mono">Bible</span><em data-say>Look Up</em></button>`;
   const rows = !ref || noBible ? [] : ref.missing ? [html`<div class="none">This sample only has ${BIBLE_SAMPLE}</div>`] : [row(`bibleOpen:${ref.book},${ref.chapter},${ref.from},${ref.to}`, refTitle(ref, bib), `Bible · ${short}`, bibleText(bib, ref.book, ref.chapter, ref.from))];
   if (askRow && asks[1]) rows.push(askRow);      // with a verse it can hardly be a song: first, so Enter takes it. A chapter alone ("Psalm 23") may be, and comes after them
-  let n = 0;
-  for (const s of DOC.songs) for (let k = 0; k < s.slides.length && n < 6; k++) if ([s.title, s.slides[k].group, allWords(s.slides[k])].join('\n').toLowerCase().includes(want)) { rows.push(row(`findSong:${s.id},${k}`, s.title, s.slides[k].group ? `Song · ${s.slides[k].group}` : 'Song', slideWords(s.slides[k]).split('\n')[0])); n++; }
+  let n = 0; const shown = new Set();      // the app's ids of the songs listed already
+  for (const s of DOC.songs) for (let k = 0; k < s.slides.length && n < 6; k++) if ([s.title, s.slides[k].group, allWords(s.slides[k])].join('\n').toLowerCase().includes(want)) { shown.add(s.appId); rows.push(row(`findSong:${s.id},${k}`, s.title, s.slides[k].group ? `Song · ${s.slides[k].group}` : 'Song', slideWords(s.slides[k]).split('\n')[0])); n++; }
   if (/^\d+$/.test(want)) for (const s of DOC.songs) if (s.from && s.from.no === +want) { rows.push(row(`findSong:${s.id},0`, s.title, `Song · № ${s.from.no}`, slideWords(s.slides[0]).split('\n')[0])); n++; }      // a song from the catalog, by the catalog's number for it
   rows.push(...catFind(want, Math.max(2, 6 - n)));      // then the downloaded songbooks' songs, before Bible verses
   if (!ref && !noBible && want.length >= 3) { let b = 0; const src = BIBLE_DATA.text[bib]; for (const book in src) for (const ch in src[book]) for (const v in src[book][ch]) if (b < 3 && src[book][ch][v].toLowerCase().includes(want)) { rows.push(row(`bibleOpen:${book},${ch},${v},${v}`, refTitle({ book, chapter: +ch, from: +v, to: +v }, bib), `Bible · ${short}`, src[book][ch][v])); b++; } }
+  const lib = asks && asks[1] ? null : remoteFind(text.trim());      // a reference with a verse is no song
+  if (lib) for (const x of lib.songs) if (!shown.has(x.id)) rows.push(html`<button class="fd-row song" data-a="findLib:${x.id},${x.at}"><i class="fd-ico">${I.note}</i><b class="rm-content">${x.title}</b><span class="mono">Song</span><em data-say>All Songs</em></button>`);
   if (askRow && !asks[1]) rows.push(askRow);
   // The list has a line at its foot saying what the keys do. After a drop the box rests: it has given the keyboard back to
   // the show (Space, the arrows, Return and letters run the slides), so the list says so and steps back: its rows dim, the
   // box's words dim, and / shows in the box again. The rows still drag, for the next song. (SoftPresenter2's ask, 27 November.)
   const resting = document.activeElement !== $('find');
   box.classList.toggle('resting', resting); $('find').classList.toggle('resting', resting);
-  put(box, rows.length ? rows : html`<div class="none">Nothing found</div>`, resting
+  // a screen reader hears it from a line that is always there: one put in with its words already in it isn't read out
+  const says = rows.length ? '' : lib && lib.wait ? 'Looking…' : 'Nothing found'; if ($('foundSay').said !== says) $('foundSay').textContent = $('foundSay').said = says;
+  put(box, rows.length ? rows : lib && lib.wait ? html`<div class="none">Looking…</div>` : html`<div class="none">Nothing found</div>${REMOTE.on ? html`<button class="fd-row song" data-a="findAll"><i class="fd-ico">${I.library}</i><b>All Songs</b></button>` : ''}`, resting
     ? html`<div class="fd-foot rest"><span>The keys run the slides again.</span><span><b>Drag</b> another in</span><span><kbd>/</kbd> or a click in the box to search again</span><span><kbd>${keyText('esc')}</kbd> Close</span></div>`
     : html`<div class="fd-foot"><span><kbd>↵</kbd> Open</span><span><kbd>${keyText('⌘↵')}</kbd> Add to Playlist</span><span><kbd>${keyText('esc')}</kbd> Close</span></div>`);
 }
@@ -12286,14 +12385,17 @@ $('find').addEventListener('blur', () => setTimeout(() => { if ($('find').value.
 document.addEventListener('pointerdown', e => { const f = $('find'); if (!f.value.trim() || document.activeElement === f) return;
   if (e.target.closest && (e.target.closest('#found') || e.target.closest('#find'))) return; f.value = ''; renderFind(); }, true);
 // ⌘Return in find: the first result goes into the playlist in front (a passage as one item), and nothing goes on screen
+// The first result, which Enter and Show Selected take; the key under "Nothing found" is none
+function firstFound() { return document.querySelector('#found [data-a]:not([data-a="findAll"])'); }
 function findAdd() {
-  const f = $('find'), r = parseRef(f.value), first = document.querySelector('#found [data-a]'), p = state.src.type === 'pl' ? playlist() : DOC.playlists[0];
+  const f = $('find'), r = parseRef(f.value), first = firstFound(), p = state.src.type === 'pl' ? playlist() : DOC.playlists[0];
   let item = null, name = '';
   if (r && !r.missing) { item = { kind: 'passage', passage: { book: r.book, chapter: r.chapter, from: r.from, to: r.to } }; name = refTitle(r); }
   else if (first && first.dataset.a.startsWith('findSong:')) { const id = first.dataset.a.slice(9).split(',')[0]; item = { kind: 'song', song: id }; name = songById(id).title; }
+  else if (first && first.dataset.a.startsWith('findLib:')) { item = { kind: 'song' }; name = first.querySelector('b').textContent; }      // refused with the rest: see mutate, in remote.js
   else if (first && first.dataset.a.startsWith('findCat:')) { const key = first.dataset.a.slice(12).split(',')[0]; item = { kind: 'song', catKey: key }; name = catSong(key).title; }      // from the catalog: it joins the library as it goes in
   else if (first && first.dataset.a.startsWith('bibleOpen:')) { const [book, ch, v] = first.dataset.a.slice(10).split(','); item = { kind: 'passage', passage: { book, chapter: +ch, from: +v, to: +v } }; name = refTitle(item.passage); }
-  if (!item) return refuse('Nothing to add');
+  if (!item) return refuse(remoteLooking() ? 'Looking…' : 'Nothing to add');
   mutate(() => { if (item.catKey) { item.song = catJoin(item.catKey).id; delete item.catKey; } p.items.push({ id: newId('it'), ...item }); }); f.value = ''; renderFind(); f.blur(); if (!(state.mode === 'show' && state.src.type === 'pl' && p === playlist())) toast(`${name} added to ${p.name}`);      // only when it went out of sight
 }
 A.findSong = ([id, k]) => {       // jump to it and cue that slide; nothing goes on screen until Enter
