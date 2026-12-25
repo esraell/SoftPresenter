@@ -181,7 +181,7 @@
       await rest(); sent = await press(el, how); await rest(); const twice = await enter(); ok(`${says} with a ${how}, then Enter: the same key again (${sent} · ${twice})`, sent.startsWith(says) && twice.startsWith(says) && !/go /.test(twice));
       for (const [what, mark] of [['cued', () => { setCue(B, null, 1); render(); }], ['picked', () => pickSlide(B, 1)]]) { await rest(); await press(el, how); await rest(); const then = await enter(mark); ok(`${says} with a ${how}, a slide ${what}, then Enter: that slide (${then})`, then === app.go('B', 2)); } }
     ok(`these keys were there to press (${pressable})`, pressable === 6 || (phone && pressable > 0)); app.still = false; state.cue = null; state.picked = { deck: null, set: [] };
-    key('Tab'); q('#outAudience').focus(); if (has(q('#outAudience'))) { q('#outAudience').click(); await wait(40); ok('a key reached with Tab keeps the keyboard', has(q('#outAudience'))); q('#outAudience').blur(); } if (state.sheet) closeSheet(); if (phone) click('phTab:' + was);
+    { const el = q('#outAudience'); key('Tab'); el.focus(); const had = has(el); el.click(); await wait(40); ok(`a key reached with Tab keeps the keyboard (${had} · ${has(el)})`, had && has(el)); el.blur(); } if (state.sheet) closeSheet(); if (phone) click('phTab:' + was);
   }));
   await run('A drag never leaves the page standing still', () => atComputer(async app => {
     app.put(['A', 'B']); await app.read('A'); click('src:lib,all'); await until(() => !!REMOTE.library && librarySongs().length === 2); const read = () => until(() => decks()[0] && decks()[0].song.loaded && !REMOTE.waiting.size), id = t => librarySongs().find(s => s.title === t).id;
@@ -280,7 +280,9 @@
       down(tile('A', 1), 9); up(tile('A', 1), 9); key('Shift'); q('#outStage').click(); sent = await go(() => ev(tile('B', 1), MouseEvent, 'click')); ok(`a key used from the keyboard before the finger’s click: that still shows only what was pressed (${sent})`, !sent); if (state.sheet) closeSheet();
       const clock = Date.now; down(tile('A', 1), 10); up(tile('A', 1), 10); sent = await go(() => { try { Date.now = () => clock() + 5000; ev(tile('B', 1), MouseEvent, 'click'); } finally { Date.now = clock; } }); ok(`nor does the clock set forward let another slide up (${sent})`, !sent); await wait(450); }
     // ordinary taps while the time and the stream redraw the page
-    { let got = 0; for (let n = 0; n < 100; n++) { const L = REMOTE.parts.live; sent = await tap(tile(n % 2 ? 'A' : 'B', n % 3), async () => { app.take({ live: { ...L, stream: n }, timers: REMOTE.parts.timers.map(t => ({ ...t })) }); render(); await wait(1); }); if (sent === aim(n % 2 ? 'A' : 'B', n % 3)) got++; } ok(`a hundred taps while the page is drawn anew: none lost (${got})`, got === 100); }
+    // (the click goes where a browser sends a mouse's: to the element pressed, or to nothing when that is gone)
+    { let got = 0; const tap = async (sel, mid) => { const el = q(sel), on = () => el.isConnected ? el : document.body, i = REMOTE.sent.length; el.dispatchEvent(new PointerEvent('pointerdown', at)); await mid(); on().dispatchEvent(new PointerEvent('pointerup', at)); on().dispatchEvent(new MouseEvent('click', at)); await wait(20); return sentSince(i).filter(x => /^go /.test(x)).join('|'); };
+      for (let n = 0; n < 100; n++) { const L = REMOTE.parts.live; sent = await tap(tile(n % 2 ? 'A' : 'B', n % 3), async () => { app.take({ live: { ...L, stream: n }, timers: REMOTE.parts.timers.map(t => ({ ...t })) }); render(); await wait(1); }); if (sent === aim(n % 2 ? 'A' : 'B', n % 3)) got++; } ok(`a hundred taps while the page is drawn anew: none lost (${got})`, got === 100); }
   }));
   // A verse that goes up raises the library's revision, and with it the page read every item again: its list stood empty meanwhile and came back at its top.
   await run('The list stays where it is when a verse goes up', () => atComputer(async app => {
