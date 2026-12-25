@@ -17843,6 +17843,7 @@ impl App {
         }
         let hidden = running.home_occluded || window.is_minimized() == Some(true);
         home_next.hidden(hidden, surface_setup::is_picture);
+        running.home_state.window_hidden = hidden;
         // Minimised: a size it was told just before is no longer its own, and it is told one once
         // it is back.
         if only_when_it_fits && (inner.width == 0 || inner.height == 0) {

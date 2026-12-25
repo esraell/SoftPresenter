@@ -18,8 +18,15 @@ use sp_model::{ClockFormat, ClockHours};
 /// ask for another at once.
 pub const LATE: Duration = Duration::from_millis(5);
 
-/// How long after `now` the window is drawn for a clock of hours and minutes: [`LATE`] after the
-/// next minute begins, so never at once, whatever the time. The time is asked anew at every
+/// How long after `now` the window is drawn for its clock while it shows: [`LATE`] after the next
+/// second begins, so never at once.
+pub fn until_next_second(now: jiff::civil::Time) -> Duration {
+    Duration::from_secs(1).saturating_sub(Duration::from_nanos(u64::from(now.subsec_nanosecond().unsigned_abs())))
+        + LATE
+}
+
+/// How long after `now` the window is drawn for its clock while nobody can see it: [`LATE`] after
+/// the next minute begins, so never at once, whatever the time. The time is asked anew at every
 /// drawing, so a clock set anew, daylight saving or a computer that slept are right again at the
 /// next one, a minute later at most.
 pub fn until_next_minute(now: jiff::civil::Time) -> Duration {

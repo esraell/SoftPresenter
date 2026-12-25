@@ -733,6 +733,9 @@ pub struct HomeState {
     pub page_finder: crate::find::Finder<crate::find::PageFound>,
     /// How the computer writes the time of day, for the clock in the bar along the top.
     pub clock: crate::clock::SystemClock,
+    /// Whether nobody can see the window, minimised or covered as it is: the bar's clock doesn't
+    /// have it drawn each second then.
+    pub window_hidden: bool,
     /// A change to the media bin asked for.
     pub media_request: Option<MediaRequest>,
     /// The Backdrop: the one picture that stands where the audience screens would be black, if
@@ -3405,6 +3408,7 @@ impl Default for HomeState {
             finder: crate::find::Finder::default(),
             page_finder: crate::find::Finder::new(crate::find::search_page),
             clock: crate::clock::SystemClock::default(),
+            window_hidden: false,
             reflow: None,
             reflow_from: None,
             reflow_done: None,

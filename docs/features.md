@@ -2231,7 +2231,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   shown. As space runs out, the count goes first, and the
   minus sign stays visible on a timer that has run over. Point at the timer with Quick Help on,
   or when the readout is cut short, to see every running timer and its time. Beside it is the
-  clock in a black window (hours and minutes, 12- or 24-hour as the computer is set, with no
+  clock in a black window (with seconds, 12- or 24-hour as the computer is set, with no
   AM or PM), the NOTICES key, the AUDIENCE and STAGE keys (each a lamp, the name and ON or OFF: on, the lamp
   and ON are green and the key's face has a green tint), a `?` (Quick Help, the lighter grey
   while it is on; its own hint says how to switch it on, or, while it is on, off) and Settings.

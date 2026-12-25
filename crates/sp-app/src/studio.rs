@@ -1833,19 +1833,20 @@ fn toolbar_at(
         let notices = Rect::from_min_size(pos2(left - 10.0 - wide, middle - BAR_PIECE / 2.0), vec2(wide, BAR_PIECE));
         crate::notices::button(ui, state, notices, &form);
 
-        // The clock: the time of day in hours and minutes, in a black window of its own, on a
-        // 12-hour or a 24-hour clock as the computer is set, the figures alone (no AM or PM, as
-        // the design has it). Its window is as wide as its widest time (two figures for the
-        // hour), so nothing moves as time passes. It is drawn again when the next minute starts,
-        // and for nothing else on its account: nothing else may count on that drawing, each
-        // thing that changes by itself asks for its own.
-        let [hour, minute, _] = crate::when::hms(now);
+        // The clock: the time of day to the second, in a black window of its own, on a 12-hour or
+        // a 24-hour clock as the computer is set, the figures alone (no AM or PM, as the design
+        // has it). Its window is as wide as its widest time (two figures for the hour), so
+        // nothing moves as time passes. It is drawn again when the next second starts, or the
+        // next minute while nobody can see the window (it is drawn at once as it shows again;
+        // the minute is for a desktop that doesn't tell). Nothing else may count on that
+        // drawing: each thing that changes by itself asks for its own.
+        let [hour, minute, second] = crate::when::hms(now);
         let font = fixed(14.0);
-        let figures = spaced(ui, &form.hours_minutes(hour, minute), font.clone(), TEXT, 0.6);
-        let figures_wide = spaced(ui, &form.hours_minutes(0, 0).replace('1', "0"), font.clone(), TEXT, 0.6)
+        let figures = spaced(ui, &form.figures(hour, minute, second), font.clone(), TEXT, 0.6);
+        let figures_wide = spaced(ui, &form.figures(0, 0, 0).replace('1', "0"), font.clone(), TEXT, 0.6)
             .size()
             .x
-            .max(spaced(ui, &form.hours_minutes(10, 0).replace('1', "0"), font, TEXT, 0.6).size().x);
+            .max(spaced(ui, &form.figures(10, 0, 0).replace('1', "0"), font, TEXT, 0.6).size().x);
         let wide = figures_wide + 24.0;
         let clock =
             Rect::from_min_size(pos2(notices.min.x - 10.0 - wide, middle - BAR_PIECE / 2.0), vec2(wide, BAR_PIECE));
@@ -1858,7 +1859,11 @@ fn toolbar_at(
         // It takes no click; pointed at with Quick Help on, it says what it is.
         ui.interact(clock, egui::Id::unique("top bar clock"), Sense::hover())
             .status(t("quickhelp.topbar.clock", "The time of day on this computer."));
-        ui.ctx().request_repaint_after(crate::clock::until_next_minute(now));
+        ui.ctx().request_repaint_after(if state.window_hidden {
+            crate::clock::until_next_minute(now)
+        } else {
+            crate::clock::until_next_second(now)
+        });
 
         // The search takes the room between the views and the clock, up to its full width. As
         // the room runs out it shrinks, saying its short words ("Find") where the usual ones
@@ -14599,38 +14604,56 @@ pub mod tests {
         (again, words)
     }
 
-    /// The clock in the bar has the hour and the minutes, never the seconds, on a 12-hour and on
-    /// a 24-hour clock.
+    /// The clock in the bar has the hour, the minutes and the seconds, on a 12-hour and on a
+    /// 24-hour clock, and its window is as wide whatever the time.
     #[test]
-    fn the_bars_clock_has_no_seconds() {
+    fn the_bars_clock_has_its_seconds_in_a_window_that_keeps_its_width() {
         let show = Show::new(Vec::new());
         let day = crate::clock::TimeForm::default();
         let half = crate::clock::TimeForm { twelve: true, pad_hour: false, ..day.clone() };
-        for (form, wanted, never) in [(day, "15:04", "15:04:05"), (half, "3:04", "3:04:05")] {
+        for (form, wanted) in [(day, "15:04:05"), (half, "3:04:05")] {
             let ctx = styled();
             let clock = crate::clock::SystemClock::answered(form);
             let mut state = HomeState { clock, ..HomeState::default() };
-            let now = jiff::civil::time(15, 4, 5, 0);
-            let (_, words) = toolbar_when(&ctx, &show, &mut state, 0.0, 1280.0, now);
+            let mut at = |time: f64, now| {
+                let (_, words) = toolbar_when(&ctx, &show, &mut state, time, 1280.0, now);
+                let place = ctx.read_response(egui::Id::unique("top bar clock")).expect("the clock is drawn").rect;
+                (words, place)
+            };
+            let (words, place) = at(0.0, jiff::civil::time(15, 4, 5, 0));
             assert!(words.iter().any(|word| word == wanted), "{wanted}: {words:?}");
-            assert!(!words.iter().any(|word| word.contains(never)), "{words:?}");
+            for (n, now) in [(1, (11, 11, 11)), (2, (0, 0, 0)), (3, (22, 58, 48))] {
+                let (_, there) = at(f64::from(n), jiff::civil::time(now.0, now.1, now.2, 0));
+                assert_eq!(there, place, "at {now:?}");
+            }
         }
     }
 
-    /// With nothing running, the bar asks to be drawn again as the next minute begins: not
-    /// sooner, not a moment before it, and not much after.
+    /// With nothing running, the bar asks to be drawn again as the next second begins, and as the
+    /// next minute begins while nobody can see the window: not a moment before it, and not much
+    /// after.
     #[test]
-    fn the_bar_at_rest_asks_for_nothing_before_the_full_minute() {
+    fn the_bar_at_rest_asks_for_the_next_second_and_hidden_for_the_next_minute() {
         let show = Show::new(Vec::new());
         let ms = std::time::Duration::from_millis;
-        for (second, into, left) in [(0, 0, 60_000), (20, 250, 39_750), (59, 999, 1)] {
+        for (window_hidden, second, into, left) in [
+            (false, 0, 0, 1_000),
+            (false, 20, 250, 750),
+            (false, 59, 999, 1),
+            (true, 0, 0, 60_000),
+            (true, 20, 250, 39_750),
+            (true, 59, 999, 1),
+        ] {
             let ctx = styled();
-            let mut state = HomeState::default();
+            let mut state = HomeState { window_hidden, ..HomeState::default() };
             let now = jiff::civil::time(12, 0, second, into * 1_000_000);
             let wait = (0..30)
                 .fold(None, |_, n| toolbar_when(&ctx, &show, &mut state, f64::from(n) * 0.1, 1280.0, now).0)
                 .expect("the clock asks");
-            assert!(wait >= ms(left) && wait <= ms(left + 50), "at :{second}.{into}: {wait:?}, not {left} ms");
+            assert!(
+                wait >= ms(left) && wait <= ms(left + 50),
+                "hidden {window_hidden}, :{second}.{into}: {wait:?}, not {left} ms"
+            );
         }
     }
 
@@ -14675,6 +14698,8 @@ pub mod tests {
             screens: vec![crate::screens::Screen::new("Room".to_owned(), crate::screens::Output::Window)],
             screen_status: vec![(String::new(), true)],
             timers: vec![timer],
+            // (The bar's own clock doesn't ask each second then.)
+            window_hidden: true,
             ..HomeState::default()
         };
         let drawn = |state: &mut HomeState| {
@@ -14775,7 +14800,7 @@ pub mod tests {
         state.props_live.clear();
         settle(&mut state, "the prop off");
         // The top bar: a notice arrives and its lamp lights; the screens' key goes dark. Only
-        // the clock's next minute is asked for.
+        // the clock's next second is asked for.
         let mut bar = |state: &mut HomeState, what: &str| {
             let mut again = None;
             for _ in 0..16 {

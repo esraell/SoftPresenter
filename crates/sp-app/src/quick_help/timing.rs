@@ -166,12 +166,13 @@ fn press(at: Pos2, pressed: bool) -> Event {
     }
 }
 
-/// Whether `text` is the top bar's clock: the hour and the minutes with the computer's mark
-/// between them. It follows the real time, not the test's.
+/// Whether `text` is the top bar's clock: the hour, the minutes and the seconds with the
+/// computer's mark between them. It follows the real time, not the test's.
 fn is_clock(text: &str) -> bool {
     let figures =
         |part: &str, least: usize| (least..=2).contains(&part.len()) && part.chars().all(|c| c.is_ascii_digit());
-    text.split_once([':', '.']).is_some_and(|(hour, minute)| figures(hour, 1) && figures(minute, 2))
+    let parts: Vec<&str> = text.split([':', '.']).collect();
+    matches!(parts[..], [hour, minute, second] if figures(hour, 1) && figures(minute, 2) && figures(second, 2))
 }
 
 /// When `words` were first drawn, at or after `from`.
@@ -310,13 +311,15 @@ fn a_hint_shows_a_tenth_of_a_second_after_a_click_when_the_pointer_comes_at_once
     assert!(shown.is_some_and(|at| at <= click + 0.1 + 2.0 * NEXT_FRAME), "{report}");
 }
 
-/// The whole window at rest, nothing running and nothing on screen, asks for nothing before the
-/// clock's next minute: whatever is drawn in it that changes by itself asks only while it does.
+/// The whole window at rest, nothing running and nothing on screen, asks for nothing but its
+/// clock: whatever else is drawn in it that changes by itself asks only while it does. Looked at
+/// as with the window hidden, where the clock waits for the next minute.
 #[test]
 fn a_window_at_rest_asks_for_nothing_before_the_full_minute() {
     let mut app = Loop::new(false);
     // Past every animation a start has.
     app.run(vec![], 5.0);
+    app.state.window_hidden = true;
     // (The window's clock is the real one: again, should a minute turn while it is drawn.)
     for _ in 0..5 {
         app.next = Some(10.0);
