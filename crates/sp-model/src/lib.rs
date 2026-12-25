@@ -11,6 +11,7 @@ mod html_references;
 mod import;
 mod json_project;
 mod json_show;
+mod last_row;
 mod link;
 mod marked_set;
 mod marked_song;
@@ -47,6 +48,7 @@ pub use import::{
 };
 pub use json_project::{begins_as_json_project, read_json_project};
 pub use json_show::{begins_as_json_show, read_json_show};
+pub use last_row::{LastRow, PictureSize, READABLE_ANGLE};
 pub use link::{ClockFormat, ClockHours, FillLink, TextLink, TimerFormat, ValueLinks};
 pub use marked_set::read_marked_set;
 pub use marked_song::{begins_as_marked_song, read_marked_song};
