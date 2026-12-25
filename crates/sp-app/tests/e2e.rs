@@ -9089,6 +9089,9 @@ fn next_and_previous_go_past_an_open_missing_picture_or_video_only_while_words_a
     // Next or Previous pressed: whether it was refused as missing, by the cue in the window (kept
     // in the log) and by the reply.
     let press = |by: &str, word: &str, item: &str| {
+        // The page hears what it is told while the others press, as a browser does: one that takes
+        // nothing is let go, and where commands take long (Windows) its turn comes too late.
+        page.hear(&mut socket.borrow_mut().0);
         let empty = item == "6";
         let why = if empty { "nothing in it to play" } else { "isn't on this computer" };
         let cues = || run.log().matches(why).count();
