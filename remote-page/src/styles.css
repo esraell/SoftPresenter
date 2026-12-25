@@ -3791,6 +3791,15 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
 }
 @media (--phone) { body.ph2:not(:is([data-ph="slides"], [data-ph="media"])) .ph-back.ph-back-svc, body.ph2:not(.ph-three) .ph-back.ph-back-svc { display: none !important; } }
 
+/* Find a Song (24 December): a key under the playlist's name. The search it opens has ‹ Service beside it, for the way back. */
+.ph-findrow { display: none; }
+@media (--phone) {
+  body.ph2.ph-three[data-ph="playlist"] .ph-findrow { display: grid; margin: 0 0 6px; }
+  body.ph2.ph-editing .ph-findrow, body.ph2.ph-set .ph-findrow, body.ph2 .plbtn.open + .ph-findrow { display: none; }
+  body.ph2.ph-three[data-ph="playlist"]:not(.ph-set):is(:has(.find:focus), :has(.find:not(:placeholder-shown))) .ph-back.ph-back-svc { display: block !important; max-width: none; }
+  body.ph2.ph-three[data-ph="playlist"]:not(.ph-set):is(:has(.find:focus), :has(.find:not(:placeholder-shown))) .top-mid { padding-left: var(--ph-backw, 116px); }
+}
+
 /* PROPOSED, 15 December: importing songs on the phone (see main.js, phImportDraw). */
 .ph-import { display: none; }
 @media (--phone) {

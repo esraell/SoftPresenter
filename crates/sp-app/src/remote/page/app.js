@@ -1521,7 +1521,7 @@ A.freeSongbooks = () => { state.srcMenu = false; state.mode = 'settings'; state.
 A.songOrder = ([o]) => { state.songOrder = o; renderShowLeft(); };
 A.emptyAdd = ([what]) => { const it = M.addItem().find(x => x.t.startsWith({ song: 'A song', passage: 'A Bible', header: 'A header' }[what])); if (it) it.f(); };
 A.src = ([type, id]) => {
-  state.src = { type, id }; state.srcMenu = false; state.filter = ''; state.picked = { deck: null, set: [] };
+  state.phFrom = null; state.src = { type, id }; state.srcMenu = false; state.filter = ''; state.picked = { deck: null, set: [] };
   deckCache = null;
   if (type === 'pl') state.openItem = (decks().find(d => d.slides && d.slides.length) || {}).key || null;
   if (type === 'lib' && !librarySongs().some(s => s.id === state.openSong)) state.openSong = (librarySongs()[0] || {}).id || null;
@@ -6044,6 +6044,7 @@ const REMOTE_WORDS = {
    "Filter": "Filtern",
    "Find a song, a line or a verse": "Lied, Zeile oder Vers suchen",
    "Find a song, a line, or a verse": "Lied, Zeile oder Vers suchen",
+   "Find a Song": "Lied suchen",
    "First slide of the song, or verse in Bible": "Erste Folie des Lieds, oder erster Vers in der Bibel",
    "Flip": "Umdrehen",
    "Fly In": "Einfliegen",
@@ -7087,6 +7088,7 @@ const REMOTE_WORDS = {
    "Filter": "Filtrar",
    "Find a song, a line or a verse": "Buscar una canción, una línea o un versículo",
    "Find a song, a line, or a verse": "Buscar canción, línea o versículo",
+   "Find a Song": "Buscar una canción",
    "First slide of the song, or verse in Bible": "Primera diapositiva de la canción, o primer versículo en Biblia",
    "Flip": "Girar",
    "Fly In": "Entrar volando",
@@ -8130,6 +8132,7 @@ const REMOTE_WORDS = {
    "Filter": "Фильтр",
    "Find a song, a line or a verse": "Найти песню, строку или стих",
    "Find a song, a line, or a verse": "Найти песню, строку или стих",
+   "Find a Song": "Найти песню",
    "First slide of the song, or verse in Bible": "Первый слайд песни или первый стих в Библии",
    "Flip": "Переворот",
    "Fly In": "Влёт",
@@ -9173,6 +9176,7 @@ const REMOTE_WORDS = {
    "Filter": "Фільтр",
    "Find a song, a line or a verse": "Знайти пісню, рядок або вірш",
    "Find a song, a line, or a verse": "Знайти пісню, рядок або вірш",
+   "Find a Song": "Знайти пісню",
    "First slide of the song, or verse in Bible": "Перший слайд пісні або перший вірш у Біблії",
    "Flip": "Перевертання",
    "Fly In": "Виліт",
@@ -11447,7 +11451,19 @@ const PH_TABS = PH3 ? [['remote', 'Remote'], ['playlist', 'Service'], ['live', '
 const phNavOf = t => document.body.classList.contains('ph-set') ? 'live' : PH3 && (t === 'slides' || t === 'media' || t === 'import' || t === 'bible') ? 'playlist' : t;
 const PH_HOME = PH3 ? 'remote' : 'slides';
 const phGo = t => { if (t !== 'slides' && typeof phWordsOff === 'function') phWordsOff(); requestAnimationFrame(() => { if (typeof phFree === 'function') phFree(); }); state.phTab = t; document.body.dataset.ph = t; phBDim(); document.body.classList.remove('nav-open'); for (const b of document.querySelectorAll('.ph-nav button')) { const on = b.dataset.a === 'phTab:' + phNavOf(t); b.classList.toggle('on', on); b.setAttribute('aria-selected', String(on)); } };
-A.phTab = ([t]) => { if (document.body.classList.contains('ph-set')) phSetLeave(); if (t === 'bible') return A.phBible(); if (t === 'live' && state.phTab === 'live' && state.phSec) return A.phBack(); phGo(t); };
+A.phTab = ([t]) => { if (document.body.classList.contains('ph-set')) phSetLeave(); if (t === 'bible') return A.phBible(); if (t === 'live' && state.phTab === 'live' && state.phSec) return A.phBack(); if (t === 'playlist') phFindLeave(); phGo(t); if (t === 'playlist') phFindBack(); };
+// Find a Song, on Service under the playlist's name (the owner, 24 December: what the magnifying glass does wasn't seen): the search box, with the
+// keyboard up. ‹ Service leaves it, and brings back the list it was opened over, at the same place, also from the song it opened,
+// which may have put All Songs there. A list chosen meanwhile is what the person wants, and stays.
+A.phFind = () => $('find').focus();
+const phFindFrom = () => { if (!phApp() || (state.phFrom && state.phFrom.found)) return; state.phFrom = { src: { ...state.src }, top: state.phTab === 'playlist' ? $('left').scrollTop : 0 }; };
+const phFindLeave = () => { const f = $('find'); if (!f.value && document.activeElement !== f) return; f.value = ''; renderFind(); f.blur(); };
+function phFindBack() {
+  const w = state.phFrom; state.phFrom = null; if (!w || !w.found) return;
+  if (state.src.type !== w.src.type || state.src.id !== w.src.id) { if (!byId(w.src.type === 'pl' ? DOC.playlists : DOC.libraries, w.src.id) && w.src.id !== 'all') return;
+    const open = state.openItem; A.src([w.src.type, w.src.id]); if (open && w.src.type === 'pl' && decks().some(d => d.key === open)) { state.openItem = open; render(); } }      // what Next is aimed at stays the item that was open
+  $('left').scrollTop = w.top;
+}
 // PROPOSED, 15 December (the owner, asked what the phone still lacked to run a Room box by itself: "ok add those fix them").
 // Reordering and removing a service's items, editing a slide's words, and the Bible, each as a phone page of its own. None of
 // it is offered on the remote page until the app takes these from a page: there each key says so at once.
@@ -11817,6 +11833,8 @@ A.phImpGo = () => { const m = phImp(), take = m.rows.filter(r => r.pick); if (!t
 // which differ by language, so it is measured, not assumed.
 function phFree() { const first = [document.querySelector('.top-mid .findwrap'), document.querySelector('.top-right')].filter(e => e && e.offsetParent).map(e => e.getBoundingClientRect().left); if (first.length) document.body.style.setProperty('--ph-free', Math.max(0, Math.min(...first) - 18) + 'px'); }
 addEventListener('resize', phFree);
+// The search box beside ‹ Service has what the key leaves: it is as wide as its word, in each language
+function phBackRoom() { const k = document.querySelector('.ph-back-svc'); if (k && k.offsetWidth) document.body.style.setProperty('--ph-backw', k.offsetWidth + 8 + 'px'); }
 function phRemoteDraw() {
   phFree(); phBDim();
   phRoomDraw(); document.body.classList.toggle('role-buttons', pageRole() === 'buttons');
@@ -11826,10 +11844,12 @@ function phRemoteDraw() {
   if (state.phTab === 'bible' && $('phBible') && (phBRemote() || !$('phBible').contains(document.activeElement))) phBibleDraw();
   if (!PH3 || !document.body.classList.contains('ph2')) return;
   let box = $('phRemote'); if (!box) { box = document.createElement('div'); box.id = 'phRemote'; box.className = 'ph-remote'; document.querySelector('.main').append(box);
-    const back = document.createElement('div'); back.className = 'ph-back ph-back-svc'; { const k = document.createElement('button'); k.dataset.a = 'phTab:playlist'; k.setAttribute('aria-label', 'Back to Service'); back.append(k); } document.body.append(back);
+    const back = document.createElement('div'); back.className = 'ph-back ph-back-svc'; { const k = document.createElement('button'); k.dataset.a = 'phTab:playlist'; k.setAttribute('aria-label', 'Back to Service'); back.append(k);
+      back.addEventListener('mousedown', e => { if (document.activeElement === $('find')) e.preventDefault(); }); } document.body.append(back);      // pressed over the search, it isn't gone with the keyboard before the press is through
   }
   if (!$('phSvc')) { const more = document.createElement('div'); more.id = 'phSvc'; more.className = 'ph-svc'; $('left').append(more); }      // the list is drawn again with the service, and this goes with it
   put('phSvc', html`<button class="ph-row-key" data-a="phTab:media"><span>Media</span>${I.next}</button><button class="ph-row-key" data-a="phBible"><span>Bible</span>${I.next}</button><button class="ph-row-key" data-a="menu:addItem"><span>Add to the Service…</span></button><button class="ph-row-key" data-a="phImport"><span>Import…</span>${I.next}</button>${state.src.type === 'pl' ? html`<button class="ph-row-key" data-a="phEdit"><span>Reorder or Remove…</span></button>` : ''}`);
+  if (!$('phFindRow')) { const name = document.querySelector('#left .plbtn'); if (name) { const row = document.createElement('div'); row.id = 'phFindRow'; row.className = 'ph-findrow'; name.after(row); put(row, html`<button class="ph-row-key" data-a="phFind"><span>Find a Song</span>${I.next}</button>`); } }
   phEditDraw();
   { const b = document.querySelector('.ph-back-svc button'); if (b && !b.dataset.drawn) { b.dataset.drawn = '1'; put(b, html`${I.prev}<b>Service</b>`); } }
   // Drawn from what the page knows, never from the order of the list: the slide on screen, and what Next will put on as step() has it.
@@ -12342,10 +12362,10 @@ function renderFind() {
 }
 // the list follows the box: typing while it holds the keyboard, resting when it doesn't; a click anywhere else while it rests
 // ends the search, as Esc does (the list would otherwise stay over the slides' top line)
-$('find').addEventListener('focus', () => { if ($('find').value.trim()) renderFind(); });
+$('find').addEventListener('focus', () => { phFindFrom(); phBackRoom(); if ($('find').value.trim()) renderFind(); });
 $('find').addEventListener('blur', () => setTimeout(() => { if ($('find').value.trim()) renderFind(); }, 0));
 document.addEventListener('pointerdown', e => { const f = $('find'); if (!f.value.trim() || document.activeElement === f) return;
-  if (e.target.closest && (e.target.closest('#found') || e.target.closest('#find'))) return; f.value = ''; renderFind(); }, true);
+  if (e.target.closest && (e.target.closest('#found') || e.target.closest('#find') || e.target.closest('.ph-back-svc'))) return; f.value = ''; renderFind(); }, true);
 // ⌘Return in find: the first result goes into the playlist in front (a passage as one item), and nothing goes on screen
 // The first result, which Enter and Show Selected take; the key under "Nothing found" is none
 function firstFound() { return document.querySelector('#found [data-a]:not([data-a="findAll"])'); }
@@ -12360,7 +12380,7 @@ function findAdd() {
   if (!item) return refuse(remoteLooking() ? 'Looking…' : 'Nothing to add');
   mutate(() => { if (item.catKey) { item.song = catJoin(item.catKey).id; delete item.catKey; } p.items.push({ id: newId('it'), ...item }); }); f.value = ''; renderFind(); f.blur(); if (!(state.mode === 'show' && state.src.type === 'pl' && p === playlist())) toast(`${name} added to ${p.name}`);      // only when it went out of sight
 }
-A.findSong = ([id, k]) => {       // jump to it and cue that slide; nothing goes on screen until Enter
+A.findSong = ([id, k]) => { if (state.phFrom) state.phFrom.found = true;       // jump to it and cue that slide; nothing goes on screen until Enter
   $('find').value = ''; $('found').hidden = true; $('find').blur(); state.mode = 'show'; deckCache = null;
   const onPhone = document.body.classList.contains('ph2') && matchMedia(PH_QUERY).matches && typeof phGo === 'function';      // on the phone the song found opens, with the slide marked
   let d = decks().find(x => x.song && x.song.id === id);

@@ -4723,6 +4723,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   talks to the API ([remote-api.md](remote-api.md)). The sign-in page is in the same look. The
   address the page was first tried out at, `/next/`, still sends a bookmark to the same file at
   `/`.
+- **Find a Song on a phone.** Service has a **Find a Song** key under the playlist's name. It opens the search
+  box in the top row, with the keyboard up. **‹ Service** beside it leaves the search, and also
+  leads back from the song it opened, to the list it was opened over, at the same place in it.
 - **The Bible on a phone.** On a phone, Service has a **Bible** key. A reference typed there, in any
   of the app's languages, is looked up with `bible text`, which leaves the Bible page at the
   computer as it is, and its verses are listed in the translations chosen at the computer. Nothing

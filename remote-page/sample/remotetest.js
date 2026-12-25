@@ -937,6 +937,30 @@
       fitTitles(box); ok('fitted again it stays the same', two.title === long && tag.querySelectorAll('.sh-slot').length === 1);
     } finally { box.remove(); }
   });
+  await run('Find a Song, on the phone’s Service page', async () => {
+    const find = q('#find'), left = $('left'), key = () => q('#left [data-a="phFind"]'), back = () => q('.ph-back-svc button'), seen = e => !!e && e.getClientRects().length > 0, front = DOC.playlists.find(p => p.front).id;
+    if (!phApp()) return ok('a wide page has the search box in its top row, with its words, and no second key', !seen(key()) && seen(find) && find.placeholder.length > 10);
+    const type = async t => { find.value = t; find.dispatchEvent(new Event('input', { bubbles: true })); await wait(); }, at = () => JSON.stringify([state.src, state.openItem, document.body.dataset.ph, left.scrollTop]);
+    try {
+      A.src(['pl', front]); click('phTab:playlist'); await wait();
+      const k = box(key()); ok('it is a key with words, right under the playlist’s name and over the list', seen(key()) && key().textContent.trim() === 'Find a Song' && k.height >= 44 && k.top >= box('#left .plbtn').bottom && k.bottom <= box('#left .item').top && box('.ph-svc [data-a="phTab:media"]').top > box('#left .item').bottom);
+      for (const l of ['de', 'es', 'ru', 'uk']) { await UI.set(l); await wait(60); ok(`in the page’s language, whole on its line (${l})`, !/Find/.test(key().textContent) && key().scrollWidth <= key().clientWidth && box(key()).height < 60);
+        click(key()); await wait(); const b = box(back()), f = box('.findwrap'); ok(`the way back and the box are beside each other (${l})`, seen(back()) && b.left >= 0 && b.right <= f.left && f.right <= innerWidth && f.width >= 160); click(back()); await wait(); } await UI.set('en'); await wait(60);
+      left.style.maxHeight = '300px'; left.scrollTop = 40; await wait(); const was = at(), i = REMOTE.sent.length; ok('(the list is scrolled)', left.scrollTop > 0);
+      click(key()); ok('it opens the search with the keyboard up, within the tap', document.activeElement === find); await wait();
+      ok('and the way back says Service', seen(back()) && back().textContent.trim() === 'Service' && box(back()).height >= 44);
+      { const e = new MouseEvent('mousedown', { bubbles: true, cancelable: true }); back().dispatchEvent(e); ok('pressed, it doesn’t go with the keyboard', e.defaultPrevented); }
+      click(back()); await wait(); ok('Back leaves the search where it was opened, and sends nothing', document.activeElement !== find && at() === was && !seen(back()) && !sentSince(i).length);
+      click(key()); await type('harbour'); ok('what is typed is looked for', !q('#found').hidden && !!q('#found [data-a^="findSong:"]')); find.blur(); await wait(60); back().dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); ok('with words in it and the keyboard put away the way back is there still', seen(back())); document.body.dispatchEvent(new PointerEvent('pointerup', { bubbles: true })); click(back()); await wait(); ok('and Back takes the words away', find.value === '' && q('#found').hidden && at() === was);
+      // a song that isn’t in the service opens in All Songs: Back is the service again
+      const id = '00000000-0000-4000-8000-000000000077'; click(key()); REMOTE.find = { songs: [{ id, num: 7, title: 'Moon over Water', at: 0 }] }; const up = REMOTE.parts.live; A.findLib([id, 0]); await wait(80);
+      ok('a song found opens on its slides, and shows nothing', document.body.dataset.ph === 'slides' && state.src.type === 'lib' && REMOTE.parts.live === up); click(back()); await wait(60);
+      ok('and Back from it is the service, at the same place', at() === was);
+      click(key()); A.findLib([id, 0]); await wait(80); A.src(['lib', 'all']); click('phTab:playlist'); await wait(); ok('a list chosen meanwhile stays', state.src.type === 'lib'); A.src(['pl', front]); await wait();
+      A.phEdit(); await wait(); ok('while items are reordered the key isn’t there', !state.phEdit || !seen(key())); if (state.phEdit) A.phEdit(); await wait();
+      state.srcMenu = true; render(); await wait(); ok('nor between the playlist’s name and the list of playlists', !seen(key())); state.srcMenu = false; render(); await wait(); ok('and it is back after', seen(key()));
+    } finally { left.style.maxHeight = ''; REMOTE.find = null; REMOTE.library = REMOTE.found = null; find.value = ''; renderFind(); find.blur(); state.cue = null; A.src(['pl', front]); state.openItem = HK(); remoteOpen('opened'); click('phTab:remote'); render(); await wait(); }
+  });
   await run('The search box finds songs of the whole library', async () => {
     const find = q('#find'), orig = window.remoteSend, asked = [], was = { src: { ...state.src }, item: state.openItem, song: state.openSong, tab: document.body.dataset.ph }, onPhone = phApp();
     const id = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`, hit = (n, song, title, slides = []) => ({ id: id(n), number: n, song, title, slides }), none = { ok: false, code: 'refused', text: 'No song has that in its title or words.' };
