@@ -6820,6 +6820,7 @@ pub fn right_column(
         let wants = video_fold_room(ui, state, wide);
         let fold = crate::small_window::box_room(form.body + pictured.less, wants, VIDEO_FOLD_LEAST);
         note_fold(ui, fold);
+        note_row(ui, row_holds(show, state));
         ui.allocate_rect(column, Sense::hover());
         const SIDE: f32 = RIGHT_INSET;
         let left = column.min.x + SIDE;
@@ -7254,7 +7255,7 @@ fn preview_block(
         }
         let top = block.max.y - 10.0 - VIDEO_ROOM;
         let row = Rect::from_min_max(pos2(inner.min.x + 2.0, top), pos2(inner.max.x - 2.0, top + VIDEO_ROW));
-        preview_rows(ui, show, state, row, fold, true);
+        preview_rows(ui, show, state, row, fold);
         return;
     }
     let at = show.live();
@@ -7396,7 +7397,7 @@ fn preview_block(
         let go_live = t("right.preview.go_live", "Go to the slide on screen");
         let go = ui.interact(readout, id, Sense::click());
         let go = go.full_name_and_hint(go_live, whole.as_deref()).on_hover_cursor(egui::CursorIcon::PointingHand);
-        if go.clicked() && !(rows_less > 0.0 && box_just_turned(ui)) {
+        if go.clicked() && (rows_less == 0.0 || meant_for_row(ui)) {
             state.menu_asked = Some(crate::menubar::Action::ShowLiveSong);
         }
     } else if let Some(whole) = whole {
@@ -7428,7 +7429,7 @@ fn preview_block(
         pos2(inner.min.x + 2.0, readout.max.y + NEXT_LINE + 6.0),
         pos2(inner.max.x - 2.0, readout.max.y + NEXT_LINE + 6.0 + VIDEO_ROW),
     );
-    preview_rows(ui, show, state, row, fold, false);
+    preview_rows(ui, show, state, row, fold);
 }
 
 /// Whether the preview block's two rows under its readout have anything in them: Identify, a
@@ -7445,13 +7446,12 @@ fn rows_in_use(show: &Show, state: &HomeState) -> bool {
 /// hangs from the handle, `fold` tall, when it is open; less tall than the box, the box scrolls
 /// inside itself.
 ///
-/// The rows stay where they are as the box opens and closes. The box itself comes where other
-/// keys were, and with a video that starts while it is open so do the rows in a low window, where
-/// they take the readout's place (`over_readout`): for a moment after it a click there does
-/// nothing ([`box_just_turned`]).
-fn preview_rows(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, row: Rect, fold: f32, over_readout: bool) {
+/// The rows stay where they are as the box opens and closes, and answer at once then. A press as
+/// what they hold changes ([`meant_for_row`]), or on the box as it comes where other keys were
+/// ([`meant_for_box`]), asks nothing.
+fn preview_rows(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, row: Rect, fold: f32) {
     let just_turned = box_just_turned(ui);
-    let rows_just_came = over_readout && just_turned;
+    let (for_row, for_box) = (meant_for_row(ui), meant_for_box(ui));
     // Identify first: it covers every screen the room sees, so it can be stopped from here
     // whatever else plays, however it was started.
     if state.identify {
@@ -7463,13 +7463,14 @@ fn preview_rows(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, row: Rect
             t("right.playing.identify_room", "the room sees it"),
             t("right.playing.stop", "Stop"),
             t("right.playing.identify_stop", "Take each screen's name and colour off it"),
-        ) {
+        ) && for_row
+        {
             state.identify = false;
         }
     } else if let Some((of, video)) = row_video(state) {
         let handle = Rect::from_min_size(pos2(row.min.x, row.max.y + VIDEO_GAP), vec2(row.width(), VIDEO_HANDLE));
         let open = fold > 0.0;
-        let mut asked = video_row(ui, video, row).filter(|_| !rows_just_came);
+        let mut asked = video_row(ui, video, row).filter(|_| for_row);
         let form = video_box_form(ui, row.width());
         let toggled = video_handle(ui, video, of.then(video.end_action), video_shown_at(ui, video), handle, open);
         if open {
@@ -7478,7 +7479,7 @@ fn preview_rows(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, row: Rect
             asked = in_box(ui, panel, video_fold_height(video, form), just_turned, |ui, whole| {
                 video_controls(ui, video, level, whole, form)
             })
-            .filter(|_| !just_turned)
+            .filter(|_| for_box)
             .or(asked);
         }
         if toggled {
@@ -7493,7 +7494,7 @@ fn preview_rows(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, row: Rect
         // SOUND key, then the bar its stats hang from.
         let handle = Rect::from_min_size(pos2(row.min.x, row.max.y + VIDEO_GAP), vec2(row.width(), VIDEO_HANDLE));
         let open = fold > 0.0;
-        if crate::video_inputs::row(ui, &live, row) && !rows_just_came {
+        if crate::video_inputs::row(ui, &live, row) && for_row {
             state.media_request = Some(crate::home::MediaRequest::NdiMute(live.item, !live.muted));
         }
         if crate::video_inputs::handle(ui, &live, handle, open) {
@@ -7505,7 +7506,7 @@ fn preview_rows(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, row: Rect
             let (tall, level) = (crate::video_inputs::stats_height(&live), state.video_level);
             let moved =
                 in_box(ui, panel, tall, just_turned, |ui, whole| crate::video_inputs::stats(ui, &live, level, whole));
-            if let Some(level) = moved.filter(|_| !just_turned) {
+            if let Some(level) = moved.filter(|_| for_box) {
                 state.set_video_level(level);
             }
         }
@@ -7518,7 +7519,7 @@ fn preview_rows(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, row: Rect
         {
             let hint = crate::video_inputs::sound_hint();
             let (sound, clicked) = media_sound_key(ui, row, ndi.muted, hint);
-            if clicked {
+            if clicked && for_row {
                 state.media_request = Some(crate::home::MediaRequest::NdiMute(item.id, !ndi.muted));
             }
             rest.max.x = sound.min.x - 8.0;
@@ -7537,7 +7538,8 @@ fn preview_rows(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, row: Rect
                 &on,
                 t("right.playing.off", "Off"),
                 t("right.playing.wall_off", "Take the wall test picture off"),
-            ) {
+            ) && for_row
+            {
                 state.wall_test = None;
             }
         } else if let Some(pattern) = state.test_pattern {
@@ -7554,7 +7556,8 @@ fn preview_rows(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, row: Rect
                 name,
                 t("right.playing.off", "Off"),
                 t("right.playing.pattern_off", "Take the test pattern off the audience screens"),
-            ) {
+            ) && for_row
+            {
                 state.test_pattern = None;
             }
         }
@@ -7619,6 +7622,86 @@ fn note_fold(ui: &egui::Ui, fold: f32) {
         let moved = Some(KeysMoved { at: now, ..moved });
         data.insert_temp(column_kept_id(), ColumnKept { fold, moved, ..kept });
     });
+}
+
+/// What the preview block's row has the keys of, as [`preview_rows`] draws it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RowHolds {
+    Nothing,
+    Identify,
+    /// The video of this item on this layer.
+    Video(RowVideo, Option<sp_model::Uuid>),
+    Input(sp_model::Uuid),
+    WallTest,
+    Pattern,
+}
+
+fn row_holds(show: &Show, state: &HomeState) -> RowHolds {
+    let on_media = show.live_media().and_then(|at| show.media().get(at));
+    if state.identify {
+        RowHolds::Identify
+    } else if let Some((of, _)) = row_video(state) {
+        let item = match of {
+            RowVideo::Media => on_media.map(|item| item.id),
+            RowVideo::Announcement => state.announcement_media.as_ref().map(|shown| shown.item),
+        };
+        RowHolds::Video(of, item)
+    } else if state.wall_test.is_some() {
+        RowHolds::WallTest
+    } else if state.test_pattern.is_some() {
+        RowHolds::Pattern
+    } else if let Some(live) = &state.input_live {
+        RowHolds::Input(live.item)
+    } else {
+        on_media.filter(|item| item.ndi.is_some()).map_or(RowHolds::Nothing, |item| RowHolds::Input(item.id))
+    }
+}
+
+/// What is kept of the row from one frame to the next: what it holds, when that last changed, and
+/// when the pointer was last pressed.
+#[derive(Clone, Copy)]
+struct RowKept {
+    holds: RowHolds,
+    changed: Option<f64>,
+    pressed: Option<f64>,
+}
+
+fn row_kept(ui: &egui::Ui) -> Option<RowKept> {
+    ui.data(|data| data.get_temp(egui::Id::unique("preview row kept")))
+}
+
+/// Notes what the row holds and when the pointer was pressed, before anything of the column is
+/// drawn.
+fn note_row(ui: &egui::Ui, holds: RowHolds) {
+    let (now, pressed) = ui.input(|input| (input.time, input.pointer.any_pressed()));
+    let mut kept = row_kept(ui).unwrap_or(RowKept { holds, changed: None, pressed: None });
+    if kept.holds != holds {
+        (kept.holds, kept.changed) = (holds, Some(now));
+    }
+    if pressed {
+        kept.pressed = Some(now);
+    }
+    ui.data_mut(|data| data.insert_temp(egui::Id::unique("preview row kept"), kept));
+}
+
+/// Whether the pointer's last press came once what changed at `changed` had settled: one before
+/// that was meant for what stood there before, whenever it is let go.
+fn pressed_since(ui: &egui::Ui, changed: Option<f64>) -> bool {
+    let pressed = row_kept(ui).and_then(|kept| kept.pressed);
+    pressed.zip(changed).is_none_or(|(pressed, changed)| pressed - changed >= KeysMoved::SETTLES)
+}
+
+/// Whether the last press on the row, or on the readout that has its place in a low window, was
+/// meant for what is there now: for the video, the input or the line it holds.
+fn meant_for_row(ui: &egui::Ui) -> bool {
+    pressed_since(ui, row_kept(ui).and_then(|kept| kept.changed))
+}
+
+/// Whether the last press on the open box was meant for it: it had been there for a moment, and
+/// for what the row holds now.
+fn meant_for_box(ui: &egui::Ui) -> bool {
+    let kept: Option<ColumnKept> = ui.data(|data| data.get_temp(column_kept_id()));
+    meant_for_row(ui) && pressed_since(ui, kept.and_then(|kept| kept.moved).map(|moved| moved.at))
 }
 
 /// Whether the box under the preview's rows came, went or changed its room a moment ago, within
@@ -15213,28 +15296,38 @@ pub mod tests {
         texts
     }
 
-    /// Three frames of the right column with its tool tabs in a window laid out at `size`: what
-    /// the last one drew.
-    fn column_texts(ctx: &egui::Context, show: &Show, state: &mut HomeState, size: egui::Vec2) -> Vec<(String, Rect)> {
-        let mut drawn = Vec::new();
-        for _ in 0..3 {
-            let raw = RawInput {
-                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), size)),
-                time: Some(ctx.input(|input| input.time) + 0.1),
-                ..RawInput::default()
-            };
-            let output = ctx.run_ui(raw, |ui| {
-                let mut commands = Vec::new();
-                toolbar(ui, show, state, &mut commands);
-                let preview = crate::home::Preview { amount: 1.0, ..Default::default() };
-                right_column(ui, show, state, preview, &mut commands, |ui, state| {
-                    crate::live_tabs::live_tabs(ui, show, state, &mut |_| None);
-                });
+    /// One frame of the top bar and the right column with its tool tabs in a window laid out at
+    /// `size`, `later` seconds after the last: what it drew.
+    fn column_frame(
+        ctx: &egui::Context,
+        show: &Show,
+        state: &mut HomeState,
+        size: egui::Vec2,
+        later: f64,
+        events: Vec<Event>,
+    ) -> Vec<(String, Rect)> {
+        let raw = RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), size)),
+            time: Some(ctx.input(|input| input.time) + later),
+            events,
+            ..RawInput::default()
+        };
+        let output = ctx.run_ui(raw, |ui| {
+            let mut commands = Vec::new();
+            toolbar(ui, show, state, &mut commands);
+            let preview = crate::home::Preview { amount: 1.0, ..Default::default() };
+            right_column(ui, show, state, preview, &mut commands, |ui, state| {
+                crate::live_tabs::live_tabs(ui, show, state, &mut |_| None);
             });
-            drawn = texts_of(&output);
-            output.drop_without_applying_deltas();
-        }
+        });
+        let drawn = texts_of(&output);
+        output.drop_without_applying_deltas();
         drawn
+    }
+
+    /// Three frames of it: what the last one drew.
+    fn column_texts(ctx: &egui::Context, show: &Show, state: &mut HomeState, size: egui::Vec2) -> Vec<(String, Rect)> {
+        (0..3).map(|_| column_frame(ctx, show, state, size, 0.1, vec![])).last().expect("three frames")
     }
 
     /// VoxLive's first answer, or the first screen made there, brings a seventh tab key in the
@@ -15782,7 +15875,7 @@ pub mod tests {
     }
 
     /// The second click of a double-click on the bar that opens the box, or closes it, falls on the
-    /// bar again, which stays where it is: it asks nothing of the video.
+    /// bar again, which stays where it is: the box is as it was, and nothing is asked of the video.
     #[test]
     fn a_double_click_on_the_video_boxs_bar_asks_nothing_of_the_video() {
         let mut show = Show::new(vec![Arc::new(sp_model::parse_song_text("Song", "One\n\nTwo\n"))]);
@@ -15814,10 +15907,123 @@ pub mod tests {
                         draw(&mut state, vec![press(at, pressed)]);
                     }
                     assert!(state.video_request.is_none(), "{size:?}, open: {open}: {:?}", state.video_request);
+                    assert_eq!(state.video_controls_open, open, "{size:?}: opened and closed again, or the other way");
                     assert_eq!(state.video_level, 100, "{size:?}, open: {open}");
                     assert!(state.menu_asked.is_none(), "{size:?}, open: {open}: the view stays where it is");
                 }
             }
+        }
+    }
+
+    /// One more frame of the right column, 50 ms after the last.
+    fn column_frame_after(ctx: &egui::Context, show: &Show, state: &mut HomeState, size: egui::Vec2, on: Vec<Event>) {
+        column_frame(ctx, show, state, size, 0.05, on);
+    }
+
+    /// A click at `at`: the pointer there, pressed, and let go.
+    fn click_the_column(ctx: &egui::Context, show: &Show, state: &mut HomeState, size: egui::Vec2, at: egui::Pos2) {
+        for events in [vec![Event::PointerMoved(at)], vec![press(at, true)], vec![press(at, false)]] {
+            column_frame_after(ctx, show, state, size, events);
+        }
+    }
+
+    fn a_video_input() -> crate::video_inputs::Live {
+        crate::video_inputs::Live {
+            item: sp_model::Uuid::new_v4(),
+            source: "STREAM-PC (Camera 1)".to_owned(),
+            muted: false,
+            signal: crate::video_inputs::Signal::Live,
+            since: None,
+            seconds: 3,
+            stream: crate::ndi_in::Stream::default(),
+            meter: crate::ndi_in::Meter::default(),
+        }
+    }
+
+    /// Identify's Stop brings back the row of the video, or the video input, under it, with SOUND
+    /// where Stop was: the second click of a double-click, and a press begun a moment after it
+    /// however late it is let go, ask nothing of that. Soon after, SOUND works.
+    #[test]
+    fn a_press_as_the_row_under_the_preview_changes_never_reaches_what_came_there() {
+        let show = Show::new(vec![Arc::new(sp_model::parse_song_text("Song", "One\n\nTwo\n"))]);
+        for size in [vec2(1056.0, 600.0), vec2(1280.0, 800.0), vec2(1440.0, 900.0), vec2(1440.0, 1000.0)] {
+            for (open, of_input, held) in (0..8).map(|case| (case & 1 == 1, case & 2 == 2, case & 4 == 4)) {
+                let what = format!("{size:?}, the box open: {open}, an input: {of_input}, held: {held}");
+                let ctx = styled();
+                let mut state = HomeState {
+                    identify: true,
+                    video_controls_open: open,
+                    input_stats_open: open,
+                    ..HomeState::default()
+                };
+                if of_input {
+                    state.input_live = Some(a_video_input());
+                } else {
+                    state.video_live = Some(announced_video("Walk-in.mp4"));
+                }
+                (0..12).for_each(|_| column_frame_after(&ctx, &show, &mut state, size, vec![]));
+                let stop = egui::Id::unique(("playing line", "Identifying the screens:"));
+                let at = ctx.read_response(stop).expect("Stop").rect.center();
+                click_the_column(&ctx, &show, &mut state, size, at);
+                assert!(!state.identify, "{what}");
+                column_frame_after(&ctx, &show, &mut state, size, vec![]);
+                column_frame_after(&ctx, &show, &mut state, size, vec![press(at, true)]);
+                (0..if held { 10 } else { 0 }).for_each(|_| column_frame_after(&ctx, &show, &mut state, size, vec![]));
+                column_frame_after(&ctx, &show, &mut state, size, vec![press(at, false)]);
+                column_frame_after(&ctx, &show, &mut state, size, vec![]);
+                assert!(state.video_request.is_none() && state.media_request.is_none(), "{what}: the second click");
+                (0..12).for_each(|_| column_frame_after(&ctx, &show, &mut state, size, vec![]));
+                click_the_column(&ctx, &show, &mut state, size, at);
+                assert!(state.video_request.is_some() || state.media_request.is_some(), "{what}: SOUND is there");
+            }
+        }
+    }
+
+    /// The box comes where the layer keys were: a press on its keys right after CONTROLS asks
+    /// nothing, nor does one begun then and let go later. The video's row stays where it was, and
+    /// answers at once, in a low window too.
+    #[test]
+    fn after_controls_the_row_answers_at_once_and_the_boxs_keys_a_moment_later() {
+        use crate::home::VideoRequest;
+        let show = Show::new(vec![Arc::new(sp_model::parse_song_text("Song", "One\n\nTwo\n"))]);
+        for size in [vec2(1056.0, 600.0), vec2(1280.0, 800.0), vec2(1440.0, 1000.0)] {
+            let ctx = styled();
+            let mut state = HomeState {
+                video_live: Some(announced_video("Walk-in.mp4")),
+                video_controls_open: true,
+                ..HomeState::default()
+            };
+            let stop = video_end_words().1[0];
+            let drawn = column_texts(&ctx, &show, &mut state, size);
+            let bar = ctx.read_response(egui::Id::unique("video controls")).expect("the bar").rect;
+            let stop = drawn.iter().find(|(said, at)| said == stop && at.min.y > bar.max.y).expect("STOP").1.center();
+            let play = pos2(bar.min.x + 20.0, bar.min.y - VIDEO_GAP - VIDEO_ROW / 2.0);
+            let open_again = |state: &mut HomeState| {
+                state.video_controls_open = false;
+                (0..12).for_each(|_| column_frame_after(&ctx, &show, state, size, vec![]));
+                state.video_request = None;
+                click_the_column(&ctx, &show, state, size, bar.center());
+                assert!(state.video_controls_open, "{size:?}");
+                // (The box is drawn, and the pointer still on the bar.)
+                column_frame_after(&ctx, &show, state, size, vec![]);
+            };
+            open_again(&mut state);
+            click_the_column(&ctx, &show, &mut state, size, play);
+            assert_eq!(state.video_request, Some(VideoRequest::TogglePause), "{size:?}: Pause, at once");
+            if size.y < 700.0 {
+                continue; // (STOP is under the box's edge there.)
+            }
+            open_again(&mut state);
+            click_the_column(&ctx, &show, &mut state, size, stop);
+            assert_eq!(state.video_request, None, "{size:?}: STOP, at once");
+            open_again(&mut state);
+            column_frame_after(&ctx, &show, &mut state, size, vec![Event::PointerMoved(stop)]);
+            column_frame_after(&ctx, &show, &mut state, size, vec![press(stop, true)]);
+            (0..10).for_each(|_| column_frame_after(&ctx, &show, &mut state, size, vec![]));
+            column_frame_after(&ctx, &show, &mut state, size, vec![press(stop, false)]);
+            assert_eq!(state.video_request, None, "{size:?}: STOP, let go later");
+            click_the_column(&ctx, &show, &mut state, size, stop);
+            assert_eq!(state.video_request, Some(VideoRequest::EndAction(sp_model::VideoEnd::Stop)), "{size:?}");
         }
     }
 
