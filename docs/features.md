@@ -3820,6 +3820,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   stopped, a restart, a shut-down) and on a Mac, SIGTERM does what Quit does, and nobody is asked
   anything; before, it ended the app on the spot, with the last second's changes lost. A second one
   ends it at once, and so does one that comes while the app is still starting.
+- **A quit ends whatever a driver does** (`quit_watch.rs`). Once everything is saved, letting go of the
+  graphics, the sound and the windows may take 8 seconds (it takes well under one); then the log says
+  what stood still and the program ends without it, so the next start opens.
 - **What a quit couldn't save is named at the next start.** Changes that could be written neither to
   their files nor to the "Not saved" folder are named in a notice when the app opens again.
 - **Quit answers while the screens close.** If a screen's window is still being set up on slow

@@ -3018,6 +3018,61 @@ fn a_crash_outside_rust_is_sent_as_the_system_wrote_it_down() {
     }
 }
 
+/// A driver that stands still for ever once everything is saved, where the graphics are let go or at the
+/// program's own end: the program ends all the same, its log says what it waited for, nothing saved is
+/// lost, however slow the disk, and the next start opens and speaks of no crash. (Testing aids:
+/// SOFTPRESENTER_LETTING_GO_HANGS, SOFTPRESENTER_SLOW_WRITES, SOFTPRESENTER_SLOW_FILES.)
+#[test]
+fn a_quit_ends_though_a_driver_stands_still_and_the_next_start_opens() {
+    let name = "a_quit_ends_though_a_driver_stands_still_and_the_next_start_opens";
+    let Some(it) = Reporting::new(name, true) else { return };
+    let run = &it.run;
+    let (file, picture) = (run.file("Hill Road.txt"), run.file("Red.png"));
+    std::fs::write(&file, song_text(&[("Verse 1", "Morning light on the hill")])).expect("the song's file");
+    write_png(&picture, [220, 20, 20]);
+    let hangs = [
+        ("graphics", "letting go of the graphics and the sound hasn't ended", "Morning light on the first hill"),
+        ("end", "the program's own end hasn't come", "Morning light on the second hill"),
+    ];
+    for (at, said, words) in hangs {
+        let mut copy = run.start(&[
+            ("SOFTPRESENTER_REPORTS_TEST_URL", it.address.as_str()),
+            ("SOFTPRESENTER_LETTING_GO_HANGS", at),
+            ("SOFTPRESENTER_SLOW_WRITES", "1500"),
+            ("SOFTPRESENTER_SLOW_FILES", "500"),
+        ]);
+        let app = copy.child.id();
+        it.wait("it has a watcher", || watchers_of(app) == 1);
+        if at == "graphics" {
+            copy.ok(&["song", "import", &file.to_string_lossy()]);
+            copy.ok(&["media", "add", &picture.to_string_lossy()]);
+        }
+        copy.ok(&["slide", "text", "Hill Road", "1", words]);
+        assert!(run.sp(&["menu", "Quit"]).ok, "menu Quit{}", run.context());
+        wait_until(run, "it stands still", QUIT_WITHIN, || {
+            run.log().contains(&format!("Testing aid: standing still for ever ({at})"))
+        });
+        assert!(song_file_with(&run.data, words).is_some(), "saved before anything was let go{}", run.context());
+        // Started while the one before still stands there.
+        let mut next = run.launch(&[]);
+        let status = copy.wait_exit(QUIT_WITHIN).unwrap_or_else(|| panic!("it never ended{}", run.context()));
+        assert!(status.success(), "the exit code stays: {status}{}", run.context());
+        assert_eq!(watchers_of(app), 0, "its watcher went with it");
+        wait_until(run, "the next start opens", START_WITHIN, || {
+            assert!(next.ended().is_none(), "the next start was turned away: {}{}", next.stderr(), run.context());
+            run.sp(&["status"]).ok
+        });
+        let log = run.log();
+        assert!(log.contains(said), "{at}: the log says what it waited for{}", run.context());
+        assert!(!log.contains("ended without quitting"), "no crash is spoken of{}", run.context());
+        assert!(run.sp(&["media"]).text.contains("Red"), "the picture is in the media bin{}", run.context());
+        assert!(run.sp(&["menu", "Quit"]).ok, "menu Quit{}", run.context());
+        let status = next.ended_within(QUIT_WITHIN).unwrap_or_else(|| panic!("it didn't quit{}", run.context()));
+        Quitted { status, log: run.log(), stderr: next.stderr() }.assert_clean(run);
+    }
+    assert!(crashes(&it).is_empty(), "no crash is reported{}", run.context());
+}
+
 /// Where the watcher may be, and that it does nothing but send a crash: it runs while the app does,
 /// and is gone after a quit, after Off, and after a kill, which sends nothing. With reports off there is none.
 #[test]

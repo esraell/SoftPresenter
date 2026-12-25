@@ -134,6 +134,7 @@ mod pro_media;
 mod props;
 mod put_song;
 mod quick_help;
+mod quit_watch;
 mod ready;
 mod recent_fonts;
 mod remote;
@@ -22083,13 +22084,31 @@ impl App {
         } else {
             self.leave_at_once();
         }
-        #[cfg(target_os = "linux")]
-        drop(self.running.take());
         finish_replies();
         // The copies of pictures no longer the backdrop go, last: the folder may not answer. A
         // backdrop not kept past the quit goes with them.
         gear::here::stand_still("backdrops");
         backdrop::sweep(kept.as_ref());
+        // What the rest of the app's end would still wait for on the disk.
+        self.packs_copying.clear();
+        self.writer.finish();
+        // (With its socket file, which would stay.)
+        if let Ok(mut listening) = self._control.lock() {
+            listening.take();
+        }
+        // Only what drivers do is left, and that is watched: one that stands still doesn't keep the
+        // program from ending.
+        let after = quit_watch::After {
+            moved_to: self.moved_to.take(),
+            // (None once the system ended the app instead, `leave_at_once`.)
+            leaving: self.safety.leaving.take(),
+            quiet: self.quiet(),
+            failed: self.failed,
+            quit_began: self.quitting,
+        };
+        quit_watch::begin("the windows and their graphics", after);
+        #[cfg(target_os = "linux")]
+        drop(self.running.take());
     }
 
     /// The pass the loop makes before it sleeps: what is due is done, and the loop is told how
@@ -23739,6 +23758,8 @@ fn main() -> ExitCode {
         app.gear.start();
     }
     app.start_outside_look();
+    // Kept until the program ends, where the end can let it go from any thread (`quit_watch`).
+    one_copy::keep(hold);
     bringing::this_is_the_windows_thread();
     #[cfg(target_os = "linux")]
     if let Some((own_loop, ..)) = on_planes {
@@ -23748,38 +23769,27 @@ fn main() -> ExitCode {
     if let Some(event_loop) = event_loop
         && let Err(e) = event_loop.run_app(&mut main_pool::Drained(&mut app))
     {
+        quit_watch::hold_off();
         let said = format!("The window system stopped: {e}");
         if app.opened {
             applog::problem("window", &said);
         } else {
             no_graphics::start_failed(&no_graphics::Failure::Other(said), app.quiet());
         }
+        quit_watch::ending(true);
         return ExitCode::FAILURE;
     }
-    let code = if app.failed { ExitCode::FAILURE } else { ExitCode::SUCCESS };
+    let failed = app.failed;
     // Everything is let go, then the log says so last: until the program ends, its hold on the
-    // data folder turns another start away ("already running, or still closing").
-    let (loop_ended, quit_began) = (Instant::now(), app.quitting);
-    let moved_to = app.moved_to.take();
-    let quiet = app.quiet();
-    // (None once the system ended the app instead, `leave_at_once`.)
-    let leaving = app.safety.leaving.take();
+    // data folder turns another start away ("already running, or still closing"). Watched since
+    // `App::leaving`, and what comes after is done there too should a driver stand still here.
+    quit_watch::now("the graphics and the sound");
+    quit_watch::stand_still_if_asked("graphics");
     drop(app);
-    // Moved to an Applications folder: the moved copy starts once this program has ended.
-    if let Some(moved) = &moved_to {
-        move_app::start_moved(moved, quiet);
-    }
-    applog::event("quit", &one_copy::ending_words(quit_began.map(|at| at.elapsed()), loop_ended.elapsed()));
-    // A copy put back, or the version before put in, now that nothing uses the library; this
-    // copy's hold on the data folder goes last, so no other start opens it meanwhile.
-    if let Some(leaving) = leaving
-        && safety_copy::leave::leave(&leaving)
-    {
-        drop(last_run);
-        drop(hold);
-        safety_copy::leave::start_again(quiet);
-    }
-    code
+    quit_watch::finish();
+    quit_watch::ending(failed);
+    quit_watch::stand_still_if_asked("end");
+    if failed { ExitCode::FAILURE } else { ExitCode::SUCCESS }
 }
 
 /// Whether NDI is wanted here, so that where the app installs it by itself it does: a source

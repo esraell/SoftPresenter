@@ -517,13 +517,14 @@ pub fn front_back_to(window: isize) -> bool {
 
 /// A named mutex this program has open. Its name is held while any handle to it is open: this
 /// one is closed when the value is dropped, or by Windows when the program ends, however it ends.
-pub struct HeldName(HANDLE);
+/// (The handle as a number, as any thread of the program may close it.)
+pub struct HeldName(isize);
 
 impl Drop for HeldName {
     fn drop(&mut self) {
         // SAFETY: the handle was opened by CreateMutexW in `hold_name`, belongs to this value
         // alone and is closed only here, once.
-        unsafe { CloseHandle(self.0) };
+        unsafe { CloseHandle(self.0 as HANDLE) };
     }
 }
 
@@ -550,7 +551,7 @@ pub fn hold_name(name: &str) -> Result<Option<HeldName>, String> {
         unsafe { CloseHandle(handle) };
         return Ok(None);
     }
-    Ok(Some(HeldName(handle)))
+    Ok(Some(HeldName(handle as isize)))
 }
 
 pub fn move_written_through(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {

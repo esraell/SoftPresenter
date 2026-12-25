@@ -26,13 +26,14 @@
 
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::applog::last_run::Starting;
 
 /// How long a start turned away goes on asking the copy running to come to the front: that copy
 /// may still be starting, its control socket not up yet.
-const ASK_WITHIN: Duration = Duration::from_secs(10);
+pub const ASK_WITHIN: Duration = Duration::from_secs(10);
 /// The wait between two tries.
 const PAUSE: Duration = Duration::from_millis(200);
 /// A start still going after this long is taken for one that hangs. The longest a start is let take
@@ -55,6 +56,19 @@ pub struct Held {
     _file: std::fs::File,
     #[cfg(windows)]
     _name: sp_winapi::HeldName,
+}
+
+/// This copy's hold once it has started, until the program ends or [`let_go`].
+static KEPT: Mutex<Option<Held>> = Mutex::new(None);
+
+/// Keeps the hold until the program ends, when the system lets it go however it ends.
+pub fn keep(held: Option<Held>) {
+    *KEPT.lock().unwrap_or_else(PoisonError::into_inner) = held;
+}
+
+/// Lets the hold go now, for the copy this one starts as it ends.
+pub fn let_go() {
+    drop(KEPT.lock().unwrap_or_else(PoisonError::into_inner).take());
 }
 
 /// How asking for the hold went.

@@ -1,0 +1,295 @@
+//! The app ends whatever a driver does. Once everything is saved and written, all that is left is
+//! to let go of the graphics, the sound and the windows, and that is the drivers' work: NVIDIA's
+//! on Linux closes its own connection to the display there, finds the display gone, and ends the
+//! program from inside (Xlib's `exit`), where the graphics' loader waits for ever for a lock held
+//! further up. The app then stood there with nothing on screen, a SIGTERM did nothing, and the next
+//! start was turned away, as this copy still held its data folder.
+//!
+//! So a thread watches from there on ([`begin`], in `App::leaving`), and never before: what is saved
+//! first may take any time on a slow disk. What comes after the letting go ([`After`]) is done by
+//! `main` as it always was, however long it takes (a copy put back is never cut short), or by the
+//! watch when the letting go hasn't ended in [`WITHIN`]. Then the program's own end is watched in the
+//! same way, as the libraries' exit handlers run there ([`ending`]).
+//!
+//! The watch ends the program without running those handlers ([`end_now`]), with the exit code it
+//! would have had.
+
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use crate::{applog, move_app, one_copy, safety_copy};
+
+/// How long the letting go, and then the program's own end, may each take. Of 1,492 quits in the
+/// test machines' logs (up to 24 December 2026) all but three took less than 0.6 s, and the longest,
+/// on a computer kept busy, 4.5 s. Less than a start waits for a copy that is closing
+/// (`one_copy::ASK_WITHIN`), so one made just after the quit still opens.
+pub const WITHIN: Duration = Duration::from_secs(8);
+
+/// What is done once everything is let go.
+#[derive(Default)]
+pub struct After {
+    /// Moved to an Applications folder: the copy there is started.
+    pub moved_to: Option<move_app::Moved>,
+    /// A copy is put back, or the version before put in.
+    pub leaving: Option<safety_copy::leave::Leaving>,
+    pub quiet: bool,
+    /// The start failed, so the exit code says so.
+    pub failed: bool,
+    /// When the app's own Quit began, if it did.
+    pub quit_began: Option<Instant>,
+}
+
+impl After {
+    /// Does it. `said`: the log's last line of this run.
+    fn finish(self, said: &str) {
+        // The moved copy starts once this program has ended.
+        if let Some(moved) = &self.moved_to {
+            move_app::start_moved(moved, self.quiet);
+        }
+        applog::event("quit", said);
+        // A copy put back, or the version before put in, now that nothing uses the library; this
+        // copy's hold on the data folder goes last, so no other start opens it meanwhile.
+        let start_again = self.leaving.as_ref().is_some_and(safety_copy::leave::leave);
+        // The next start doesn't say that this run crashed, and no crash report is made of it.
+        applog::last_run::ended();
+        if start_again {
+            one_copy::let_go();
+            safety_copy::leave::start_again(self.quiet);
+        }
+    }
+}
+
+/// How far the end has come.
+enum Stage {
+    /// The app runs, or still saves: nothing is watched.
+    Running,
+    /// Being let go of, since then: what, for the log, and what comes after.
+    LettingGo { since: Instant, what: &'static str, after: Box<After> },
+    /// What comes after is being done, by `main` or by the watch, whichever took it.
+    Finishing,
+    /// Nothing is left but the program's own end, with this exit code.
+    Ending(i32),
+}
+
+/// What wasn't done in time.
+enum Late {
+    LettingGo { what: &'static str, after: Box<After> },
+    Ending(i32),
+}
+
+struct Watch {
+    stage: Mutex<Stage>,
+    changed: Condvar,
+}
+
+static WATCH: Watch = Watch::new();
+
+impl Watch {
+    const fn new() -> Watch {
+        Watch { stage: Mutex::new(Stage::Running), changed: Condvar::new() }
+    }
+
+    fn stage(&self) -> MutexGuard<'_, Stage> {
+        self.stage.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether this is the first time.
+    fn begin(&self, what: &'static str, after: After) -> bool {
+        let mut stage = self.stage();
+        let first = matches!(*stage, Stage::Running);
+        if first {
+            *stage = Stage::LettingGo { since: Instant::now(), what, after: Box::new(after) };
+        }
+        first
+    }
+
+    /// Everything is let go: what comes after, for the caller to do, and since when it was let go of.
+    /// `None`: it isn't the caller's to do (nothing was begun, or the watch does it already).
+    fn take(&self) -> Option<(Instant, Box<After>)> {
+        let mut stage = self.stage();
+        if !matches!(*stage, Stage::LettingGo { .. }) {
+            return None;
+        }
+        let Stage::LettingGo { since, after, .. } = std::mem::replace(&mut *stage, Stage::Finishing) else {
+            return None;
+        };
+        self.changed.notify_all();
+        Some((since, after))
+    }
+
+    fn ending(&self, code: i32) {
+        let mut stage = self.stage();
+        if !matches!(*stage, Stage::Running) {
+            *stage = Stage::Ending(code);
+            self.changed.notify_all();
+        }
+    }
+
+    /// Waits until something isn't done `within` its time. What `main` does in between has all the
+    /// time it needs. The program's end ends the wait otherwise.
+    fn late(&self, within: Duration) -> Late {
+        let waited = self
+            .changed
+            .wait_timeout_while(self.stage(), within, |stage| matches!(stage, Stage::LettingGo { .. }))
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut stage = waited.0;
+        if matches!(*stage, Stage::LettingGo { .. })
+            && let Stage::LettingGo { what, after, .. } = std::mem::replace(&mut *stage, Stage::Finishing)
+        {
+            return Late::LettingGo { what, after };
+        }
+        loop {
+            if let Stage::Ending(code) = *stage {
+                drop(stage);
+                std::thread::sleep(within);
+                return Late::Ending(code);
+            }
+            stage = self.changed.wait(stage).unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+}
+
+/// Everything is saved and written: `what` is let go of from here on, and watched. Once in a run.
+pub fn begin(what: &'static str, after: After) {
+    if !WATCH.begin(what, after) {
+        return;
+    }
+    // Without a thread nothing is watched, and the app ends as it always did.
+    let _ = std::thread::Builder::new().name("quit watch".to_owned()).spawn(|| {
+        let seconds = WITHIN.as_secs();
+        match WATCH.late(WITHIN) {
+            Late::LettingGo { what, after } => {
+                let code = i32::from(after.failed);
+                applog::problem("quit", &not_let_go(what, seconds));
+                let since = after.quit_began.map_or(String::new(), |began| {
+                    format!(", {:.1} s after the quit began", began.elapsed().as_secs_f64())
+                });
+                after.finish(&format!("the program is ended{since}, and its hold on the data folder goes now"));
+                end_now(code);
+            }
+            Late::Ending(code) => {
+                applog::problem("quit", &not_ended(seconds));
+                applog::last_run::ended();
+                end_now(code);
+            }
+        }
+    });
+}
+
+fn not_let_go(what: &str, seconds: u64) -> String {
+    format!(
+        "everything is saved, but letting go of {what} hasn't ended in {seconds} s: a driver stands still there, \
+         so the program is ended without it"
+    )
+}
+
+fn not_ended(seconds: u64) -> String {
+    format!(
+        "everything is saved and let go, but the program's own end hasn't come in {seconds} s: a library stands \
+         still there, so the program is ended without it"
+    )
+}
+
+/// What is let go of now, for the log. The time goes on.
+pub fn now(letting_go_of: &'static str) {
+    if let Stage::LettingGo { what, .. } = &mut *WATCH.stage() {
+        *what = letting_go_of;
+    }
+}
+
+/// On the main thread, with everything let go: does what comes after. Where the watch does that
+/// already (the letting go ended after all, too late), waits for it to end the program.
+pub fn finish() {
+    let Some((since, after)) = WATCH.take() else {
+        while matches!(*WATCH.stage(), Stage::Finishing) {
+            std::thread::park_timeout(Duration::from_secs(1));
+        }
+        return;
+    };
+    let said = one_copy::ending_words(after.quit_began.map(|began| began.elapsed()), since.elapsed());
+    after.finish(&said);
+}
+
+/// The window system failed, which may be said in a message first: nothing is watched until [`ending`].
+pub fn hold_off() {
+    drop(WATCH.take());
+}
+
+/// Nothing is left but the program's own end, with this exit code. (Nothing is watched of an app that
+/// never came to [`begin`]: it may still be saving.)
+pub fn ending(failed: bool) {
+    WATCH.ending(i32::from(failed));
+}
+
+/// Testing aid: SOFTPRESENTER_LETTING_GO_HANGS=graphics has the letting go stand still for ever, and
+/// `=end` the program's own end, as a driver does.
+pub fn stand_still_if_asked(at: &str) {
+    if crate::testing_aids::var("SOFTPRESENTER_LETTING_GO_HANGS").is_some_and(|asked| asked == at) {
+        applog::event("quit", &format!("Testing aid: standing still for ever ({at})"));
+        loop {
+            std::thread::park();
+        }
+    }
+}
+
+/// Ends the program at once with this exit code, running no exit handler of any library where it can be
+/// helped: they are what stands still.
+///
+/// On a Mac and Linux the program becomes `sh`, which ends with that code: the system stops every other
+/// thread and closes the files, and none of the program's own code runs again. (`_exit` does the same,
+/// but only through `unsafe`; and a signal, which is safe to send, would change the exit code.) On
+/// Windows it is the system's ExitProcess, which stops the other threads before it tells the libraries.
+fn end_now(code: i32) -> ! {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let mut sh = std::process::Command::new("/bin/sh");
+        let failed = sh.args(["-c", "exit \"$0\"", &code.to_string()]).env_clear().exec();
+        applog::problem("quit", &format!("the program couldn't be ended at once ({failed}): ended as usual"));
+    }
+    std::process::exit(code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SHORT: Duration = Duration::from_millis(50);
+
+    #[test]
+    fn a_letting_go_that_stands_still_is_the_watchs_to_end_and_no_longer_mains() {
+        let watch = Watch::new();
+        assert!(watch.begin("the windows", After { quiet: true, ..After::default() }));
+        let Late::LettingGo { what, after } = watch.late(SHORT) else { panic!("it stood still") };
+        assert!(what == "the windows" && after.quiet);
+        assert!(watch.take().is_none(), "done once");
+    }
+
+    #[test]
+    fn what_main_does_after_the_letting_go_is_never_cut_short() {
+        let watch = Watch::new();
+        assert!(watch.begin("the windows", After::default()));
+        assert!(!watch.begin("the windows", After::default()), "once in a run");
+        assert!(watch.take().is_some());
+        std::thread::scope(|scope| {
+            let late = scope.spawn(|| watch.late(SHORT));
+            std::thread::sleep(SHORT * 4);
+            assert!(!late.is_finished(), "a copy put back takes as long as it takes");
+            watch.ending(1);
+            assert!(matches!(late.join().expect("the watch"), Late::Ending(1)));
+        });
+    }
+
+    #[test]
+    fn an_app_that_still_saves_is_not_watched() {
+        let watch = Watch::new();
+        watch.ending(0);
+        assert!(matches!(*watch.stage(), Stage::Running));
+        assert!(watch.take().is_none());
+    }
+
+    #[test]
+    fn a_start_made_just_after_the_quit_outlasts_the_watch() {
+        assert!(WITHIN < one_copy::ASK_WITHIN);
+    }
+}

@@ -911,14 +911,21 @@ impl Retries {
     }
 }
 
-impl Drop for Writer {
-    /// What is still waiting is written before the thread ends, and the app with it.
-    fn drop(&mut self) {
+impl Writer {
+    /// What is still waiting is written, and the thread ends: nothing handed over after this is.
+    pub fn finish(&mut self) {
         self.shared.lock().closing = true;
         self.shared.changed.notify_all();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+    }
+}
+
+impl Drop for Writer {
+    /// What is still waiting is written before the thread ends, and the app with it.
+    fn drop(&mut self) {
+        self.finish();
     }
 }
 
