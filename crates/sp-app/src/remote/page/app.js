@@ -11679,8 +11679,8 @@ function clicked(e) {
   if (!el) { if (e.target.id === 'scrim') document.body.classList.remove('nav-open'); if (e.target.id === 'sheet') closeSheet(); return; }
   if (el.disabled) return;
   if (pressed && !samePress(pressed, el)) { pressed = null; return render(); }      // nothing goes up, and the next tap finds the page as it is
-  const now = pressedNow(el); if (!now || now.el.disabled || (pressed && !samePress(pressed, now.el))) { pressed = null; return; }
-  if (pressed && pressed.early && now.el.matches(TILE)) { pressed = null; return; }      // the page has just moved the list: the finger was on its way to what stood there (as with a verse: phBTap)
+  const early = pressed && pressed.early, now = pressedNow(el); if (!now || now.el.disabled || (pressed && !samePress(pressed, now.el))) { pressed = null; return; }
+  if (early && now.el.closest('#slides') && PRESS_SHOWS.has(now.a.split(':')[0])) { pressed = null; return; }      // the page has just moved the list: the finger was on its way to what stood there (as with a verse: phBTap)
   act(now.a, now.el, e); pressed = null;
   flushRender();
 }
