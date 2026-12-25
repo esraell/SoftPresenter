@@ -191,6 +191,18 @@ pub enum Fault {
         stage: bool,
         slides: Vec<usize>,
     },
+    /// The last row can hardly read these slides of a song or a presentation.
+    HardToRead {
+        name: String,
+        slides: Vec<usize>,
+        cure: Cure,
+    },
+    /// Words of a theme that the last row can hardly read even where they are as large as it has them.
+    ThemeTooSmall {
+        what: TooSmall,
+        /// Its name, when other themes have it too.
+        theme: Option<String>,
+    },
     FontMissing {
         name: String,
         font: String,
@@ -234,6 +246,72 @@ pub enum Fault {
     AboutToRestart,
     /// For an AI assistant or a program, in place of a fault of something it isn't told of ([`Reader`]).
     AtTheComputer,
+}
+
+/// What makes slides readable from the last row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cure {
+    /// There are more lines than fit at the size needed. A larger size in the theme changes nothing.
+    FewerLines,
+    /// The same of words written as one line.
+    FewerWords,
+    /// The lines would fit, but one is so long that all are made smaller to keep it on one row.
+    ShorterLines,
+    /// Fewer lines for some, shorter ones for others.
+    FewerOrShorterLines,
+    FewerWordsOrShorterLines,
+    /// Their own size, not the theme's, is too small, and there is room for a larger one.
+    LargerWords,
+    /// Their own size is too small and there is no room, or some need only a larger one.
+    Any,
+}
+
+impl Cure {
+    /// What helps both slides this helps and those `other` does.
+    pub fn with(self, other: Cure) -> Cure {
+        use Cure::{Any, FewerOrShorterLines, FewerWords, FewerWordsOrShorterLines, LargerWords, ShorterLines};
+        let either = |of: &[Cure]| of.contains(&self) || of.contains(&other);
+        if self == other {
+            self
+        } else if either(&[Any, LargerWords]) {
+            Any
+        } else if !either(&[FewerWords, FewerWordsOrShorterLines]) {
+            FewerOrShorterLines
+        } else if either(&[ShorterLines, FewerOrShorterLines, FewerWordsOrShorterLines]) {
+            FewerWordsOrShorterLines
+        } else {
+            // Fewer words are fewer lines too.
+            FewerWords
+        }
+    }
+
+    fn text(self) -> &'static str {
+        match self {
+            Cure::FewerLines => t("ready.hard_to_read.fewer", "Put fewer lines on a slide."),
+            Cure::FewerWords => t("ready.hard_to_read.fewer_words", "Put fewer words on a slide."),
+            Cure::ShorterLines => t("ready.hard_to_read.shorter", "Break the long lines in two."),
+            Cure::FewerOrShorterLines => {
+                t("ready.hard_to_read.fewer_or_shorter", "Put fewer lines on a slide, or break long lines in two.")
+            }
+            Cure::FewerWordsOrShorterLines => t(
+                "ready.hard_to_read.fewer_words_or_shorter",
+                "Put fewer words on a slide, or break long lines in two.",
+            ),
+            Cure::LargerWords => t("ready.hard_to_read.larger", "Make the words larger."),
+            Cure::Any => t(
+                "ready.hard_to_read.any",
+                "Put fewer lines on a slide, break long lines in two, or make the words larger.",
+            ),
+        }
+    }
+}
+
+/// The words of a theme that are too small for the last row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum TooSmall {
+    Words,
+    SecondLanguage,
+    Bible,
 }
 
 /// Who a command's reply goes to, and so what it is told.
@@ -347,6 +425,8 @@ impl Fault {
             Fault::WordsTooLongOn { .. } => "words_dont_fit_screen",
             Fault::PassageTooLong { .. } => "passage_doesnt_fit",
             Fault::PassageTooLongOn { .. } => "passage_doesnt_fit_screen",
+            Fault::HardToRead { .. } => "hard_to_read",
+            Fault::ThemeTooSmall { .. } => "theme_too_small",
             Fault::FontMissing { .. } => "font_missing",
             Fault::DiskFull { .. } => "disk_full",
             Fault::DiskLow { .. } => "disk_low",
@@ -420,6 +500,8 @@ impl Fault {
             | Fault::WordsTooLongOn { .. }
             | Fault::PassageTooLong { .. }
             | Fault::PassageTooLongOn { .. }
+            | Fault::HardToRead { .. }
+            | Fault::ThemeTooSmall { .. }
             | Fault::FontMissing { .. } => Area::Words,
             Fault::DiskFull { .. }
             | Fault::DiskLow { .. }
@@ -453,6 +535,8 @@ impl Fault {
             | Fault::WordsTooLongOn { .. }
             | Fault::PassageTooLong { .. }
             | Fault::PassageTooLongOn { .. }
+            | Fault::HardToRead { .. }
+            | Fault::ThemeTooSmall { .. }
             | Fault::FontMissing { .. }
             | Fault::DiskLow { .. }
             | Fault::Notices { .. }
@@ -776,6 +860,46 @@ impl Fault {
                 "{name}: on {screen}, the words don't fit on {n} slides. Choose a stage layout with more room for them.",
                 &[("name", &quoted(name)), ("screen", &quoted(screen))],
             ),
+            Fault::HardToRead { name, slides, cure } => {
+                let (key, english) = if slides.len() == 1 {
+                    tk("ready.hard_to_read", "{name}: slide {slides} is hard to read from the last row.")
+                } else {
+                    tk("ready.hard_to_read_many", "{name}: slides {slides} are hard to read from the last row.")
+                };
+                let which = crate::deck::slides_named(slides);
+                format!("{} {}", tf(key, english, &[("name", &quoted(name)), ("slides", &which)]), cure.text())
+            }
+            Fault::ThemeTooSmall { what, theme: None } => match what {
+                TooSmall::Words => {
+                    t("ready.theme_too_small", "The words are too small for the last row. Make them larger in the theme.")
+                }
+                TooSmall::SecondLanguage => t(
+                    "ready.theme_second_too_small",
+                    "The second language is too small for the last row. Make it larger in the theme.",
+                ),
+                TooSmall::Bible => t(
+                    "ready.theme_bible_too_small",
+                    "The Bible words are too small for the last row. Make them or their box larger in the theme's Bible template.",
+                ),
+            }
+            .to_owned(),
+            Fault::ThemeTooSmall { what, theme: Some(theme) } => {
+                let (key, english) = match what {
+                    TooSmall::Words => tk(
+                        "ready.named_theme_too_small",
+                        "The words are too small for the last row. Make them larger in the theme {theme}.",
+                    ),
+                    TooSmall::SecondLanguage => tk(
+                        "ready.named_theme_second_too_small",
+                        "The second language is too small for the last row. Make it larger in the theme {theme}.",
+                    ),
+                    TooSmall::Bible => tk(
+                        "ready.named_theme_bible_too_small",
+                        "The Bible words are too small for the last row. Make them or their box larger in the Bible template of the theme {theme}.",
+                    ),
+                };
+                tf(key, english, &[("theme", &quoted(theme))])
+            }
             Fault::FontMissing { name, font } => tf(
                 "ready.font_missing",
                 "{name} uses the font {font}, which isn't on this computer, so it looks different. Install the font.",
@@ -834,9 +958,10 @@ impl Fault {
         }
     }
 
-    /// One line for `n` faults of this kind, this one the first; `None` for a kind whose faults
+    /// One line for `all` the faults of this kind, this one the first; `None` for a kind whose faults
     /// are each said alone.
-    pub fn text_of_many(&self, n: u64) -> Option<String> {
+    pub fn text_of_many(&self, all: &[&Fault]) -> Option<String> {
+        let n = all.len() as u64;
         match self {
             Fault::SongGone { name } | Fault::MediaGone { name } | Fault::ListGone { name } => Some(tn(
                 "ready.many.gone",
@@ -957,6 +1082,24 @@ impl Fault {
                 "On the screens with a look of their own, the words of {n} passages don't fit, {name} first.",
                 &[("name", &quoted(name))],
             )),
+            // By name: how many slides of each doesn't matter any more, but which songs does.
+            Fault::HardToRead { cure, .. } => {
+                let (mut names, mut cure) = (Vec::new(), *cure);
+                for one in all {
+                    if let Fault::HardToRead { name, cure: its, .. } = one {
+                        names.push(quoted(name));
+                        cure = cure.with(*its);
+                    }
+                }
+                let which = tn(
+                    "ready.many.hard_to_read",
+                    n,
+                    "{n} item has slides that are hard to read from the last row: {names}.",
+                    "{n} items have slides that are hard to read from the last row: {names}.",
+                    &[("names", &crate::deck::listed(&names))],
+                );
+                Some(format!("{which} {}", cure.text()))
+            }
             Fault::ThemeGone { name } => Some(tn(
                 "ready.many.theme_gone",
                 n,

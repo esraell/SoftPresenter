@@ -17,6 +17,7 @@
 //! - One place for the window's key ([`crate::home::ReadySheet`]) and `ready` on the command line.
 
 mod gather;
+mod last_row;
 mod sound;
 mod words;
 
@@ -35,7 +36,7 @@ use crate::media_check::Stamp;
 use crate::passage_split::Asking;
 use crate::picture_reading::Wanted;
 pub use sound::Sound;
-pub use words::{Fault, Level, Reader, Unchecked};
+pub use words::{Cure, Fault, Level, Reader, TooSmall, Unchecked};
 
 /// How long a check may take, and with something on the screens, when it rests half the time:
 /// less than a command waits for its answer.
@@ -255,8 +256,9 @@ impl Report {
         let mut said = HashSet::new();
         for finding in &self.findings {
             let kind = std::mem::discriminant(&finding.fault);
-            let many = self.findings.iter().filter(|other| std::mem::discriminant(&other.fault) == kind).count();
-            let folded = (many > EACH_SAID).then(|| finding.fault.text_of_many(many as u64)).flatten();
+            let alike = self.findings.iter().map(|other| &other.fault);
+            let alike: Vec<&Fault> = alike.filter(|other| std::mem::discriminant(*other) == kind).collect();
+            let folded = (alike.len() > EACH_SAID).then(|| finding.fault.text_of_many(&alike)).flatten();
             let text = match folded {
                 Some(_) if !said.insert(finding.fault.code()) => continue,
                 Some(text) => text,
@@ -478,6 +480,9 @@ pub struct DeckUse {
     pub version: Option<Uuid>,
     /// The audience screen whose own theme this is; `None` for the look the others have.
     pub screen: Option<String>,
+    /// How high a song's small letters must be for the last row to read them, in slide units
+    /// ([`crate::screens::letters_needed`]); a passage has it in what it is split by.
+    pub last_row: Option<f32>,
 }
 
 /// What the check begins with: the app's state, taken in on the window's thread.
@@ -503,7 +508,7 @@ pub struct Facts {
 impl Facts {
     fn basis(&self) -> Basis {
         let slides = |deck: &DeckUse| match &deck.deck {
-            Deck::Song(song) => Slides::Song(song.clone()),
+            Deck::Song(song) => Slides::Song(song.clone(), deck.last_row),
             Deck::Passage(passage) => {
                 let letters = passage.splitting_by.as_ref().and_then(|by| by.letters);
                 Slides::Passage(passage.saved.clone(), passage.missing.clone(), letters)
@@ -538,7 +543,8 @@ pub struct Basis {
 }
 
 enum Slides {
-    Song(Arc<Presentation>),
+    /// With how high the last row needs its small letters.
+    Song(Arc<Presentation>, Option<f32>),
     /// With the translations missing, and how high the last row needs its small letters.
     Passage(crate::service::SavedPassage, Vec<String>, Option<f32>),
     Prop(Box<sp_model::Slide>),
@@ -548,7 +554,9 @@ enum Slides {
 impl PartialEq for Slides {
     fn eq(&self, other: &Slides) -> bool {
         match (self, other) {
-            (Slides::Song(one), Slides::Song(other)) => Arc::ptr_eq(one, other) || one == other,
+            (Slides::Song(one, letters), Slides::Song(other, needed)) => {
+                letters == needed && (Arc::ptr_eq(one, other) || one == other)
+            }
             (Slides::Passage(one, missing, letters), Slides::Passage(other, lacks, needed)) => {
                 one == other && missing == lacks && letters == needed
             }
@@ -859,6 +867,7 @@ fn look_at_words(look: &mut Look, tools: &Tools, facts: &Facts) -> bool {
     let mut seen = HashSet::new();
     let mut slides_seen = HashSet::new();
     let mut fonts_said: HashSet<String> = HashSet::new();
+    let mut small_in_themes: Vec<(&Theme, TooSmall)> = Vec::new();
     let stages: Vec<(&String, &sp_model::ThemeTemplate, Theme)> =
         facts.stages.iter().map(|(screen, layout)| (screen, layout, crate::stage::theme_for(layout))).collect();
     let overlay = crate::output::Overlay::default();
@@ -895,6 +904,8 @@ fn look_at_words(look: &mut Look, tools: &Tools, facts: &Facts) -> bool {
         // The stage shows the slides as they are, whatever the audience's theme; a prop and a
         // message aren't on it.
         let on_stage = screen.is_none() && matches!(deck.deck, Deck::Song(_) | Deck::Passage(_));
+        let last_row = last_row::Asked::of(deck);
+        let mut hard = last_row::Hard::default();
         let mut long = Vec::new();
         let mut long_on_stage: Vec<Vec<usize>> = vec![Vec::new(); stages.len()];
         for (nth, (at, slide)) in shown.iter().enumerate() {
@@ -905,8 +916,11 @@ fn look_at_words(look: &mut Look, tools: &Tools, facts: &Facts) -> bool {
             let fonts = fonts.get_or_insert_with(&tools.fonts);
             let versioned = version.and_then(|version| theme.slide_in_version(&slide, version));
             slides_seen.insert((made.id, *at));
-            if sp_render::words_overflow(fonts, versioned.as_ref().unwrap_or(&slide), theme) {
+            let drawn = versioned.as_ref().unwrap_or(&slide);
+            if sp_render::words_overflow(fonts, drawn, theme) {
                 long.push(*at);
+            } else if let Some(asked) = &last_row {
+                hard.look_at(fonts, asked, drawn, theme, *at);
             }
             if on_stage {
                 let next = shown.get(nth + 1).map(|(_, next)| *next);
@@ -942,6 +956,16 @@ fn look_at_words(look: &mut Look, tools: &Tools, facts: &Facts) -> bool {
             };
             look.found(fault, if passage { Goto::Theme(theme.id) } else { go(*first) });
         }
+        if let (Some(lowest), Some(cure)) = (hard.slides.iter().min_by_key(|at| number(**at)), hard.cure) {
+            let mut slides = numbered(&hard.slides);
+            slides.sort_unstable();
+            look.found(Fault::HardToRead { name: name(), slides, cure }, go(*lowest));
+        }
+        for what in hard.in_theme {
+            if !small_in_themes.iter().any(|(said, of_it)| said.id == theme.id && *of_it == what) {
+                small_in_themes.push((theme, what));
+            }
+        }
         for ((screen, ..), long) in stages.iter().zip(&long_on_stage) {
             if let Some(first) = long.first() {
                 let (screen, slides) = ((*screen).clone(), numbered(long));
@@ -953,6 +977,12 @@ fn look_at_words(look: &mut Look, tools: &Tools, facts: &Facts) -> bool {
                 }
             }
         }
+    }
+    // Named only where there is more than one to tell apart.
+    let several = small_in_themes.iter().any(|(theme, _)| theme.id != small_in_themes[0].0.id);
+    for (theme, what) in small_in_themes {
+        let theme_name = several.then(|| theme.name.clone());
+        look.found(Fault::ThemeTooSmall { what, theme: theme_name }, Goto::Theme(theme.id));
     }
     let measured = slides_seen.len() as u64;
     let words = if measured == 0 {

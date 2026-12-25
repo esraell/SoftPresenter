@@ -269,6 +269,15 @@ pub struct SplitBy {
 }
 
 impl SplitBy {
+    /// Whether a slide made with this has its words as large as the last row needs them. One that
+    /// hasn't holds a verse no cut helps, for the box is too low or too narrow for such words.
+    ///
+    /// Known gap: a passage is split by the theme's usual Bible template, and only that one's boxes
+    /// are measured. A slide shown in a version of the theme, whose box may be lower, is taken to suit.
+    pub fn suits_the_last_row(&self, fonts: &mut Fonts, slide: &Slide) -> bool {
+        self.floors(fonts).first().is_none_or(|largest| !sp_render::words_overflow(fonts, slide, largest))
+    }
+
     /// Whether passages are split alike by both: the Bible templates are the same, and the last
     /// row's letters.
     fn is_alike(&self, other: &SplitBy) -> bool {
@@ -302,7 +311,7 @@ impl SplitBy {
 }
 
 /// How high the small letters of a box's font are, as a share of the size.
-fn small_letter(fonts: &mut Fonts, style: &BoxStyle) -> f32 {
+pub fn small_letter(fonts: &mut Fonts, style: &BoxStyle) -> f32 {
     static SAID: std::sync::Once = std::sync::Once::new();
     sp_render::small_letter(fonts, style).unwrap_or_else(|| {
         SAID.call_once(|| {

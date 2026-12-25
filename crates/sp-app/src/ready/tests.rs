@@ -76,6 +76,7 @@ fn deck(item: usize, song: &Arc<Presentation>) -> DeckUse {
         theme,
         version: None,
         screen: None,
+        last_row: None,
     }
 }
 
@@ -430,6 +431,7 @@ fn a_long_passage_is_measured_as_it_is_split_and_told_what_a_passage_can_do() {
         theme: theme.clone(),
         version: None,
         screen: screen.map(str::to_owned),
+        last_row: None,
     };
     let slides = |report: &Report| {
         let (_, words) = report.checked.iter().find(|(area, _)| *area == Area::Words).expect("looked at");
@@ -486,7 +488,46 @@ fn a_long_passage_is_measured_as_it_is_split_and_told_what_a_passage_can_do() {
         deck.slides().map(|(group, slide)| (group.name.clone(), words(slide))).collect()
     };
     assert_eq!(said(&check), said(&window(&mut state)));
-    state.bible.splits.set_letters(None);
+    // And the last row reads them all: nothing is said of slides split for it.
+    let report = checked(Facts { decks: vec![passage(&state, &theme, None)], ..seen() }, bundled());
+    assert_eq!(codes(&report), [""; 0]);
+
+    // Words it can't read at the template's full size, and a box too narrow for a word at the size
+    // it needs, are no cut's to cure: said once, of the theme, however many verses and passages.
+    let mut narrow = Theme::builtin();
+    let at = narrow.bible_template_index();
+    narrow.templates[at].boxes.iter_mut().for_each(|style| (style.rect.w, style.min_size) = (260.0, 20.0));
+    for (theme, distance) in [(theme.clone(), 15.0), (Arc::new(narrow), 10.0)] {
+        let mut state = crate::home::HomeState::default();
+        state.bible.template = Some(sp_model::BIBLE_TEMPLATE);
+        state.bible.splits = crate::passage_split::Splits::starting(&theme, &egui::Context::default());
+        state.bible.splits.set_letters(a_tv(distance));
+        let decks = vec![passage(&state, &theme, None), passage(&state, &theme, None)];
+        let report = checked(Facts { decks, ..seen() }, bundled());
+        assert_eq!(codes(&report), ["theme_too_small"], "{distance} m");
+        assert_eq!(report.findings[0].goto, Goto::Theme(theme.id));
+        assert!(report.findings[0].fault.text().contains("Bible template"), "{}", report.findings[0].fault.text());
+    }
+    // As it is today: shown in a version of the theme with a lower box, words made small by it are
+    // missed, for passages are split by the usual template. Words too small in full are seen there too.
+    for (low, found) in [(true, vec![]), (false, vec!["theme_too_small"])] {
+        let mut theme = Theme::builtin();
+        let mut template = theme.templates[theme.bible_template_index()].clone();
+        template.id = Uuid::new_v4();
+        for style in &mut template.boxes {
+            style.min_size = 1.0;
+            if low { style.rect.h = 90.0 } else { style.size = 40.0 }
+        }
+        let version = sp_model::ThemeVersion { id: Uuid::new_v4(), name: "Low".to_owned(), templates: vec![template] };
+        let shown_in = Some(version.id);
+        theme.versions.push(version);
+        let theme = Arc::new(theme);
+        state.bible.splits = crate::passage_split::Splits::starting(&theme, &egui::Context::default());
+        state.bible.splits.set_letters(a_tv(10.0));
+        let deck = DeckUse { version: shown_in, ..passage(&state, &theme, None) };
+        assert_eq!(codes(&checked(Facts { decks: vec![deck], ..seen() }, bundled())), found);
+    }
+    state.bible.splits = crate::passage_split::Splits::starting(&theme, &egui::Context::default());
 
     // A screen with a theme of its own, and the stage, show those same slides.
     let mut strip = Theme { id: Uuid::new_v4(), ..Theme::builtin() };
@@ -523,6 +564,21 @@ fn a_slide_is_named_by_the_number_on_its_tile() {
     let Fault::WordsTooLong { slides, .. } = &report.findings[0].fault else { panic!("{:?}", report.findings) };
     assert_eq!(slides[0], 2, "the second tile");
     assert!(matches!(report.findings[0].goto, Goto::Item(0, Some(at)) if at <= chorus && at >= 2), "that very slide");
+}
+
+/// Under an arrangement the key goes to the slide with the lowest number named, wherever the song
+/// has it written.
+#[test]
+fn the_key_opens_the_first_slide_named_as_it_is_sung() {
+    let mut song = (*of_lines("Hymn", &[8, 4, 8])).clone();
+    let order = [2, 1, 0].map(|at| song.groups[at].id).to_vec();
+    let arrangement = sp_model::Arrangement { id: Uuid::new_v4(), name: "Sung".to_owned(), groups: order, auto: false };
+    song.arrangement = Some(arrangement.id);
+    song.arrangements.push(arrangement);
+    let report = in_hall(vec![asked(&Arc::new(song), a_tv(10.0))]);
+    let [finding] = report.findings.as_slice() else { panic!("{:?}", report.findings) };
+    assert!(finding.fault.text().contains("slides 1 and 3 are"), "{}", finding.fault.text());
+    assert_eq!(finding.goto, Goto::Item(0, Some(2)), "the slide sung first is written last");
 }
 
 #[test]
@@ -839,4 +895,310 @@ fn a_playlist_of_200_items_takes_a_few_seconds_at_most() {
         assert!(report.took < if live { LIMIT_WHILE_LIVE } else { LIMIT }, "{:?}", report.took);
     }
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// What a 75-inch TV asks for with the last row so many metres away.
+fn a_tv(distance: f32) -> Option<f32> {
+    let picture = sp_model::PictureSize::Diagonal(75.0 * 0.0254);
+    sp_model::LastRow { picture, distance }.letter_height((1920, 1080), sp_model::Placing::Whole)
+}
+
+/// The fonts that come with the app alone, so that words are as large on every computer.
+fn bundled() -> Tools {
+    Tools { fonts: Box::new(sp_render::Fonts::bundled_only), ..well() }
+}
+
+/// Slides of so many short lines each, one after another.
+fn of_lines(title: &str, lines: &[usize]) -> Arc<Presentation> {
+    let verse = |(at, lines): (usize, &usize)| format!("[Verse {}]\n{}", at + 1, "Amazing grace\n".repeat(*lines));
+    let song = song(title, &lines.iter().enumerate().map(verse).collect::<Vec<_>>().join("\n"));
+    assert_eq!(song.slide_count(), lines.len(), "a slide for each");
+    song
+}
+
+fn asked(song: &Arc<Presentation>, letters: Option<f32>) -> DeckUse {
+    DeckUse { last_row: letters, ..deck(0, song) }
+}
+
+fn in_hall(decks: Vec<DeckUse>) -> Report {
+    checked(Facts { decks, ..seen() }, bundled())
+}
+
+/// At 10 m words must be 70 high: four lines are and eight aren't, said in one line for the song,
+/// with a slide switched off passed over. With no measures the reply is what it always was.
+#[test]
+fn a_songs_slides_the_last_row_cant_read_are_named_in_one_line() {
+    let song = of_lines("Grace", &[4, 8, 4, 8, 8]);
+    let report = in_hall(vec![asked(&song, a_tv(10.0)), asked(&song, a_tv(10.0))]);
+    let [finding] = report.findings.as_slice() else { panic!("{:?}", report.findings) };
+    assert_eq!((finding.fault.code(), finding.fault.level()), ("hard_to_read", Level::Look));
+    let said = finding.fault.text();
+    assert!(said.contains("slides 2, 4 and 5 are hard to read from the last row"), "{said}");
+    assert!(said.ends_with(" Put fewer lines on a slide."), "{said}");
+    assert_eq!(finding.goto, Goto::Item(0, Some(1)));
+    not_good(&report, "words the last row can't read");
+
+    let mut off = (*song).clone();
+    off.groups[1].slides[0].enabled = false;
+    let report = in_hall(vec![asked(&Arc::new(off), a_tv(10.0))]);
+    let said = report.findings[0].fault.text();
+    assert!(said.contains("slides 4 and 5 are"), "{said}");
+
+    // Two songs have a line each in the window; more have one, with their names and what to do.
+    let songs = |titles: &[&str]| {
+        let song = |(at, title): (usize, &&str)| DeckUse {
+            goto: Goto::Item(at, None),
+            ..asked(&of_lines(title, &[4, 8, 8]), a_tv(10.0))
+        };
+        in_hall(titles.iter().enumerate().map(song).collect())
+    };
+    let lines = songs(&["One", "Two"]).lines();
+    assert!(lines.len() == 2 && lines.iter().all(|line| line.text.contains("slides 2 and 3 are")), "{lines:?}");
+    let report = songs(&["One", "Two", "Three", "Four"]);
+    let lines = report.lines();
+    let [line] = lines.as_slice() else { panic!("{lines:?}") };
+    let names = ["One", "Two", "Three", "Four"].map(crate::i18n::quoted);
+    let all = format!(
+        "4 items have slides that are hard to read from the last row: {}, {}, {} and {}.",
+        names[0], names[1], names[2], names[3]
+    ) + " Put fewer lines on a slide.";
+    assert_eq!((line.text.as_str(), line.goto), (all.as_str(), Goto::Item(0, Some(1))));
+    assert_eq!(report.reply(Reader::Computer).text.matches("slides 2 and 3 are").count(), 4, "`sp` has them all");
+
+    // Of forty, the first eight; and where they need different things, what helps them all.
+    let many = |cure: &dyn Fn(usize) -> Cure| {
+        let fault = |at| Fault::HardToRead { name: format!("Song {at}"), slides: vec![2], cure: cure(at) };
+        let findings = (1..=40).map(|at| Finding { fault: fault(at), goto: Goto::Item(at, Some(1)) }).collect();
+        let lines = Report { findings, ..Report::default() }.lines();
+        let [line] = lines.as_slice() else { panic!("{lines:?}") };
+        line.text.clone()
+    };
+    let said = many(&|_| Cure::ShorterLines);
+    assert!(said.starts_with("40 items have slides") && said.contains("Song 8") && !said.contains("Song 9"), "{said}");
+    assert!(said.ends_with(" and 32 more. Break the long lines in two."), "{said}");
+    let said = many(&|at| if at == 40 { Cure::FewerLines } else { Cure::ShorterLines });
+    assert!(said.ends_with(" Put fewer lines on a slide, or break long lines in two."), "{said}");
+    let said = many(&|at| if at == 40 { Cure::LargerWords } else { Cure::ShorterLines });
+    assert!(said.ends_with(" break long lines in two, or make the words larger."), "{said}");
+
+    let report = in_hall(vec![asked(&song, None)]);
+    assert!(report.all_good(), "{:?}", report.findings);
+    assert_eq!(codes(&in_hall(vec![asked(&song, a_tv(5.0))])), [""; 0], "a smaller room");
+}
+
+/// The report is taken back when a screen is given measures.
+#[test]
+fn a_last_row_given_or_moved_takes_the_report_back() {
+    let song = of_lines("Grace", &[4]);
+    let basis = |letters| Facts { decks: vec![asked(&song, letters)], ..seen() }.basis();
+    assert!(basis(None) == basis(None) && basis(a_tv(10.0)) == basis(a_tv(10.0)));
+    assert!(basis(None) != basis(a_tv(10.0)) && basis(a_tv(10.0)) != basis(a_tv(12.0)));
+}
+
+/// A second language that is too small at its full size is the theme's to mend: said once, and of no
+/// song.
+#[test]
+fn words_the_theme_has_too_small_are_said_once_about_the_theme() {
+    let two = |title: &str| {
+        let mut song = (*of_lines(title, &[2, 2])).clone();
+        for slide in song.groups.iter_mut().flat_map(|group| &mut group.slides) {
+            slide.objects.push(sp_model::Object::text(sp_model::Role::translation(), "О, благодать"));
+        }
+        asked(&Arc::new(song), a_tv(10.0))
+    };
+    let report = in_hall(vec![two("One"), two("Two"), two("Three")]);
+    assert_eq!(codes(&report), ["theme_too_small"]);
+    let Finding { fault, goto } = &report.findings[0];
+    assert_eq!((fault.level(), *goto), (Level::Look, Goto::Theme(Theme::builtin().id)));
+    assert_eq!(fault.text(), "The second language is too small for the last row. Make it larger in the theme.");
+    // Two themes are told apart by their names.
+    let other = Arc::new(Theme { id: Uuid::new_v4(), name: "Evening".to_owned(), ..Theme::builtin() });
+    let report = in_hall(vec![two("One"), DeckUse { theme: other.clone(), ..two("Two") }]);
+    let said: Vec<String> = report.findings.iter().map(|finding| finding.fault.text()).collect();
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(said[0].ends_with(&format!("in the theme {}.", crate::i18n::quoted(&Theme::builtin().name))), "{said:?}");
+    assert!(said[1].ends_with(&format!("in the theme {}.", crate::i18n::quoted("Evening"))), "{said:?}");
+    assert_eq!(report.findings[1].goto, Goto::Theme(other.id));
+    // Both languages where the hall is longer still, each once.
+    let far = |title| DeckUse { last_row: a_tv(15.0), ..two(title) };
+    assert_eq!(codes(&in_hall(vec![far("One"), far("Two")])), ["theme_too_small"; 2]);
+}
+
+/// Two lines as long as the box is wide are kept on one row each by smaller words: fewer lines help
+/// nothing there, shorter ones do. A song with both kinds of slides is told of both.
+#[test]
+fn long_lines_are_told_apart_from_many() {
+    let long = "Praise God, from whom all blessings flow, praise Him, all creatures here below";
+    let cut = &long[..50];
+    let report = |words: String| in_hall(vec![asked(&song("Doxology", &words), a_tv(12.0))]);
+    let said = |report: Report| {
+        let [finding] = report.findings.as_slice() else { panic!("{:?}", report.findings) };
+        finding.fault.text()
+    };
+    let two = format!("[Verse 1]\n{cut}\n{cut}");
+    let many = format!("[Verse 2]\n{}", "Praise God\n".repeat(8));
+    assert!(
+        said(report(two.clone())).ends_with("slide 1 is hard to read from the last row. Break the long lines in two.")
+    );
+    assert!(said(report(many.clone())).ends_with(" Put fewer lines on a slide."));
+    let both = said(report(format!("{two}\n\n{many}")));
+    assert!(both.ends_with(" Put fewer lines on a slide, or break long lines in two."), "{both}");
+    // Words written as one line have no fewer lines to be put in.
+    let one = format!("[Verse 3]\n{}", "Praise God from whom all blessings flow ".repeat(12).trim_end());
+    let alone = said(report(one.clone()));
+    assert!(alone.ends_with(" Put fewer words on a slide."), "{alone}");
+    let all = said(report(format!("{two}\n\n{many}\n\n{one}")));
+    assert!(all.ends_with(" Put fewer words on a slide, or break long lines in two."), "{all}");
+    // What it says helps: the same words with each line broken in two.
+    let (first, second) = cut.split_at(cut[..26].rfind(' ').expect("a space"));
+    let broken = format!("[Verse 1]\n{first}\n{second}\n{first}\n{second}");
+    assert_eq!(codes(&report(broken)), [""; 0]);
+}
+
+/// The verses of a third Bible are in a box of the template's own, and the room reads them too.
+#[test]
+fn a_verse_in_a_box_of_its_own_is_measured() {
+    let role = sp_model::Role("es-verse".to_owned());
+    let row = |bible: &str, verse: &str| crate::service::SavedRow {
+        bible: bible.to_owned(),
+        verse: Some(verse.to_owned()),
+        reference: None,
+    };
+    let saved = crate::service::SavedPassage {
+        lookup: "John 11:35".to_owned(),
+        numbering: None,
+        counted_by: None,
+        rows: vec![row("kjv", "primary"), row("web", &role.0)],
+        show_verse_numbers: false,
+        break_on_new_verse: false,
+        display_translation: false,
+        reference_style: "verse".to_owned(),
+        show_with: None,
+    };
+    for (size, found) in [(40.0, vec!["theme_too_small"]), (96.0, vec![])] {
+        let mut theme = Theme::builtin();
+        let at = theme.bible_template_index();
+        let mut own = theme.templates[at].boxes[0].clone();
+        (own.role, own.size, own.min_size, own.scaling) = (role.clone(), size, 20.0, sp_model::Scaling::TextDown);
+        (own.rect.x, own.rect.w, own.rect.h) = (120.0, 1680.0, 300.0);
+        theme.templates[at].boxes.push(own);
+        let theme = Arc::new(theme);
+        let mut state = crate::home::HomeState::default();
+        state.bible.boxes = crate::home::layout_boxes(&theme, at);
+        state.bible.template = Some(sp_model::BIBLE_TEMPLATE);
+        state.bible.splits = crate::passage_split::Splits::starting(&theme, &egui::Context::default());
+        state.bible.splits.set_letters(a_tv(10.0));
+        let deck = DeckUse {
+            goto: Goto::Item(0, None),
+            own: true,
+            name: "John 11:35".to_owned(),
+            deck: Deck::Passage(Box::new(state.bible.passage_to_make(&saved))),
+            theme,
+            version: None,
+            screen: None,
+            last_row: None,
+        };
+        let report = in_hall(vec![deck]);
+        assert_eq!(codes(&report), found, "at {size}");
+        assert!(report.findings.iter().all(|finding| finding.fault.text().contains("Bible words")));
+    }
+}
+
+/// The theme with its main words at another size.
+fn sized(size: f32) -> Theme {
+    let mut theme = Theme { id: Uuid::new_v4(), name: format!("Size {size}"), ..Theme::builtin() };
+    for style in theme.templates.iter_mut().flat_map(|template| &mut template.boxes) {
+        if style.role == sp_model::Role::primary() {
+            style.size = size;
+        }
+    }
+    theme
+}
+
+/// A theme whose full size is a little less than the last row needs gets its one line, not one for
+/// every song whose words were made a step smaller to fit.
+#[test]
+fn a_theme_just_too_small_is_said_and_not_its_songs() {
+    let theme = Arc::new(sized(68.0));
+    let song = |title| DeckUse { theme: theme.clone(), ..asked(&of_lines(title, &[2, 7, 8]), a_tv(10.0)) };
+    let report = in_hall(vec![song("One"), song("Two"), song("Three")]);
+    assert_eq!(codes(&report), ["theme_too_small"], "{:?}", report.findings);
+}
+
+/// Words a theme has a box of their own for, as a copyright line, are no words the room reads along
+/// with, along the bottom or elsewhere.
+#[test]
+fn a_copyright_line_in_a_box_of_its_own_is_passed_over() {
+    let role = sp_model::Role("copyright".to_owned());
+    for y in [1000.0, 60.0] {
+        let mut theme = Theme::builtin();
+        for template in &mut theme.templates {
+            let mut style =
+                template.boxes.first().cloned().unwrap_or_else(|| Theme::builtin().templates[0].boxes[0].clone());
+            (style.role, style.size, style.min_size) = (role.clone(), 30.0, 20.0);
+            (style.rect.y, style.rect.h) = (y, 60.0);
+            template.boxes.push(style);
+        }
+        let mut song = (*of_lines("Grace", &[2])).clone();
+        song.groups[0].slides[0].objects.push(sp_model::Object::text(role.clone(), "Public domain"));
+        let deck = DeckUse { theme: Arc::new(theme), ..asked(&Arc::new(song), a_tv(10.0)) };
+        assert_eq!(codes(&in_hall(vec![deck])), [""; 0], "at {y}");
+    }
+}
+
+/// The slides of a PowerPoint file, as they come in: the one with small words is named, and told
+/// nothing of the theme, which doesn't give their size. Its footer, and a page that is a picture,
+/// are passed over.
+#[test]
+fn a_powerpoint_files_words_are_measured_and_pictures_are_passed_over() {
+    let mut save = |_: &[u8], _: &str, _: Option<[f32; 4]>| Ok(("picture.png".to_owned(), 2));
+    let bytes = crate::pptx::tests::sample();
+    let mut slides = crate::pptx::read(&bytes, "Sample.pptx", 300, &mut save, &|| false).expect("read").slides;
+    // Where a deck's footer comes in.
+    let footer = |y: f32| {
+        let mut object = sp_model::Object::text(sp_model::Role::primary(), "Our Church, 2026");
+        object.role = None;
+        object.frame = Some(sp_model::SlideRect { x: 640.0, y, w: 640.0, h: 58.0 });
+        if let sp_model::ObjectKind::Text { style, .. } = &mut object.kind {
+            style.size = Some(24.0);
+        }
+        object
+    };
+    slides[0].objects.push(footer(1001.0));
+    let mut made = (*of_lines("Sermon", &[1])).clone();
+    made.groups[0].slides = slides;
+    // (The file's own fonts aren't here, which is said too.)
+    let hard = |made: &Presentation| {
+        let mut found = in_hall(vec![asked(&Arc::new(made.clone()), a_tv(10.0))]).findings;
+        found.retain(|finding| finding.fault.code() != "font_missing");
+        let [finding] = found.as_slice() else { panic!("{found:?}") };
+        assert_eq!(finding.fault.code(), "hard_to_read");
+        finding.fault.text()
+    };
+    // There is room for larger words in its box.
+    let said = hard(&made);
+    assert!(said.contains("slide 2 is hard to read") && said.ends_with(" Make the words larger."), "{said}");
+    // In one no larger than its words, making them larger isn't all there is to do.
+    let mut tight = made.clone();
+    for object in &mut tight.groups[0].slides[1].objects {
+        if let (sp_model::ObjectKind::Text { .. }, Some(frame)) = (&object.kind, &mut object.frame) {
+            frame.h = 130.0;
+        }
+    }
+    let said = hard(&tight);
+    assert!(said.contains("slide 2 is hard to read") && said.contains("fewer lines on a slide, break"), "{said}");
+    // The same words higher up are words like any other.
+    made.groups[0].slides[0].objects.push(footer(500.0));
+    let said = hard(&made);
+    assert!(said.contains("slides 1 and 2"), "{said}");
+}
+
+/// `sp` is answered in English whatever the window speaks, the slides' numbers with it.
+#[test]
+fn slides_hard_to_read_are_said_in_the_windows_language_and_in_english_to_sp() {
+    let fault = Fault::HardToRead { name: "Grace".to_owned(), slides: vec![2, 5], cure: Cure::ShorterLines };
+    let said = with_language(Language::Russian, || fault.text());
+    assert!(said.contains("слайды 2 и 5") && said.contains("с последнего ряда"), "{said}");
+    let english = english_of(&said);
+    assert!(english.contains("slides 2 and 5 are hard to read from the last row. Break the long"), "{english}");
 }
