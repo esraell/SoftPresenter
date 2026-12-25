@@ -4726,15 +4726,23 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
 - **The Bible on a phone.** On a phone, Service has a **Bible** key. A reference typed there, in any
   of the app's languages, is looked up with `bible text`, which leaves the Bible page at the
   computer as it is, and its verses are listed in the translations chosen at the computer. Nothing
-  goes on screen before **Show** (`bible REFERENCE --show --expect MARK`). Show puts up the passage
-  that was read there, never another the same words have come to name since (another language typed
+  goes on screen before a verse is tapped or **Show** is (`bible REFERENCE --show --expect MARK`). A tap on a
+  verse shows it, and Next goes on from it through the chapter. With Settings › Keys' Show a slide with on
+  A Double-Click, the first tap lights the verse's border and the next on the same verse shows it; a line
+  at the foot says which. A finger that moves, that scrolls the list or only stops it as it runs on, or is
+  held longer than 0.8 seconds shows nothing. The verse is looked up first and goes up by the mark of that
+  look-up, only if it still reads as it did under the finger. A room's phone has the verses to read, without keys, while
+  the main desk has the room. Show puts up the whole passage, from its first verse, and is there until one
+  of the verses listed is on screen. What goes up is what
+  was read there, never another the same words have come to name since (another language typed
   at the computer, whose Bible numbers the Psalms differently, or other translations chosen): then
   nothing goes on screen, the page says so and looks the passage up again. Show is there only for the passage the
   field names, and not while another is looked up. A look-up with no answer after 6 seconds says so,
-  and one that fails leaves the passage open. The verse on screen is marked, and a line above Show
+  and one that fails leaves the passage open. The verse on screen is marked, and a line at the foot
   says what Next does: it goes on through the chapter and names the verse it brings, brings
   the item lined up, or changes nothing at the end. A reference typed in the phone's search box has a
-  row that opens this page and looks it up, and Enter does the same.
+  row that opens this page and looks it up, and Enter does the same. While a passage from outside the
+  playlist is on screen, the key over the words on Remote reads **All verses** and opens its chapter here, at the verse on screen.
 - **The Bible at a computer's width.** In a wide window the remote page's **Bible** view finds and
   shows passages by the same rules and with the same mark as on a phone. A reference is looked up on
   Enter or **Look Up**; a book's name alone opens its first chapter, and other words are searched for
@@ -4746,7 +4754,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   brings it back from under announcements. The verse with the ring and the one on screen, in orange, look
   different and can be two verses at once. The verse is looked up first and goes up by the mark of that look-up, and
   only if it still reads as it did under the pointer; if not, it is opened to be read. Only a plain click
-  counts, or a tap, which may wobble more than a mouse may (16 pixels, not 6): a drag, a press held longer than 0.8 seconds, a click with ⌘ or Control, one that closes a menu or brings the
+  counts, or a tap, which may wobble more than a mouse may (16 pixels, not 6): a drag, a finger that only stops the page as it scrolls on, a press held longer than 0.8 seconds, a click with ⌘ or Control, one that closes a menu or brings the
   window to the front, or one no pointer made, only looks the verse up. Shift-click looks up the verses
   from the one open to it, and the verse keys at the left only look up. A verse that goes up partly or wholly out of view, at the
   foot or the top, is scrolled just into it, unless the operator is scrolling. A passage looked up has the ring on its
@@ -4758,7 +4766,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   such a press unless a slide is on screen when it comes (`next --going-on`), also when a clear made elsewhere
   hasn't reached the page yet. A Next pressed before the app has answered waits for the
   answer and goes on from the passage, or is dropped if it isn't on screen by then, and a key held down puts the passage
-  up and stays there. A phone's Bible page has its **Show** in place of the ring and the clicks: with nothing on
+  up and stays there. A phone's Bible page has its taps and its **Show** in place of the ring and the clicks: with nothing on
   screen, Space puts its passage up; otherwise Space is Next, by the same `--going-on`. The left column has the books,
   chapters and verses as keys or lists, named in the language of the passage, or the history
   (`bible history`). **Add to Playlist** puts the passage in the playlist in front, a right-click in

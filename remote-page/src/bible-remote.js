@@ -38,8 +38,10 @@ function brBook(name) {
 // is one row. They are numbered as the passage's name is, in the numbering of the language typed, when the chapter's name counts
 // as many verses as there are; else as the first translation numbers them, and then a verse is asked for by the slides' own name.
 function brRows() {
-  const f = phBR().found; if (!f) return [];
-  const from = brHolds(brNow.chapter, f) ? brNow.chapter : f, rows = [];
+  const f = phBR().found; return f ? brRowsOf(brHolds(brNow.chapter, f) ? brNow.chapter : f, f) : [];
+}
+function brRowsOf(from, f) {
+  const rows = [];
   for (const sl of from.slides) { const last = rows[rows.length - 1]; if (last && last.group === sl.group) last.slides.push(sl); else rows.push({ group: sl.group, slides: [sl] }); }
   const p = brPlace(from.passage), counted = p && p.to - p.from + 1 === rows.length;
   rows.forEach((row, k) => { row.label = counted ? String(p.from + k) : phBVerseOf(row.group); row.place = counted ? p : null; row.on = f.slides.some(sl => sl.group === row.group); });
@@ -126,8 +128,8 @@ function brBody(m, f) {
 }
 // A verse that has just gone up is brought into view: down from under what stays at the top, or up clear of the fade at the foot, just so
 // far and no further, and never so far up that its first line goes under the top. The page isn't moved while the operator scrolls it: a scroll that comes with a wheel or a finger, or
-// runs on from one. Those the page makes itself, or the browser as something above grows, aren't theirs.
-for (const how of ['wheel', 'touchmove', 'scroll']) document.addEventListener(how, e => { if (!(e.target instanceof Element) || !e.target.closest('#slides')) return;
+// runs on from one. Those the page makes itself, or the browser as something above grows, aren't theirs. (The phone's list of verses is watched too, for brPress.)
+for (const how of ['wheel', 'touchmove', 'scroll']) document.addEventListener(how, e => { if (!(e.target instanceof Element) || !e.target.closest('#slides, #phBible')) return;
   const now = Date.now(); if (how !== 'scroll') brNow.turned = now; else if (now - Math.max(brNow.turned, brNow.scrolled) < 200) brNow.scrolled = now; }, { capture: true, passive: true });
 function brClear() {
   const box = $('slides'), top = box && box.querySelector('.bn-top'), el = box && box.querySelector('#brBody .live'); if (!el || !top || pointerHeld || Date.now() - brNow.scrolled < 400) return;
@@ -169,13 +171,14 @@ A.brPick = ([n], el, ev) => { const rows = brRows(), k = +n; if (!rows[k]) retur
 // What a press was, for a click that changes the screens: begun on the verse, not dragged, not held longer than the app takes for a
 // click, no menu open over the page (the click closes that), and not the one that brought the window to the front.
 // A finger or a pen wobbles more than a mouse, so it has more room (still, touch: pixels).
-const brPress = { on: null, at: 0, x: 0, y: 0, still: 6, moved: false, away: false, front: -1e6 }, BR_CLICK = { within: 500, held: 800, still: 6, touch: 16, front: 300 }, brFar = e => Math.hypot(e.clientX - brPress.x, e.clientY - brPress.y) > brPress.still;
+// A finger put down on a list that still runs on from a swipe stops it, and one that scrolls it even a little is reading: neither shows a verse (stops, run: ms).
+const brPress = { on: null, at: 0, x: 0, y: 0, still: 6, moved: false, away: false, stops: false, front: -1e6 }, BR_CLICK = { within: 500, held: 800, still: 6, touch: 16, front: 300, run: 150 }, brFar = e => Math.hypot(e.clientX - brPress.x, e.clientY - brPress.y) > brPress.still;
 window.addEventListener('blur', () => { brPress.away = true; }); window.addEventListener('focus', () => { brPress.away = false; brPress.front = Date.now(); });
-document.addEventListener('pointerdown', e => { const now = Date.now(), bare = !brPress.away && now - brPress.front >= BR_CLICK.front && e.button === 0 && !state.menu && !state.sheet && !state.notesOpen && $('found').hidden;
-  Object.assign(brPress, { on: bare && e.target.closest ? e.target.closest('#brBody [data-a]') : null, at: now, x: e.clientX, y: e.clientY, still: e.pointerType === 'touch' || e.pointerType === 'pen' ? BR_CLICK.touch : BR_CLICK.still, moved: false }); }, true);
+document.addEventListener('pointerdown', e => { const now = Date.now(), bare = !brPress.away && now - brPress.front >= BR_CLICK.front && e.button === 0 && !state.menu && !state.sheet && !state.notesOpen && $('found').hidden, finger = e.pointerType === 'touch' || e.pointerType === 'pen';
+  Object.assign(brPress, { on: bare && e.target.closest ? e.target.closest('#brBody [data-a], #phBMid [data-a^="phBTap:"]') : null, at: now, x: e.clientX, y: e.clientY, still: finger ? BR_CLICK.touch : BR_CLICK.still, moved: false, stops: finger && now - brNow.scrolled < BR_CLICK.run }); }, true);
 document.addEventListener('pointermove', e => { if (brPress.on && brFar(e)) brPress.moved = true; }, true);
 const brPlain = (el, ev) => { const p = brPress, on = p.on; p.on = null;      // one press, one click
-  return !!ev && !!on && on === el && !p.moved && !brFar(ev) && Date.now() - p.at <= BR_CLICK.held && !(ev.shiftKey || ev.metaKey || ev.ctrlKey || ev.altKey) && (window.getSelection() || { isCollapsed: true }).isCollapsed; };
+  return !!ev && !!on && on === el && !p.moved && !p.stops && !(p.still === BR_CLICK.touch && brNow.scrolled > p.at) && !brFar(ev) && Date.now() - p.at <= BR_CLICK.held && !(ev.shiftKey || ev.metaKey || ev.ctrlKey || ev.altKey) && (window.getSelection() || { isCollapsed: true }).isCollapsed; };
 // A plain click on a verse. One click: it goes up. A double-click (or not told which): the first click rings it, and the next on the same
 // verse puts it up, for as long as nothing else has been looked up (two_clicks_do, in key_table.rs); a verse ringed as it was found hasn't
 // been clicked yet. The verse on the screens is no exception: shown again, it changes nothing, or comes back from under announcements. The second

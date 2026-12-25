@@ -5900,6 +5900,7 @@ const REMOTE_WORDS = {
    },
    "All Media": "Alle Medien",
    "All slides": "Alle Folien",
+   "All verses": "Alle Verse",
    "All Songs": "Alle Lieder",
    "Also on screen:": "Außerdem live:",
    "An empty place": "Ein Platzhalter",
@@ -6511,6 +6512,8 @@ const REMOTE_WORDS = {
    "Lists": "Listen",
    "Right-click for another playlist": "Rechtsklick für einen anderen Ablauf",
    "Look up a passage and press Show to put it on screen.": "Schlage eine Bibelstelle nach und drücke „Zeigen“, um sie auf den Bildschirm zu bringen.",
+   "Tap a verse to show it.": "Tippe auf einen Vers, um ihn zu zeigen.",
+   "Tap a verse, then tap it again to show it.": "Tippe auf einen Vers und dann noch einmal darauf, um ihn zu zeigen.",
    "Look up a passage, then click a verse to put it on screen.": "Schlage eine Bibelstelle nach und klicke dann auf einen Vers, um ihn auf den Bildschirm zu bringen.",
    "Look up a passage, then click a verse twice to put it on screen.": "Schlage eine Bibelstelle nach und klicke dann zweimal auf einen Vers, um ihn auf den Bildschirm zu bringen.",
    "Click a verse to put it on screen. Space and the arrows go on through the chapter.": "Klicke auf einen Vers, um ihn auf die Bildschirme zu bringen. Mit der Leertaste und den Pfeiltasten geht es weiter durchs Kapitel.",
@@ -6940,6 +6943,7 @@ const REMOTE_WORDS = {
    },
    "All Media": "Todo",
    "All slides": "Todas las diapositivas",
+   "All verses": "Todos los versículos",
    "All Songs": "Todas las canciones",
    "Also on screen:": "También en pantalla:",
    "An empty place": "Un hueco",
@@ -7551,6 +7555,8 @@ const REMOTE_WORDS = {
    "Lists": "Listas",
    "Right-click for another playlist": "Clic derecho para otra lista",
    "Look up a passage and press Show to put it on screen.": "Busca un pasaje y pulsa «Mostrar» para ponerlo en pantalla.",
+   "Tap a verse to show it.": "Toca un versículo para mostrarlo.",
+   "Tap a verse, then tap it again to show it.": "Toca un versículo y tócalo otra vez para mostrarlo.",
    "Look up a passage, then click a verse to put it on screen.": "Busca un pasaje y haz clic en un versículo para ponerlo en pantalla.",
    "Look up a passage, then click a verse twice to put it on screen.": "Busca un pasaje y haz clic dos veces en un versículo para ponerlo en pantalla.",
    "Click a verse to put it on screen. Space and the arrows go on through the chapter.": "Haz clic en un versículo para ponerlo en pantalla. Espacio y las flechas siguen por el capítulo.",
@@ -7980,6 +7986,7 @@ const REMOTE_WORDS = {
    },
    "All Media": "Все медиа",
    "All slides": "Все слайды",
+   "All verses": "Все стихи",
    "All Songs": "Все песни",
    "Also on screen:": "Также на экране:",
    "An empty place": "Пустое место",
@@ -8591,6 +8598,8 @@ const REMOTE_WORDS = {
    "Lists": "Списки",
    "Right-click for another playlist": "Другой список — правой кнопкой мыши",
    "Look up a passage and press Show to put it on screen.": "Найдите отрывок и нажмите «Показать», чтобы вывести его на экран.",
+   "Tap a verse to show it.": "Коснитесь стиха, чтобы показать его.",
+   "Tap a verse, then tap it again to show it.": "Коснитесь стиха, затем ещё раз, чтобы показать его.",
    "Look up a passage, then click a verse to put it on screen.": "Найдите отрывок и щёлкните стих, чтобы вывести его на экран.",
    "Look up a passage, then click a verse twice to put it on screen.": "Найдите отрывок и щёлкните стих дважды, чтобы вывести его на экран.",
    "Click a verse to put it on screen. Space and the arrows go on through the chapter.": "Нажмите на стих, чтобы вывести его на экран. Пробел и стрелки ведут дальше по главе.",
@@ -9020,6 +9029,7 @@ const REMOTE_WORDS = {
    },
    "All Media": "Усі медіа",
    "All slides": "Усі слайди",
+   "All verses": "Усі вірші",
    "All Songs": "Усі пісні",
    "Also on screen:": "Також на екрані:",
    "An empty place": "Порожнє місце",
@@ -9631,6 +9641,8 @@ const REMOTE_WORDS = {
    "Lists": "Списки",
    "Right-click for another playlist": "Інший список — правою кнопкою миші",
    "Look up a passage and press Show to put it on screen.": "Знайдіть уривок і натисніть «Показати», щоб вивести його на екран.",
+   "Tap a verse to show it.": "Торкніться вірша, щоб показати його.",
+   "Tap a verse, then tap it again to show it.": "Торкніться вірша, а потім ще раз, щоб показати його.",
    "Look up a passage, then click a verse to put it on screen.": "Знайдіть уривок і клацніть вірш, щоб вивести його на екран.",
    "Look up a passage, then click a verse twice to put it on screen.": "Знайдіть уривок і клацніть вірш двічі, щоб вивести його на екран.",
    "Click a verse to put it on screen. Space and the arrows go on through the chapter.": "Клацніть вірш, щоб показати його на екрані. Пробіл і стрілки ведуть далі розділом.",
@@ -11167,8 +11179,10 @@ function brBook(name) {
 // is one row. They are numbered as the passage's name is, in the numbering of the language typed, when the chapter's name counts
 // as many verses as there are; else as the first translation numbers them, and then a verse is asked for by the slides' own name.
 function brRows() {
-  const f = phBR().found; if (!f) return [];
-  const from = brHolds(brNow.chapter, f) ? brNow.chapter : f, rows = [];
+  const f = phBR().found; return f ? brRowsOf(brHolds(brNow.chapter, f) ? brNow.chapter : f, f) : [];
+}
+function brRowsOf(from, f) {
+  const rows = [];
   for (const sl of from.slides) { const last = rows[rows.length - 1]; if (last && last.group === sl.group) last.slides.push(sl); else rows.push({ group: sl.group, slides: [sl] }); }
   const p = brPlace(from.passage), counted = p && p.to - p.from + 1 === rows.length;
   rows.forEach((row, k) => { row.label = counted ? String(p.from + k) : phBVerseOf(row.group); row.place = counted ? p : null; row.on = f.slides.some(sl => sl.group === row.group); });
@@ -11255,8 +11269,8 @@ function brBody(m, f) {
 }
 // A verse that has just gone up is brought into view: down from under what stays at the top, or up clear of the fade at the foot, just so
 // far and no further, and never so far up that its first line goes under the top. The page isn't moved while the operator scrolls it: a scroll that comes with a wheel or a finger, or
-// runs on from one. Those the page makes itself, or the browser as something above grows, aren't theirs.
-for (const how of ['wheel', 'touchmove', 'scroll']) document.addEventListener(how, e => { if (!(e.target instanceof Element) || !e.target.closest('#slides')) return;
+// runs on from one. Those the page makes itself, or the browser as something above grows, aren't theirs. (The phone's list of verses is watched too, for brPress.)
+for (const how of ['wheel', 'touchmove', 'scroll']) document.addEventListener(how, e => { if (!(e.target instanceof Element) || !e.target.closest('#slides, #phBible')) return;
   const now = Date.now(); if (how !== 'scroll') brNow.turned = now; else if (now - Math.max(brNow.turned, brNow.scrolled) < 200) brNow.scrolled = now; }, { capture: true, passive: true });
 function brClear() {
   const box = $('slides'), top = box && box.querySelector('.bn-top'), el = box && box.querySelector('#brBody .live'); if (!el || !top || pointerHeld || Date.now() - brNow.scrolled < 400) return;
@@ -11298,13 +11312,14 @@ A.brPick = ([n], el, ev) => { const rows = brRows(), k = +n; if (!rows[k]) retur
 // What a press was, for a click that changes the screens: begun on the verse, not dragged, not held longer than the app takes for a
 // click, no menu open over the page (the click closes that), and not the one that brought the window to the front.
 // A finger or a pen wobbles more than a mouse, so it has more room (still, touch: pixels).
-const brPress = { on: null, at: 0, x: 0, y: 0, still: 6, moved: false, away: false, front: -1e6 }, BR_CLICK = { within: 500, held: 800, still: 6, touch: 16, front: 300 }, brFar = e => Math.hypot(e.clientX - brPress.x, e.clientY - brPress.y) > brPress.still;
+// A finger put down on a list that still runs on from a swipe stops it, and one that scrolls it even a little is reading: neither shows a verse (stops, run: ms).
+const brPress = { on: null, at: 0, x: 0, y: 0, still: 6, moved: false, away: false, stops: false, front: -1e6 }, BR_CLICK = { within: 500, held: 800, still: 6, touch: 16, front: 300, run: 150 }, brFar = e => Math.hypot(e.clientX - brPress.x, e.clientY - brPress.y) > brPress.still;
 window.addEventListener('blur', () => { brPress.away = true; }); window.addEventListener('focus', () => { brPress.away = false; brPress.front = Date.now(); });
-document.addEventListener('pointerdown', e => { const now = Date.now(), bare = !brPress.away && now - brPress.front >= BR_CLICK.front && e.button === 0 && !state.menu && !state.sheet && !state.notesOpen && $('found').hidden;
-  Object.assign(brPress, { on: bare && e.target.closest ? e.target.closest('#brBody [data-a]') : null, at: now, x: e.clientX, y: e.clientY, still: e.pointerType === 'touch' || e.pointerType === 'pen' ? BR_CLICK.touch : BR_CLICK.still, moved: false }); }, true);
+document.addEventListener('pointerdown', e => { const now = Date.now(), bare = !brPress.away && now - brPress.front >= BR_CLICK.front && e.button === 0 && !state.menu && !state.sheet && !state.notesOpen && $('found').hidden, finger = e.pointerType === 'touch' || e.pointerType === 'pen';
+  Object.assign(brPress, { on: bare && e.target.closest ? e.target.closest('#brBody [data-a], #phBMid [data-a^="phBTap:"]') : null, at: now, x: e.clientX, y: e.clientY, still: finger ? BR_CLICK.touch : BR_CLICK.still, moved: false, stops: finger && now - brNow.scrolled < BR_CLICK.run }); }, true);
 document.addEventListener('pointermove', e => { if (brPress.on && brFar(e)) brPress.moved = true; }, true);
 const brPlain = (el, ev) => { const p = brPress, on = p.on; p.on = null;      // one press, one click
-  return !!ev && !!on && on === el && !p.moved && !brFar(ev) && Date.now() - p.at <= BR_CLICK.held && !(ev.shiftKey || ev.metaKey || ev.ctrlKey || ev.altKey) && (window.getSelection() || { isCollapsed: true }).isCollapsed; };
+  return !!ev && !!on && on === el && !p.moved && !p.stops && !(p.still === BR_CLICK.touch && brNow.scrolled > p.at) && !brFar(ev) && Date.now() - p.at <= BR_CLICK.held && !(ev.shiftKey || ev.metaKey || ev.ctrlKey || ev.altKey) && (window.getSelection() || { isCollapsed: true }).isCollapsed; };
 // A plain click on a verse. One click: it goes up. A double-click (or not told which): the first click rings it, and the next on the same
 // verse puts it up, for as long as nothing else has been looked up (two_clicks_do, in key_table.rs); a verse ringed as it was found hasn't
 // been clicked yet. The verse on the screens is no exception: shown again, it changes nothing, or comes back from under announcements. The second
@@ -11554,7 +11569,7 @@ A.phBible = () => { phGo('bible'); phBibleDraw(); };
 // PROPOSED, 21 December (the owner: "Yes, please build this ... Put it inside Service, as a key with the word Bible"): the Bible
 // on the remote page. A reference typed in any of the app's languages (John 3:16, Johannes 3,16, Иоанна 3:16) is looked up with
 // bible text alone, which leaves the Bible page at the computer as it is; its verses are listed in the translations the computer
-// has chosen, and nothing reaches the screens until Show (bible … --show, sent from that key only). Show sends back the mark that
+// has chosen, and nothing reaches the screens until a verse is tapped or Show is (bible … --show, sent from those only). It sends back the mark that
 // came with the passage (--expect): what the same words name can change at the computer meanwhile, and the app then puts nothing up.
 // The translations are not listed apart: bible rows is refused to a phone, and the reply names the ones it used.
 const phBRemote = () => typeof REMOTE !== 'undefined' && REMOTE.on;
@@ -11584,7 +11599,7 @@ const PH_B_HELD = 'Look up a passage and press Show to put it on screen.';
 const phBRing = () => state.mode === 'bible' && phBReady() && (!!phBR().picked || !state.on);
 // The key pressed puts the passage up: Space, or what a clicker sends
 const phBPuts = e => !!e && !/^Arrow/.test(e.key) && phBOpen() && phBReady() && !phBR().sent && !state.on;
-const phBReady = () => { const m = phBR(); return !!m.found && !m.want && !m.hold && phBTyped() === m.found.passage; };
+const phBReady = () => { const m = phBR(); return !!m.found && !phBLooks() && !m.hold && phBTyped() === m.found.passage; };
 const phBSay = (m, why) => { m.why = why; m.off = REMOTE.status !== 'on'; };      // off: said for want of a connection, so it goes once there is one
 const phBNew = (m, why) => { m.why = why; m.hold = true; setTimeout(() => { m.hold = false; phBRedraw(); }, PH_B_HOLD); };
 const phBMind = m => { if (m.off && REMOTE.status === 'on') { m.off = false; m.why = ''; } };
@@ -11592,11 +11607,14 @@ const phBMind = m => { if (m.off && REMOTE.status === 'on') { m.off = false; m.w
 const phBLeave = () => { const f = phBField(); if (f) f.blur(); };
 // show: the wish to put it up as soon as it is found (a verse clicked: brShow), told once whether it was. It belongs to this one
 // look-up: another in its place, or anything pressed meanwhile (remotePressed), ends it.
+// tap: a verse of the passage open, tapped on a phone (phBTap): looked up for its mark alone, so the passage, its name in the field and
+// the place in the list stay as they are.
+const phBLooks = () => { const w = phBR().want; return w && !w.tap ? w : null; };
 const phBTell = (w, found) => { const show = w && w.show; if (!show) return; w.show = null; show(found); }, phBDrop = () => phBTell(phBR().want, false);
-function phBAsk(ref, again = '', words = false, show = null) {
+function phBAsk(ref, again = '', words = false, show = null, tap = false) {
   if (again && $('hint')) $('hint').classList.remove('on');      // said on the page itself, not over the tabs as well
-  brNow.clicked = brNow.asked = null; phBDrop(); const m = phBR(), w = m.want = { ref, again, words, show }; m.why = ''; phBSet(ref); phBRedraw();      // the field keeps the keyboard until something is found: in a look-up that fails, ← then moves in what was typed and not on the screens
-  setTimeout(() => { if (m.want !== w) return; m.want = null; phBTell(w, false); phBSay(m, NO_ANSWER_SAID); phBRedraw(); }, NO_ANSWER);
+  brNow.clicked = brNow.asked = null; phBDrop(); const m = phBR(), w = m.want = { ref, again, words, show, tap }; m.why = ''; if (!tap) { m.ring = ''; phBSet(ref); } phBRedraw();      // the field keeps the keyboard until something is found: in a look-up that fails, ← then moves in what was typed and not on the screens
+  setTimeout(() => { if (m.want !== w) return; m.want = null; phBTell(w, false); if (w.tap) refuse(NO_ANSWER_SAID); else phBSay(m, NO_ANSWER_SAID); phBRedraw(); }, NO_ANSWER);      // of a verse tapped it is said by the finger: the page's top may be far up
   phBSend(m);
 }
 function phBSend(m) {
@@ -11605,6 +11623,7 @@ function phBSend(m) {
     if (!m.want) return;      // given up on
     if (m.want.ref !== w.ref || m.want.words !== w.words) return phBSend(m);      // another was asked for meanwhile: its turn
     const asked = m.want; m.want = null; const d = r.ok && r.data, found = !!d && Array.isArray(d.slides) && d.slides.length > 0;
+    if (asked.tap) { if (!found) refuse(r.text || BR_CHANGED); phBTell(asked, found ? d : null); return phBRedraw(); }
     if (w.words) { if (Array.isArray(d) && d.length) m.hits = { words: w.ref, verses: d }, phBTyped() === w.ref && phBLeave(); else phBSay(m, r.text || 'Nothing found'); return phBRedraw(); }
     if (found) { const passage = d.passage || w.ref;
       if (phBTyped() === w.ref) { phBSet(passage); phBLeave(); } m.hits = null;      // unless something else is being typed
@@ -11614,20 +11633,33 @@ function phBSend(m) {
     phBRedraw(); if (state.mode !== 'bible') $('phBible').scrollTop = 0; phBTell(asked, found); });
 }
 A.phBLook = ([n]) => { const past = n ? phBR().recent[+n] : null, ref = past ? past.ref : phBTyped(); if (!ref) return; if (!past && state.mode === 'bible') brLook(ref); else phBAsk(ref); };
-// What sends --show: the key Show on a phone, and a verse clicked or put up by a key on the wide page (brShow). As with a slide tapped (go, in remote.js), a Next
+// What sends --show: a verse tapped (phBTap) or the key Show on a phone, and a verse clicked or put up by a key on the wide page (brShow). As with a slide tapped (go, in remote.js), a Next
 // pressed before the app answers already means the passage: it waits for the answer and goes on from there, and is dropped if the
-// passage wasn't put up. settle: the wait begun when a verse was clicked, before its look-up; at: when that was.
+// passage wasn't put up. settle: the wait begun when a verse was clicked, before its look-up; at: when that was. tap: the verse tapped on a phone, put up in place of the passage open.
 function phBHold() { const m = phBR(), sent = m.sent = {}, settle = remoteHold(() => { if (m.sent === sent) m.sent = null; });
   REMOTE.stepAgain = 0; return r => settle(r, !r.ok); }
-function phBPut(settle, at = Date.now()) { if (!phBReady()) return settle && settle({ ok: false });
-  const m = phBR(), f = m.found, behind = settle ? [REMOTE.stepAgain, REMOTE.stepAgainAt] : [0, 0]; settle = settle || phBHold(); m.why = ''; phBRedraw(); state.cue = null; remoteOpen('shown');
+function phBPut(settle, at = Date.now(), tap = null) { if (!tap && !phBReady()) return settle && settle({ ok: false });
+  const m = phBR(), f = tap || m.found, behind = settle ? [REMOTE.stepAgain, REMOTE.stepAgainAt] : [0, 0]; settle = settle || phBHold(); m.why = ''; phBRedraw(); state.cue = null; remoteOpen('shown');
   const sent = remoteSend(['bible', f.ref, '--show', '--expect', f.mark], false, at); [REMOTE.stepAgain, REMOTE.stepAgainAt] = behind;      // a Next pressed since the click still waits
-  return sent.then(r => { if (!r.ok) remoteOpen(''); else if (m.found === f) m.picked = false; settle(r); phBRedraw();      // it has gone up: its ring goes
-    if (r.code === 'changed' && m.found === f && phBReady()) phBAsk(f.ref, r.text); }); }      // the words now name something else: it is shown here, never put up
-A.phBShow = () => phBPut();
+  return sent.then(r => { if (!r.ok) remoteOpen(''); else if (tap) m.ring = ''; else if (m.found === f) m.picked = false; settle(r); phBRedraw();      // it has gone up: its ring goes
+    if (r.code === 'changed' && (tap ? m.found === tap.of : m.found === f) && phBReady()) phBAsk(m.found.ref, r.text); }); }      // the words now name something else: it is shown here, never put up
+A.phBShow = (args, el, ev) => { if (ev) brNow.showed = { at: Date.now(), x: ev.clientX, y: ev.clientY }; return phBPut(); };      // the key goes once a verse listed is up: the second tap of a double tap lands on nothing
+// A verse of the passage open, tapped on a phone: as a click on the wide page's (A.brVerse), and by its rules for what a tap is (brPlain),
+// so a finger that moved, or that only stopped the list, shows nothing. Where Show a slide with is A Double-Click, or isn't told,
+// the first tap rings the verse and the next on the same one puts it up. What goes up is what was read here: its words, by the mark of its own look-up.
+A.phBTap = ([n], el, ev) => {
+  const m = phBR(), of = m.found, row = of && phBRows(of)[+n], at = Date.now(), showed = brNow.showed; if (!row || !brPlain(el, ev) || !phBMay()) return;
+  if (showed && at - showed.at <= BR_CLICK.within && Math.hypot(ev.clientX - showed.x, ev.clientY - showed.y) <= brPress.still) return;
+  const ref = brRef(row, row); brNow.showed = null;
+  if (!brOneClick() && m.ring !== ref) { m.ring = ref; m.ringUp = phBUp(); return phBRedraw(); }
+  brNow.showed = { at, x: ev.clientX, y: ev.clientY }; const settle = phBHold();      // a Next pressed from here on waits
+  phBAsk(ref, '', false, d => {
+    if (d && m.found === of && brAsRead(d, row)) return phBPut(settle, at, { ref, mark: d.mark, of });
+    settle({ ok: false }); if (d && m.found === of) { if (phBReady()) phBAsk(of.ref, BR_CHANGED); else refuse(BR_CHANGED); } }, true);
+};
 A.phBAgain = () => { const m = phBR(); m.want = m.hits = null; m.why = ''; m.picked = true; phBSet(m.found.passage); phBRedraw(); };
 // Its key says where it goes, as ‹ Service does: "Back" is Prev's word in German, Russian and Ukrainian, and Prev changes the screens.
-A.phBBack = () => { const m = phBR(); m.found = null; m.why = ''; phBibleDraw(); };
+A.phBBack = () => { const m = phBR(); m.found = null; m.ring = ''; m.why = ''; phBibleDraw(); };
 // What Next does while a passage is on screen, from what the app says of it (`next` in the live part). Shown from here, a
 // passage goes on through its whole chapter (the app names it so, "John 3:1-36"), but not when it is made as one slide or runs over
 // two chapters. An item lined up here is what Next starts, after the verses of a passage from outside the playlist.
@@ -11646,7 +11678,14 @@ const phBUp = () => { const on = (REMOTE.parts.live || {}).live; return on && on
 // The chapter on the screens, when the passage is no item of the playlist in front ("John 3:1-36" → "John 3"): its slides are on no list
 // of the Service's, so the key over them opens it on the Bible page. One over two chapters opens the first.
 const phBChapter = () => { const L = REMOTE.parts.live || {}, on = L.live; return REMOTE.on && on && on.kind === 'passage' && !Number.isInteger(L.live_item) ? String(on.song || '').replace(/(\d)[:,]\d.*$/, '$1') : ''; };
-A.phBUpOpen = () => { const ref = phBChapter(); if (!ref) return A.phTab(['slides']); A.phBible(); phBAsk(ref); };
+A.phBUpOpen = () => { const ref = phBChapter(); if (!ref) return A.phTab(['slides']); A.phBible();
+  phBAsk(ref, '', false, found => { const on = found && document.querySelector('#phBMid .live'); if (on) on.scrollIntoView({ block: 'center' }); }); };      // opened at the verse on the screens
+// The verses of the passage open, a key each: one long enough for several slides is one verse. Whoever may not change the screens now (a
+// room's phone while the main desk has the room) reads them, and has no key that does nothing.
+const phBRows = f => brRowsOf(f, f), phBMay = () => !(isRoom() && document.body.dataset.room === 'desk');
+// A verse's lines, a translation's each, read on from slide to slide; then the last slide's own references
+const phBLines = row => { const said = row.slides.map(sl => brWords(sl.words)), refs = String(row.slides[row.slides.length - 1].words || '').split(' / ').filter(phBIsRef);
+  return [...Array.from({ length: Math.max(...said.map(l => l.length)) }, (_, n) => said.map(l => l[n] || '').filter(Boolean).join(' ')), ...refs]; };
 const phBNextSays = nx => nx.end ? html`<span>This is the end: Next changes nothing.</span>` : html`<span>${nx.chapter ? 'Next goes on through the chapter:' : 'Next:'}</span> <b class="rm-content">${nx.name}</b>${nx.words ? html`<em class="rm-content">${nx.words}</em>` : ''}`;
 // Each part is drawn again only when what it says has changed: a change from the app never replaces a key under a finger.
 function phBPart(id, says, draw) { const el = $(id), sig = JSON.stringify(says); if (el.said === sig) return; el.said = sig; put(el, draw()); }
@@ -11657,19 +11696,24 @@ function phBibleRemoteDraw() {
       <div id="phBHead"></div><div id="phBMid"></div><div id="phBFoot"><div id="phBNext"></div><div id="phBShow"></div></div>`);
     $('phBRef').value = m.typed || ''; $('phBRef').addEventListener('input', () => { phBSet($('phBRef').value); phBibleDraw(); }); }
   phBMind(m);
-  const key = box.querySelector('[data-a="phBLook"]'), looking = !!m.want, says = looking ? 'Looking…' : 'Look Up';
-  key.disabled = looking && phBTyped() === m.want.ref; if (key.said !== says) { key.said = says; key.textContent = says; }
+  const key = box.querySelector('[data-a="phBLook"]'), looks = phBLooks(), looking = !!looks, says = looking ? 'Looking…' : 'Look Up';
+  key.disabled = looking && phBTyped() === looks.ref; if (key.said !== says) { key.said = says; key.textContent = says; }
   const other = !!f && phBTyped() !== f.passage;
   phBPart('phBHead', [m.why, f && [f.passage, f.bibles], other], () => [m.why ? html`<p class="ph-b-why" role="status">${m.why}</p>` : '',
     f ? other ? html`<button class="ph-b-up" data-a="phBAgain"><b class="rm-content">${f.passage}</b><span>Open Again</span></button>`
       : html`<button class="ph-b-up" data-a="phBBack">${I.prev}<span class="ph-b-back">Bible</span><span class="ph-b-name"><b class="rm-content">${f.passage}</b><span class="rm-content">${f.bibles.map(b => String(b).toUpperCase()).join(' · ')}</span></span></button>` : '']);
-  const up = phBUp();
-  phBPart('phBMid', f ? [f.slides, up] : m.recent, () => f
-    ? html`<div class="ph-b-vs">${f.slides.map(sl => html`<div class="ph-b-v ph-b-v-read ${up && sl.words === up ? 'live' : ''}"><i class="rm-content">${phBVerseOf(sl.group)}</i><span class="rm-content">${String(sl.words || '').split(' / ').map(t => html`<span class="ph-b-line ${phBIsRef(t) ? 'ref' : ''}">${t}</span>`)}</span></div>`)}</div>`
+  const up = phBUp(), rows = f ? phBRows(f) : [], may = phBMay(), one = brOneClick(), said = r => r.slides.some(sl => sl.words === up), exact = !!up && rows.some(said), on = exact ? said : brOn, listed = rows.some(on);      // by its reference too, where two verses read alike
+  if (m.ring && up !== m.ringUp && rows.some(r => on(r) && brRef(r, r) === m.ring)) m.ring = '';      // up since, from anywhere: its ring is spent
+  // A verse under a finger is never drawn anew between its press and its tap, or the tap would be lost: drawn when it is let go
+  if (f && pointerHeld && pointerEl && $('phBMid').contains(pointerEl)) renderWaiting = true;
+  else phBPart('phBMid', f ? [f.slides, up, m.ring, may] : m.recent, () => f
+    ? html`<div class="ph-b-vs">${rows.map((row, n) => { const says = html`<i class="rm-content">${row.label}</i><span class="rm-content">${phBLines(row).map(t => html`<span class="ph-b-line ${phBIsRef(t) ? 'ref' : ''}">${t}</span>`)}</span>`, cls = `ph-b-v ph-b-v-read ${on(row) ? 'live' : ''} ${m.ring && brRef(row, row) === m.ring ? 'cued' : ''}`;
+      return may ? html`<button class="${cls}" data-a="phBTap:${n}">${says}</button>` : html`<div class="${cls}">${says}</div>`; })}</div>`
     : html`<p class="ph-b-note">Type a book, a chapter and a verse in any of the app’s languages, such as John 3:16 or Johannes 3,16. The verses come in the translations chosen at the computer.</p>
       ${m.recent.length ? html`<div class="ph-b-recent"><span class="cap">Looked up</span>${m.recent.map((r, n) => html`<button class="ph-row-key" data-a="phBLook:${n}"><span class="rm-content">${r.passage}</span>${I.next}</button>`)}</div>` : ''}`);
-  const nx = phBNext(), ready = phBReady();
-  phBPart('phBNext', nx, () => nx ? html`<p class="ph-b-next">${phBNextSays(nx)}</p>` : '');
+  // Show puts up the passage from its first verse, and is there until one of the verses listed is on the screens: Next goes on from it then
+  const nx = phBNext(), ready = phBReady() && may && !listed;
+  phBPart('phBNext', [nx, !!f && may, one], () => [f && may ? html`<p class="ph-b-note">${one ? 'Tap a verse to show it.' : 'Tap a verse, then tap it again to show it.'}</p>` : '', nx ? html`<p class="ph-b-next">${phBNextSays(nx)}</p>` : '']);
   phBPart('phBShow', ready && f.passage, () => ready ? html`<button class="ph-b-show" data-a="phBShow"><b>Show</b><span class="rm-content">${f.passage}</span></button>` : '');
 }
 A.phBStep = ([st, t]) => { Object.assign(phB(), { step: st }, t ? { test: t } : {}); phBibleDraw(); };
@@ -11798,7 +11842,7 @@ function phRemoteDraw() {
   const sig = JSON.stringify([a, nx, other, also, openName, verses, typeof REMOTE === 'object' && REMOTE.on]);
   if (box.dataset.sig === sig) return; box.dataset.sig = sig;
   const end = nx && nx.end, far = nx && !nx.end && a && nx.title && nx.title !== a.title;
-  put('phRemote', html`<button class="phr-item" data-a="${verses ? 'phBUpOpen' : 'phTab:slides'}"><b class="rm-content">${(a && a.title) || (nx && nx.title) || openName || 'Service'}</b><span>All slides ${I.next}</span></button>
+  put('phRemote', html`<button class="phr-item" data-a="${verses ? 'phBUpOpen' : 'phTab:slides'}"><b class="rm-content">${(a && a.title) || (nx && nx.title) || openName || 'Service'}</b><span>${verses ? 'All verses' : 'All slides'} ${I.next}</span></button>
     <div class="phr-now ${a || other ? 'on' : ''}"><span class="cap">${a ? html`On screen${a.lbl ? html` · <span class="rm-content">${a.lbl}</span>` : ''}${a.hidden ? html` · <span>words hidden</span>` : ''}` : other ? 'On screen' : also.length ? 'No slide on screen' : 'Nothing on screen'}</span><div class="phr-words rm-content">${a ? a.words : other}</div>${also.length ? html`<span class="phr-also"><span>Also on screen:</span> ${also.map((w, i) => html`${i ? ' · ' : ''}<span>${w}</span>`)}</span>` : ''}</div>
     <button class="phr-next" data-a="step:1" ${{ disabled: !!end }}><span class="cap">${nx && !end ? html`<span>Next</span>${nx.build ? html` · <span>more of this slide</span>` : html` · <span class="rm-content">${far ? nx.title + ' · ' : ''}${nx.group}</span>`}` : 'Next'}</span><span class="phr-words rm-content">${end ? (nx.item ? 'The end of this item' : 'The end of the service') : nx ? nx.words : ''}</span><span class="phr-go">Next ${I.next}</span></button>`);
 }
