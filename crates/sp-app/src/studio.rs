@@ -8073,7 +8073,7 @@ fn keys_moved_catch(
                 // Clear All that stands still: under a resting pointer for as long as a double-click takes.
                 let comes_there = there.is_some_and(|at| clear.contains(at));
                 let still = if comes_there { KEYS_SETTLE } else { FINGER_SETTLE };
-                let clear = Some(clear).filter(|_| clear_was.stood(now, clear, still));
+                let clear = clear_was.stood(now, clear, still).then_some(clear);
                 let pieces = [same, clear].into_iter().flatten().fold(vec![column], cut_out);
                 for (piece, rect) in pieces.into_iter().enumerate().take(CATCHES) {
                     ui.interact(rect, catch_id(piece), Sense::CLICK | Sense::DRAG);
@@ -16998,7 +16998,9 @@ pub mod tests {
                 assert!(stopped.len() > 2, "{what}: the list goes on by itself: {places:?}");
                 assert!(stopped.iter().all(|place| (place.2 - last.2).abs() < 0.51), "{what}: {places:?}");
                 if open {
-                    let sheet_words = ["VOLUME", "START HERE", "END HERE", "LOOP", "+10 S"];
+                    // (In the narrowest box JUMP's keys are the figures alone.)
+                    let ahead = ["+10 S", "+10"].into_iter().find(|ahead| all.iter().any(|said| said == ahead));
+                    let sheet_words = ["VOLUME", "START HERE", "END HERE", "LOOP", ahead.expect("JUMP's last key")];
                     for words in sheet_words {
                         assert!(all.iter().any(|said| said == words), "{what}: {words}: {all:?}");
                         assert!(read.contains(words), "{what}: {words} comes into sight");
@@ -17632,16 +17634,15 @@ pub mod tests {
             (0..3).for_each(|_| side.draw(vec![]));
             let clear = side.clear_all().rect;
             assert!(!side.layer(1).rect.intersects(was), "it has moved");
-            side.commands.clear();
             let at = clear.center();
-            if at_once {
+            let asked = if at_once {
+                side.commands.clear();
                 side.draw(vec![Event::PointerMoved(at), press(at, true)]);
                 side.draw(vec![press(at, false)]);
+                side.commands.clone()
             } else {
-                side.click(at);
-            }
-            side.draw(vec![]);
-            let asked = side.commands.clone();
+                side.click(at)
+            };
             assert_eq!(asked, vec![Command::ClearAll], "moved and pressed at once: {at_once}");
         }
     }

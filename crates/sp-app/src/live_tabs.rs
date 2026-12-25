@@ -6574,7 +6574,7 @@ mod tests {
                 }
             }
             OpenedBy::Menu => {
-                state.live_tab = to;
+                state.open_tab(to);
                 pass(&mut state, vec![]);
                 pass(&mut state, vec![]);
             }
@@ -6622,7 +6622,7 @@ mod tests {
         let source = include_str!("main.rs");
         for (item, tab) in ["TimersTab", "MessagesTab", "PropsTab", "MacrosTab", "StageTab", "AudioTab"].iter().zip(0..)
         {
-            assert!(source.contains(&format!("A::{item} => state.live_tab = {tab},")), "{item}");
+            assert!(source.contains(&format!("A::{item} => state.open_tab({tab}),")), "{item}");
         }
     }
 
