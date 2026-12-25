@@ -1964,7 +1964,7 @@ function slideTile(d, sl, s, at) {      // `at`, when the song has an arrangemen
   const badges = [sl.check ? html`<i class="sh-b chk" title="${sl.check}. Its menu has Mark as Checked">Check</i>` : '', sl.hotkey ? html`<i class="sh-b key">${sl.hotkey}</i>` : '', sl.advance ? html`<i class="sh-b">${sl.advance}s</i>` : '', sl.actions && sl.actions.length ? html`<i class="sh-b">${sl.actions.length} act</i>` : '', sl.transition ? html`<i class="sh-b">${sl.transition.kind}</i>` : ''];
   const colour = sl.bible || sl.vox ? 'var(--c-bible)' : groupColour(sl.group), cued = isCued(d.key, q, s), cls = `${(q >= 0 ? !!state.live && !!state.on && state.live.deck === d.key && state.live.q === q : isLive(d.key, s)) ? 'live' : ''} ${cued ? 'cued' : ''} ${again ? 'again' : ''} ${at && at.out ? 'out' : ''} ${picked ? 'pickd' : ''} ${sl.enabled === false ? 'off' : ''} ${first || !d.song ? '' : 'cont'} ${state.flash === sl.id ? 'sl-new' : ''}`;
   const drag = d.song && !again && !d.key.startsWith('cat-'), a = { 'data-a': again ? `goAt:${d.key},${q}` : `go:${d.key},${s}`, 'data-m': `slide:${d.key},${s}`, draggable: drag ? 'true' : null, 'data-drag': drag ? `slide:${d.key},${s}` : null }, v = DOC.settings.view;
-  const id = slideId(d, sl), ref = id ? { 'data-ref': `${d.key} ${id}` } : {};      // its own small keys are this slide's, whatever its number by the time of the click
+  const id = slideId(d, sl), ref = id ? { 'data-ref': `${d.song.same || d.key} ${id}` } : {};      // its own small keys are this slide's, whatever its number by the time of the click
   if (v === 'easy') return html`<button class="sh-easy ${cls}" style="--g:${colour}" ${a}><span class="n mono">${num}</span><i class="dot"></i><span class="w">${slideWords(sl).replace(/\n/g, ' / ')}</span><span class="g">${name}</span>${hasMenu('slide') ? html`<span class="edit" data-a="menu:slide,${d.key},${s}" ${ref} title="More">${I.more}</span>` : ''}</button>`;
   if (v === 'table') return html`<button class="sh-trow ${cls}" style="--g:${colour}" ${a}><span class="n mono">${num}</span><span class="g"><i class="dot"></i>${name}</span><span class="w">${slideWords(sl).replace(/\n/g, ' / ')}</span><span class="nt">${sl.notes || ''}</span></button>`;
   return html`<button class="slide ${cls}" style="--g:${colour}" ${a}>${thumb(sl, d.ctx)}<span class="ph-words">${slideWords(sl)}</span>
@@ -11638,8 +11638,8 @@ function pressedNow(el) {
   const { a, ref } = el.dataset, says = el.textContent, tile = el.matches(TILE) && tileRead(a), held = pointerHeld, key = el => el && { a: el.dataset.a, el };
   if (!waiting.size || (held && !tile)) return key(el);
   const like = (how, is = () => true) => { const keys = [...document.querySelectorAll(how)].filter(is); return keys.find(k => k.getClientRects().length) || keys[0]; }; if (!held) flushRender();
-  if (ref) { const does = a => a.replace(/\d+$/, ''), of = `[data-ref="${CSS.escape(ref)}"]`, reads = k => k.textContent === says, same = like(`[data-a="${CSS.escape(a)}"]${of}`, reads) || like(`[data-a]${of}`, k => reads(k) && does(k.dataset.a) === does(a));
-    if (same) pressed = null; return key(same); }      // the same key, or the one that does the same at another place in its list
+  if (ref) { const does = a => a.split(/[:,]/).filter(x => !/\d/.test(x)).join(), of = `[data-ref="${CSS.escape(ref)}"]`, reads = k => k.textContent === says, same = like(`[data-a="${CSS.escape(a)}"]${of}`, reads) || like(`[data-a]${of}`, k => reads(k) && does(k.dataset.a) === does(a));
+    if (same) pressed = null; return key(same); }      // the same key, or the one that does the same (its words without ids and places) at another place in its list
   if (!tile) return key(el.isConnected && el.dataset.a === a ? el : like(`[data-a="${CSS.escape(a)}"]`));
   const now = tileNow(tile); if (!now || slideWords(now.read) !== slideWords(tile.read)) return null; if (held) return { a: now.a, el };
   const there = tileRead(now.a); if (!there || there.s !== now.s) return null;
@@ -12611,7 +12611,7 @@ function renderFind() {
   // each result says what kind it is at a glance: a note in the library tint for a song, an open book in the scripture tint for the Bible
   const row = (a, title, tag, line, ref) => { const kind = a.startsWith('bible') ? 'bible' : 'song', drag = kind === 'bible' ? 'passage,' + a.slice(10) : 'song,' + a.slice(9).split(',')[0];
     return html`<button class="fd-row ${kind}" data-a="${a}" ${ref ? { 'data-ref': ref } : {}} draggable="true" data-drag="find:${drag}" title="Drag it into a playlist${kind === 'song' ? ' or a library' : ''}"><i class="fd-ico">${kind === 'bible' ? I.book : I.note}</i><b>${title}</b><span class="mono">${tag}</span><em>${line}</em></button>`; };
-  const refOf = (s, k) => { const id = slideId({ song: s, slides: s.slides }, s.slides[k]); return id && `${s.id} ${id}`; };
+  const refOf = (s, k) => { const id = slideId({ song: s, slides: s.slides }, s.slides[k]); return id && `${s.same || s.id} ${id}`; };      // same: its id changes with the library
   const lang = readLang(text), bib = bibleIn(lang) || 'kjv', short = BIBLE_DATA.bibles[bib].short;      // Bible rows in the language being read
   const noBible = phBRemote();      // the sample's verses are not the app's, which is asked (phBFind)
   const asks = noBible && FIND_REF.exec(text), askRow = asks && html`<button class="fd-row bible" data-a="phBFind"><i class="fd-ico">${I.book}</i><b>${text.trim()}</b><span class="mono">Bible</span><em data-say>Look Up</em></button>`;
