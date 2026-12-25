@@ -2199,6 +2199,7 @@ fn a_media_changes_dry_run_names_what_the_real_call_then_names() {
         &["media-playlist", "on", "Olive.png", "in", "Loop"],
         &["media-playlist", "seconds", "Loop", "10"],
         &["media-playlist", "item-seconds", "Olive.png", "in", "Loop", "5"],
+        &["media-playlist", "announce", "Loop", "on"],
         &["media-playlist", "follow", "Loop", &folder],
         &["media-playlist", "follow", "Loop", "off"],
         &["media-playlist", "stop"],

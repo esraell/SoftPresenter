@@ -67,10 +67,10 @@ jobs:
         if: success() || failure()
         run: cargo test -p vello --lib
       # Ours in the vendored wgpu-hal (also outside the workspace): the queue an Intel Mac's
-      # windows are shown through, on Metal, so on a Mac only.
-      - name: Tests (the vendored wgpu-hal, on a Mac)
-        if: (success() || failure()) && runner.os == 'macOS'
-        run: cargo test -p wgpu-hal --lib shown_through
+      # windows are shown through, on Metal.
+      - name: Tests (the vendored wgpu-hal)
+        if: success() || failure()
+        run: scripts/wgpu-hal-tests.sh
       - name: Lints
         if: success() || failure()
         run: cargo clippy --workspace --all-targets -- -D warnings

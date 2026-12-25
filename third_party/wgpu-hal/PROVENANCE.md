@@ -172,7 +172,7 @@ the changes add none.
   without.
 
   The tests in `shown_through.rs` are not run with the workspace's, as this crate is not in it:
-  `cargo test -p wgpu-hal --lib shown_through` on a Mac, which the checks on GitHub do too.
+  `scripts/wgpu-hal-tests.sh` runs them on a Mac, as the checks on GitHub do.
 
 ## A testing aid: the device removed (DirectX 12)
 
