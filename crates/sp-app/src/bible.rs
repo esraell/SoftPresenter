@@ -292,13 +292,25 @@ impl Shelf {
         })
     }
 
+    /// What reading the Bible at a place came to, when it has been read or tried; nothing is read
+    /// for it.
+    pub fn read_so_far(&self, index: usize) -> Option<&Result<Arc<Bible>, String>> {
+        self.bibles.get(index)?.loaded.as_ref()
+    }
+
     /// Keeps a Bible that was read somewhere else, so it is not read again here; not one whose
     /// place another copy has been put in since.
     pub fn keep(&mut self, from: &ReadFrom, bible: Arc<Bible>) {
+        self.keep_tried(from, Ok(bible));
+    }
+
+    /// The same for one that was tried: why it couldn't be read is kept too, as [`Self::get`]
+    /// keeps it.
+    pub fn keep_tried(&mut self, from: &ReadFrom, tried: Result<Arc<Bible>, String>) {
         if let Some(shelved) = self.bibles.iter_mut().find(|shelved| shelved.id == from.id && shelved.put == from.put)
             && shelved.loaded.is_none()
         {
-            shelved.loaded = Some(Ok(bible));
+            shelved.loaded = Some(tried);
         }
     }
 
@@ -351,7 +363,7 @@ impl KeptIn {
 
     /// What the verses of the passage kept as `name` are counted in: its own Bible, among those in
     /// use or `installed` (the Bible of its id, no longer in use), or for one kept before that was
-    /// noted, the one in use that named it. Else its numbering alone.
+    /// noted, the one in use it is read by. Else its numbering alone.
     pub fn among<'a>(&self, name: &str, installed: Option<&'a Bible>, bibles: &[&'a Bible]) -> Counted<'a> {
         let own = match &self.bible {
             Some(id) => {
@@ -367,29 +379,29 @@ impl KeptIn {
         bible.info.numbering == self.numbering
     }
 
-    /// The Bible that named a passage kept without one: the first numbered so whose language has
-    /// that name for the book, the first translation before all. A name in the language the
-    /// numbering is that of ("1 Samuel", English) was as likely typed with no Bible in it
-    /// ([`numbering_of`]), though Spanish has it too: no Bible of another language is taken for
-    /// that, and where one may have named it, it opens as it always did.
+    /// The Bible a passage kept without one is read by: the first translation, if it is numbered
+    /// so, as it always was (its own chapters are what was on the screens); else the first numbered
+    /// so whose language has that name for the book. A name in the language the numbering is that
+    /// of ("1 Samuel", English) was as likely typed with no Bible in it ([`numbering_of`]), though
+    /// Spanish has it too: no Bible of another language is taken for that.
     fn named_by<'a>(&self, name: &str, bibles: &[&'a Bible]) -> Option<&'a Bible> {
         let lead = *bibles.first()?;
-        let book = parse_reference_in(name, &lead.info.language).ok()?.start.book;
-        let language = |bible: &Bible| crate::bible_language::language_of(&bible.info.language);
-        let names_it = |language: &str| name.starts_with(sp_bible::book_name(book, language));
-        let named = |bible: &Bible| self.numbers(bible) && names_it(&language(bible));
-        if named(lead) {
+        if self.numbers(lead) {
             return Some(lead);
         }
+        let book = parse_reference_in(name, &lead.info.language).ok()?.start.book;
+        let names_it = |language: &str| name.starts_with(sp_bible::book_name(book, language));
         let plain = match self.numbering {
             Numbering::English => Some("en"),
             Numbering::Synodal => Some("ru"),
             Numbering::Original => None,
         };
         let plain = plain.filter(|language| names_it(language));
-        let own = bibles.iter().find(|bible| named(bible) && plain.is_none_or(|plain| language(bible) == plain));
-        let unsure = || Some(lead).filter(|lead| self.numbers(lead) && bibles.iter().any(|bible| named(bible)));
-        own.copied().or_else(unsure)
+        let named = |bible: &Bible| {
+            let language = crate::bible_language::language_of(&bible.info.language);
+            self.numbers(bible) && names_it(&language) && plain.is_none_or(|plain| language == plain)
+        };
+        bibles.iter().copied().find(|bible| named(bible))
     }
 }
 
@@ -475,9 +487,19 @@ pub fn hold_reference(mut range: Range, counted: Counted) -> HeldReference {
 /// given, a chapter's end from the numbering's own table), each turned through the
 /// versification tables. "Psalm 23" in the English numbering is the Synodal's 22:1-6. A last verse
 /// that is two in the other ends at the second: 1 Samuel 20:42 at the Synodal's 20:43. The end of
-/// a chapter that stands in another chapter there is left out (see [`last_together`]).
+/// a chapter that stands in another chapter there is left out (see [`last_together`]), and so are
+/// last verses the other lacks: the Synodal's Joshua 24:1-36 is the English 24:1-33.
 pub fn renumber<'a, 'b>(range: Range, from: impl Into<Counted<'a>>, to: impl Into<Counted<'b>>) -> Range {
-    let (from, to) = (from.into(), to.into());
+    let to = to.into();
+    let Range { start, end } = turned(range, from.into(), to);
+    let last = VerseRef { verse: to.last_verse(end.book, end.chapter), ..end };
+    // Unless they are all there is, or the chapter's end isn't known.
+    let past = end.verse != LAST && last.verse > 0 && end > last && start <= last;
+    Range { start, end: if past { last } else { end } }
+}
+
+/// The same, with the numbers of last verses the other lacks too.
+fn turned(range: Range, from: Counted, to: Counted) -> Range {
     let verses = from.bible().map(|bible| bible.verses(range));
     let (first, last) = match verses.as_deref() {
         Some([(first, _), .., (last, _)]) => (*first, *last),
@@ -543,14 +565,17 @@ pub fn renumbered(name: &str, from: Counted, bibles: &[&Bible]) -> String {
 /// named again in a language (`en`, `ru`, `uk`) with that language's numbering (see
 /// [`numbering_of`]): for people (`read`: one psalm is "Psalm 23", see
 /// `sp_bible::reading_label`) or to keep (the books' own names). So the name read back in that
-/// language is the same passage. The name as it was when it can't be read.
+/// language is the same passage (one to keep says last verses that numbering lacks too, or they
+/// would be lost). The name as it was when it can't be read.
 pub fn named_in(kept: &str, from: Counted, language: &str, bibles: &[&Bible], read: bool) -> String {
     let Some(lead) = bibles.first() else { return kept.to_owned() };
     let Ok(range) = parse_reference_in(kept, &lead.info.language) else { return kept.to_owned() };
-    let there = renumber(range, from, numbering_of(language, bibles));
+    let to = numbering_of(language, bibles);
     if read {
+        let there = renumber(range, from, to);
         sp_bible::reading_label(language, there.start, there.end)
     } else {
+        let there = turned(range, from, to);
         sp_bible::label_in(language, there.start, there.end)
     }
 }
@@ -2838,6 +2863,38 @@ mod tests {
         assert_eq!(renumber(last, &french, kjv), last);
     }
 
+    /// Whole chapters, between the Bibles that come with the app and the numberings alone.
+    #[test]
+    fn no_whole_chapter_ends_past_its_end_in_the_other_bible() {
+        let mut shelf = Shelf::shipped();
+        let bibles: Vec<_> = (0..shelf.bibles.len()).map(|at| shelf.get(at).unwrap()).collect();
+        let alone = [Numbering::English, Numbering::Synodal, Numbering::Original].map(Counted::from);
+        let all: Vec<Counted> = bibles.iter().map(|bible| Counted::from(&**bible)).chain(alone).collect();
+        for (from, to) in all.iter().flat_map(|from| all.iter().map(move |to| (*from, *to))) {
+            for book in 0..sp_bible::BOOKS.len() {
+                for chapter in 1..=from.chapter_count(book) {
+                    let at = |verse| VerseRef { book, chapter, verse };
+                    let there = renumber(Range { start: at(1), end: at(from.last_verse(book, chapter)) }, from, to);
+                    let last = to.last_verse(there.end.book, there.end.chapter);
+                    assert!(
+                        last == 0 || there.start <= there.end && there.end.verse <= last,
+                        "{:?} is {there:?}",
+                        at(1)
+                    );
+                }
+            }
+        }
+        // Verses the other lacks, alone, keep their numbers; and a passage kept says them.
+        let syn = shelf.get(shelf.position("syn").unwrap()).unwrap();
+        let kjv = shelf.get(shelf.position("kjv").unwrap()).unwrap();
+        let joshua = |typed: &str| parse_reference_in(typed, "en").unwrap();
+        assert_eq!(renumber(joshua("Joshua 24:34-36"), &*syn, &*kjv), joshua("Joshua 24:34-36"));
+        let name = syn.label(joshua("Joshua 24:1").start, joshua("Joshua 24:36").end);
+        let named = |read| named_in(&name, Counted::from(&*syn), "en", &[&*syn], read);
+        assert_eq!(named(false), "Joshua 24:1-36");
+        assert_eq!(renumbered(&named(false), Counted::from(Numbering::English), &[&*syn]), name);
+    }
+
     /// A Ukrainian Bible numbered as the English, with 1 Samuel 23 and 24 divided as the Synodal (as
     /// Kulish's has them), beside the Synodal: English 23:29 is 24:1 in both.
     #[test]
@@ -2859,14 +2916,18 @@ mod tests {
         let at = |chapter, verse| VerseRef { book, chapter, verse };
         for bibles in [[syn.as_ref(), &ukrainian], [&ukrainian, syn.as_ref()]] {
             let label = |verse| bibles[0].label(verse, verse);
-            // Typed in English, and kept so with and without what it is counted in.
+            // Typed in English, and kept so.
             let typed = numbering_of("en", &bibles);
             let now = KeptIn::from(typed);
             let old = KeptIn { numbering: English, bible: None };
-            for counted in [typed, now.among("1 Samuel 24:1", None, &bibles), old.among("1 Samuel 24:1", None, &bibles)]
-            {
+            for counted in [typed, now.among("1 Samuel 24:1", None, &bibles)] {
                 assert_eq!(renumbered("1 Samuel 24:1", counted, &bibles), label(at(24, 2)));
             }
+            // Kept before that was noted: with the Ukrainian Bible first, what was on the screens
+            // then, its own 24:1; it is numbered as the English are.
+            let shown = if std::ptr::eq(bibles[0], &ukrainian) { at(24, 1) } else { at(24, 2) };
+            let counted = old.among("1 Samuel 24:1", None, &bibles);
+            assert_eq!(renumbered("1 Samuel 24:1", counted, &bibles), label(shown));
             assert!(matches!(hold_reference(read("1 Samuel 23:29"), typed), HeldReference::Valid(_)));
             let whole = renumber(read("1 Samuel 23"), typed, bibles[0]);
             assert_eq!((whole.start, whole.end), (at(23, 1), at(24, 1)));

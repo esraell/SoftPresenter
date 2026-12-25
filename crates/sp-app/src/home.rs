@@ -1367,6 +1367,10 @@ enum BibleLookup {
 /// How long a reference typed and not looked up counts as begun, from the last key.
 pub const BEGUN_FOR: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// A Bible read on a thread of its own ([`BiblePage::read_soon`]): which it is, and what reading it
+/// came to.
+pub type ReadAhead = (crate::bible::ReadFrom, Result<std::sync::Arc<sp_bible::Bible>, String>);
+
 /// The Bible page: what is typed, the translations chosen, and the passage being shown.
 #[derive(Debug)]
 pub struct BiblePage {
@@ -1496,9 +1500,12 @@ pub struct BiblePage {
     pub page: crate::bible_page::PageCache,
     pub page_live_seen: Option<SlideRef>,
     pub search_centre: Option<BibleSearchCentre>,
-    /// The Bibles in use as a thread of their own reads them when the app starts (see
-    /// `read_ahead`), each with which it is, for the shelf to keep as it comes.
-    pub read_ahead: Option<std::sync::mpsc::Receiver<(crate::bible::ReadFrom, std::sync::Arc<sp_bible::Bible>)>>,
+    /// The Bibles a thread of their own reads (those in use when the app starts, see
+    /// `read_ahead`; one the history needs, see `read_soon`), each with which it is, or why it
+    /// can't be read, for the shelf to keep as it comes.
+    pub read_ahead: Option<std::sync::mpsc::Receiver<ReadAhead>>,
+    /// The Bibles asked for while it reads others, by their ids: read after those.
+    pub to_read: Vec<String>,
     /// This computer had a Bible page saved when the app started (read or not): it has been set
     /// up, so the first-time setup's Skip on Bibles leaves it alone.
     pub set_up_before: bool,
@@ -1581,6 +1588,7 @@ impl Default for BiblePage {
             page_live_seen: None,
             search_centre: None,
             read_ahead: None,
+            to_read: Vec::new(),
             set_up_before: false,
         }
     }
@@ -1885,13 +1893,24 @@ impl BiblePage {
     }
 
     /// The same, only when every Bible it takes has been read already: reading one for the first
-    /// time holds the window's thread, which nobody asked for here.
-    pub fn passage_if_read(&mut self, saved: &crate::service::SavedPassage) -> Option<sp_model::Presentation> {
+    /// time holds the window's thread, which nobody asked for here. The Bible it is counted in is
+    /// read on a thread of its own meanwhile (`read_soon`), as it may not be in use; one that
+    /// can't be read is gone on without, as it is when the passage is opened.
+    pub fn passage_if_read(
+        &mut self,
+        saved: &crate::service::SavedPassage,
+        ctx: &egui::Context,
+    ) -> Option<sp_model::Presentation> {
         let (rows, _, _) = self.saved_choices(saved);
         let rows = if rows.is_empty() { &self.rows } else { &rows };
         let read = |at: usize| self.shelf.reader(at).is_some_and(|reader| reader.loaded.is_some());
+        let all_read = rows.iter().filter_map(|row| row.bible).all(read);
         let counted_by = saved.counted_by.as_deref().and_then(|id| self.shelf.position(id));
-        if !rows.iter().filter_map(|row| row.bible).chain(counted_by).all(read) {
+        if let Some(at) = counted_by.filter(|at| self.shelf.read_so_far(*at).is_none()) {
+            self.read_soon(&[at], ctx);
+            return None;
+        }
+        if !all_read {
             return None;
         }
         self.passage_in_passing(saved).ok().map(|(passage, _)| passage)
@@ -1921,10 +1940,11 @@ impl BiblePage {
 
     /// Everything a saved passage's slides are made with beside the passage itself, as text, so a
     /// change to any of it can be noticed: the page's choices, the boxes and the Bibles there are,
-    /// which of them have been read, whether one was put in another's place, and the splits known.
+    /// which of them have been read or can't be, whether one was put in another's place, and the
+    /// splits known.
     pub fn passages_made_with(&self) -> String {
-        let bibles: Vec<(&str, bool)> = (self.shelf.bibles.iter().enumerate())
-            .map(|(at, bible)| (bible.id.as_str(), self.shelf.reader(at).is_some_and(|reader| reader.loaded.is_some())))
+        let bibles: Vec<(&str, Option<bool>)> = (self.shelf.bibles.iter().enumerate())
+            .map(|(at, bible)| (bible.id.as_str(), self.shelf.read_so_far(at).map(Result::is_ok)))
             .collect();
         format!(
             "{} {:?} {:?} {} {bibles:?} {:?}",
@@ -2439,41 +2459,65 @@ impl BiblePage {
     /// (two Bibles took 20 ms of a 40 ms frame on a fast Mac, and several times that on a slower
     /// one). The others are still read the first time they are asked for. One asked for before
     /// its copy has come is read where it is asked for, as before.
-    pub fn read_ahead(&mut self) {
+    pub fn read_ahead(&mut self, ctx: &egui::Context) {
         let (places, _) = self.in_use();
-        let readers: Vec<crate::bible::BibleReader> = places
-            .into_iter()
+        self.read_soon(&places, ctx);
+    }
+
+    /// Has the Bibles at these places on the shelf read on that thread, but for those read or
+    /// tried already; after the ones it is reading now, if it is. A frame is asked for when they
+    /// have come (`keep_read_ahead`).
+    pub(crate) fn read_soon(&mut self, places: &[usize], ctx: &egui::Context) {
+        for place in places {
+            if self.shelf.read_so_far(*place).is_none()
+                && let Some(bible) = self.shelf.bibles.get(*place)
+                && !self.to_read.contains(&bible.id)
+            {
+                self.to_read.push(bible.id.clone());
+            }
+        }
+        if self.read_ahead.is_some() {
+            return;
+        }
+        let readers: Vec<crate::bible::BibleReader> = std::mem::take(&mut self.to_read)
+            .iter()
+            .filter_map(|id| self.shelf.position(id))
+            .filter(|at| self.shelf.read_so_far(*at).is_none())
             .filter_map(|at| self.shelf.reader(at))
-            .filter(|reader| reader.loaded.is_none())
             .collect();
         if readers.is_empty() {
             return;
         }
         let (send, coming) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
         let reading = std::thread::Builder::new().name("bibles read ahead".to_owned()).spawn(move || {
             for reader in readers {
-                let from = reader.read_from();
-                // One that can't be read says why when it is asked for on the window's thread.
-                if let Ok(bible) = reader.read()
-                    && send.send((from, bible)).is_err()
-                {
+                if send.send((reader.read_from(), reader.read())).is_err() {
                     return;
                 }
             }
+            // Let go first, so that the frame asked for finds the thread done.
+            drop(send);
+            ctx.request_repaint();
         });
         if reading.is_ok() {
             self.read_ahead = Some(coming);
         }
     }
 
-    /// Keeps the Bibles read ahead that have come since (see `read_ahead`). Called each frame;
-    /// once all have come it does nothing.
-    pub fn keep_read_ahead(&mut self) {
-        let Some(coming) = &self.read_ahead else { return };
+    /// Keeps the Bibles read ahead that have come since (see `read_soon`), and has those asked for
+    /// meanwhile read. Called each frame, and as the app's loop waits, for a window that isn't
+    /// drawn; once all have come it does nothing. True when one came.
+    pub fn keep_read_ahead(&mut self, ctx: &egui::Context) -> bool {
+        let Some(coming) = &self.read_ahead else { return false };
         let mut done = false;
+        let mut came = false;
         loop {
             match coming.try_recv() {
-                Ok((from, bible)) => self.shelf.keep(&from, bible),
+                Ok((from, tried)) => {
+                    self.shelf.keep_tried(&from, tried);
+                    came = true;
+                }
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     done = true;
@@ -2483,7 +2527,9 @@ impl BiblePage {
         }
         if done {
             self.read_ahead = None;
+            self.read_soon(&[], ctx);
         }
+        came
     }
 
     /// How the operator's language is decided now: the session's, and the language chosen with
@@ -14213,17 +14259,18 @@ mod tests {
         };
         // As the app starts: the Synodal and the King James Version are in use, the others not.
         assert!(!read(&page, "syn") && !read(&page, "kjv"));
-        page.read_ahead();
+        let ctx = egui::Context::default();
+        page.read_ahead(&ctx);
         let began = std::time::Instant::now();
         while page.read_ahead.is_some() && began.elapsed() < std::time::Duration::from_secs(30) {
-            page.keep_read_ahead();
+            page.keep_read_ahead(&ctx);
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert!(page.read_ahead.is_none(), "the thread has finished and been let go");
         assert!(read(&page, "syn") && read(&page, "kjv"), "both in use are kept");
         assert!(!read(&page, "web") && !read(&page, "bsb"), "a Bible not in use is read only when asked for");
         // Nothing left to read: no thread is started again.
-        page.read_ahead();
+        page.read_ahead(&ctx);
         assert!(page.read_ahead.is_none());
     }
 
@@ -14636,7 +14683,7 @@ mod tests {
         let saved = crate::service::SavedPassage { lookup: "John 3:16".to_owned(), ..page.settings() };
         let words = |page: &mut BiblePage| {
             page.shelf.get(at).unwrap();
-            let passage = page.passage_if_read(&saved).expect("its Bible has been read");
+            let passage = page.passage_if_read(&saved, &egui::Context::default()).expect("its Bible has been read");
             crate::running::PageNext::slide(&passage, 0).json()["words"].to_string()
         };
         assert!(words(&mut page).contains("Words for a test."), "{}", words(&mut page));
@@ -14664,6 +14711,42 @@ mod tests {
         assert!(words(&mut page).contains("Words put right."), "{}", words(&mut page));
         assert_ne!(page.passages_made_with(), before, "what was made with the old one is old");
         std::fs::remove_file(path).unwrap();
+    }
+
+    /// Counted in a Bible not in use: not known while that is read on a thread of its own, then
+    /// what opening it makes; and so when it can't be read.
+    #[test]
+    fn a_passage_next_waits_for_the_bible_it_is_counted_in_and_not_for_one_that_cant_be_read() {
+        let ctx = egui::Context::default();
+        let ready = |page: &mut BiblePage, saved: &crate::service::SavedPassage| {
+            assert!(page.passage_if_read(saved, &ctx).is_none(), "its Bible hasn't been read");
+            let before = page.passages_made_with();
+            let began = std::time::Instant::now();
+            while page.read_ahead.is_some() && began.elapsed() < std::time::Duration::from_secs(30) {
+                page.keep_read_ahead(&ctx);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert_ne!(page.passages_made_with(), before, "looked at again");
+            let passage = page.passage_if_read(saved, &ctx).expect("known now");
+            assert_eq!(slides_as_shown(&passage), slides_as_shown(&page.passage_in_passing(saved).unwrap().0));
+        };
+        let mut page = page_with_one_bible_in("nl");
+        page.shelf.get(page.rows[0].bible.unwrap()).unwrap();
+        let saved = |id: &str, page: &BiblePage| crate::service::SavedPassage {
+            lookup: "John 3:16".to_owned(),
+            numbering: Some("english".to_owned()),
+            counted_by: Some(id.to_owned()),
+            ..page.settings()
+        };
+        let counted = saved("web", &page);
+        ready(&mut page, &counted);
+        // Installed, but its file is gone.
+        let web = page.shelf.get(page.shelf.position("web").unwrap()).unwrap();
+        let info = sp_bible::Info { id: "gone".to_owned(), ..web.info.clone() };
+        page.shelf.put_installed(crate::test_folder::folder().join("no-such-bible.spbible"), info);
+        let counted = saved("gone", &page);
+        ready(&mut page, &counted);
+        assert!(page.shelf.read_so_far(page.shelf.position("gone").unwrap()).is_some_and(Result::is_err));
     }
 
     #[test]
