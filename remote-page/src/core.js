@@ -924,8 +924,8 @@ function scrollToDeck(id, smooth) {
 
 /* ───────── render: each mode fills the left and the middle; the right column is always the same ───────── */
 const VIEWS = {};
-let drawing = false, lastMode = null, pointerHeld = false, pointerEl = null, fromField = false, renderWaiting = false, renderTimer = 0;
-function flushRender() { if (renderWaiting) { renderWaiting = false; render(); } }
+let drawing = false, lastMode = null, pointerHeld = false, pointerEl = null, fromField = false, renderWaiting = false, findWaiting = false, renderTimer = 0;      // pointerHeld: from a press until its click is through (main.js)
+function flushRender() { if (findWaiting) { findWaiting = false; renderFind(); } if (renderWaiting) { renderWaiting = false; render(); } }
 function render() {
   deckCache = null;
   if (typeof dragging !== 'undefined' && dragging) { renderWaiting = true; return; }      // a redraw would throw away the thing being dragged and end the drag; it waits for the drop

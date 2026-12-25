@@ -32,9 +32,15 @@ document.addEventListener('click', e => {
   act(el.dataset.a, el, e); pressed = null;
   flushRender();
 });
-document.addEventListener('pointerdown', e => { pointerHeld = true; pointerEl = e.target; }, true);
-const pointerGone = () => { pointerHeld = false; pointerEl = null; setTimeout(flushRender, 0); };
-document.addEventListener('pointerup', pointerGone, true); document.addEventListener('pointercancel', pointerGone, true); window.addEventListener('blur', pointerGone);
+// A press lasts until its click: what waits for it (flushRender) would else take the key away in between. A mouse's click comes with its release; a finger's or a pen's is an
+// event of its own, a moment later, and none comes after a long press: then the press is over CLICK_COMES after it lifts. A scroll or a drag cancels it at once.
+const CLICK_COMES = 400;
+let lifted = 0;      // the timer that runs from the release on
+const pointerGone = () => { clearTimeout(lifted); lifted = 0; pointerHeld = false; pointerEl = null; setTimeout(flushRender, 0); };
+document.addEventListener('pointerdown', e => { clearTimeout(lifted); lifted = 0; pointerHeld = true; pointerEl = e.target; }, true);
+document.addEventListener('pointerup', e => { clearTimeout(lifted); lifted = setTimeout(pointerGone, e.pointerType === 'touch' || e.pointerType === 'pen' ? CLICK_COMES : 0); }, true);
+document.addEventListener('click', () => { if (lifted) pointerGone(); }, true);      // before the click does anything: what it changes is drawn at once
+document.addEventListener('pointercancel', pointerGone, true); window.addEventListener('blur', pointerGone);
 document.addEventListener('contextmenu', e => {
   const el = e.target.closest('[data-m]'); if (!el) return;
   e.preventDefault();
@@ -965,14 +971,9 @@ const FIND_REF = /^\s*(?:[1-5]\s*\.?\s*)?\p{L}[\p{L}\p{M}\s.’'-]*\d+(?:(\s*[:.
 A.phBFind = () => { const f = $('find'), ref = f.value.trim(); f.value = ''; renderFind(); f.blur(); if (!ref) return; A.mode(['bible']); phBAsk(ref); };
 // A result pressed with a mouse takes the keyboard from the box, which draws the list again: that waits until the mouse is let go (or the drag
 // is over), or the row would be gone from under it and the click would do nothing. The same for an answer that comes meanwhile.
-const foundPress = { on: false, drag: false, late: false };
-document.addEventListener('pointerdown', e => { foundPress.on = !!(e.target.closest && e.target.closest('#found')); foundPress.drag = false; }, true);
-document.addEventListener('dragstart', () => { foundPress.drag = true; }, true);
-for (const over of ['pointerup', 'pointercancel', 'dragend']) document.addEventListener(over, () => { if (over === 'pointercancel' && foundPress.drag) return;      // the mouse's, as its drag begins
-  setTimeout(() => { foundPress.on = false; if (foundPress.late) { foundPress.late = false; renderFind(); } }, 0); }, true);      // the click comes first
 function renderFind() {
   const box = $('found'), text = $('find').value, want = text.trim().toLowerCase(), ref = parseRef(text);
-  if (want && foundPress.on) { foundPress.late = true; return; }
+  if (want && ((dragging && dragging.kind === 'find') || (pointerHeld && pointerEl && box.contains(pointerEl)))) { findWaiting = true; return; }
   box.hidden = !want; if (!want) { $('foundSay').textContent = $('foundSay').said = ''; return; }
   // each result says what kind it is at a glance: a note in the library tint for a song, an open book in the scripture tint for the Bible
   const row = (a, title, tag, line) => { const kind = a.startsWith('bible') ? 'bible' : 'song', drag = kind === 'bible' ? 'passage,' + a.slice(10) : 'song,' + a.slice(9).split(',')[0];

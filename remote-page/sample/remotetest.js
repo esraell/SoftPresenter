@@ -1023,6 +1023,11 @@
     { const swipe = async rest => { q('#brBody .verse').dispatchEvent(new Event('touchmove', { bubbles: true })); $('slides').dispatchEvent(new Event('scroll')); await wait(rest); };
       await p.fresh(); await swipe(40); i = REMOTE.sent.length; await p.verse(12, { pointerType: 'touch' }); ok('a finger that only stops the page as it scrolls shows nothing', !shown(i).length); await p.fresh();
       await swipe(260); i = REMOTE.sent.length; await p.verse(12, { pointerType: 'touch' }); ok('once it has come to rest the same tap shows the verse', shown(i).join('|') === putsUp(12)); await p.fresh(); }
+    // a finger's click comes a moment after it lifts: what the app says during the press isn't drawn until then
+    { await p.look('John 3:2'); await p.fresh(); await until(() => Date.now() - brNow.relisted > 500); const at = { bubbles: true, cancelable: true, button: 0, pointerType: 'touch', clientX: 300, clientY: 60 }, key = v => q(`#brBody [data-a="brVerse:${v - 1}"]`);
+      const el = key(3); i = REMOTE.sent.length; el.dispatchEvent(new PointerEvent('pointerdown', at)); await p.up(1); el.dispatchEvent(new PointerEvent('pointerup', at)); await wait(40); const stood = el.isConnected; key(3).dispatchEvent(new MouseEvent('click', { ...at, detail: 1 })); await wait(80);
+      ok(`a verse tapped as news comes goes up, and isn’t only marked (${stood} · ${sentSince(i).join('|')})`, stood && shown(i).join('|') === putsUp(3)); ok(`and the news is drawn then (${p.onScreen()})`, p.onScreen() === '1'); await p.fresh();
+      key(3).dispatchEvent(new PointerEvent('pointerdown', at)); await p.up(2); key(3).dispatchEvent(new PointerEvent('pointerup', at)); await wait(600); ok(`after a long press, which gives no click, it is drawn too (${p.onScreen()})`, p.onScreen() === '2'); await p.live(null); await p.fresh(); }
     await p.look('Johannes 3,16'); i = REMOTE.sent.length; await p.verse(17); ok('in the language and form it was typed in', sentSince(i).join('|') === 'bible text Johannes 3,17|bible Johannes 3,17 --show --expect mark:Johannes 3,17'); await p.fresh();
     click('bibleView:slides'); await wait(80); await p.look('John 3:16'); i = REMOTE.sent.length; await p.verse(20); ok('a slide clicked too', sentSince(i).join('|') === `${asked(20)}|${putsUp(20)}`);
   }));
@@ -1299,6 +1304,9 @@
       say('pointerup'); if (row.isConnected) click(row); await wait(60); ok('and opens the song', state.openItem === HK() && q('#found').hidden && find.value === '');
       find.focus(); find.value = 'harbour'; find.dispatchEvent(new Event('input', { bubbles: true })); const r2 = q('#found [data-a^="findSong:"]'); r2.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); find.blur(); await wait(60); document.body.dispatchEvent(new PointerEvent('pointerup', { bubbles: true })); await wait(60);
       ok('let go elsewhere, the list is drawn again as before', q('#found').classList.contains('resting') && !r2.isConnected);
+      // with a finger the box loses the keyboard after the finger has lifted, just before the click
+      find.focus(); renderFind(); const r3 = q('#found [data-a^="findSong:"]'), finger = { bubbles: true, cancelable: true, pointerType: 'touch' }; state.openItem = null; r3.dispatchEvent(new PointerEvent('pointerdown', finger)); r3.dispatchEvent(new PointerEvent('pointerup', finger)); find.blur(); await wait(40); const stood = r3.isConnected; if (stood) click(r3); await wait(60);
+      ok(`tapped with a finger it opens the song too (${stood})`, stood && state.openItem === HK() && find.value === '');
     } finally { find.value = ''; renderFind(); find.blur(); state.openItem = was.item; state.cue = null; if (phApp()) click('phTab:' + was.tab); render(); await wait(); }
   });
   await run('A long list of songs', async () => {
