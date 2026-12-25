@@ -274,6 +274,37 @@ impl LinkStatus {
             Taking::Trying(self.problem.clone())
         }
     }
+
+    /// The link ended: that and why are said in one step, so nobody who reads the status finds it
+    /// gone without a reason. Gives back what was said before. Let go of (`released`), it has no
+    /// problem to tell.
+    fn end(&mut self, ended: &Ended, released: bool) -> Option<String> {
+        self.connected = false;
+        self.admin_off = *ended == Ended::AdminOff;
+        let said = self.problem.clone();
+        if released {
+            self.let_go = true;
+            self.problem = None;
+            return said;
+        }
+        match ended {
+            Ended::Stopped => {}
+            Ended::AdminOff => self.problem = Some(admin_off().to_owned()),
+            Ended::Again { problem, .. } | Ended::Refused(problem) => self.problem = Some(problem.clone()),
+            Ended::GiveUp(problem) => {
+                self.problem = Some(problem.clone());
+                self.stopped = true;
+            }
+        }
+        said
+    }
+}
+
+fn admin_off() -> &'static str {
+    crate::i18n::t(
+        "room.link.admin_off",
+        "The room's admin disconnected this computer from the room; it follows again once the admin turns that back on.",
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1134,28 +1165,14 @@ async fn run(
             return;
         }
         let ended = connect_once(&room, &token, &me, &tee, &mut stop, &status).await;
-        if let Ok(mut status) = status.lock() {
-            status.connected = false;
-            status.admin_off = ended == Ended::AdminOff;
-            if *stop.borrow() == Stop::Release {
-                status.let_go = true;
-                status.problem = None;
-            }
-        }
+        let released = *stop.borrow() == Stop::Release;
+        let said = status.lock().ok().and_then(|mut status| status.end(&ended, released));
         match ended {
             Ended::Stopped => return,
             Ended::AdminOff => {
-                let problem = crate::i18n::t(
-                    "room.link.admin_off",
-                    "The room's admin disconnected this computer from the room; it follows again once the admin turns that back on.",
-                )
-                .to_owned();
-                let said = status.lock().ok().and_then(|status| status.problem.clone());
-                if said.as_deref() != Some(problem.as_str()) {
+                let problem = admin_off();
+                if said.as_deref() != Some(problem) {
                     crate::applog::event("room", &format!("The link to {}: {problem}", room.address));
-                }
-                if let Ok(mut status) = status.lock() {
-                    status.problem = Some(problem);
                 }
                 tokio::select! {
                     _ = tokio::time::sleep(HELD_WAIT) => {}
@@ -1168,9 +1185,6 @@ async fn run(
                     crate::applog::event("room", &format!("The link to {}: {problem}", room.address));
                     refused.clone_from(&problem);
                 }
-                if let Ok(mut status) = status.lock() {
-                    status.problem = Some(problem);
-                }
                 tokio::select! {
                     _ = tokio::time::sleep(HELD_WAIT) => {}
                     _ = stop.changed() => {}
@@ -1179,10 +1193,6 @@ async fn run(
             }
             Ended::GiveUp(problem) => {
                 crate::applog::event("room", &format!("The link to {} stopped: {problem}", room.address));
-                if let Ok(mut status) = status.lock() {
-                    status.problem = Some(problem);
-                    status.stopped = true;
-                }
                 let _ = stop.changed().await;
                 return;
             }
@@ -1190,9 +1200,6 @@ async fn run(
                 if welcomed {
                     crate::applog::event("room", &format!("The link to {} dropped: {problem}", room.address));
                     wait = FIRST_WAIT;
-                }
-                if let Ok(mut status) = status.lock() {
-                    status.problem = Some(problem);
                 }
                 tokio::select! {
                     _ = tokio::time::sleep(wait) => {}
@@ -1599,6 +1606,30 @@ mod tests {
         assert!(!docs.needs("huge"));
         assert!(!docs.lacks(&["huge".to_owned()], Some(("huge", 12))));
         assert!(!docs.needs("huge"));
+    }
+
+    /// However a link ends, the status that says it is gone says why in the same step.
+    #[test]
+    fn a_link_that_ended_says_so_and_why_in_one_step() {
+        let why = || "The box stopped answering.".to_owned();
+        let up = || LinkStatus { connected: true, ..LinkStatus::default() };
+        for ended in [Ended::Again { problem: why(), welcomed: true }, Ended::Refused(why()), Ended::GiveUp(why())] {
+            let mut status = up();
+            assert_eq!(status.end(&ended, false), None);
+            assert!(!status.connected && !status.admin_off);
+            assert_eq!(status.problem, Some(why()));
+            assert_eq!(status.stopped, matches!(ended, Ended::GiveUp(_)));
+            // Let go of meanwhile: that is no problem, and nothing is given up.
+            let mut status = up();
+            status.end(&ended, true);
+            assert!(status.let_go && !status.stopped && status.problem.is_none());
+        }
+        let mut status = up();
+        assert_eq!(status.end(&Ended::AdminOff, false), None);
+        assert!(status.admin_off && status.problem.is_some());
+        // The next try finds the same: what was said before is given back, so it is logged once.
+        let first = status.problem.clone();
+        assert_eq!(status.end(&Ended::AdminOff, false), first);
     }
 
     /// Taking control makes a link again that was let go or has stopped, and tells one that is
