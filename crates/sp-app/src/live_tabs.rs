@@ -4665,7 +4665,9 @@ mod tests {
                         for row in &said.rows {
                             assert!(!row.text().starts_with(char::is_whitespace), "{what}: {:?}", row.text());
                             let seen = row.glyphs.iter().rfind(|glyph| !glyph.chr.is_whitespace()).expect("a word");
-                            assert!(said.elided || seen.max_x() <= width + 0.5, "{what}: {:?}", row.text());
+                            // (egui lets a row be half a point wider, and puts its letters on whole pixels.)
+                            let past = seen.max_x() - width;
+                            assert!(said.elided || past <= 1.0, "{what}: {:?}, {past} past it", row.text());
                         }
                     }
                 }
