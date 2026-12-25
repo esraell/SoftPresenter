@@ -31605,6 +31605,8 @@ mod tests {
                     state.preferences_open = what == "Settings";
                     state.key_sheet = what == "the list of keys";
                     state.library_search = over_find.then(|| ("beta".to_owned(), 0));
+                    // (Only a song with a file has a menu in the find box: `file_window::Place`.)
+                    state.song_files_given = vec![1];
                 });
                 keyboard.draw();
                 match what {
