@@ -3926,6 +3926,9 @@ struct Output {
     /// True while `ndi_dirty` is a drawing put off (not one asked for again after a picture was
     /// lost): another put off before it is drawn passes it over, which the sources count.
     ndi_put_off: bool,
+    /// Whether all that `ndi_dirty` stands for is the playing video's next picture. Asked only
+    /// through `ndi_owes_only_film`; anything else asked for ends it (`send_ndi_of`).
+    ndi_only_film: bool,
     /// The sources the NDI pictures were last drawn for, each with how many times receivers
     /// had come to it by then.
     ndi_drawn_for: Vec<(Uuid, u32)>,
@@ -4113,6 +4116,9 @@ struct Output {
     ndi_pictures: NdiPictures,
     /// How long a capture input's pictures take to reach the screens, for the log.
     input_delay: InputDelay,
+    /// Whether a build was still moving, or waiting to, as the last whole drawing of the screens
+    /// began: they may be without its last step (see `building`).
+    build_unfinished: bool,
     /// Restrict a drawing from a picture poll to the inputs that changed.
     drawing_picture_changes: bool,
     video_changed: bool,
@@ -5589,6 +5595,7 @@ impl Output {
             ndi_dirty: None,
             ndi_live_values_owed: HashSet::new(),
             ndi_put_off: false,
+            ndi_only_film: false,
             ndi_drawn_for: Vec::new(),
             ndi_shown: Vec::new(),
             ndi_fades: Vec::new(),
@@ -5701,6 +5708,7 @@ impl Output {
             video_came_at: None,
             ndi_pictures: NdiPictures::default(),
             input_delay: InputDelay::default(),
+            build_unfinished: false,
             drawing_picture_changes: false,
             video_changed: false,
             preview_shown: None,
@@ -7610,8 +7618,15 @@ impl Output {
     }
 
     /// True while a build on the slide on screen is moving, or waiting to, so it is drawn again
-    /// at each refresh.
+    /// at each refresh; and when it has ended since the screens were last drawn whole, until they
+    /// are once more. A build that ends in a jump (text a paragraph at a time, or one that takes
+    /// no time) would else stay without its last step, when it ended just after that drawing.
     fn building(&self) -> bool {
+        self.build_unfinished || self.build_moves()
+    }
+
+    /// Whether a build on the slide on screen moves at this moment, or waits to.
+    fn build_moves(&self) -> bool {
         self.frame.enabled
             && self.frame.slide.as_ref().is_some_and(|slide| {
                 let clock = self.build_clock();
@@ -8297,6 +8312,10 @@ impl Output {
         if !self.ndi.is_empty() || !self.decklink.is_empty() {
             self.panic_aid(PanicPlace::Ndi);
         }
+        // Before the one put off is looked at: it now stands for this too, and is drawn whole.
+        if which != Which::Moving {
+            self.ndi_only_film = false;
+        }
         self.finish_ndi();
         if self.ndi.is_empty() && self.decklink.is_empty() {
             // (Nor is anything owed to a source that has gone, or told of it.)
@@ -8313,12 +8332,16 @@ impl Output {
         }
         let seen = self.ndi_seen();
         // Only some of the pictures are drawn when all is as it should be: every source has the
-        // last picture drawn for it, none is owed or put off. Anything else is drawn whole, so
-        // what is owed to a source is never counted done by a drawing that left it out.
+        // last picture drawn for it, none is owed or put off (but the video's own next picture,
+        // which this one takes the place of). Anything else is drawn whole, so what is owed to a
+        // source is never counted done by a drawing that left it out.
         let settled = ndi_settled(
             &seen,
             &self.ndi_drawn_for,
-            !self.ndi_debt.owes() && !self.ndi_lost.owed() && self.ndi_dirty.is_none() && self.ndi_after_fade.is_none(),
+            !self.ndi_debt.owes()
+                && !self.ndi_lost.owed()
+                && (self.ndi_dirty.is_none() || self.ndi_owes_only_film())
+                && self.ndi_after_fade.is_none(),
         );
         let only_some = matches!(which, Which::Only { .. }) && !self.ndi_debt.owes() && !self.ndi_lost.owed();
         let which = if settled || only_some { which } else { Which::All };
@@ -8375,6 +8398,9 @@ impl Output {
             }
             self.held.happened(Instant::now(), Happened::NdiPutOff);
             self.ndi_dirty = Some(changed);
+            // (`which` is `Moving` here only if all put off before it was the video's too.)
+            self.ndi_only_film =
+                which == Which::Moving && self.fading.is_none() && self.ndi_fades.is_empty() && !self.over_moved;
             return;
         }
         self.ndi_dirty = None;
@@ -8755,6 +8781,22 @@ impl Output {
         !self.ndi_pending.is_empty()
     }
 
+    /// Whether the NDI drawing put off is only for the playing video's next picture: then just the
+    /// pictures that show the video are drawn, over the slides kept for it. Drawn whole, it let
+    /// those slides go, the windows' and the preview's too, and they were made again for the next
+    /// picture of the video, which made the next copy late as well, and so on for seconds. In any
+    /// doubt it is not, and all is drawn.
+    fn ndi_owes_only_film(&self) -> bool {
+        self.ndi_dirty.is_some()
+            && self.ndi_only_film
+            && self.ndi_live_values_owed.is_empty()
+            && self.owed.is_none()
+            && self.fading.is_none()
+            && !self.ndi_debt.owes()
+            && !self.ndi_lost.owed()
+            && self.ndi_after_fade.is_none()
+    }
+
     /// Hands every NDI picture that has come back from the GPU to its sources, without
     /// waiting for any still on the way; then, if a newer picture came meanwhile, starts it.
     fn finish_ndi(&mut self) {
@@ -8878,6 +8920,7 @@ impl Output {
             // every few seconds after that, and all well again once one comes back whole.
             if self.ndi_lost.drawing_back(Instant::now()) {
                 self.ndi_dirty = Some(NdiChange::Nothing.with(self.ndi_dirty));
+                self.ndi_only_film = false;
             }
             if !self.ndi_lost.owed()
                 && let Some(more) = self.ndi_lost_trouble.over()
@@ -8888,7 +8931,12 @@ impl Output {
         if self.ndi_pending.is_empty() {
             if let Some(changed) = self.ndi_dirty {
                 let frame = self.frame.clone();
-                self.send_ndi(&frame, changed);
+                let which = if self.ndi_owes_only_film() { Which::Moving } else { Which::All };
+                // (Called as a drawing begins, that one's changes may be another's: a camera's, not
+                // the video's. The one put off is for every screen that shows something moving.)
+                let changes = std::mem::replace(&mut self.drawing_picture_changes, false);
+                self.send_ndi_of(&frame, changed, which, &[]);
+                self.drawing_picture_changes = changes;
             } else if !self.ndi_live_values_owed.is_empty() {
                 let owed = std::mem::take(&mut self.ndi_live_values_owed);
                 let frame = self.frame.clone();
@@ -9708,6 +9756,8 @@ impl Output {
 
     fn draw_now(&mut self, new_picture: bool, which: Which<'_>) {
         if which == Which::All {
+            // (Before anything is built of it: one that ends meanwhile is drawn once more.)
+            self.build_unfinished = self.build_moves();
             // An ordinary frame can carry the latest value text without a second drawing.
             if let Some(changed) = self.take_live_value_changes() {
                 self.trace_values_came(&changed);
@@ -11193,9 +11243,10 @@ impl Output {
     }
 
     /// Whether a new second is owed to the stage screens on NDI and DeckLink. (Not while a drawing
-    /// of them is put off: it draws the time.)
+    /// of them is put off: it draws the time. One for the video's next picture alone does not.)
     fn ndi_clock_owed(&self) -> bool {
-        let ndi = self.stage_on && self.ndi_dirty.is_none() && self.ndi_stages().next().is_some();
+        let put_off = self.ndi_dirty.is_some() && !self.ndi_owes_only_film();
+        let ndi = self.stage_on && !put_off && self.ndi_stages().next().is_some();
         self.seconds.owed(second_now(), ClockOn { ndi, ..ClockOn::default() }).ndi
     }
 
@@ -15728,6 +15779,55 @@ mod tests {
         sp_render::forget_ndi(source);
     }
 
+    /// Two paragraphs that come one after the other by themselves, a second each.
+    fn slide_built_by_paragraph() -> Arc<Slide> {
+        let mut text = sp_model::Object::text(sp_model::Role::primary(), "Morning light\nEvening light");
+        let build = sp_model::Build::of(sp_model::BuildEffect::Dissolve);
+        text.build_in = Some(sp_model::Build { seconds: 1.0, by_paragraph: true, ..build });
+        Arc::new(Slide::new(vec![text]))
+    }
+
+    /// The defect: a build that ended just after a drawing was no longer moving at the next look, so
+    /// nothing drew its last paragraph.
+    #[test]
+    fn a_build_that_ends_between_two_drawings_is_drawn_to_its_end() {
+        let test = "a_build_that_ends_between_two_drawings_is_drawn_to_its_end";
+        let Some((mut output, device)) = with_no_screens(test) else { return };
+        output.targets = vec![screen_that_refuses(&device, "Builds", [])];
+        output.look = sp_model::Transition::of(sp_model::TransitionKind::Cut);
+        output.frame.enabled = true;
+        output.frame.slide = Some(slide_built_by_paragraph());
+        output.slide_on = Instant::now();
+        output.draw(true);
+        assert!(output.building(), "the second paragraph is to come");
+        // As if its second had begun since.
+        output.slide_on = Instant::now().checked_sub(Duration::from_secs(10)).expect("a moment ago");
+        assert!(!output.build_moves() && output.building(), "its last step is still to be drawn");
+        output.draw(false);
+        assert!(!output.building(), "and is drawn once, not for ever");
+    }
+
+    /// The same over a playing video, for an NDI source that doesn't show the video: the video's next
+    /// pictures leave it out, so nothing else would bring its last paragraph.
+    #[test]
+    fn a_build_that_ends_over_a_video_is_drawn_to_its_end_where_the_video_is_not_shown() {
+        let test = "a_build_that_ends_over_a_video_is_drawn_to_its_end_where_the_video_is_not_shown";
+        let Some((mut output, _)) = film_on_ndi(test) else { return };
+        let lower = add_watched_source(&mut output, "Lower thirds");
+        output.looks = vec![(lower, crate::screens::Look { media: false, ..Default::default() })];
+        output.frame.slide = Some(slide_built_by_paragraph());
+        output.slide_on = Instant::now();
+        output.draw(true);
+        let first = ndi_picture(&output, lower);
+        come_back(&mut output);
+        output.slide_on = Instant::now().checked_sub(Duration::from_secs(10)).expect("a moment ago");
+        film_picture(&mut output, 120);
+        output.draw_video();
+        let came = ndi_picture(&output, lower);
+        assert!(came.is_some() && !alike(&came, &first), "the second paragraph has come");
+        assert!(alike(&came, &drawn_whole(&mut output, lower)));
+    }
+
     /// A picture read while a fade runs: a screen that doesn't fade is drawn with it afterwards.
     #[test]
     fn a_picture_read_in_a_fade_has_the_screens_that_do_not_fade_drawn_after_it() {
@@ -16541,6 +16641,340 @@ mod tests {
         assert!(output.round.slow);
         output.fade_step();
         assert!(output.fading.is_none() && !output.targets[0].debt.owes());
+    }
+
+    /// Whether this is the copy of this test program whose NDI sources send to a stand-in that is
+    /// always watched and sends nothing anywhere (SOFTPRESENTER_PRETEND_NDI). Elsewhere the
+    /// test is run in such a copy: a switch set here would reach the tests beside it.
+    fn in_a_copy_with_pretend_ndi(test: &str) -> bool {
+        if sp_ndi::pretending() {
+            return true;
+        }
+        let data = crate::test_folder::folder().join(format!("sp-ndi-film-{}-{test}", std::process::id()));
+        let ran = std::process::Command::new(std::env::current_exe().expect("this test program"))
+            .arg(format!("output::tests::{test}"))
+            .args(["--exact", "--nocapture", "--test-threads=1"])
+            .env("SOFTPRESENTER_DATA", &data)
+            .env("SOFTPRESENTER_PRETEND_NDI", "1")
+            .output()
+            .expect("the copy ran");
+        let _ = std::fs::remove_dir_all(&data);
+        let said = String::from_utf8_lossy(&ran.stdout);
+        println!("{said}");
+        assert!(ran.status.success(), "the copy failed: {said}{}", String::from_utf8_lossy(&ran.stderr));
+        assert!(said.contains("1 passed"), "NOTHING LEARNT unless the copy ran this test: {said}");
+        false
+    }
+
+    /// A source of this name that is watched, as its screen's id.
+    fn add_watched_source(output: &mut Output, name: &str) -> Uuid {
+        let (id, source) = (Uuid::new_v4(), NdiOutput::start(name).expect("a source"));
+        let began = Instant::now();
+        while source.receivers() != Some(1) {
+            assert!(began.elapsed() < Duration::from_secs(30), "the stand-in is watched");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        output.ndi.push((id, source));
+        id
+    }
+
+    /// The playing video's next picture, all of one grey.
+    fn film_picture(output: &mut Output, grey: u8) {
+        output.video_picture = sp_render::Picture::from_rgba(2, 2, [grey, grey, grey, 255].repeat(4));
+        output.video_changed = true;
+    }
+
+    /// Words over a playing video, in one window and on one NDI source, each with its slide kept.
+    fn film_on_ndi(test: &str) -> Option<(Output, Uuid)> {
+        if !in_a_copy_with_pretend_ndi(test) {
+            return None;
+        }
+        let (mut output, device) = with_no_screens(test)?;
+        if output.painter.paints_on_worker() || !output.fade_cache {
+            println!("SKIPPED: {test}: no slide is kept over a video here");
+            return None;
+        }
+        output.targets = vec![screen_that_refuses(&device, "Main", [])];
+        output.look = sp_model::Transition::of(sp_model::TransitionKind::Cut);
+        output.frame = frame_with(&slide_saying("Morning light"));
+        output.frame.enabled = true;
+        output.frame.video = Some(sp_video::Frames::Live(sp_video::LiveFrames::new()));
+        film_picture(&mut output, 90);
+        let id = add_watched_source(&mut output, "Film");
+        output.draw(true);
+        come_back(&mut output);
+        output.draw_video();
+        come_back(&mut output);
+        assert_eq!(output.steady.len(), 2, "the window's slide and NDI's are kept");
+        Some((output, id))
+    }
+
+    /// Every NDI picture under way comes back, and any put off meanwhile.
+    fn come_back(output: &mut Output) {
+        while output.ndi_waiting() {
+            let _ = output.device.poll(wgpu::PollType::wait_indefinitely());
+            output.finish_ndi();
+        }
+    }
+
+    type Late = Vec<Arc<Mutex<Option<bool>>>>;
+
+    /// The NDI pictures under way are late: nothing is said of them until `comes`.
+    fn hold_back(output: &mut Output) -> Late {
+        let _ = output.device.poll(wgpu::PollType::wait_indefinitely());
+        assert!(output.ndi_waiting(), "a picture is on its way back");
+        let late = |readback: &mut NdiReadback| {
+            let done: Arc<Mutex<Option<bool>>> = Arc::default();
+            readback.done = done.clone();
+            // (However slow the computer is, it isn't given up.)
+            readback.asked = Instant::now() + Duration::from_secs(3600);
+            done
+        };
+        output.ndi_pending.iter_mut().map(late).collect()
+    }
+
+    /// They come back, or are lost, and the screens' thread looks (`Wait::NdiBack`).
+    fn comes(output: &mut Output, late: &Late, back: bool) {
+        for done in late {
+            *done.lock().unwrap() = Some(back);
+        }
+        output.round.begin();
+        output.finish_ndi();
+        output.end_round();
+    }
+
+    /// The picture under way to a source; `None` when none was painted for it.
+    fn ndi_picture(output: &Output, id: Uuid) -> Option<Vec<u8>> {
+        let _ = output.device.poll(wgpu::PollType::wait_indefinitely());
+        let readback = output.ndi_pending.iter().find(|readback| readback.ids.contains(&id))?;
+        Some(readback.buffer.slice(..).get_mapped_range().expect("the copy is made").to_vec())
+    }
+
+    /// Whether two pictures show the same: a slide kept in a texture may round otherwise.
+    fn alike(one: &Option<Vec<u8>>, other: &Option<Vec<u8>>) -> bool {
+        match (one, other) {
+            (Some(one), Some(other)) => one.iter().zip(other).all(|(one, other)| one.abs_diff(*other) <= 8),
+            (one, other) => one.is_none() && other.is_none(),
+        }
+    }
+
+    /// What a whole drawing gives a source now.
+    fn drawn_whole(output: &mut Output, id: Uuid) -> Option<Vec<u8>> {
+        come_back(output);
+        output.draw(false);
+        ndi_picture(output, id)
+    }
+
+    /// The defect: a video's picture that came while an NDI picture was on its way back had
+    /// everything drawn again when it was back, and the slides kept over the video were let
+    /// go, which made the next copy late too: on a 2015 iMac nearly every picture for seconds.
+    #[test]
+    fn a_videos_pictures_put_off_for_ndi_leave_the_slides_kept_over_it() {
+        let test = "a_videos_pictures_put_off_for_ndi_leave_the_slides_kept_over_it";
+        let Some((mut output, id)) = film_on_ndi(test) else { return };
+        film_picture(&mut output, 100);
+        output.draw_video();
+        let (late, before) = (hold_back(&mut output), ndi_picture(&output, id));
+        for grey in [120, 140, 160] {
+            film_picture(&mut output, grey);
+            output.draw_video();
+            assert!(output.ndi_put_off);
+        }
+        let paints = output.painter.paints();
+        comes(&mut output, &late, true);
+        assert_eq!(output.steady.len(), 2, "the slides kept over the video stay");
+        assert_eq!(output.painter.paints() - paints, 1, "only NDI's picture is painted");
+        let came = ndi_picture(&output, id);
+        assert!(came.is_some() && !alike(&came, &before));
+        assert!(alike(&came, &drawn_whole(&mut output, id)), "it is the newest picture");
+    }
+
+    /// The copy is back as a drawing for something else that moves begins (a camera's picture, say):
+    /// the video's picture put off is drawn all the same.
+    #[test]
+    fn a_videos_picture_put_off_for_ndi_is_drawn_when_the_next_drawing_is_not_the_videos() {
+        let test = "a_videos_picture_put_off_for_ndi_is_drawn_when_the_next_drawing_is_not_the_videos";
+        let Some((mut output, id)) = film_on_ndi(test) else { return };
+        film_picture(&mut output, 100);
+        output.draw_video();
+        let late = hold_back(&mut output);
+        film_picture(&mut output, 200);
+        output.draw_video();
+        assert!(output.ndi_owes_only_film());
+        for done in &late {
+            *done.lock().unwrap() = Some(true);
+        }
+        output.video_changed = false;
+        output.draw_video();
+        let came = ndi_picture(&output, id);
+        assert!(came.is_some(), "the video's picture is under way");
+        assert!(alike(&came, &drawn_whole(&mut output, id)), "and it is the newest");
+    }
+
+    /// Anything else asked for while an NDI picture is on its way back, between two pictures of the
+    /// video that are put off as well: all is drawn when it is back, and NDI shows the change.
+    #[test]
+    fn any_other_change_put_off_between_a_videos_pictures_is_drawn_whole_for_ndi() {
+        let test = "any_other_change_put_off_between_a_videos_pictures_is_drawn_whole_for_ndi";
+        type Change = fn(&mut Output, Uuid);
+        let changes: [(&str, Change); 11] = [
+            ("another slide", |output, _| {
+                output.frame.slide = Some(slide_saying("Evening"));
+                output.draw(true);
+            }),
+            ("a Clear of the words", |output, _| {
+                output.frame.slide = None;
+                output.draw(true);
+            }),
+            ("a Clear of everything", |output, _| {
+                (output.frame.slide, output.frame.video, output.video_picture) = (None, None, None);
+                output.draw(true);
+            }),
+            ("a message", |output, _| {
+                output.overlay.message = Some(("Come in".to_owned(), Default::default()));
+                output.draw(false);
+            }),
+            ("a prop", |output, _| {
+                output.overlay.props.push(Slide::clone(&slide_saying("A prop")));
+                output.draw(false);
+            }),
+            ("a value in the words", |output, id| {
+                output.frame.slide = Some(slide_saying("Forty-two"));
+                output.steady.retain(|steady| steady.id != id);
+                let screens = HashSet::from([id]);
+                output.draw_with(false, Which::Only { screens: &screens, audience: false, stage: false });
+            }),
+            ("the screen switched off", |output, id| {
+                output.dark.push(id);
+                output.draw(false);
+            }),
+            ("the screen's look", |output, id| {
+                let look = crate::screens::Look { mask: [400.0, 0.0, 0.0, 0.0], ..Default::default() };
+                output.looks = vec![(id, look)];
+                output.draw(false);
+            }),
+            ("another video", |output, _| {
+                output.frame.video = Some(sp_video::Frames::Live(sp_video::LiveFrames::new()));
+                film_picture(output, 200);
+                output.draw(true);
+            }),
+            ("a window of another size", |output, _| {
+                output.resize(output.targets[0].id, 80, 45);
+                output.draw(false);
+            }),
+            ("a picture that was read", |output, _| output.picture_read()),
+        ];
+        for (what, change) in changes {
+            let Some((mut output, id)) = film_on_ndi(test) else { return };
+            film_picture(&mut output, 100);
+            output.draw_video();
+            let late = hold_back(&mut output);
+            film_picture(&mut output, 110);
+            output.draw_video();
+            assert!(output.ndi_owes_only_film(), "{what}: only the video's picture is put off");
+            change(&mut output, id);
+            assert!(!output.ndi_owes_only_film(), "{what}");
+            if output.frame.video.is_some() {
+                film_picture(&mut output, 120);
+                output.draw_video();
+                assert!(!output.ndi_owes_only_film(), "{what}: the video's next picture doesn't hide it");
+            }
+            comes(&mut output, &late, true);
+            assert!(output.steady.is_empty(), "{what}: all is drawn");
+            let came = ndi_picture(&output, id);
+            assert!(alike(&came, &drawn_whole(&mut output, id)), "{what}: NDI shows it");
+        }
+    }
+
+    /// The words are cleared between two pictures of the video that are put off: the next picture
+    /// NDI is given is the video alone.
+    #[test]
+    fn words_cleared_between_a_videos_pictures_put_off_are_gone_from_ndis_next_picture() {
+        let test = "words_cleared_between_a_videos_pictures_put_off_are_gone_from_ndis_next_picture";
+        let Some((mut output, id)) = film_on_ndi(test) else { return };
+        let plain = |picture: &[u8]| picture.iter().zip(&picture[4..]).all(|(one, next)| one.abs_diff(*next) <= 2);
+        film_picture(&mut output, 100);
+        output.draw_video();
+        let late = hold_back(&mut output);
+        assert!(!plain(&ndi_picture(&output, id).expect("a picture")), "the words are there");
+        film_picture(&mut output, 110);
+        output.draw_video();
+        output.frame.slide = None;
+        output.draw(true);
+        film_picture(&mut output, 120);
+        output.draw_video();
+        comes(&mut output, &late, true);
+        assert!(plain(&ndi_picture(&output, id).expect("a picture")), "the words are gone");
+    }
+
+    /// A slide that fades in between two pictures of the video put off: NDI ends on the new slide.
+    #[test]
+    fn a_fade_that_begins_while_a_videos_picture_is_put_off_ends_on_the_new_slide_for_ndi() {
+        let test = "a_fade_that_begins_while_a_videos_picture_is_put_off_ends_on_the_new_slide_for_ndi";
+        let Some((mut output, id)) = film_on_ndi(test) else { return };
+        film_picture(&mut output, 100);
+        output.draw_video();
+        let late = hold_back(&mut output);
+        film_picture(&mut output, 110);
+        output.draw_video();
+        output.frame.slide = Some(slide_saying("Evening"));
+        output.look = sp_model::Transition { seconds: 0.2, ..sp_model::Transition::default() };
+        output.draw(true);
+        assert!(output.fading.is_some() && !output.ndi_owes_only_film());
+        comes(&mut output, &late, true);
+        let (began, mut last) = (Instant::now(), None);
+        while output.fading.is_some() || output.ndi_waiting() || output.ndi_after_fade.is_some() {
+            last = ndi_picture(&output, id).or(last);
+            if output.fading.is_some() {
+                output.step_fade();
+            } else {
+                output.finish_ndi();
+                output.draw_again_if_due();
+            }
+            assert!(began.elapsed() < Duration::from_secs(20), "the fade ends");
+        }
+        assert!(alike(&last, &drawn_whole(&mut output, id)));
+    }
+
+    /// A picture lost on its way back while the video's next was put off: all is drawn once more.
+    #[test]
+    fn an_ndi_picture_lost_while_a_videos_picture_is_put_off_has_all_drawn_again() {
+        let test = "an_ndi_picture_lost_while_a_videos_picture_is_put_off_has_all_drawn_again";
+        let Some((mut output, _)) = film_on_ndi(test) else { return };
+        output.draw_video();
+        let late = hold_back(&mut output);
+        output.draw_video();
+        assert!(output.ndi_owes_only_film());
+        comes(&mut output, &late, false);
+        assert!(output.ndi_waiting() && output.steady.is_empty());
+    }
+
+    /// The time on a stage screen sent over NDI: a drawing put off for the video's picture alone
+    /// doesn't draw it, so a second that begins meanwhile is owed, and then drawn with all.
+    #[test]
+    fn the_stages_clock_on_ndi_goes_on_while_a_videos_pictures_are_put_off() {
+        let test = "the_stages_clock_on_ndi_goes_on_while_a_videos_pictures_are_put_off";
+        let Some((mut output, _)) = film_on_ndi(test) else { return };
+        let stage = add_watched_source(&mut output, "Stage");
+        output.stage = vec![(stage, Arc::new(Theme::builtin()))];
+        output.stage_on = true;
+        output.draw(false);
+        let late = hold_back(&mut output);
+        // (Drawn within the second: one that begins just then would be drawn with it.)
+        let began = Instant::now();
+        while !output.ndi_owes_only_film() {
+            output.ndi_dirty = None;
+            output.seconds.ndi = second_now();
+            output.draw_video();
+            assert!(began.elapsed() < Duration::from_secs(20), "only the video's picture is put off");
+        }
+        // As if a second had begun since.
+        output.seconds = SecondsDrawn::default();
+        assert!(output.ndi_clock_owed());
+        output.draw_video();
+        assert!(!output.ndi_owes_only_film() && !output.ndi_clock_owed(), "the drawing put off draws it");
+        comes(&mut output, &late, true);
+        assert!(ndi_picture(&output, stage).is_some() && output.seconds.ndi != 0);
     }
 
     fn seen(wanted: bool, alone: bool) -> NdiSeen {
