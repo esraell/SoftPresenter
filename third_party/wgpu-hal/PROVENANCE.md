@@ -171,7 +171,8 @@ the changes add none.
   where the standing queue had held it to 62; with no film it draws about 150 with the change or
   without.
 
-  The tests in `shown_through.rs` are not run with the workspace's, as this crate is not in it.
+  The tests in `shown_through.rs` are not run with the workspace's, as this crate is not in it:
+  `cargo test -p wgpu-hal --lib shown_through` on a Mac, which the checks on GitHub do too.
 
 ## A testing aid: the device removed (DirectX 12)
 
