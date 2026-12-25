@@ -9446,6 +9446,71 @@ fn find_drag_step(
     (events, step + 1)
 }
 
+/// Testing aid: SOFTPRESENTER_CLICK_WHEN=<file> clicks a key of the window as a hand does, once the
+/// file is there: the pointer goes to the key's middle, presses and lets go, one event for each
+/// drawing and as far apart in time as a hand's. The file holds the key's name (`controls`, `clear all`, `layer N`, `tab N` or
+/// `identify stop`, N from 0) and, after a comma, `double` for two clicks at once in that place.
+/// A key that isn't drawn is waited for. In the drawing after the last event the file is taken
+/// away and `<file>.said` says what the window shows then: `controls=true tab=2`.
+/// Returns the pointer's events for this frame, to go in with the window's own.
+pub fn click_asked_events(ctx: &egui::Context, state: &HomeState) -> Vec<egui::Event> {
+    use std::collections::VecDeque;
+    /// What is left of the click asked for; empty once the last event was given.
+    static LEFT: std::sync::Mutex<Option<(VecDeque<egui::Event>, std::time::Instant)>> = std::sync::Mutex::new(None);
+    /// From one event to the next: two clicks this far apart are a double-click.
+    const APART: std::time::Duration = std::time::Duration::from_millis(60);
+    let Some(file) = crate::testing_aids::var_os("SOFTPRESENTER_CLICK_WHEN").map(std::path::PathBuf::from) else {
+        return Vec::new();
+    };
+    let mut left = LEFT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if left.is_none() {
+        let Ok(asked) = std::fs::read_to_string(&file) else { return Vec::new() };
+        let (name, double) = asked.trim().split_once(',').map_or((asked.trim(), false), |(name, _)| (name, true));
+        let numbered = |of: &str| name.strip_prefix(of).and_then(|number| number.trim().parse::<usize>().ok());
+        let id = match name {
+            "controls" => egui::Id::unique("video controls"),
+            "clear all" => egui::Id::unique("clear all"),
+            "identify stop" => {
+                egui::Id::unique(("playing line", t("right.playing.identify", "Identifying the screens:")))
+            }
+            _ => match (numbered("layer"), numbered("tab")) {
+                (Some(place), _) => egui::Id::unique(("layer key", place)),
+                (_, Some(place)) => egui::Id::unique(("live tab key", place)),
+                _ => return Vec::new(),
+            },
+        };
+        let Some(key) = ctx.read_response(id).filter(|key| key.interact_rect.is_positive()) else { return Vec::new() };
+        let at = key.interact_rect.center();
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut events = VecDeque::from([egui::Event::PointerMoved(at)]);
+        for _ in 0..if double { 2 } else { 1 } {
+            events.extend([button(true), button(false)]);
+        }
+        *left = Some((events, std::time::Instant::now()));
+    }
+    ctx.request_repaint();
+    if let Some((events, next)) = left.as_mut() {
+        if std::time::Instant::now() < *next {
+            return Vec::new();
+        }
+        if let Some(event) = events.pop_front() {
+            *next = std::time::Instant::now() + APART;
+            return vec![event];
+        }
+    }
+    *left = None;
+    let mut said = file.clone().into_os_string();
+    said.push(".said");
+    let _ = std::fs::write(said, format!("controls={} tab={}", state.video_controls_open, state.live_tab));
+    let _ = std::fs::remove_file(&file);
+    Vec::new()
+}
+
 /// Testing aid: SOFTPRESENTER_POINTER_DRAG=X,Y@X,Y presses at the first point and drags to the
 /// second over a few frames, then holds it there, for a picture of a drag in progress (a song
 /// pulled out of the list, say); `X,Y@X,Y,drop` lets go there too; `X,Y@hover` only moves the

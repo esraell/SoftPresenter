@@ -6357,11 +6357,22 @@ impl App {
         let _ = std::fs::remove_file(&file);
     }
 
+    /// Testing aid: SOFTPRESENTER_CLICK_WHEN=<file> has the window drawn while the file is there
+    /// (`home::click_asked_events` clicks).
+    fn click_asked_by_a_test(&mut self) {
+        if testing_aids::var_os("SOFTPRESENTER_CLICK_WHEN").is_some_and(|file| std::path::Path::new(&file).exists())
+            && let Some(running) = self.running.as_mut()
+        {
+            running.home_window.request_redraw();
+        }
+    }
+
     /// When the loop looks again for the testing aids that act by themselves at a time, or once a
     /// file is there; nothing in a copy without one.
     fn testing_aids_look_again(&self) -> Option<Instant> {
         // Testing aid: SOFTPRESENTER_OPEN_ITEM_WHEN (`open_item_asked_by_a_test`).
-        let file = testing_aids::set("SOFTPRESENTER_OPEN_ITEM_WHEN").then(|| Instant::now() + AID_LOOKS_EVERY);
+        let file = (testing_aids::set("SOFTPRESENTER_OPEN_ITEM_WHEN") || testing_aids::set("SOFTPRESENTER_CLICK_WHEN"))
+            .then(|| Instant::now() + AID_LOOKS_EVERY);
         #[cfg(target_os = "macos")]
         let terminate = terminate_after()
             .filter(|_| !self.terminate_asked)
@@ -17822,6 +17833,8 @@ impl App {
         // Testing aid: SOFTPRESENTER_POINTER_DRAG drags from one point to another (see
         // `home::pointer_drag_events`).
         raw_input.events.extend(home::pointer_drag_events(egui_ctx));
+        // Testing aid: SOFTPRESENTER_CLICK_WHEN clicks a key (see `home::click_asked_events`).
+        raw_input.events.extend(home::click_asked_events(egui_ctx, &running.home_state));
         // Testing aid: SOFTPRESENTER_MACRO_STEPS=drag=N>M drags a macro's step (see
         // `live_tabs::steps_aid_events`).
         raw_input.events.extend(live_tabs::steps_aid_events(egui_ctx));
@@ -22266,6 +22279,7 @@ impl App {
         // slide's actions, or a message that leaves by itself must not wait for it.
         self.run_actions();
         self.open_item_asked_by_a_test();
+        self.click_asked_by_a_test();
         self.put_by_a_test();
         self.tick_advance();
         self.note_on_screen();

@@ -9151,6 +9151,84 @@ fn next_goes_on_with_words_hidden_over_an_opened_picture() {
     }
 }
 
+/// A video's CONTROLS opened and closed by the pointer, and what stands under them clicked each time:
+/// MEDIA, Clear All and a tab key do their own work, open and closed. And with the box left open, a
+/// double-click on the Stop of Identify stops only that: the second click doesn't reach the SOUND
+/// key of the video's row, which comes back in its place.
+#[test]
+fn what_stands_under_a_videos_controls_takes_its_clicks_with_the_box_open_and_closed() {
+    let name = "what_stands_under_a_videos_controls_takes_its_clicks_with_the_box_open_and_closed";
+    let Some(run) = Run::new(name) else { return };
+    let Some(ffmpeg) = sp_video::ffmpeg_program() else {
+        return say_skipped(name, "FFmpeg isn't on this computer");
+    };
+    let video = run.file("Tone.mkv");
+    let made = Command::new(ffmpeg)
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=gray:s=64x36:r=30:d=600"])
+        .args(["-f", "lavfi", "-i", "sine=frequency=440:duration=600", "-c:v", "ffv1", "-c:a", "pcm_s16le"])
+        .arg(&video)
+        .stdin(Stdio::null())
+        .status();
+    if !made.is_ok_and(|status| status.success()) {
+        return say_skipped(name, "this computer's FFmpeg can't make a test video");
+    }
+    let asked = run.file("Click this");
+    let answer = run.file("Click this.said");
+    let copy = run.start(&[("SOFTPRESENTER_CLICK_WHEN", &asked.to_string_lossy())]);
+    copy.ok(&["media", "add", &video.to_string_lossy()]);
+    copy.ok(&["song", "new", "Hymn", "--words", "One\n\nTwo"]);
+    // The key clicked, and what the window shows after it: whether CONTROLS are open, and the tab.
+    let click = |key: &str| -> (bool, String) {
+        // (A press within 0.4 s of the box opening or closing is left out on purpose.)
+        std::thread::sleep(Duration::from_millis(700));
+        let _ = std::fs::remove_file(&answer);
+        let whole = run.file("Click this, being written");
+        std::fs::write(&whole, key).and_then(|()| std::fs::rename(&whole, &asked)).expect("the click");
+        let began = Instant::now();
+        while asked.exists() {
+            assert!(began.elapsed() < Duration::from_secs(20), "{key} wasn't clicked{}", run.context());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let said = std::fs::read_to_string(&answer).expect("what the window shows");
+        let (controls, tab) = said.split_once(' ').expect("two things");
+        (controls == "controls=true", tab.to_owned())
+    };
+    let show = || {
+        copy.ok(&["go", "Hymn", "1"]);
+        copy.ok(&["media", "show", "Tone.mkv"]);
+        copy.wait_for("the video", Duration::from_secs(20), |status| status["media"] == "Tone.mkv");
+    };
+    show();
+    let mut open = false;
+    for wanted in [true, false] {
+        // (The box keeps as it is while no video plays, so it is turned once for each round.)
+        let (now, _) = click("controls");
+        assert_eq!(now, wanted, "a click on the bar turns the box{}", run.context());
+        open = now;
+        for tab in [2, 1] {
+            assert_eq!(click(&format!("tab {tab}")), (open, format!("tab={tab}")), "open: {open}");
+        }
+        assert_eq!(copy.status()["media"], "Tone.mkv", "open: {open}: a tab key takes nothing off");
+        click("layer 0");
+        copy.wait_for("MEDIA to clear the video", Duration::from_secs(10), |status| status["media"].is_null());
+        copy.assert_live("Hymn", 1);
+        show();
+        click("clear all");
+        copy.wait_for("Clear All to clear", Duration::from_secs(10), |status| {
+            status["media"].is_null() && status["live"].is_null()
+        });
+        show();
+    }
+    assert!(!open);
+    assert!(click("controls").0, "open again");
+    copy.ok(&["identify", "on"]);
+    click("identify stop,double");
+    copy.wait_for("Identify to stop", Duration::from_secs(10), |status| status["identify"] == false);
+    assert_eq!(copy.status()["media"], "Tone.mkv", "the video stays");
+    let row = copy.ok(&["video", "status"]);
+    assert_eq!(row.data["muted"], false, "its sound stays on: {row:?}");
+}
+
 /// A song's words cleared over a video that has ended, and the video's row clicked again, with another
 /// row clicked before or not: opening only lines up, so Next goes on in the song. What asks for the
 /// video itself starts it: Enter (`go --aim ITEM` starts an item as Enter does), and a click on its
