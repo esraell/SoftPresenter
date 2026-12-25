@@ -196,6 +196,7 @@
     { const [X, Y] = ['Parking', 'Nursery'].map((name, n) => ({ id: `d${n}000000-0000-4000-8000-000000000000`, name, text: name, showing: !n, leaves_after: null, quick: false })); click('tab:Messages'); app.take({ messages: [X, Y], live: { ...L(), message: X.name } }); await wait();
       let sent = await app.sends(() => click(`message:${nameId('rm', X.name)}`)); ok(`Hide is for the message it was read on (${sent})`, sent === `message hide ${X.id}`);
       app.take({ messages: [{ ...X, quick: true }, Y] }); await wait(); sent = await app.sends(() => A.messageQuick(['clear'])); ok(`and so is Take off (${sent})`, sent === `message hide ${X.id}`);
+      app.take({ messages: [{ ...X, showing: false }, { ...Y, name: X.name, showing: true }] }); await wait(); sent = await app.sends(() => click(`message:${nameId('rm', X.name)}`)); ok(`of two with one name, for the one that is up (${sent})`, sent === `message hide ${Y.id}`);
       const i = REMOTE.sent.length; A.clear(['messages']); await wait(20); ok('Clear takes off whatever message is up', sentSince(i).includes('clear messages')); }
     { const parts = each[0][2], sel = '#outAudience'; app.take(parts(true)); q(sel).dispatchEvent(new PointerEvent('pointerdown', at)); app.take(parts(false)); await wait();      // a press dragged off its key, and the key used from the keyboard afterwards
       const sent = await app.sends(() => q(sel).click()); ok(`a press that came to nothing isn’t held against the keyboard (${sent})`, sent === 'audience on');

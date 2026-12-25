@@ -766,7 +766,8 @@ remoteWrapA('identify', () => remoteSend(['identify', state.identify ? 'off' : '
 remoteWrapA('test', (orig, [k]) => remoteSend(['test', k]));
 remoteWrapA('timer', (orig, [what, id]) => { const t = byId(DOC.timers, id); if (!switched('timer', [what, id]) && t) remoteSend(['timer', what === 'run' ? (t.run ? 'stop' : 'start') : 'reset', t.name]); });
 // Hide names the message read here: another may be up at the computer by now, and that one stays. (Clear is for whatever is up.)
-const hideMessage = id => { const m = byId(DOC.messages, id); return remoteSend(['message', 'hide', ...(m ? [m.appId || m.name] : [])]); };
+// Two may have one name, and the app says by name which is up: it is the one marked as showing.
+const hideMessage = id => { const first = byId(DOC.messages, id), m = first && (DOC.messages.find(x => x.name === first.name && x.showing) || first); return remoteSend(['message', 'hide', ...(m ? [m.appId || m.name] : [])]); };
 remoteWrapA('message', (orig, [id]) => { const m = byId(DOC.messages, id); if (!switched('message', [id]) && m) { if (state.message === id) hideMessage(id); else remoteSend(['message', 'show', m.name]); } });
 remoteWrapA('prop', (orig, [id]) => { const p = byId(DOC.props, id); if (!switched('prop', [id]) && p) remoteSend(['prop', state.propsOn.includes(id) ? 'hide' : 'show', p.name]); });
 remoteWrapA('macro', (orig, [id]) => { const m = byId(DOC.macros, id); if (m) remoteSend(['macro', 'run', m.name]); });
