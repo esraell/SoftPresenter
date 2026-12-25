@@ -167,7 +167,13 @@
     q(tile).dispatchEvent(new PointerEvent('pointerdown', at)); app.held = []; app.library(); await until(() => app.held.length === 2); await wait(40); const during = box.scrollTop; app.release(); await app.read('A'); await app.read('B'); const after = box.scrollTop;
     ok(`the list stays where it was, while they are read and after (${top} · ${during} · ${after})`, top > 0 && near(during, top) && near(after, top));
     const sent = await app.sends(() => { q(tile).dispatchEvent(new PointerEvent('pointerup', at)); q(tile).dispatchEvent(new MouseEvent('click', at)); }); ok(`and the slide pressed goes up (${sent})`, sent === `go --aim ${app.uid('A')} #${id(20)}`);
-    box.scrollTop = box.scrollHeight; await wait(60); const end = box.scrollTop; render(); ok(`at its end too, drawn anew (${end} · ${box.scrollTop})`, end > top && near(box.scrollTop, end)); box.scrollTop = 0; if (phone) click('phTab:' + was);
+    box.scrollTop = box.scrollHeight; await wait(60); const end = box.scrollTop; render(); ok(`at its end too, drawn anew (${end} · ${box.scrollTop})`, end > top && near(box.scrollTop, end));
+    // the slide on screen brings the next one into view once, and whoever scrolls back after that stays there
+    if (phone) { const at = n => q(`[data-a="go:ru${app.uid('A')},${n}"]`), foot = async n => { at(n).scrollIntoView({ block: 'end' }); box.scrollTop += 4; await wait(60); return box.scrollTop; };
+      state.openItem = 'ru' + app.uid('A'); render(); let from = await foot(10); app.up('A', 11); await wait(80); ok(`a slide put on screen brings the next one into view (${from} · ${box.scrollTop})`, box.scrollTop > from + 2);
+      from = await foot(10); render(); await wait(80); const drawn = box.scrollTop; app.library(); await app.read('A'); await app.read('B'); await wait(80); ok(`scrolled back, it stays there however often the page is drawn anew (${from} · ${drawn} · ${box.scrollTop})`, near(drawn, from) && near(box.scrollTop, from));
+      from = await foot(11); app.up('A', 12); await wait(80); ok(`and the next slide put on screen does it again (${from} · ${box.scrollTop})`, box.scrollTop > from + 2); }
+    box.scrollTop = 0; if (phone) click('phTab:' + was);
   }));
   await run('The slide on screen is marked where it is, also when another is switched off', () => atComputer(async app => {
     const was = state.phTab, phone = matchMedia(PH_QUERY).matches, song = app.songs.A, on = () => all('#slides .live[data-a^="go"]').map(e => e.dataset.a).join('|'), third = `go:ru${app.uid('A')},2`; if (phone) click('phTab:slides');
