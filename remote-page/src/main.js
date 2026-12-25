@@ -36,7 +36,9 @@ document.addEventListener('click', e => {
 // event of its own, a moment later, and none comes after a long press: then the press is over CLICK_COMES after it lifts. A scroll or a drag cancels it at once.
 const CLICK_COMES = 400;
 let lifted = 0;      // the timer that runs from the release on
-const pointerGone = () => { clearTimeout(lifted); lifted = 0; pointerHeld = false; pointerEl = null; setTimeout(flushRender, 0); };
+// The keyboard doesn't stay on what was pressed, or Enter would press that again and not show the slide chosen. A key reached with Tab keeps it.
+const pointerGone = () => { const key = pointerEl && pointerEl.closest && pointerEl.closest('button, summary, a, [role="button"]'); clearTimeout(lifted); lifted = 0; pointerHeld = false; pointerEl = null;
+  setTimeout(() => { if (key && document.activeElement === key) key.blur(); flushRender(); }, 0); };
 document.addEventListener('pointerdown', e => { clearTimeout(lifted); lifted = 0; pointerHeld = true; pointerEl = e.target; }, true);
 document.addEventListener('pointerup', e => { clearTimeout(lifted); lifted = setTimeout(pointerGone, e.pointerType === 'touch' || e.pointerType === 'pen' ? CLICK_COMES : 0); }, true);
 document.addEventListener('click', () => { if (lifted) pointerGone(); }, true);      // before the click does anything: what it changes is drawn at once
