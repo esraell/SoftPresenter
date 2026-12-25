@@ -7813,23 +7813,6 @@ fn an_assistants_dry_run_is_refused_a_start_up_macro_and_checks_its_screen_set()
     copy.quit();
 }
 
-/// `test off` and `test bars` took a needless word after them until `test wall SCREEN` came, which
-/// takes a screen's name there. Known in 1.1.0.
-#[test]
-#[ignore = "1.1.0 refuses a word after `test off`; the next version takes it again"]
-fn a_word_after_test_off_is_still_passed_over() {
-    let Some(run) = Run::new("a_word_after_test_off_is_still_passed_over") else { return };
-    let copy = run.start();
-    let done = copy.raw(&json!({"v": 3, "args": ["test", "OFF", "now"]}));
-    assert_eq!(
-        (&done["ok"], &done["text"]),
-        (&json!(true), &json!("The test pattern is off.")),
-        "{done}{}",
-        run.context()
-    );
-    copy.quit();
-}
-
 /// The words these handlers take that their rows don't list (another name for a choice, capitals,
 /// words after the last one read) are carried out as they always were, and each reply says what
 /// was done, never how the command is used.
@@ -7854,7 +7837,7 @@ fn the_other_words_the_timer_message_macro_screen_and_bible_commands_take_still_
             "The Bible page reads in \u{420}\u{443}\u{441}\u{441}\u{43a}\u{438}\u{439}.",
         ),
         (&["TEST", "ColourBars"], "Colour bars on the audience screens."),
-        (&["test", "OFF"], "The test pattern is off."),
+        (&["test", "OFF", "now"], "The test pattern is off."),
         (&["Identify", "ON", "now"], "Identifying the screens."),
         (&["identify", "Off"], "Stopped identifying the screens."),
         (&["timer", "set", "Clock", "DOWN", "1:30"], "The timer Clock counts down from 1:30."),

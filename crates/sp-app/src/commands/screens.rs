@@ -253,7 +253,9 @@ pub(crate) fn read_live(
         let one = if screen.is_empty() { None } else { Some(find(&screen)?) };
         return Ok(Planned(Change::Wall(one)));
     }
-    if !screen.is_empty() {
+    // (A word after `off` is passed over, as it always was: the pattern goes from every screen. After
+    // a pattern it may be a screen's name, and the pattern would go up on all of them.)
+    if !screen.is_empty() && !word.is_some_and(|word| word.eq_ignore_ascii_case("off")) {
         return Err(TEST_USAGE.to_owned());
     }
     Ok(Planned(Change::Test(match word.map(|word| word.to_lowercase()).as_deref() {
@@ -1017,5 +1019,10 @@ mod tests {
         assert_eq!(read(&["test", "wall", "Lobby"]).unwrap_err(), "no screen Lobby");
         let after = ["test", "grid", "Main"].map(str::to_owned);
         assert_eq!(read_live(&after, find).unwrap_err(), TEST_USAGE);
+        let off = ["test", "OFF", "now"].map(str::to_owned);
+        assert_eq!(
+            read_live(&off, find).map(|planned| planned.words()).as_deref(),
+            Ok("Take the test pattern off the audience screens.")
+        );
     }
 }
