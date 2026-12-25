@@ -5449,10 +5449,28 @@ fn a_refused_file_saved_again_under_its_name_is_shown_when_asked_for_again() {
 }
 
 /// Puts another file under `path`'s name, as one saved again is: whoever has the old one open reads on.
+/// Windows refuses that while a program reads the old one (its picture, its check), so it is tried
+/// again there, as a person would, until the app lets go of it: within ten seconds, or the test fails.
 fn replace_file(run: &Run, path: &Path, with: &[u8]) {
     let new = run.file("Saving.tmp");
     std::fs::write(&new, with).expect("the new file");
-    std::fs::rename(&new, path).expect("the new file in its place");
+    let began = Instant::now();
+    loop {
+        match std::fs::rename(&new, path) {
+            Ok(()) => break,
+            Err(e)
+                if cfg!(windows)
+                    && e.kind() == std::io::ErrorKind::PermissionDenied
+                    && began.elapsed() < Duration::from_secs(10) =>
+            {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => panic!("the new file in its place, after {:.1?}: {e}{}", began.elapsed(), run.context()),
+        }
+    }
+    if began.elapsed() > Duration::from_millis(20) {
+        eprintln!("e2e: {} was held for {:.2?} before it could be replaced", path.display(), began.elapsed());
+    }
 }
 
 /// What the pages are told of the media bin's items just now: a new sign-in's first snapshot.
