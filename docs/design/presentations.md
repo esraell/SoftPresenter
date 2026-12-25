@@ -182,8 +182,8 @@ Presentations), `left.new_song` → `left.new_presentation`, and the sheet's `di
 | `freesongbooks.menu.hint` | Free songbooks shared by churches, to download | stays |
 | `freesongbooks.not_https` | The songbook's address isn't a secure (https) one, so nothing was downloaded. | stays |
 | `freesongbooks.remove_note` | Its songs leave your library and go to the Trash, except songs you have changed and songs a playlist or another library uses, which stay as yours. It can be installed again. | stays |
-| `freesongbooks.removed` | Removed {name}: {songs} went to the Trash. | stays |
-| `freesongbooks.removed_some_kept` | Removed {name}: {songs} went to the Trash; {kept} stay in your library as yours (you changed them, or a playlist or another library uses them). | stays |
+| `freesongbooks.removed` | Removed {name}: {songs} taken out of your library. | stays |
+| `freesongbooks.removed_some_kept` | Removed {name}: {songs} taken out of your library; {kept} stay in it as yours (you changed them, or a playlist or another library uses them). | stays |
 | `freesongbooks.rights` | The songs belong to their writers; a church’s licence (such as CCLI) covers showing them in its services. | stays |
 | `freesongbooks.setup.heading` | Free songbooks shared by churches | stays |
 | `freesongbooks.trash_folder` | {name} (removed songbook) | stays |

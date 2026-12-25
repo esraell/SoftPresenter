@@ -335,11 +335,15 @@ fn change(page: &mut BiblePage, planned: Planned) -> Result<Done, Refusal> {
         Change::Remove { id, name, .. } => {
             let at = page.shelf.position(&id).ok_or_else(moved)?;
             page.options.problem = None;
-            page.remove_bible(at);
+            let kept = page.remove_bible(at).is_some();
             if let Some(problem) = page.options.problem.take() {
                 return Err(Refusal::of(problem, "bible"));
             }
-            Reply::done(format!("Removed the {name}; its file is in the Trash."))
+            Reply::done(if kept {
+                format!("Removed the {name}. The Trash wouldn't take its file: it is in the library's Removed folder.")
+            } else {
+                format!("Removed the {name}; its file is in the Trash.")
+            })
         }
     };
     Ok(Done::Said(reply))

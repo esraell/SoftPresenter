@@ -354,9 +354,10 @@ impl crate::App {
             places: find_songs::program_places(&card.added),
             busy: self.finding.libraries_busy.clone(),
         };
+        let songs: Vec<_> = self.import_compares_with().into_iter().map(|(_, song)| song).collect();
         let library = find_songs::Library {
-            songs: self.import_compares_with().into_iter().map(|(_, song)| song).collect(),
-            ids: self.import_ids(),
+            ids: songs.iter().map(|song| song.id).collect(),
+            songs,
             bin: self.import_bin(),
         };
         self.finding.searches += 1;

@@ -1785,6 +1785,376 @@ fn a_library_song_that_cant_be_read_is_told_and_never_imported_again() {
     copy.quit().assert_clean(&run);
 }
 
+/// The song files in a folder, with what each holds.
+fn songs_on_disk(folder: &Path) -> Vec<(PathBuf, String)> {
+    let files = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path());
+    let mut files: Vec<(PathBuf, String)> = files
+        .filter(|path| path.extension().is_some_and(|ending| ending == "sppres"))
+        .map(|path| (path.clone(), std::fs::read_to_string(&path).unwrap_or_default()))
+        .collect();
+    files.sort();
+    files
+}
+
+/// Where the library keeps the files of songs deleted that the Trash wouldn't take.
+fn deleted_songs(run: &Run) -> PathBuf {
+    run.data.join("Removed").join("Deleted songs")
+}
+
+/// A song brought into the library by one copy, which then quits: its file there, and what that holds.
+fn one_song_in(run: &Run, title: &str, words: &str) -> (PathBuf, String) {
+    let text = run.file(&format!("{title}.txt"));
+    std::fs::write(&text, song_text(&[("Verse 1", words)])).expect("the song's words");
+    let copy = run.start(&[]);
+    copy.ok(&["song", "import", &text.to_string_lossy()]);
+    copy.quit().assert_clean(run);
+    let found = songs_on_disk(&run.data.join("Songs")).into_iter().find(|(_, holds)| holds.contains(words));
+    found.unwrap_or_else(|| panic!("the song's file{}", run.context()))
+}
+
+/// A song deleted in the app isn't in the library any more, so its own song file (which has its id),
+/// changed on another computer or not, comes in again: at once, and again after another delete. In a
+/// file of its own, never the deleted one's.
+#[test]
+fn a_song_deleted_comes_in_again_from_its_own_song_file() {
+    let Some(run) = Run::new("a_song_deleted_comes_in_again_from_its_own_song_file") else { return };
+    let (own, holds) = one_song_in(&run, "Harbour Lights", "Lanterns on the water");
+    let changed = run.file("Harbour Lights.sppres");
+    std::fs::write(&changed, holds.replace("Lanterns on the water", "Lanterns on the shore")).expect("the new version");
+    let changed = changed.to_string_lossy().into_owned();
+    let copy = run.start(&[]);
+    for _ in 0..2 {
+        copy.ok(&["song", "delete", "Harbour Lights", "--yes"]);
+        assert!(!copy.ok(&["songs"]).text.contains("Harbour Lights"), "deleted{}", run.context());
+        let imported = copy.ok(&["song", "import", &changed]);
+        assert!(imported.text.contains("Imported Harbour Lights"), "{}{}", imported.text, run.context());
+        let slides = copy.ok(&["slides", "Harbour Lights"]).data;
+        assert_eq!(slides[0]["words"], "Lanterns on the shore", "{slides}");
+    }
+    // In the library now, it is found there.
+    copy.refused(&["song", "import", &changed], "already");
+    copy.quit().assert_clean(&run);
+    let files = songs_on_disk(&run.data.join("Songs"));
+    let mine: Vec<_> = files.iter().filter(|(_, holds)| holds.contains("Harbour Lights")).collect();
+    assert_eq!(mine.len(), 1, "one file, with the new words: {files:?}");
+    assert!(mine[0].1.contains("Lanterns on the shore") && mine[0].0 != own, "{mine:?}");
+}
+
+/// The Trash takes no file (`SOFTPRESENTER_TRASH_REFUSES`): a song deleted stays deleted at the next
+/// start, its file is kept in the library's "Removed" folder under its title, and the notice names
+/// the song, never its file's number.
+#[test]
+fn a_song_deleted_stays_deleted_when_the_trash_refuses_its_file() {
+    let Some(run) = Run::new("a_song_deleted_stays_deleted_when_the_trash_refuses_its_file") else { return };
+    let (file, _) = one_song_in(&run, "Harbour Lights", "Lanterns on the water");
+    let number = file.file_stem().expect("its id").to_string_lossy().into_owned();
+    let copy = run.start(&[("SOFTPRESENTER_TRASH_REFUSES", "1")]);
+    copy.ok(&["song", "delete", "Harbour Lights", "--yes"]);
+    wait_until(&run, "it is said that the Trash took no file", Duration::from_secs(15), || {
+        copy.ok(&["notices"]).data.to_string().contains("Trash")
+    });
+    let said = copy.ok(&["notices"]).data.to_string();
+    assert!(said.contains("Harbour Lights") && said.contains("Removed"), "{said}");
+    assert!(!said.contains(&number), "never its file's number: {said}");
+    assert!(!copy.ok(&["songs"]).text.contains("Harbour Lights"), "deleted{}", run.context());
+    copy.quit().assert_clean(&run);
+    let kept = songs_on_disk(&deleted_songs(&run));
+    assert_eq!(kept.len(), 1, "its file is kept: {kept:?}");
+    assert!(kept[0].0.ends_with("Harbour Lights.sppres") && kept[0].1.contains("Lanterns on the water"), "{kept:?}");
+    let copy = run.start(&[]);
+    assert!(!copy.ok(&["songs"]).text.contains("Harbour Lights"), "still deleted{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
+/// A song whose file can't be moved at all (nor into "Removed", where a file stands in the
+/// folder's place) can't be deleted: it is in the list again at once, not only at the next start, and
+/// that is said by its title.
+#[test]
+fn a_song_whose_file_cant_be_moved_is_in_the_list_again_and_that_is_said() {
+    let Some(run) = Run::new("a_song_whose_file_cant_be_moved_is_in_the_list_again_and_that_is_said") else { return };
+    let (file, holds) = one_song_in(&run, "Harbour Lights", "Lanterns on the water");
+    std::fs::write(run.data.join("Removed"), "in the way").expect("a file in the folder's place");
+    let copy = run.start(&[("SOFTPRESENTER_TRASH_REFUSES", "1")]);
+    copy.ok(&["song", "delete", "Harbour Lights", "--yes"]);
+    wait_until(&run, "the song in the list again", Duration::from_secs(15), || {
+        copy.ok(&["songs"]).text.contains("Harbour Lights")
+    });
+    let said = copy.ok(&["notices"]).data.to_string();
+    assert!(said.contains("Harbour Lights") && said.contains("in the library again"), "{said}");
+    assert_eq!(std::fs::read_to_string(&file).ok(), Some(holds), "its file is as it was");
+    copy.quit().assert_clean(&run);
+}
+
+/// Find songs on this computer (Settings › Song files) goes by the library as an import does: a song
+/// file of the library's isn't new there, and is once its song is deleted.
+#[test]
+fn a_song_deleted_is_new_to_find_songs() {
+    let Some(run) = Run::new("a_song_deleted_is_new_to_find_songs") else { return };
+    let (_, holds) = one_song_in(&run, "Harbour Lights", "Lanterns on the water");
+    let folder = run.file("From the other computer");
+    std::fs::create_dir_all(&folder).expect("a folder");
+    let changed = holds.replace("Lanterns on the water", "Lanterns on the shore");
+    std::fs::write(folder.join("Harbour Lights.sppres"), changed).expect("the new version");
+    let copy = run.start(&[]);
+    let new = || {
+        let found = copy.ok(&["songs", "find", "--in", &folder.to_string_lossy()]);
+        found.data["sources"][0]["new"].as_u64().unwrap_or_else(|| panic!("{}", found.text))
+    };
+    assert_eq!(new(), 0, "it is in the library");
+    copy.ok(&["song", "delete", "Harbour Lights", "--yes"]);
+    assert_eq!(new(), 1, "and isn't any more{}", run.context());
+    let brought = copy.ok(&["songs", "find", "--import", "1"]).text;
+    assert!(brought.starts_with("1 song came in"), "{brought}");
+    assert_eq!(titles_like(&copy, "Harbour Lights"), 1);
+    copy.quit().assert_clean(&run);
+}
+
+/// Words changed a moment before the song is deleted, not saved yet, are in the file that is kept. Of
+/// three songs deleted one straight after another, each has its own there, and is named.
+#[test]
+fn a_song_deleted_goes_with_the_last_words_it_was_given() {
+    let Some(run) = Run::new("a_song_deleted_goes_with_the_last_words_it_was_given") else { return };
+    let titles = ["Harbour Lights", "Morning Tide", "Evening Bell"];
+    for title in titles {
+        one_song_in(&run, title, &format!("The first words of {title}"));
+    }
+    let copy = run.start(&[("SOFTPRESENTER_TRASH_REFUSES", "1")]);
+    for title in titles {
+        copy.ok(&["slide", "text", title, "1", &format!("The last words of {title}")]);
+        copy.ok(&["song", "delete", title, "--yes"]);
+    }
+    let kept = || songs_on_disk(&deleted_songs(&run));
+    wait_until(&run, "all three kept", Duration::from_secs(15), || kept().len() == 3);
+    for (title, (file, holds)) in ["Evening Bell", "Harbour Lights", "Morning Tide"].iter().zip(kept()) {
+        assert!(file.ends_with(format!("{title}.sppres")), "{}", file.display());
+        assert!(holds.contains(&format!("The last words of {title}")), "{holds}");
+    }
+    wait_until(&run, "each is named", Duration::from_secs(15), || {
+        let said = copy.ok(&["notices"]).data.to_string();
+        titles.iter().all(|title| said.contains(title))
+    });
+    let log = run.log();
+    assert!(!log.contains("Harbour Lights\u{201d} is deleted"), "a song's title isn't for the log{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
+/// Words typed in Edit Words, open or left there without Done, go with a song deleted: in its file; or in
+/// a copy of it, kept beside it, where the song was changed another way since.
+#[test]
+fn a_song_deleted_goes_with_the_words_typed_in_edit_words() {
+    let Some(run) = Run::new("a_song_deleted_goes_with_the_words_typed_in_edit_words") else { return };
+    let titles = ["Changed", "Left", "Open"];
+    for title in titles {
+        one_song_in(&run, title, &format!("The first words of {title}"));
+    }
+    let copy = run.start(&[("SOFTPRESENTER_TRASH_REFUSES", "1"), ("SOFTPRESENTER_WORDS_TYPED", WORDS_TYPED)]);
+    for title in titles {
+        copy.ok(&["view", "words", title]);
+    }
+    copy.ok(&["slide", "text", "Changed", "1", "Changed in the app"]);
+    for title in titles {
+        copy.ok(&["song", "delete", title, "--yes"]);
+    }
+    let kept = || songs_on_disk(&deleted_songs(&run));
+    wait_until(&run, "all kept", Duration::from_secs(15), || kept().len() == 4);
+    for (title, (file, holds)) in ["Changed copy", "Changed", "Left", "Open"].iter().zip(kept()) {
+        assert!(file.ends_with(format!("{title}.sppres")), "{}", file.display());
+        assert_eq!(holds.contains(TYPED), *title != "Changed", "{title}: {holds}");
+        assert_eq!(holds.contains("Changed in the app"), *title == "Changed", "{title}: {holds}");
+    }
+    assert!(copy.ok(&["songs"]).text.lines().all(|line| !line.contains("Changed")), "no copy is left in the list");
+    copy.quit().assert_clean(&run);
+    let copy = run.start(&[]);
+    assert!(!copy.ok(&["songs"]).text.contains("Changed"), "nor at the next start{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
+/// A song that can't be deleted comes back whole: into the library it was in, with words changed a
+/// moment before and not saved yet, and so it is after a restart.
+#[test]
+fn a_song_that_cant_be_deleted_comes_back_with_its_library_and_its_last_words() {
+    let name = "a_song_that_cant_be_deleted_comes_back_with_its_library_and_its_last_words";
+    let Some(run) = Run::new(name) else { return };
+    let (file, _) = one_song_in(&run, "Harbour Lights", "Lanterns on the water");
+    std::fs::write(run.data.join("Removed"), "in the way").expect("a file in the folder's place");
+    let copy = run.start(&[("SOFTPRESENTER_TRASH_REFUSES", "1")]);
+    copy.ok(&["library", "new", "Hymns"]);
+    copy.ok(&["library", "add", "Harbour Lights", "to", "Hymns"]);
+    copy.ok(&["slide", "text", "Harbour Lights", "1", "Lanterns at the last"]);
+    copy.ok(&["song", "delete", "Harbour Lights", "--yes"]);
+    let within = Duration::from_secs(15);
+    wait_until(&run, "it is said that the song stays", within, || {
+        copy.ok(&["notices"]).data.to_string().contains("in the library again")
+    });
+    let back = |copy: &Copy<'_>| {
+        assert_eq!(titles_like(copy, "Harbour Lights"), 1, "in the list{}", run.context());
+        let hymns = copy.ok(&["library", "Hymns"]).data;
+        assert_eq!(hymns.as_array().map(Vec::len), Some(1), "in its library: {hymns}");
+        assert_eq!(hymns[0]["missing"], false, "{hymns}");
+        let slides = copy.ok(&["slides", "Harbour Lights"]).data;
+        assert_eq!(slides[0]["words"], "Lanterns at the last", "{slides}");
+    };
+    back(&copy);
+    copy.quit().assert_clean(&run);
+    assert!(std::fs::read_to_string(&file).is_ok_and(|holds| holds.contains("Lanterns at the last")));
+    let copy = run.start(&[]);
+    back(&copy);
+    copy.quit().assert_clean(&run);
+}
+
+/// A song deleted as the app quits, the Trash refusing its file with no window left to say so: the next
+/// start says where the file is, once.
+#[test]
+fn a_deleted_songs_file_kept_as_the_app_quits_is_told_at_the_next_start() {
+    let name = "a_deleted_songs_file_kept_as_the_app_quits_is_told_at_the_next_start";
+    let Some(run) = Run::new(name) else { return };
+    one_song_in(&run, "Harbour Lights", "Lanterns on the water");
+    // Its last words are slow to write, and its file goes only after: the quit has begun by then.
+    let copy = run.start(&[("SOFTPRESENTER_TRASH_REFUSES", "1"), ("SOFTPRESENTER_SLOW_WRITES", "3000")]);
+    copy.ok(&["slide", "text", "Harbour Lights", "1", "Lanterns at the last"]);
+    copy.ok(&["song", "delete", "Harbour Lights", "--yes"]);
+    copy.quit().assert_clean(&run);
+    assert_eq!(songs_on_disk(&deleted_songs(&run)).len(), 1, "{}", run.context());
+    let told = |copy: &Copy<'_>| {
+        let said = copy.ok(&["notices"]).data.to_string();
+        said.contains("Harbour Lights") && said.contains("Removed")
+    };
+    let copy = run.start(&[]);
+    assert!(told(&copy), "{}", run.context());
+    assert_eq!(titles_like(&copy, "Harbour Lights"), 0);
+    copy.quit().assert_clean(&run);
+    let copy = run.start(&[]);
+    assert!(!told(&copy), "once only{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
+/// With a Trash that takes nothing, a Bible can be removed and replaced all the same: its file is kept
+/// in the library's "Removed" folder under its name, and the reply says where.
+#[test]
+fn a_bible_is_removed_and_replaced_when_the_trash_refuses_its_file() {
+    let Some(run) = Run::new("a_bible_is_removed_and_replaced_when_the_trash_refuses_its_file") else { return };
+    let file = run.file("testuk.spbible");
+    let version = |words: &str| {
+        let info = sp_bible::Info {
+            id: "testuk".to_owned(),
+            name: "Test Bible uk".to_owned(),
+            short: "TUK".to_owned(),
+            language: "uk".to_owned(),
+            terms: "Public domain".to_owned(),
+            credit: String::new(),
+            source: "made for a test".to_owned(),
+            numbering: sp_bible::Numbering::English,
+            loose: false,
+        };
+        let lines = format!("JOH 3:16 {words}");
+        std::fs::write(&file, sp_bible::Bible::from_verse_lines(info, &lines, str::to_owned).to_bytes())
+            .expect("the Bible");
+    };
+    let install = |copy: &Copy<'_>| copy.ok(&["bible", "install", &file.to_string_lossy()]).text;
+    let kept = || {
+        let files = std::fs::read_dir(run.data.join("Removed").join("Bibles")).into_iter().flatten().flatten();
+        let mut names: Vec<String> = files.map(|file| file.file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    };
+    let copy = run.start(&[("SOFTPRESENTER_TRASH_REFUSES", "1")]);
+    version("The first words.");
+    install(&copy);
+    version("The second words.");
+    let replaced = install(&copy);
+    assert!(replaced.contains("Replaced your earlier") && replaced.contains("Removed"), "{replaced}");
+    assert_eq!(kept(), ["Test Bible uk.spbible"], "the earlier copy{}", run.context());
+    let removed = copy.ok(&["bible", "remove", "Test Bible uk", "--yes"]).text;
+    assert!(removed.contains("Removed folder"), "{removed}");
+    assert_eq!(kept(), ["Test Bible uk 2.spbible", "Test Bible uk.spbible"]);
+    copy.refused(&["bible", "remove", "Test Bible uk", "--yes"], "No Bible called");
+    copy.quit().assert_clean(&run);
+    let copy = run.start(&[]);
+    copy.refused(&["bible", "remove", "Test Bible uk", "--yes"], "No Bible called");
+    copy.quit().assert_clean(&run);
+}
+
+/// The app was killed while it replaced a Bible, the earlier copy waiting beside: the start puts that back
+/// where the new one isn't in, or is damaged, and puts it away where it is. The church has the Bible, once,
+/// each way.
+#[test]
+fn a_bible_whose_replacing_was_cut_short_is_there_at_the_next_start() {
+    let Some(run) = Run::new("a_bible_whose_replacing_was_cut_short_is_there_at_the_next_start") else { return };
+    let bible = |words: &str| {
+        let info = sp_bible::Info {
+            id: "testuk".to_owned(),
+            name: "Test Bible uk".to_owned(),
+            short: "TUK".to_owned(),
+            language: "uk".to_owned(),
+            terms: "Public domain".to_owned(),
+            credit: String::new(),
+            source: "made for a test".to_owned(),
+            numbering: sp_bible::Numbering::English,
+            loose: false,
+        };
+        sp_bible::Bible::from_verse_lines(info, &format!("JOH 3:16 {words}"), str::to_owned).to_bytes()
+    };
+    let bibles = run.data.join("Bibles");
+    std::fs::create_dir_all(&bibles).expect("the Bibles folder");
+    let (file, waiting) = (bibles.join("testuk.spbible"), bibles.join("testuk.earlier.spbible"));
+    let (earlier, new) = (bible("The earlier words."), bible("The new words."));
+    let kept = run.data.join("Removed").join("Bibles").join("Test Bible uk.spbible");
+
+    std::fs::write(&waiting, &earlier).expect("the earlier copy");
+    let copy = run.start(&[("SOFTPRESENTER_TRASH_REFUSES", "1")]);
+    assert!(!waiting.exists() && std::fs::read(&file).is_ok_and(|holds| holds == earlier), "back{}", run.context());
+    assert!(copy.ok(&["bibles"]).text.contains("Test Bible uk"));
+    assert!(!kept.exists());
+    copy.quit().assert_clean(&run);
+
+    std::fs::write(&waiting, &earlier).expect("the earlier copy");
+    std::fs::write(&file, &new).expect("the new one");
+    let copy = run.start(&[("SOFTPRESENTER_TRASH_REFUSES", "1")]);
+    wait_until(&run, "the earlier copy put away", Duration::from_secs(15), || !waiting.exists() && kept.exists());
+    assert_eq!(std::fs::read(&kept).ok(), Some(earlier));
+    assert_eq!(std::fs::read(&file).ok(), Some(new.clone()));
+    assert_eq!(copy.ok(&["bibles"]).text.matches("Test Bible uk").count(), 1);
+    copy.quit().assert_clean(&run);
+
+    let earlier = bible("The earlier words.");
+    std::fs::write(&waiting, &earlier).expect("the earlier copy");
+    std::fs::write(&file, &new[..new.len() - 4]).expect("the new one, cut short");
+    let copy = run.start(&[("SOFTPRESENTER_TRASH_REFUSES", "1")]);
+    assert!(!waiting.exists() && std::fs::read(&file).is_ok_and(|holds| holds == earlier), "back{}", run.context());
+    assert_eq!(copy.ok(&["bibles"]).text.matches("Test Bible uk").count(), 1);
+    copy.quit().assert_clean(&run);
+}
+
+/// With a Trash that takes nothing, a free songbook's songs stay out all the same, together in the
+/// library's "Removed" folder, and a notice says so; nothing says they went to the Trash.
+#[test]
+fn a_songbooks_songs_stay_out_when_the_trash_refuses_them() {
+    let Some(run) = Run::new("a_songbooks_songs_stay_out_when_the_trash_refuses_them") else { return };
+    for (key, title) in [("laudate/1", "One"), ("laudate/2", "Two")] {
+        songbook_song(&run, key, title, &format!("[Verse 1]\nWords of {title}"));
+    }
+    let copy = run.start(&[("SOFTPRESENTER_TRASH_REFUSES", "1")]);
+    let removed = copy.ok(&["songbook", "remove", "laudate", "--yes"]).text;
+    assert!(!removed.contains("Trash"), "nothing is known of the Trash yet: {removed}");
+    wait_until(&run, "it is said where they are", Duration::from_secs(30), || {
+        copy.ok(&["notices"]).data.to_string().contains("\u{201c}Removed\u{201d} folder")
+    });
+    let folders = |folder: PathBuf| -> Vec<PathBuf> {
+        std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path()).collect()
+    };
+    let kept = folders(run.data.join("Removed").join("Songbooks"));
+    assert_eq!(kept.len(), 1, "one folder for the songbook: {kept:?}");
+    assert_eq!(songs_on_disk(&kept[0]).len(), 2, "with its songs");
+    let hidden = |path: &PathBuf| path.to_string_lossy().contains(".removing-songbook-");
+    wait_until(&run, "nothing left on the way", Duration::from_secs(15), || {
+        !folders(run.data.clone()).iter().any(hidden)
+    });
+    copy.quit().assert_clean(&run);
+    let copy = run.start(&[]);
+    assert!(titles(&copy).iter().all(|title| title != "One" && title != "Two"), "{:?}", titles(&copy));
+    copy.quit().assert_clean(&run);
+}
+
 /// A setting changed a moment before quitting, while its save waits its turn (the small
 /// settings files are written at most every 300 ms each), is on disk after the quit.
 #[test]

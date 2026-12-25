@@ -373,8 +373,11 @@ show from here. Only the keys that clear reach the screens (`home_key_command` i
   `bible_store::run` with the shelf as it was, `Shelf::known`; `finish_bible_work` takes the
   result in): the app's own `.spbible` as it is (under a name of its own if it names a Bible
   built in or offered), another program's format read by `sp_bible::import` and made into one.
-  The same Bible installed again replaces its earlier copy, which goes to the Trash. One that
-  doesn't say its name, short name and language waits in the queue of sheets that ask
+  The same Bible installed again replaces its earlier copy, which goes to the Trash once the
+  new one is in; until then it waits beside it (`kjv.earlier.spbible`), and a start that finds
+  one waiting puts it away, or back where the new one is missing or damaged
+  (`bible_store::finish_replacing`). One that doesn't say its name, short name and language
+  waits in the queue of sheets that ask
   (`bible::details_sheet`, a modal with Name, Short name, Language, Cancel and Install; several
   dropped together are asked about in turn), and its Install goes to a thread too.
   `sp bible install FILE --name --short --language` waits for its job.
@@ -477,6 +480,7 @@ of this one copies it to Documents, checks the copy, and keeps the old folder as
 | `room/` | On a main computer: `rooms.json`, the boxes attached to it, in a folder only the user may enter (`room/link.rs`) |
 | `.softpresenter-library` | Says the folder is SoftPresenter's library |
 | `Not saved/` | SoftPresenter's version of a song or theme whose file changed outside the app, kept on quitting before Reload or Keep mine was chosen |
+| `Removed/` | What was to go from the library to the Trash and the Trash wouldn't take (`put_away.rs`): `Deleted songs/` by title, `Songbooks/`, `Bibles/` by name, `Pictures and videos/` nothing used, and `Leftovers/` of saves cut short. Nothing in it is read again, and nothing takes it away: it takes up its room until the owner deletes it |
 | `<name> (could not be read).json` | A settings file the start couldn't read (cut short, zeros, not text, from a newer version), kept as it was beside where it was, with ` 2`, ` 3`… for later ones; the notices said where (`whole_file.rs`) |
 | `<name> (changed elsewhere DATE TIME).json` | A settings file, the playlists, the libraries or the media bin as another computer or program saved it while the app ran, kept before the app's own went over it, the newest five of each, the others for 30 days, 50 at most; the notices said where (`whole_file.rs`) |
 | `Backup before song ids/` | Files as they were before songs were named by id (only where that was done in place) |
@@ -485,7 +489,7 @@ of this one copies it to Documents, checks the copy, and keeps the old folder as
 | `.opening-pack-<id>/` | A song pack being opened; one a quit left behind goes to the Trash after a day |
 | `.last-used-by` | The version that used the library last (development builds and pre-releases only). An older one that finds a newer one named there copies the settings files at the top of the library (`preferences.json`, those `whole_file.rs` reads, `ai-assistants.json`, `mirror.json`, `canva-sync.json`; not `remote/`) into `Settings from SoftPresenter <newer>/` (then `… 2/`) before it reads them, since it leaves out the settings it doesn't know when it saves, and the notices say so once (`went_back.rs`) |
 | `Safety copies/` | A dated folder for each copy of the songs, playlists, themes and settings: made before an update (the last three kept), before a copy was put back, and before going back a version (the last five kept, and any still needed). Only the files named in `safety_copy::WORK`, the songs and the themes are put back from one: what allows or connects something stays as it is now. In each, `Songs and settings.zip` and `copy.json`, which says when, before what, and the zip's SHA-256. Hidden notes beside them say what is under way (`safety_copy.rs`) |
-| `.last-tidy` | When the library was last tidied (at most once a day: pictures and videos nothing uses, and files left half-saved, go to the Trash) |
+| `.last-tidy` | When the library was last tidied (at most once a day: pictures and videos nothing uses, and files left half-saved, go to the Trash, else into `Removed/`) |
 | `remote/` | Remote Control, in a folder only the user may enter: `settings.json` (on or off, the port, the password's argon2id hash, and the devices remembered, each with only its token's SHA-256), `cert.der` and `key.der` (its certificate and key, readable by the user only) |
 | `mirror.json` | AirPlay: on or off, the name devices see, whether to ask each time, and a made-up device id (never the computer's real address). Nothing secret |
 

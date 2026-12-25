@@ -38,6 +38,7 @@
   "freesongbooks.remove_not_started": "Не вдалося почати вилучення збірника.",
   "freesongbooks.not_installed": "{name} не встановлено.",
   "freesongbooks.trash_folder": "{name} (вилучений збірник)",
-  "freesongbooks.removed": "Вилучено {name}; у Смітник переміщено: {songs}.",
-  "freesongbooks.removed_some_kept": "Вилучено {name}; у Смітник переміщено: {songs}. Лишилися у вашій бібліотеці як ваші: {kept} (ви їх змінили або ними користується список чи інша бібліотека)."
+  "freesongbooks.removed": "Вилучено {name}; з бібліотеки забрано: {songs}.",
+  "freesongbooks.removed_some_kept": "Вилучено {name}; з бібліотеки забрано: {songs}. Лишилися в ній як ваші: {kept} (ви їх змінили або ними користується список чи інша бібліотека).",
+  "freesongbooks.aside": "Пісні збірника {name} не вдалося перемістити до Смітника, тому їхні файли в папці Removed бібліотеки."
 }

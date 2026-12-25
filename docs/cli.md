@@ -1426,7 +1426,7 @@ as it is.
     $ sp songbook install pv3300
     Песнь Возрождения 3300 is installed already (3,301 songs). To install it again, remove it first: Remove in the Free Songbooks window, or sp songbook remove pv3300 --yes.
     $ sp songbook remove pv3300 --yes
-    Removed Песнь Возрождения 3300: 3,301 songs went to the Trash.
+    Removed Песнь Возрождения 3300: 3,301 songs taken out of your library.
 
 A song brought in from a songbook carries a mark saying which (`catalog` in the song file, with
 `"source": "free-songbooks"`), and a fingerprint of the song as it came, so the app can tell the

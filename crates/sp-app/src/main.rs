@@ -40,6 +40,7 @@ mod control;
 mod convert;
 mod deck;
 mod decklink_notices;
+mod deleted_songs;
 mod dialogs;
 mod displays;
 mod drives;
@@ -132,6 +133,7 @@ mod pptx;
 mod private_folder;
 mod pro_media;
 mod props;
+mod put_away;
 mod put_song;
 mod quick_help;
 mod quit_watch;
@@ -2526,7 +2528,8 @@ struct Bringing<'a> {
 use load::import_key;
 
 /// Where the library (`songs`) has a song being imported already: the song `look` names (`have`,
-/// by [`import_key`]), else the one with its id (`ids`).
+/// by [`import_key`]), else the one with its id (`ids`). Never one deleted (`deleted`, by their
+/// places), which `have` leaves out already ([`App::import_compares_with`]).
 fn already_here(
     look: &(String, String),
     id: Uuid,
@@ -2534,11 +2537,13 @@ fn already_here(
     have: &HashMap<(String, String), usize>,
     ids: &std::collections::HashSet<Uuid>,
     songs: &[Arc<sp_model::Presentation>],
+    deleted: &[usize],
 ) -> Option<usize> {
+    let of_its_id = || songs.iter().enumerate().position(|(at, song)| song.id == id && !deleted.contains(&at));
     have.get(look)
         .or_else(|| other_keys.iter().find_map(|key| have.get(key)))
         .copied()
-        .or_else(|| ids.contains(&id).then(|| songs.iter().position(|s| s.id == id)).flatten())
+        .or_else(|| ids.contains(&id).then(of_its_id).flatten())
 }
 
 /// Whether a song's file is one of the library's own, in its Songs folder.
@@ -12903,23 +12908,47 @@ impl App {
         // A change of the last moments, not found by the look at the folders yet, counts too; and
         // one that waits on Reload or Keep mine, the song being on screen.
         self.freshen(words.song, false);
-        let file = self.sources.get(words.song).and_then(|source| source.as_deref()).map(load::song_file_for);
-        let waits = file.is_some_and(|file| self.stamps.check(&file) == outside::Now::Changed);
-        let now = self.show.presentations().get(words.song).map(|song| sp_model::to_song_text(song));
-        if !waits && now.is_none_or(|now| words.fits(&now)) {
+        if self.words_go_in(&words) {
             self.put_words(words.song, &words.typed);
             return;
         }
-        let name = self.show.presentations().get(words.song).map(|song| crate::i18n::quoted(&song.title));
-        let Some((name, copy)) = name.zip(self.keep_words_in_a_copy(&words)) else { return };
+        let Some(copy) = self.keep_words_in_a_copy(&words) else { return };
+        let title = |at: usize| self.show.presentations().get(at).map(|song| crate::i18n::quoted(&song.title));
+        let Some((name, copy)) = title(words.song).zip(title(copy)) else { return };
         self.save_unsaved();
         if let Some(running) = self.running.as_mut() {
             running.home_state.notices.info(crate::i18n::tf(
                 "notices.words.in_a_copy",
                 "{name} was changed elsewhere. The words you typed are in {copy}.",
-                &[("name", &name), ("copy", &crate::i18n::quoted(&copy))],
+                &[("name", &name), ("copy", &copy)],
             ));
             running.home_window.request_redraw();
+        }
+    }
+
+    /// Whether words typed in Edit Words may go in their song: not where its words, or its file outside
+    /// the app, were changed some other way since.
+    fn words_go_in(&self, words: &home::WordsLeft) -> bool {
+        let file = self.sources.get(words.song).and_then(|source| source.as_deref()).map(load::song_file_for);
+        let waits = file.is_some_and(|file| self.stamps.check(&file) == outside::Now::Changed);
+        let now = self.show.presentations().get(words.song).map(|song| sp_model::to_song_text(song));
+        !waits && now.is_none_or(|now| words.fits(&now))
+    }
+
+    /// Words typed in Edit Words for songs about to be deleted (`gone`) go in them, as Done puts them, so
+    /// they are in the files that go (to `songs`, the library's folder of them). Words that can't go in
+    /// their own are in a copy, which then goes with the rest: it is added to `gone`. Nor do they go in a
+    /// song opened from elsewhere, whose file stays as it is.
+    fn keep_words_of_deleted(&mut self, gone: &mut Vec<usize>, songs: &std::path::Path) {
+        let mut typed = Vec::new();
+        self.with_state(|state| typed = state.take_words_of(gone));
+        for words in typed {
+            let file = self.sources.get(words.song).and_then(|source| source.as_deref());
+            if file.is_some_and(|file| file.starts_with(songs)) && self.words_go_in(&words) {
+                self.put_words(words.song, &words.typed);
+            } else {
+                gone.extend(self.keep_words_in_a_copy(&words));
+            }
         }
     }
 
@@ -12956,8 +12985,8 @@ impl App {
     /// the song's own now, nor of those Edit Words opened with (with blank lines typed, say). The
     /// copy is the operator's: a song from TimelyChurch or the catalog has one with no mark of
     /// where it came from, so no update or song use takes it for theirs. What is open and picked
-    /// out in the window stays so. Returns the copy's title, when one was made.
-    fn keep_words_in_a_copy(&mut self, words: &home::WordsLeft) -> Option<String> {
+    /// out in the window stays so. Returns the copy's place among the songs, when one was made.
+    fn keep_words_in_a_copy(&mut self, words: &home::WordsLeft) -> Option<usize> {
         let song = self.show.presentations().get(words.song)?;
         let made = |words: &str| sp_model::to_song_text(&song.reflowed(words));
         let typed = made(&words.typed);
@@ -12985,7 +13014,7 @@ impl App {
                  were changed since"
             ),
         );
-        Some(title)
+        Some(at)
     }
 
     /// Asks for a file to add or replace in the editor, or adds the chosen media bin item.
@@ -15181,7 +15210,8 @@ impl App {
             Some(Bring::AsWritten(_)) | None => load::Files::Untold,
         };
         let look = import_key(&song, &files);
-        if let Some(at) = already_here(&look, song.id, other_keys, have, ids, self.show.presentations()) {
+        let (songs, deleted) = (self.show.presentations(), self.removed_songs());
+        if let Some(at) = already_here(&look, song.id, other_keys, have, ids, songs, deleted) {
             done.problems.push(format!("{}{}", song.title, already()));
             done.first.get_or_insert(at);
             done.landed.push(at);
@@ -15224,8 +15254,9 @@ impl App {
             }
             return;
         }
-        // A song made from another file gets an id of its own, so the two are never mixed up.
-        if !load::is_song_file(path) {
+        // A song made from another file gets an id of its own, so the two are never mixed up. So does
+        // one whose id a song deleted had: its file is never the deleted one's, which may be there yet.
+        if !load::is_song_file(path) || ids.contains(&song.id) {
             song.id = Uuid::new_v4();
         }
         // A file that brings no pictures or videos with it shows only those of this computer.
@@ -19327,37 +19358,44 @@ impl App {
     /// Deletes songs, by their places among the songs, for good: off the screens, out of the
     /// song list, every library and every playlist (see [`delete_songs`]).
     fn delete_songs(&mut self, gone: &[usize]) {
-        let gone: Vec<usize> = gone.iter().copied().filter(|at| *at < self.show.presentations().len()).collect();
+        let mut gone: Vec<usize> = gone.iter().copied().filter(|at| *at < self.show.presentations().len()).collect();
         if gone.is_empty() {
             return;
         }
+        // Off the screens first, so nobody there sees the last words typed go in.
+        self.take_off_screens(&gone);
+        // Their last words go with them.
+        self.take_pending_edit();
+        let library = bible_store::data_dir();
+        if let Some(library) = &library {
+            self.keep_words_of_deleted(&mut gone, &library.join("Songs"));
+        }
+        self.save_before_delete(&gone);
         // What was taken out of a playlist just before goes in the history first, to be cleaned
         // of these songs with the rest.
         self.keep_removed();
         // A song made in the app goes to the Trash; one opened from elsewhere stays put. Its
         // file goes on the library writer's thread, after any save of it still on its way (which
-        // would otherwise make the file again); a file that won't go is said then.
-        let own = bible_store::data_dir().map(|dir| dir.join("Songs"));
-        for &index in &gone {
-            if let (Some(Some(path)), Some(own)) = (self.sources.get(index), &own)
-                && path.starts_with(own)
-            {
-                let path = path.clone();
-                self.stamps.delete(&self.writer, vec![path.clone()], move |_| {
-                    if !path.exists() {
-                        return Ok(());
+        // would otherwise make the file again); one the Trash won't take is dealt with, and said,
+        // then (`deleted_songs`).
+        if let Some(library) = library {
+            let songs = library.join("Songs");
+            let going: Vec<_> = gone.iter().filter_map(|at| self.song_to_delete(*at, &songs)).collect();
+            if !going.is_empty() {
+                let files = going.iter().map(|song| song.file.clone()).collect();
+                let (stays, waker) = (self.free_songbooks.stays(), self.waker.clone());
+                self.stamps.delete(&self.writer, files, move |_| {
+                    let left = deleted_songs::put_away(going, &library, sweep::to_trash);
+                    if !left.is_empty() {
+                        let _ = stays.send(free_songbooks_cli::Stay::Deleted(left));
+                        if let Some(waker) = waker {
+                            let _ = waker.send_event(AppEvent::SongbookDone);
+                        }
                     }
-                    sweep::to_trash(&path).map_err(|e| {
-                        crate::i18n::tf(
-                            "notices.song.not_trashed",
-                            "Could not move the presentation to the Trash: {error}",
-                            &[("error", &e.to_string())],
-                        )
-                    })
+                    Ok(())
                 });
             }
         }
-        self.take_off_screens(&gone);
         self.unsaved.retain(|at| !gone.contains(at));
         let Some(running) = self.running.as_mut() else { return };
         running.home_window.request_redraw();
@@ -20525,9 +20563,10 @@ impl App {
         self.answer_held();
         self.hand_over_since();
         self.wait_for_saves();
-        // (Songs whose files stay after all are in their libraries again: see `quit`.)
+        // (Songs whose files stay after all are in their libraries again, their last words with them:
+        // see `quit`, where the next turn of the loop hands them over.)
         if self.take_in_stays() {
-            self.hand_over_lists(true);
+            self.hand_over_since();
             self.wait_for_saves();
         }
         // A song the writer refused as it finished (its file changed outside meanwhile) is held
@@ -20742,8 +20781,9 @@ impl App {
             self.hand_over_typed();
             return;
         }
-        // Songs of an import just taken back whose files stay after all: their libraries, saved
-        // without them as the quit began, are saved again, and the writer is waited for once more.
+        // Songs just deleted, or of an import just taken back, whose files stay after all: their
+        // libraries, saved without them as the quit began, are saved again, and the writer is waited for
+        // once more.
         if self.take_in_stays() {
             self.hand_over_lists(true);
             return;
@@ -26776,7 +26816,7 @@ mod tests {
         let mut landed = Vec::new();
         for read in &opened.songs {
             let look = import_key(&read.song, &load::Files::Bundle(read, &opened.files));
-            let at = already_here(&look, read.song.id, &[], &have, &ids, &songs).unwrap_or_else(|| {
+            let at = already_here(&look, read.song.id, &[], &have, &ids, &songs, &[]).unwrap_or_else(|| {
                 songs.push(Arc::new(read.song.clone()));
                 have.insert(look.clone(), songs.len() - 1);
                 ids.insert(read.song.id);

@@ -4,7 +4,7 @@
 //! Pi's Lite image has no GIO) has a Trash too.
 //!
 //! Nothing is ever erased instead: an item that can't go to the Trash stays where it is and the
-//! caller is told why.
+//! caller is told why. What is in the library has another way out then (`put_away.rs`).
 
 use std::path::{Component, Path, PathBuf};
 
@@ -15,6 +15,13 @@ use std::path::{Component, Path, PathBuf};
 /// where it is: the Shell's delete would erase it, without asking or behind a dialog nobody sees.
 pub fn to_trash(path: &Path) -> Result<(), String> {
     let path = full_path(path)?;
+    // Testing aid: SOFTPRESENTER_TRASH_REFUSES=1 has the Trash take nothing, saying so as a Mac does.
+    if crate::testing_aids::var_os("SOFTPRESENTER_TRASH_REFUSES").is_some() {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        return Err(format!(
+            "\u{201c}{name}\u{201d} couldn\u{2019}t be moved to the trash because you don\u{2019}t have permission to access it."
+        ));
+    }
     #[cfg(target_os = "macos")]
     {
         mac::to_trash(&path)
@@ -65,7 +72,13 @@ mod mac {
                 .ok_or_else(|| format!("{} can't be named to the system", path.display()))?;
             NSFileManager::defaultManager()
                 .trashItemAtURL_resultingItemURL_error(&url, None)
-                .map_err(|error| error.localizedDescription().to_string())
+                .map_err(|error| {
+                    // Its number is for the log: the words are the same for a file and for a Trash the
+                    // app may not use.
+                    let refused = format!("the Trash refused a file: {} {}", error.domain(), error.code());
+                    crate::applog::event("trash", &refused);
+                    error.localizedDescription().to_string()
+                })
         })
     }
 }

@@ -316,6 +316,11 @@ impl Notices {
         self.push(Kind::Warning, text.into(), None, Vec::new());
     }
 
+    /// The same, where the words name songs: the log says `logged` in their place.
+    pub fn warning_logged_as(&mut self, text: String, logged: &str) {
+        self.push_entry(Kind::Warning, text, None, Vec::new(), true, Some(logged));
+    }
+
     /// A newer version is out, or one is ready to go in: in the list, with a blue lamp.
     pub fn update(&mut self, text: impl Into<String>) {
         self.push(Kind::Update, text.into(), None, Vec::new());

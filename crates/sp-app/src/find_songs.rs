@@ -506,7 +506,7 @@ pub fn new_in<'a>(sources: impl Iterator<Item = &'a Source>) -> usize {
 }
 
 /// The library a search compares what it finds with: the songs an import looks in (all but
-/// the deleted and the app's own), and every id given out. Arcs of the songs, so it is made on
+/// the deleted and the app's own), and their ids. Arcs of the songs, so it is made on
 /// the window's thread at no cost; their keys are worked out on the search's thread.
 #[derive(Clone, Default)]
 pub struct Library {

@@ -1656,10 +1656,11 @@ impl BiblePage {
         true
     }
 
-    /// Removes a downloaded Bible, and points any row that used it at the first Bible.
-    pub fn remove_bible(&mut self, index: usize) {
+    /// Removes a downloaded Bible, and points any row that used it at the first Bible. Gives what the
+    /// notices should say, if its file isn't in the Trash.
+    pub fn remove_bible(&mut self, index: usize) -> Option<String> {
         match self.shelf.remove(index) {
-            Ok(()) => {
+            Ok(kept) => {
                 // A row that showed the Bible removed goes, and the rows close up (one always
                 // stays, showing the first Bible); the rest keep theirs.
                 let lost = self.rows.iter().any(|row| row.bible == Some(index));
@@ -1681,8 +1682,12 @@ impl BiblePage {
                 } else {
                     self.made_with.clear();
                 }
+                kept
             }
-            Err(problem) => self.options.problem = Some(problem),
+            Err(problem) => {
+                self.options.problem = Some(problem);
+                None
+            }
         }
     }
 
@@ -4478,6 +4483,18 @@ impl HomeState {
         kept
     }
 
+    /// For songs about to be deleted: the words typed for them in Edit Words, open there or left, taken
+    /// out of it.
+    pub fn take_words_of(&mut self, songs: &[usize]) -> Vec<WordsLeft> {
+        if self.reflow.as_ref().is_some_and(|(open, _)| songs.contains(open)) {
+            self.leave_words();
+        }
+        let left = std::mem::take(&mut self.words_left);
+        let (theirs, others) = left.into_iter().partition(|left| songs.contains(&left.song));
+        self.words_left = others;
+        theirs
+    }
+
     /// Keeps a playlist's or a library's name being retyped in the list, as Return does, for a
     /// quit. A header's and a song's are left.
     pub fn finish_renames(&mut self) {
@@ -5960,8 +5977,10 @@ fn home_view(
         if bible.options.manage_open {
             crate::bible::manage_bibles(ui.ctx(), &mut bible.options, &mut bible.shelf, &mut bible.downloads);
         }
-        if let Some(index) = bible.options.remove.take() {
-            bible.remove_bible(index);
+        if let Some(index) = bible.options.remove.take()
+            && let Some(kept) = bible.remove_bible(index)
+        {
+            state.notices.warning(kept);
         }
         // Bible files that don't say what they are: each asked about in turn, then installed on
         // a thread of its own (`main.rs` starts it).
@@ -12718,8 +12737,10 @@ fn bible_bar(
         if let Some((index, layout)) = picked {
             state.theme_request = Some(ThemeRequest::UseForBible(index, layout));
         }
-        if let Some(index) = state.bible.options.remove.take() {
-            state.bible.remove_bible(index);
+        if let Some(index) = state.bible.options.remove.take()
+            && let Some(kept) = state.bible.remove_bible(index)
+        {
+            state.notices.warning(kept);
         }
     }
 }
@@ -14172,13 +14193,15 @@ mod tests {
     fn removing_a_bible_no_row_shows_keeps_every_translations_boxes() {
         let role = |name: &str| Some(sp_model::Role(name.to_owned()));
         let mut page = BiblePage { shelf: crate::bible::Shelf::shipped(), ..BiblePage::default() };
-        // Two Bibles installed from files that are not there (so removing one moves nothing to
-        // the Trash): Extra, then Other.
+        // Two Bibles installed whose files have gone from their folder (so removing one moves nothing
+        // to the Trash): Extra, then Other.
+        let folder = crate::test_folder::folder().join("Bibles");
+        std::fs::create_dir_all(&folder).unwrap();
         let bytes = include_bytes!("../../../assets/bibles/web.spbible");
         for id in ["extra", "other"] {
             let mut info = sp_bible::Bible::read_info(bytes).unwrap();
             info.id = id.to_owned();
-            page.shelf.add_file(format!("/nonexistent/softpresenter-test/{id}.spbible").into(), info);
+            page.shelf.add_file(folder.join(format!("{id}.spbible")), info);
         }
         let (kjv, extra, other) = (
             page.shelf.position("kjv").unwrap(),
