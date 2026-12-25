@@ -781,7 +781,10 @@ fn a_page_asking_for_a_beat_is_answered_without_the_app() {
             (r#"{"type":"beat","id":"long"}"#, serde_json::Value::Null),
         ] {
             page.send(tungstenite::Message::text(ask)).await.expect("sent");
-            let beat = next_json(&mut page).await;
+            // next_json passes beats over, and here the beat is the answer.
+            let beat = tokio::time::timeout(Duration::from_secs(5), page.next()).await.expect("in time");
+            let beat = beat.expect("open").expect("a message").into_text().expect("text");
+            let beat: serde_json::Value = serde_json::from_str(&beat).expect("JSON");
             assert_eq!((&beat["type"], &beat["id"]), (&"beat".into(), &id), "{ask}");
             assert!(beat["now"].as_u64().is_some_and(|now| now > 0));
         }
