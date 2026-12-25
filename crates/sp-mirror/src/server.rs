@@ -1201,7 +1201,9 @@ fn video_connection(shared: &Arc<Shared>, stream: TcpStream, peer: SocketAddr) {
         return;
     }
     let _ = stream.set_nodelay(true);
-    let _ = stream.set_read_timeout(Some(LOOKS_EVERY));
+    // (On the handle that is read from: on Windows a limit set on another one of the same
+    // connection doesn't hold for it.)
+    let _ = video.stream.set_read_timeout(Some(LOOKS_EVERY));
     let mut reader = Reading(&video);
     let mut way: Option<Way> = None;
     let mut settings: Option<stream::Settings> = None;
