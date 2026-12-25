@@ -6807,13 +6807,15 @@ pub fn right_column(
             .content_margin(0.0);
         let id = ui.make_persistent_id(egui::IdSalt::new("right side"));
         let asked = std::mem::take(&mut state.tools_asked);
+        if let Some(at) = caught_press_scrolls(ui.ctx(), id) {
+            area = scroll_at(ui, id, area, at);
+        }
         if let Some(to) = settle_page(ui, &page, fold, column, state.live_tab, asked) {
             area = scroll_at(ui, id, area, to);
         }
         if let Some(to) = scrolled_for_a_picture() {
             area = area.vertical_scroll_offset(to);
         }
-        caught_press_scrolls(ui.ctx(), id);
         // The page has fades of its own, where Clear All and the tab keys stand: egui's would lie
         // over them. (Areas in the page keep theirs.)
         let fades = std::mem::take(&mut ui.spacing_mut().scroll.fade.strength);
@@ -7623,11 +7625,13 @@ struct ColumnKept {
     tab: usize,
     lists: [f32; COLUMN_TABS],
     tab_tall: [Option<f32>; COLUMN_TABS],
-    /// Where its keys could be pressed, and when Clear All last moved.
+    /// Where its keys could be pressed, and where Clear All was in the last moment.
     keys: ColumnKeys,
-    clear_moved: Option<f64>,
-    /// Where the page's top and the tools' were in the window.
+    clear_was: ClearWas,
+    /// Where the page's top and the tools' were in the window, and how far the page has gone since that
+    /// last counted as moving ([`PAGE_MOVES`]).
     place: Option<(f32, f32)>,
+    gone: f32,
     /// The last time the box's room moved the keys, and the last time the page or a list moved.
     moved: Option<KeysMoved>,
     motion: Option<InMotion>,
@@ -7670,9 +7674,43 @@ struct KeysMoved {
 
 impl KeysMoved {
     /// Whether a press at `at` means what stood there before: under the pointer that was there and
-    /// hasn't moved, and wherever a finger comes down, which had its place in mind already.
-    fn meant_before(&self, at: Option<egui::Pos2>) -> bool {
-        self.pointer.is_none() || pointer_still(self.pointer, at)
+    /// hasn't moved, and wherever a finger (`finger`) comes down, which had its place in mind already. A
+    /// mouse that has come into the window since means what is there now.
+    fn meant_before(&self, at: Option<egui::Pos2>, finger: bool) -> bool {
+        pointer_still(self.pointer, at) || (self.pointer.is_none() && finger)
+    }
+}
+
+/// Whether a finger is on the screen, or was in this frame: a quick tap comes and goes in one.
+fn by_finger(input: &egui::InputState) -> bool {
+    input.any_touches() || input.events.iter().any(|event| matches!(event, egui::Event::Touch { .. }))
+}
+
+/// Where Clear All's top was in the last half second or so and when, the latest last: some twentieths of
+/// a second apart.
+#[derive(Clone, Copy)]
+struct ClearWas([(f64, f32); 10]);
+
+impl ClearWas {
+    fn note(&mut self, now: f64, top: f32) {
+        if now - self.0[9].0 >= 0.05 {
+            self.0.rotate_left(1);
+            self.0[9] = (now, top);
+        }
+    }
+
+    /// Whether it, now at `clear`, has stood still for `long` seconds: a press on its face then would
+    /// have been on it all that time, but for half its height.
+    fn stood(&self, now: f64, clear: Rect, long: f64) -> bool {
+        for (at, top) in self.0.iter().rev() {
+            if (top - clear.min.y).abs() >= clear.height() / 2.0 {
+                return false;
+            }
+            if now - at >= long {
+                break;
+            }
+        }
+        true
     }
 }
 
@@ -7722,8 +7760,9 @@ fn settle_page(
         lists: [0.0; COLUMN_TABS],
         tab_tall: [None; COLUMN_TABS],
         keys: [(Rect::NOTHING, Command::ClearAll); 7],
-        clear_moved: None,
+        clear_was: ClearWas([(f64::NEG_INFINITY, f32::NAN); 10]),
         place: None,
+        gone: 0.0,
         moved: None,
         motion: None,
         pressed: None,
@@ -7877,9 +7916,13 @@ fn meant_for_volume(ui: &egui::Ui) -> bool {
     row_kept(ui).is_none_or(|kept| kept.pressed_for_box) || !by_pointer(ui)
 }
 
-/// How long after the page has come to rest a finger's tap still only stops it: the last of a run-out
-/// moves less than a point between two drawings. What a tap is for is seen, so no longer than that.
+/// How long after the page last counted as moving a finger's tap still only stops it. What a tap is for
+/// is seen, so no longer than that.
 const FINGER_SETTLE: f64 = 0.1;
+/// How far the page goes before it counts as moving, and again before it still does. The end of a
+/// run-out, or of a trackpad's, creeps its last few points for a second and more: that is a page at rest
+/// to the eye, and what is on it is pressed.
+const PAGE_MOVES: f32 = 6.0;
 
 fn column_jumped_id() -> egui::Id {
     egui::Id::unique("right column jumped")
@@ -7905,11 +7948,20 @@ fn moved_catch_id() -> egui::Id {
 /// A finger that comes down on a catch over the column holds the page, as anywhere else in it: it
 /// stops, goes along with the finger, and runs on as that is lifted. `page` is its scroll area. (The
 /// catch takes drags too, so that no fader or card under it does.)
-fn caught_press_scrolls(ctx: &egui::Context, page: egui::Id) {
-    let finger = ctx.input(|input| input.pointer.any_pressed() && input.any_touches());
-    let caught = |id| ctx.read_response(id).is_some_and(|catch| catch.is_pointer_button_down_on());
-    if finger && (0..CATCHES).map(catch_id).chain([moved_catch_id()]).any(caught) {
+///
+/// A tap that came and went since the last drawing holds nothing any more: where the page is to stop then.
+fn caught_press_scrolls(ctx: &egui::Context, page: egui::Id) -> Option<f32> {
+    if !ctx.input(|input| input.pointer.any_pressed() && by_finger(input)) {
+        return None;
+    }
+    let catches = || (0..CATCHES).map(catch_id).chain([moved_catch_id()]).filter_map(|id| ctx.read_response(id));
+    if catches().any(|catch| catch.is_pointer_button_down_on()) {
         ctx.set_dragged_id(page.with("area"));
+        None
+    } else if catches().any(|catch| catch.clicked()) {
+        ctx.data(|data| data.get_temp::<ColumnKept>(column_kept_id())).map(|kept| kept.scrolled)
+    } else {
+        None
     }
 }
 
@@ -7976,15 +8028,19 @@ fn keys_moved_catch(
     keys: &ColumnKeys,
     commands: &mut Vec<Command>,
 ) {
-    let (now, there, origin) =
-        ui.input(|input| (input.time, input.pointer.interact_pos(), input.pointer.press_origin()));
+    let (now, there, origin, finger) =
+        ui.input(|input| (input.time, input.pointer.interact_pos(), input.pointer.press_origin(), by_finger(input)));
     let jumped = ui.data_mut(|data| data.remove_temp::<bool>(column_jumped_id())).is_some();
     let Some(before) = ui.data(|data| data.get_temp::<ColumnKept>(column_kept_id())) else { return };
     // The page moved, and what is in it with it: where the box comes or goes over the top edge, the page
     // goes along so that nothing in sight moves.
-    let scrolled =
-        before.place.is_some_and(|(top, tools)| (top - place.0).abs() > 0.01 && (tools - place.1).abs() > 0.01);
-    let motion = if scrolled || jumped {
+    let scrolled = before.place.map_or(0.0, |(top, tools)| {
+        let (top, tools) = (place.0 - top, place.1 - tools);
+        if top.abs() < tools.abs() { top } else { tools }
+    });
+    let gone = before.gone + scrolled;
+    let moves = gone.abs() >= PAGE_MOVES;
+    let motion = if moves || jumped {
         let first = before
             .motion
             .filter(|motion| keys_fresh(motion.at, now) && pointer_same(motion.pointer, there))
@@ -7997,13 +8053,15 @@ fn keys_moved_catch(
         before.motion.filter(|motion| keys_fresh(motion.at, now))
     };
     let clear = keys[6].0;
-    let clear_stood = (before.keys[6].0.min.y - clear.min.y).abs() <= 0.5;
-    let clear_moved = if clear_stood { before.clear_moved } else { Some(now) };
-    let mut kept = ColumnKept { fold, keys: *keys, clear_moved, place: Some(place), motion, pressed: None, ..before };
+    let mut clear_was = before.clear_was;
+    clear_was.note(now, clear.min.y);
+    let gone = if moves { 0.0 } else { gone };
+    let mut kept =
+        ColumnKept { fold, keys: *keys, clear_was, place: Some(place), gone, motion, pressed: None, ..before };
 
     if let Some(motion) = motion {
-        // How long a press is kept back, by whether there is a pointer: a finger's tap once the page has come
-        // to rest is for what is seen there.
+        // How long a press is kept back, by whether there is a pointer: a finger's tap once the page has as
+        // good as come to rest is for what is seen there.
         let settle = if there.is_some() || motion.jumped { KEYS_SETTLE } else { FINGER_SETTLE };
         let left = settle - (now - motion.at);
         if left > 0.0 {
@@ -8015,7 +8073,7 @@ fn keys_moved_catch(
                 // Clear All that stands still: under a resting pointer for as long as a double-click takes.
                 let comes_there = there.is_some_and(|at| clear.contains(at));
                 let still = if comes_there { KEYS_SETTLE } else { FINGER_SETTLE };
-                let clear = Some(clear).filter(|_| clear_moved.is_none_or(|moved| now - moved >= still));
+                let clear = Some(clear).filter(|_| clear_was.stood(now, clear, still));
                 let pieces = [same, clear].into_iter().flatten().fold(vec![column], cut_out);
                 for (piece, rect) in pieces.into_iter().enumerate().take(CATCHES) {
                     ui.interact(rect, catch_id(piece), Sense::CLICK | Sense::DRAG);
@@ -8032,7 +8090,8 @@ fn keys_moved_catch(
         ui.ctx().read_response(id).is_some_and(|response| response.is_pointer_button_down_on() || response.clicked());
     let fresh = before.moved.filter(|moved| keys_fresh(moved.at, now));
     if let Some(moved) = before.moved.filter(|_| fresh.is_some() || held) {
-        let still = moved.meant_before(there);
+        // (With no pointer about, what presses next may be a finger.)
+        let still = moved.meant_before(there, finger || there.is_none());
         let mut over = column.with_min_y(tools_top.min(column.max.y));
         if still && moved.all {
             over = column;
@@ -8044,7 +8103,7 @@ fn keys_moved_catch(
             // As it was settled at the press; now, when this is the press.
             let meant = before.pressed.unwrap_or_else(|| {
                 let at = origin.or(there)?;
-                let keys = if moved.meant_before(Some(at)) { &moved.keys } else { keys };
+                let keys = if moved.meant_before(Some(at), finger) { &moved.keys } else { keys };
                 key_at(keys, at).map(|key| keys[key].1)
             });
             if clicked_by_pointer(&response) {
@@ -17362,6 +17421,12 @@ pub mod tests {
             self.ctx.data(|data| data.get_temp::<ColumnKept>(column_kept_id())).expect("drawn").scrolled
         }
 
+        /// Where Pause is, at the left of the row over the box's bar.
+        fn pause(&self) -> egui::Pos2 {
+            let bar = self.key(egui::Id::unique("video controls")).rect;
+            pos2(bar.min.x + 20.0, bar.min.y - VIDEO_GAP - VIDEO_ROW / 2.0)
+        }
+
         /// A finger that comes and goes at `at`, between two drawings and the next.
         fn tap(&mut self, at: egui::Pos2) {
             self.commands.clear();
@@ -17371,12 +17436,17 @@ pub mod tests {
 
         /// A finger's flick in the gap at the column's left, up or down; the page runs on as it ends.
         fn flick(&mut self, up: bool) {
+            self.flick_by(if up { -12.0 } else { 12.0 });
+        }
+
+        /// The same, `by` points in each drawing.
+        fn flick_by(&mut self, by: f32) {
             // As often as a screen draws: at a third of that, egui sees no speed to run out with.
             self.step = 1.0 / 60.0;
             let mut at = pos2(self.clear_all().rect.min.x - 6.0, 400.0);
             self.draw(vec![touch(egui::TouchPhase::Start, at), Event::PointerMoved(at), press(at, true)]);
             for _ in 0..8 {
-                at.y += if up { -12.0 } else { 12.0 };
+                at.y += by;
                 self.draw(vec![touch(egui::TouchPhase::Move, at), Event::PointerMoved(at)]);
             }
             self.draw(vec![touch(egui::TouchPhase::End, at), press(at, false), Event::PointerGone]);
@@ -17437,6 +17507,142 @@ pub mod tests {
                 (0..30).for_each(|_| side.draw(vec![]));
             }
             assert!(tapped >= 12, "tab {tab}: {tapped} taps as it moved");
+        }
+    }
+
+    /// The offsets of a run-out from `side`'s place after a gentle flick up, drawing by drawing, to its end.
+    fn run_out(side: &mut RightSide) -> Vec<f32> {
+        side.flick_by(-3.0);
+        let mut offsets = vec![side.scrolled()];
+        for _ in 0..400 {
+            side.draw(vec![]);
+            offsets.push(side.scrolled());
+        }
+        offsets
+    }
+
+    /// The end of a run-out creeps for a second and more: a page at rest to the eye. A tap on Pause then
+    /// pauses, and one on Clear All in the middle of the page clears, at every moment of it.
+    #[test]
+    fn a_tap_as_a_run_out_creeps_to_its_end_presses_what_is_there() {
+        let ready = |down: f32| {
+            let mut side = RightSide::full(0);
+            side.draw(vec![touch(egui::TouchPhase::Start, pos2(400.0, 400.0))]);
+            side.draw(vec![touch(egui::TouchPhase::End, pos2(400.0, 400.0)), Event::PointerGone]);
+            if down > 0.0 {
+                side.point_beside();
+                side.turn(down);
+                side.draw(vec![Event::PointerGone]);
+            }
+            side.rest();
+            side
+        };
+        // The drawings from where it has less than `PAGE_MOVES` to go to where it stops.
+        let creep = |offsets: &[f32]| {
+            let end = *offsets.last().expect("drawn");
+            let from = offsets.iter().position(|at| (end - at).abs() < PAGE_MOVES).expect("an end");
+            let to = offsets.iter().position(|at| (end - at).abs() < 0.01).expect("an end");
+            assert!(to > from + 30, "it creeps: {from} to {to}");
+            (from, to)
+        };
+        let (from, to) = creep(&run_out(&mut ready(0.0)));
+        assert!(to > from + 18, "still creeping after 0.3 s");
+        let mut side = ready(0.0);
+        side.flick_by(-3.0);
+        (0..from + 18).for_each(|_| side.draw(vec![]));
+        let pause = side.pause();
+        side.tap(pause);
+        assert!(side.state.video_request.is_some(), "Pause, {pause:?}");
+
+        let stops = {
+            let side = ready(0.0);
+            side.ctx.data(|data| data.get_temp::<ColumnKept>(column_kept_id())).expect("drawn").stops_at
+        };
+        let mut side = ready(stops - 170.0);
+        let before = side.clear_all().rect;
+        let (from, to) = creep(&run_out(&mut side));
+        let after = side.clear_all().rect;
+        assert!(before.min.y - after.min.y > 30.0 && side.scrolled() < stops, "in mid-page: {before:?}, {after:?}");
+        for at in (from..to).step_by(4) {
+            for part in [0.1, 0.5, 0.9] {
+                let mut side = ready(stops - 170.0);
+                side.flick_by(-3.0);
+                (0..at).for_each(|_| side.draw(vec![]));
+                let clear = side.clear_all().rect;
+                side.tap(clear.lerp_inside(vec2(0.5, part)));
+                assert_eq!(side.commands, vec![Command::ClearAll], "drawing {at} of {from} to {to}, at {part}");
+            }
+        }
+    }
+
+    /// The last of a trackpad's momentum, a fraction of a point at a time, keeps no click from what is
+    /// under the mouse.
+    #[test]
+    fn a_trackpads_last_momentum_keeps_no_click_back() {
+        let mut side = RightSide::full(0);
+        side.step = 1.0 / 60.0;
+        side.point_beside();
+        side.turn(60.0);
+        side.rest();
+        let pause = side.pause();
+        side.draw(vec![Event::PointerMoved(pause + vec2(0.0, 30.0))]);
+        side.draw(vec![RightSide::wheel(-30.0)]);
+        for _ in 0..60 {
+            side.draw(vec![RightSide::wheel(-0.08)]);
+        }
+        let from = side.scrolled();
+        side.draw(vec![RightSide::wheel(-0.08), press(pause + vec2(0.0, 30.0), true)]);
+        side.draw(vec![RightSide::wheel(-0.08), press(pause + vec2(0.0, 30.0), false)]);
+        assert!((side.scrolled() - from).abs() > 0.05, "it still creeps");
+        assert!(side.state.video_request.is_some(), "Pause");
+    }
+
+    /// A tap so quick that it comes and goes between two drawings presses nothing as the page runs out, and
+    /// stops it.
+    #[test]
+    fn a_tap_within_one_drawing_stops_a_run_out() {
+        for tab in [0, 2] {
+            let mut side = RightSide::full(tab);
+            side.draw(vec![touch(egui::TouchPhase::Start, pos2(400.0, 400.0))]);
+            side.draw(vec![touch(egui::TouchPhase::End, pos2(400.0, 400.0)), Event::PointerGone]);
+            side.flick(true);
+            let going = side.scrolled();
+            side.draw(vec![]);
+            assert!(side.scrolled() - going > 3.0, "tab {tab}: it runs out");
+            let at = pos2(side.clear_all().rect.center().x, 300.0);
+            side.commands.clear();
+            let at_once = [touch(egui::TouchPhase::Start, at), Event::PointerMoved(at), press(at, true)];
+            let lifted = [touch(egui::TouchPhase::End, at), press(at, false), Event::PointerGone];
+            side.draw(at_once.into_iter().chain(lifted).collect());
+            assert_eq!((side.clicked(), side.commands.as_slice()), (None, &[][..]), "tab {tab}");
+            let stopped = side.scrolled();
+            (0..10).for_each(|_| side.draw(vec![]));
+            assert!((side.scrolled() - stopped).abs() < 0.5, "tab {tab}: it has stopped");
+        }
+    }
+
+    /// A mouse that comes into the window just after the video's box has gone is no finger: its click is
+    /// for what is there now.
+    #[test]
+    fn a_mouse_that_comes_in_as_the_video_box_goes_presses_what_is_there() {
+        for at_once in [false, true] {
+            let mut side = RightSide::with_video(1.0, vec2(1440.0, 1000.0), true);
+            let was = side.layer(1).rect;
+            side.state.video_live = None;
+            (0..3).for_each(|_| side.draw(vec![]));
+            let clear = side.clear_all().rect;
+            assert!(!side.layer(1).rect.intersects(was), "it has moved");
+            side.commands.clear();
+            let at = clear.center();
+            if at_once {
+                side.draw(vec![Event::PointerMoved(at), press(at, true)]);
+                side.draw(vec![press(at, false)]);
+            } else {
+                side.click(at);
+            }
+            side.draw(vec![]);
+            let asked = side.commands.clone();
+            assert_eq!(asked, vec![Command::ClearAll], "moved and pressed at once: {at_once}");
         }
     }
 
