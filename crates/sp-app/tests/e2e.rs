@@ -17920,6 +17920,14 @@ fn a_large_picture_shown_half_copied_is_whole_on_a_slide() {
     a_half_copied_picture_is_whole_on_the_screens(name, 1600, &["go", "Words", "2"]);
 }
 
+/// Adds a slide to the song, its number `at`, with this picture of the media bin on it, across all of it.
+fn slide_with_a_picture_on_it(copy: &Copy, song: &str, at: usize, picture: &str) {
+    let added = copy.ok(&["slide", "add", song, "--blank"]);
+    assert!(added.text.contains(&format!("added slide {at}")), "{}", added.text);
+    let at = at.to_string();
+    copy.ok(&["object", "add", "slide", song, at.as_str(), "media", picture, "x=0", "y=0", "w=1920", "h=1080"]);
+}
+
 /// A slide's picture that hasn't been read yet is sharp on the screens though the file of another, put up
 /// just before it (on a slide, or on the Announcements layer), never answers, nor do those of `more` others
 /// put on the layer after it.
@@ -17933,19 +17941,14 @@ fn a_slides_picture_is_sharp_past_a_file_that_hangs(name: &'static str, hangs_on
     copy.ok(&["song", "new", "Words", "--words", "One"]);
     for (file, at) in [("Slow.png", 2), ("Stripes.png", 3)] {
         copy.ok(&["media", "add", &run.file(file).to_string_lossy()]);
-        // The slide has a copy in the library, with a name of its own.
-        let added = copy.ok(&["slide", "add", "Words", "--media", file]);
-        assert!(added.text.contains(&format!("added slide {at}")), "{}", added.text);
+        // On the slide itself, across all of it: that has a copy in the library, with a name of its own.
+        // (`slide add --media` only has the slide show the item of the media bin.)
+        slide_with_a_picture_on_it(&copy, "Words", at, file);
         if at == 2 && hangs_on_a_slide {
-            // (None where the media bin's own copy was in the library by then: the slide shows that one, "Slow.png".)
-            let images = std::fs::read_dir(run.data.join("Images")).into_iter().flatten().flatten();
-            let names: Vec<_> = images.map(|file| file.file_name().to_string_lossy().into_owned()).collect();
-            assert!(names.len() <= 1, "{names:?}");
-            if let Some(name) = names.first() {
-                std::fs::write(run.file("slow name"), name).expect("its name");
-            } else {
-                assert!(run.data.join("Media").join("Slow.png").is_file(), "the library has its picture");
-            }
+            let images = std::fs::read_dir(run.data.join("Images")).expect("the library's pictures");
+            let names: Vec<_> = images.flatten().map(|file| file.file_name().to_string_lossy().into_owned()).collect();
+            assert_eq!(names.len(), 1, "{names:?}");
+            std::fs::write(run.file("slow name"), &names[0]).expect("its name");
         }
     }
     let more: Vec<String> = (0..more).map(|n| format!("Slow {}.png", n + 2)).collect();
@@ -28260,8 +28263,8 @@ fn a_picture_from_a_stick_is_copied_into_the_library_and_shows_without_it() {
     copy.quit().assert_clean(&run);
 }
 
-/// A slide made from a stick's picture shows the library's own copy, which stays when the item leaves the
-/// media bin, also with the stick gone and after a restart.
+/// A stick's picture put on a slide is the library's own copy, which stays when the item leaves the media bin,
+/// also with the stick gone and after a restart. Before that, what uses it is said.
 #[test]
 fn a_slide_keeps_a_sticks_picture_deleted_from_the_bin() {
     let name = "a_slide_keeps_a_sticks_picture_deleted_from_the_bin";
@@ -28275,9 +28278,11 @@ fn a_slide_keeps_a_sticks_picture_deleted_from_the_bin() {
     copy.ok(&["media", "add", &red.to_string_lossy()]);
     wait_for(&run, "the picture copied into the library", &|| bin_item(&copy, 0)["in_library"] == true);
     copy.ok(&["song", "new", "Words", "--words", "One"]);
-    copy.ok(&["slide", "add", "Words", "--media", "Red.png"]);
-    assert!(!run.data.join("Images").join("Red.png").exists(), "the slide has no copy of its own");
+    slide_with_a_picture_on_it(&copy, "Words", 2, "Red.png");
+    assert!(!run.data.join("Images").exists(), "the slide has no copy of its own");
     std::fs::remove_dir_all(&stick).expect("the stick taken out");
+    let asked = copy.sp(&["media", "delete", "Red.png"]);
+    assert!(!asked.ok && asked.text.contains("1 song"), "it says what uses it: {}", asked.text);
     copy.ok(&["media", "delete", "Red.png", "--yes"]);
     copy.quit().assert_clean(&run);
     assert!(run.data.join("Media").join("Red.png").is_file(), "the slide's picture stays");
