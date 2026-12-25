@@ -16275,6 +16275,629 @@ pub mod tests {
         }
     }
 
+    /// The windows the right column is tried in, as they are laid out, each with its factor: the least
+    /// window, the lower ones of a display with less room than that, the small ones people have, and
+    /// (from the 30th on) every height from there to a large window's.
+    fn windows_of_the_right_side() -> Vec<(f32, egui::Vec2)> {
+        let mut windows: Vec<(f32, egui::Vec2)> =
+            [vec2(1056.0, 600.0), vec2(889.0, 533.0), vec2(1022.0, 476.0), vec2(1171.0, 600.0), vec2(1369.0, 667.0)]
+                .map(|size| (0.9, size))
+                .into();
+        for wide in [1100.0, 1280.0, 1440.0, 1920.0] {
+            windows.extend([700.0, 768.0, 800.0, 848.0, 900.0, 1010.0].map(|tall| (1.0, vec2(wide, tall))));
+        }
+        for wide in [1100.0, 1280.0, 1440.0, 1920.0] {
+            windows.extend((1..=16).map(|step| (1.0, vec2(wide, 700.0 + 31.0 * step as f32))));
+        }
+        windows
+    }
+
+    /// The right column with its tool tabs in a window, tried by hand: 50 ms from frame to frame.
+    struct RightSide {
+        ctx: egui::Context,
+        show: Show,
+        state: HomeState,
+        size: egui::Vec2,
+        time: f64,
+        /// What was asked since it was last read, and how soon the last frame asked for another.
+        commands: Vec<Command>,
+        again: Option<std::time::Duration>,
+        /// What the last frame drew: the preview's picture, the open box whole, and every piece of
+        /// text with whether all of it is in sight.
+        picture: Option<Rect>,
+        sheet: Option<Rect>,
+        texts: Vec<(String, Rect, bool)>,
+    }
+
+    impl RightSide {
+        /// With twenty timers and twenty messages, so both lists are longer than any window.
+        fn new(zoom: f32, size: egui::Vec2) -> Self {
+            let ctx = styled();
+            ctx.options_mut(|options| options.zoom_factor = zoom);
+            let state = HomeState {
+                timers: (1..=20).map(|at| Timer::new(format!("Timer {at}"))).collect(),
+                messages: (1..=20).map(|at| crate::messages::Message::new(format!("Message {at}"))).collect(),
+                ..HomeState::default()
+            };
+            let show = Show::new(vec![Arc::new(sp_model::parse_song_text("Song", "One\n\nTwo\n"))]);
+            Self {
+                ctx,
+                show,
+                state,
+                size,
+                time: 0.0,
+                commands: vec![],
+                again: None,
+                picture: None,
+                sheet: None,
+                texts: vec![],
+            }
+        }
+
+        /// With a video on, and its box open or not.
+        fn with_video(zoom: f32, size: egui::Vec2, open: bool) -> Self {
+            let mut side = Self::new(zoom, size);
+            side.state.video_live = Some(announced_video("Walk-in.mp4"));
+            side.state.video_controls_open = open;
+            side.rest();
+            side
+        }
+
+        fn draw(&mut self, events: Vec<Event>) {
+            fn walk(shape: &egui::Shape, clip: Rect, side: &mut RightSide) {
+                match shape {
+                    egui::Shape::Rect(rect) if rect.stroke.color == Color32::from_rgb(0x2a, 0x2a, 0x2a) => {
+                        side.picture = Some(rect.rect);
+                    }
+                    egui::Shape::Rect(rect)
+                        if rect.fill == Color32::from_gray(16) && rect.stroke.color == VIDEO_EDGE =>
+                    {
+                        side.sheet = Some(rect.rect);
+                    }
+                    egui::Shape::Text(text) => {
+                        let at = text.visual_bounding_rect();
+                        let said = text.galley.rows.iter().map(|row| row.text()).collect();
+                        side.texts.push((said, at, clip.contains_rect(at)));
+                    }
+                    egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, clip, side)),
+                    _ => {}
+                }
+            }
+            self.time += 0.05;
+            let raw = RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), self.size)),
+                time: Some(self.time),
+                events,
+                ..RawInput::default()
+            };
+            let mut asked = Vec::new();
+            let output = self.ctx.run_ui(raw, |ui| {
+                toolbar(ui, &self.show, &mut self.state, &mut asked);
+                let preview = crate::home::Preview { amount: 1.0, ..Default::default() };
+                right_column(ui, &self.show, &mut self.state, preview, &mut asked, |ui, state| {
+                    crate::live_tabs::live_tabs(ui, &self.show, state, &mut |_| None);
+                });
+            });
+            (self.picture, self.sheet, self.again) = (None, None, drawn_again_in(&output));
+            self.texts.clear();
+            for clipped in &output.shapes {
+                walk(&clipped.shape, clipped.clip_rect, self);
+            }
+            output.drop_without_applying_deltas();
+            self.commands.extend(asked);
+        }
+
+        /// Until everything has come to rest, and no key is guarded any more.
+        fn rest(&mut self) {
+            (0..16).for_each(|_| self.draw(vec![]));
+        }
+
+        fn key(&self, id: egui::Id) -> egui::Response {
+            self.ctx.read_response(id).unwrap_or_else(|| panic!("{:?}: {id:?} is drawn", self.size))
+        }
+
+        fn layer(&self, at: usize) -> egui::Response {
+            self.key(egui::Id::unique(("layer key", at)))
+        }
+
+        fn clear_all(&self) -> egui::Response {
+            self.key(egui::Id::unique("clear all"))
+        }
+
+        fn tab(&self, at: usize) -> egui::Response {
+            self.key(egui::Id::unique(("live tab key", at)))
+        }
+
+        fn wheel(by: f32) -> Event {
+            Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, -by),
+                modifiers: Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+            }
+        }
+
+        /// The wheel turned down by `by` points (up, less than 0) with the pointer where it is, and
+        /// the page as it stands then, a moment after it has stopped.
+        fn turn(&mut self, by: f32) {
+            self.draw(vec![Self::wheel(by)]);
+            (0..6).for_each(|_| self.draw(vec![]));
+        }
+
+        /// The pointer at rest in the column, clear of the keys: in the gap at its left.
+        fn point_beside(&mut self) {
+            let x = self.clear_all().rect.min.x - 4.0;
+            self.draw(vec![Event::PointerMoved(pos2(x, self.size.y / 2.0))]);
+        }
+
+        /// As far down, or up, as the page goes.
+        fn to_the_end(&mut self, down: bool) {
+            (0..12).for_each(|_| self.turn(if down { 400.0 } else { -400.0 }));
+            self.rest();
+        }
+
+        /// A press and its end where the pointer is already, and what it asked.
+        fn press_here(&mut self, at: egui::Pos2) -> Vec<Command> {
+            self.commands.clear();
+            self.draw(vec![press(at, true)]);
+            self.draw(vec![press(at, false)]);
+            std::mem::take(&mut self.commands)
+        }
+
+        fn click(&mut self, at: egui::Pos2) -> Vec<Command> {
+            self.draw(vec![Event::PointerMoved(at)]);
+            self.press_here(at)
+        }
+
+        /// The part of the window the column shows itself in.
+        fn column(&self) -> Rect {
+            Rect::from_min_max(pos2(0.0, TOP_BAR), pos2(self.size.x, self.size.y - GAP))
+        }
+    }
+
+    /// The whole right side is one page, in every window: the preview's picture is as large as its
+    /// column lets it be, whatever the window's height, however far the page is scrolled and whether
+    /// the video's box is open; the keys have their full height; Clear All is whole and in sight at
+    /// every step, and stops at the top with the tab keys under it, from where only the open tab's list
+    /// goes on; the open box is whole, and each line of it can be read. And all the way back: first the
+    /// list to its top, then the page.
+    #[test]
+    fn the_whole_right_side_scrolls_and_clear_all_stops_at_the_top_in_every_window() {
+        for (at, (zoom, size)) in windows_of_the_right_side().into_iter().enumerate() {
+            for open in [false, true] {
+                // (Those between the windows people have, with the box open alone, for the time it takes.)
+                if at >= 29 && !open {
+                    continue;
+                }
+                let what = format!("{size:?} at {zoom}, the box open: {open}");
+                let mut side = RightSide::with_video(zoom, size, open);
+                let column = side.column();
+                let wide = side.clear_all().rect.width();
+                let (first_picture, first_layer) = (side.picture.expect("the picture"), side.layer(0).rect);
+                assert!((first_picture.width() - (wide - 20.0)).abs() <= 1.0, "{what}: {first_picture:?} in {wide}");
+                let all: Vec<String> = side.texts.iter().map(|(said, ..)| said.clone()).collect();
+                side.point_beside();
+                let mut read = std::collections::HashSet::new();
+                let mut places = Vec::new();
+                for step in 0..60 {
+                    let what = format!("{what}, step {step}");
+                    let clear = side.clear_all();
+                    let depth = kit::Key::layer().depth;
+                    assert_eq!(clear.rect.height(), 50.0 + depth, "{what}");
+                    assert!(column.contains_rect(clear.rect), "{what}: {:?}", clear.rect);
+                    assert!(clear.interact_rect.expand(0.01).contains_rect(clear.rect), "{what}: cut");
+                    assert!((0..6).all(|key| side.layer(key).rect.height() == 44.0 + depth), "{what}");
+                    if let Some(picture) = side.picture {
+                        assert!((picture.size() - first_picture.size()).length() < 0.01, "{what}: {picture:?}");
+                    }
+                    read.extend(side.texts.iter().filter(|(.., seen)| *seen).map(|(said, ..)| said.clone()));
+                    let timer = side.texts.iter().find(|(said, ..)| said == "Timer 1").map(|(_, at, _)| at.min.y);
+                    places.push((clear.rect.min.y, side.layer(0).rect.min.y, side.tab(0).rect.min.y, timer));
+                    if places.len() > 1 && places[places.len() - 2] == places[places.len() - 1] {
+                        break;
+                    }
+                    side.turn(110.0);
+                }
+                let top = column.min.y + RIGHT_INSET;
+                let last = *places.last().expect("a step");
+                assert!((last.0 - top).abs() < 0.51, "{what}: Clear All ends at {last:?}");
+                assert!((last.2 - (top + 50.0 + 18.0)).abs() < 0.51, "{what}: the tab keys under it: {last:?}");
+                // Clear All only ever goes up, and once it is at the top the tab keys stay with it.
+                assert!(places.windows(2).all(|two| two[1].0 <= two[0].0 + 0.01), "{what}: {places:?}");
+                let stopped: Vec<_> = places.iter().filter(|place| (place.0 - top).abs() < 0.51).collect();
+                assert!(stopped.len() > 2, "{what}: the list goes on by itself: {places:?}");
+                assert!(stopped.iter().all(|place| (place.2 - last.2).abs() < 0.51), "{what}: {places:?}");
+                if open {
+                    let sheet_words = ["VOLUME", "START HERE", "END HERE", "LOOP", "+10 S"];
+                    for words in sheet_words {
+                        assert!(all.iter().any(|said| said == words), "{what}: {words}: {all:?}");
+                        assert!(read.contains(words), "{what}: {words} comes into sight");
+                    }
+                }
+                // Back up: while the list isn't at its top, Clear All stays where it is.
+                let list = |side: &RightSide| {
+                    let timer = side.texts.iter().find(|(said, ..)| said == "Timer 1");
+                    timer.map(|(_, at, _)| at.min.y - side.tab(0).rect.min.y)
+                };
+                let at_top = places[0].3.map(|timer| timer - places[0].2);
+                for _ in 0..60 {
+                    side.turn(-110.0);
+                    if side.clear_all().rect.min.y > top + 0.51 {
+                        let now = list(&side).expect("the first timer is drawn");
+                        let at_its_top = at_top.is_none_or(|at_top| (now - at_top).abs() < 0.51);
+                        assert!(at_its_top, "{what}: {now}, not {at_top:?}: the list goes to its top first");
+                        break;
+                    }
+                }
+                side.to_the_end(false);
+                assert_eq!(side.layer(0).rect, first_layer, "{what}: and all is where it was");
+                assert_eq!(side.picture, Some(first_picture), "{what}");
+            }
+        }
+    }
+
+    /// CONTROLS opens the box where it always was, whole: nothing over it moves, and the box is as
+    /// tall in a low window as in a high one of the same width.
+    #[test]
+    fn the_open_box_is_as_tall_in_a_low_window_as_in_a_high_one() {
+        for wide in [1280.0, 1366.0, 1440.0, 1920.0] {
+            let mut boxes = Vec::new();
+            for tall in [700.0, 800.0, 900.0, 1300.0] {
+                let size = vec2(wide, tall);
+                let mut side = RightSide::with_video(1.0, size, false);
+                let bar = side.key(egui::Id::unique("video controls")).rect;
+                let picture = side.picture;
+                side.state.video_controls_open = true;
+                side.rest();
+                assert_eq!(side.key(egui::Id::unique("video controls")).rect, bar, "{size:?}");
+                assert_eq!(side.picture, picture, "{size:?}");
+                let sheet = side.sheet.expect("the box");
+                assert!((sheet.min.y - bar.max.y).abs() < 0.01, "{size:?}: {sheet:?} under {bar:?}");
+                boxes.push(sheet.size());
+            }
+            assert!(boxes.iter().all(|size| (*size - boxes[3]).length() < 0.01), "{wide}: {boxes:?}");
+        }
+    }
+
+    /// In a window high enough for all of it nothing scrolls, by the wheel or a trackpad.
+    #[test]
+    fn a_window_high_enough_for_everything_does_not_scroll() {
+        for size in [vec2(1440.0, 1100.0), vec2(1920.0, 1010.0)] {
+            let mut side = RightSide::with_video(1.0, size, false);
+            side.state.timers.truncate(2);
+            side.rest();
+            let places = |side: &RightSide| {
+                let keys: Vec<Rect> = (0..6).flat_map(|at| [side.layer(at).rect, side.tab(at).rect]).collect();
+                (side.picture, side.clear_all().rect, keys)
+            };
+            let before = places(&side);
+            side.point_beside();
+            for by in [200.0, -200.0] {
+                side.turn(by);
+                assert_eq!(places(&side), before, "{size:?}: turned by {by}");
+            }
+            // The words in Clear All are for a page that has the layer keys out of sight.
+            side.show.apply(Command::GoTo(SlideRef { presentation: 0, slide: 0 }));
+            side.rest();
+            assert_eq!(side.texts.iter().filter(|(said, ..)| said == "SLIDE").count(), 1, "the layer key alone");
+        }
+    }
+
+    /// The page scrolled under a pointer that rests, a press just then never reaches the key that came
+    /// under it: Clear All, or a layer key. A moment later it does.
+    #[test]
+    fn a_press_as_the_page_scrolls_never_reaches_a_key_that_came_under_the_pointer() {
+        let size = vec2(1280.0, 800.0);
+        // Clear All comes to where MESSAGES was; then, back, MESSAGES to where Clear All was.
+        let mut side = RightSide::with_video(1.0, size, false);
+        let at = side.layer(4).rect.center();
+        let by = side.clear_all().rect.center().y - at.y;
+        side.draw(vec![Event::PointerMoved(at)]);
+        side.turn(by);
+        assert!(side.clear_all().rect.contains(at), "{:?} under {at:?}", side.clear_all().rect);
+        assert_eq!(side.press_here(at), vec![], "Clear All as it comes");
+        side.rest();
+        assert_eq!(side.press_here(at), vec![Command::ClearAll], "a moment later");
+        side.rest();
+        side.turn(-by);
+        assert!(side.layer(4).rect.contains(at));
+        assert_eq!(side.press_here(at), vec![], "MESSAGES as it comes back");
+        side.rest();
+        assert_eq!(side.press_here(at), vec![Command::Clear(Layer::Messages)], "a moment later");
+        // Down and back at once: the key that was there all the time is meant.
+        side.rest();
+        side.turn(by);
+        side.turn(-by);
+        assert_eq!(side.press_here(at), vec![Command::Clear(Layer::Messages)], "there and back");
+    }
+
+    /// Clear All pressed on purpose always clears: where it has stopped, as the list goes on under it;
+    /// at the foot; and by a pointer that has just moved to it as the page scrolled.
+    #[test]
+    fn clear_all_meant_is_clear_all_however_the_page_moves() {
+        let size = vec2(1280.0, 800.0);
+        let mut side = RightSide::with_video(1.0, size, false);
+        side.point_beside();
+        side.to_the_end(true);
+        let at = side.clear_all().rect.center();
+        assert!((side.clear_all().rect.min.y - (TOP_BAR + RIGHT_INSET)).abs() < 0.51, "it has stopped at the top");
+        side.draw(vec![Event::PointerMoved(at)]);
+        side.turn(-60.0);
+        assert_eq!(side.press_here(at), vec![Command::ClearAll], "the list goes on under it");
+        // The page comes down, and the pointer goes to where Clear All is now.
+        side.point_beside();
+        side.to_the_end(true);
+        for _ in 0..60 {
+            side.turn(-60.0);
+            if side.clear_all().rect.min.y > TOP_BAR + RIGHT_INSET + 0.51 {
+                break;
+            }
+        }
+        let at = side.clear_all().rect.center();
+        assert_eq!(side.click(at), vec![Command::ClearAll], "moved to on purpose");
+        // At the foot, with the box open, as the page begins to scroll.
+        let mut side = RightSide::with_video(1.0, size, true);
+        let at = side.clear_all().rect.center();
+        assert!((side.clear_all().rect.min.y - (size.y - GAP - RIGHT_INSET - 50.0)).abs() < 0.51, "at the foot");
+        side.draw(vec![Event::PointerMoved(at)]);
+        side.turn(20.0);
+        assert_eq!(side.press_here(at), vec![Command::ClearAll], "at the foot");
+    }
+
+    /// Clear All at the column's foot stands over layer keys: a press on it is Clear All and nothing
+    /// else, one on what shows of such a key is that key, and one between the two is neither.
+    #[test]
+    fn nothing_is_pressed_through_a_clear_all_that_stands_over_layer_keys() {
+        let mut side = RightSide::with_video(1.0, vec2(1280.0, 800.0), true);
+        let (clear, props) = (side.clear_all().rect, side.layer(3));
+        assert!(props.rect.min.y < clear.min.y && props.rect.max.y > clear.min.y, "{props:?} under {clear:?}");
+        assert!(props.interact_rect.max.y <= clear.min.y - RIGHT_INSET + 0.01, "{:?}", props.interact_rect);
+        let x = props.rect.center().x;
+        assert_eq!(side.click(pos2(x, clear.min.y + 8.0)), vec![Command::ClearAll]);
+        side.rest();
+        assert_eq!(side.click(pos2(x, props.interact_rect.center().y)), vec![Command::Clear(Layer::Props)]);
+        side.rest();
+        assert_eq!(side.click(pos2(x, clear.min.y - 5.0)), vec![]);
+    }
+
+    /// CONTROLS and HIDE move Clear All between its own place and the foot, over what was at rest
+    /// there: a press just then on what came under the pointer does nothing.
+    #[test]
+    fn a_press_as_controls_opens_or_hides_never_reaches_what_came_under_the_pointer() {
+        let size = vec2(1280.0, 800.0);
+        let foot = RightSide::with_video(1.0, size, true).clear_all().rect.center();
+        // In the list at the foot; the box opens.
+        let mut side = RightSide::with_video(1.0, size, false);
+        side.draw(vec![Event::PointerMoved(foot)]);
+        side.state.video_controls_open = true;
+        side.draw(vec![]);
+        side.draw(vec![]);
+        assert!(side.clear_all().rect.contains(foot));
+        assert_eq!(side.press_here(foot), vec![], "Clear All as it comes to the foot");
+        side.rest();
+        assert_eq!(side.press_here(foot), vec![Command::ClearAll], "a moment later");
+        // On Clear All in its own place, the box open since; it closes under the pointer.
+        let own = RightSide::with_video(1.0, size, false).clear_all().rect.center();
+        let mut side = RightSide::with_video(1.0, size, true);
+        side.draw(vec![Event::PointerMoved(own)]);
+        side.state.video_controls_open = false;
+        side.draw(vec![]);
+        side.draw(vec![]);
+        assert!(side.clear_all().rect.contains(own));
+        assert_eq!(side.press_here(own), vec![], "Clear All as it comes back to its place");
+    }
+
+    /// Scrolled past the box, a video that ends takes nothing in sight with it: the page goes along.
+    #[test]
+    fn a_video_that_ends_out_of_sight_moves_nothing_in_sight() {
+        let mut side = RightSide::with_video(1.0, vec2(1280.0, 800.0), true);
+        side.point_beside();
+        side.to_the_end(true);
+        side.turn(-200.0);
+        side.rest();
+        let places = |side: &RightSide| {
+            let timers = side.texts.iter().filter(|(said, _, seen)| *seen && said.starts_with("Timer "));
+            let timers: Vec<_> = timers.map(|(said, at, _)| (said.clone(), at.min.y.round())).collect();
+            (side.clear_all().rect, side.tab(0).rect, timers)
+        };
+        let before = places(&side);
+        assert!(before.2.len() > 2, "{before:?}");
+        for video in [None, Some(announced_video("Next.mp4"))] {
+            side.state.video_live = video;
+            side.draw(vec![]);
+            side.draw(vec![]);
+            assert_eq!(places(&side), before);
+        }
+    }
+
+    /// A shorter tab opened as the page is scrolled brings the keys down under the pointer that has
+    /// just pressed its key: a second click asks nothing of them.
+    #[test]
+    fn a_double_click_on_a_tab_key_never_reaches_a_key_that_came_there() {
+        let mut side = RightSide::with_video(1.0, vec2(1280.0, 800.0), false);
+        side.state.messages.clear();
+        side.point_beside();
+        side.to_the_end(true);
+        for tab in [1, 2, 3] {
+            side.state.live_tab = 0;
+            side.rest();
+            side.point_beside();
+            side.to_the_end(true);
+            let at = side.tab(tab).rect.center();
+            let mut asked = side.click(at);
+            side.draw(vec![]);
+            asked.extend(side.press_here(at));
+            assert_eq!(asked, vec![], "tab {tab}");
+        }
+    }
+
+    /// The page keeps its place when the tab changes, and each tab's list its own.
+    #[test]
+    fn each_tabs_list_keeps_its_place_and_the_page_its_own() {
+        let mut side = RightSide::with_video(1.0, vec2(1280.0, 800.0), false);
+        let place = |side: &RightSide, words: &str| {
+            side.texts.iter().find(|(said, ..)| said == words).unwrap_or_else(|| panic!("{words}")).1.min.y
+        };
+        let open = |side: &mut RightSide, tab: usize| {
+            side.state.live_tab = tab;
+            side.rest();
+        };
+        side.point_beside();
+        side.to_the_end(true);
+        let (clear, timer) = (side.clear_all().rect, place(&side, "Timer 20"));
+        open(&mut side, 1);
+        assert_eq!(side.clear_all().rect, clear, "the page stays");
+        side.turn(80.0);
+        side.rest();
+        let message = place(&side, "Message 5");
+        open(&mut side, 0);
+        assert!((place(&side, "Timer 20") - timer).abs() < 0.51, "the timers are where they were");
+        open(&mut side, 1);
+        assert!((place(&side, "Message 5") - message).abs() < 0.51, "and the messages");
+        // With the page part of the way: it stays there.
+        side.to_the_end(false);
+        side.turn(120.0);
+        side.rest();
+        let clear = side.clear_all().rect;
+        open(&mut side, 0);
+        assert_eq!(side.clear_all().rect, clear, "part of the way");
+    }
+
+    /// What the keyboard goes to comes into sight, clear of Clear All: a layer key scrolled away or
+    /// under a Clear All at the foot, a tab key under the foot, a timer's key far down the list.
+    #[test]
+    fn what_the_keyboard_goes_to_comes_into_sight() {
+        for open in [false, true] {
+            let mut side = RightSide::with_video(1.0, vec2(1280.0, 800.0), open);
+            side.point_beside();
+            let last = egui::Id::unique(("timer start", side.state.timers[15].id));
+            let ids = [
+                last,
+                egui::Id::unique(("layer key", 4usize)),
+                egui::Id::unique(("live tab key", 5usize)),
+                egui::Id::unique("video controls"),
+                last,
+                egui::Id::unique(("layer key", 0usize)),
+            ];
+            for id in ids {
+                side.ctx.memory_mut(|memory| memory.request_focus(id));
+                (0..30).for_each(|_| side.draw(vec![]));
+                let key = side.key(id);
+                assert!(key.interact_rect.expand(0.6).contains_rect(key.rect), "{id:?}: {key:?}, open: {open}");
+                let clear = side.clear_all().rect;
+                assert!(!key.rect.shrink(1.0).intersects(clear), "{id:?} under Clear All, open: {open}");
+            }
+        }
+    }
+
+    /// While the layer keys are out of sight, or some of them, small words in Clear All name the
+    /// layers that are on, whole and inside the key in every language, however many are; with
+    /// nothing on it says nothing.
+    #[test]
+    fn clear_all_names_the_layers_that_are_on_while_their_keys_are_out_of_sight() {
+        use crate::i18n::{Language, with_language};
+        for language in Language::ALL {
+            with_language(language, || {
+                for (zoom, size) in [(1.0, vec2(1280.0, 800.0)), (0.9, vec2(1057.0, 600.0))] {
+                    let mut side = RightSide::new(zoom, size);
+                    side.show = two_videos(0);
+                    side.show.apply(Command::Clear(Layer::Media));
+                    side.rest();
+                    side.point_beside();
+                    side.to_the_end(true);
+                    let inside = |side: &RightSide| {
+                        let clear = side.clear_all().rect;
+                        let said = side.texts.iter().filter(|(_, at, seen)| *seen && clear.contains(at.center()));
+                        said.map(|(said, at, _)| (said.clone(), clear.shrink(3.0).contains_rect(*at)))
+                            .collect::<Vec<_>>()
+                    };
+                    assert_eq!(inside(&side).len(), 1, "{language:?} {size:?}: its name alone: {:?}", inside(&side));
+                    side.show.apply(Command::GoTo(SlideRef { presentation: 0, slide: 0 }));
+                    side.show.apply(Command::ShowMedia(0));
+                    side.rest();
+                    let said = inside(&side);
+                    let names = [t("right.layer.media", "Media"), t("right.layer.slide", "Slide")];
+                    let names = names.map(str::to_uppercase).join(" \u{b7} ");
+                    assert!(said.iter().any(|(said, _)| *said == names), "{language:?} {size:?}: {names}: {said:?}");
+                    assert!(said.iter().all(|(_, inside)| *inside), "{language:?} {size:?}: {said:?}");
+                    // More of them: whole all the same, or not there at all.
+                    side.state.props_live.push((crate::props::Prop::new("Logo".to_owned()), Instant::now()));
+                    let mut message = crate::messages::Message::new("Notice".to_owned());
+                    message.text = "Welcome".to_owned();
+                    side.state.message_live = Some((message, Instant::now()));
+                    side.rest();
+                    let said = inside(&side);
+                    assert!(said.iter().all(|(said, inside)| *inside && !said.contains('\u{2026}')), "{said:?}");
+                    // Back at the top, with all six keys in sight in the high enough one.
+                    side.to_the_end(false);
+                    if size.y >= 800.0 {
+                        assert_eq!(inside(&side).len(), 1, "{language:?}: {:?}", inside(&side));
+                    }
+                }
+            });
+        }
+    }
+
+    /// A finger that flicks the page and taps while it runs out presses no key that is moving; a swipe
+    /// that begins on Clear All or a layer key scrolls, and clears nothing.
+    #[test]
+    fn a_tap_as_the_page_runs_out_and_a_swipe_over_the_keys_clear_nothing() {
+        let touch = |phase, at: egui::Pos2| Event::Touch {
+            device_id: egui::TouchDeviceId(0),
+            id: egui::TouchId(1),
+            phase,
+            pos: at,
+            force: None,
+        };
+        let size = vec2(1280.0, 800.0);
+        for (from, what) in [(0, "MEDIA"), (6, "Clear All"), (7, "the picture")] {
+            let mut side = RightSide::with_video(1.0, size, false);
+            // (That there is a touch screen is known from the first touch.)
+            let away = pos2(400.0, 400.0);
+            side.draw(vec![touch(egui::TouchPhase::Start, away), touch(egui::TouchPhase::End, away)]);
+            side.rest();
+            let start = match from {
+                6 => side.clear_all().rect.center(),
+                7 => side.picture.expect("the picture").center(),
+                key => side.layer(key).rect.center(),
+            };
+            side.draw(vec![touch(egui::TouchPhase::Start, start), Event::PointerMoved(start), press(start, true)]);
+            let mut at = start;
+            for _ in 0..5 {
+                at.y -= 24.0;
+                side.draw(vec![touch(egui::TouchPhase::Move, at), Event::PointerMoved(at)]);
+            }
+            let lifted = [touch(egui::TouchPhase::End, at), press(at, false), Event::PointerGone];
+            side.draw(lifted.into());
+            assert_eq!(side.commands, vec![], "the swipe from {what}");
+            let before = side.layer(0).rect.min.y;
+            side.draw(vec![]);
+            assert!(side.layer(0).rect.min.y < before - 1.0, "from {what}: it runs out");
+            // On the first layer key that is still in sight.
+            let target = (0..6).map(|key| side.layer(key).interact_rect).find(|key| key.height() > 30.0);
+            let Some(target) = target.map(|key| key.center()) else { continue };
+            side.draw(vec![touch(egui::TouchPhase::Start, target), Event::PointerMoved(target), press(target, true)]);
+            side.draw(vec![touch(egui::TouchPhase::End, target), press(target, false), Event::PointerGone]);
+            assert_eq!(side.commands, vec![], "a tap as it runs out, from {what}");
+        }
+    }
+
+    /// Scrolled anywhere and left alone, the column asks for nothing more.
+    #[test]
+    fn a_scrolled_right_side_comes_to_rest() {
+        for (zoom, size) in [(1.0, vec2(1280.0, 800.0)), (0.9, vec2(1057.0, 600.0))] {
+            let mut side = RightSide::new(zoom, size);
+            side.rest();
+            side.point_beside();
+            for _ in 0..12 {
+                side.turn(77.0);
+                (0..30).for_each(|_| side.draw(vec![]));
+                assert!(side.again.is_none_or(|again| again > Duration::from_millis(50)), "{size:?}: {:?}", side.again);
+            }
+        }
+    }
+
     /// The tools scroll under Clear All while the open box leaves them little room; opened again,
     /// the box finds their tab keys in sight, wherever they were scrolled to before.
     #[test]
