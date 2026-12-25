@@ -292,13 +292,25 @@ impl Shelf {
         })
     }
 
+    /// What reading the Bible at a place came to, when it has been read or tried; nothing is read
+    /// for it.
+    pub fn read_so_far(&self, index: usize) -> Option<&Result<Arc<Bible>, String>> {
+        self.bibles.get(index)?.loaded.as_ref()
+    }
+
     /// Keeps a Bible that was read somewhere else, so it is not read again here; not one whose
     /// place another copy has been put in since.
     pub fn keep(&mut self, from: &ReadFrom, bible: Arc<Bible>) {
+        self.keep_tried(from, Ok(bible));
+    }
+
+    /// The same for one that was tried: why it couldn't be read is kept too, as [`Self::get`]
+    /// keeps it.
+    pub fn keep_tried(&mut self, from: &ReadFrom, tried: Result<Arc<Bible>, String>) {
         if let Some(shelved) = self.bibles.iter_mut().find(|shelved| shelved.id == from.id && shelved.put == from.put)
             && shelved.loaded.is_none()
         {
-            shelved.loaded = Some(Ok(bible));
+            shelved.loaded = Some(tried);
         }
     }
 

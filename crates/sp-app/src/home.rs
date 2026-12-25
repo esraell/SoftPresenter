@@ -1367,6 +1367,10 @@ enum BibleLookup {
 /// How long a reference typed and not looked up counts as begun, from the last key.
 pub const BEGUN_FOR: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// A Bible read on a thread of its own ([`BiblePage::read_soon`]): which it is, and what reading it
+/// came to.
+pub type ReadAhead = (crate::bible::ReadFrom, Result<std::sync::Arc<sp_bible::Bible>, String>);
+
 /// The Bible page: what is typed, the translations chosen, and the passage being shown.
 #[derive(Debug)]
 pub struct BiblePage {
@@ -1496,9 +1500,12 @@ pub struct BiblePage {
     pub page: crate::bible_page::PageCache,
     pub page_live_seen: Option<SlideRef>,
     pub search_centre: Option<BibleSearchCentre>,
-    /// The Bibles in use as a thread of their own reads them when the app starts (see
-    /// `read_ahead`), each with which it is, for the shelf to keep as it comes.
-    pub read_ahead: Option<std::sync::mpsc::Receiver<(crate::bible::ReadFrom, std::sync::Arc<sp_bible::Bible>)>>,
+    /// The Bibles a thread of their own reads (those in use when the app starts, see
+    /// `read_ahead`; one the history needs, see `read_soon`), each with which it is, or why it
+    /// can't be read, for the shelf to keep as it comes.
+    pub read_ahead: Option<std::sync::mpsc::Receiver<ReadAhead>>,
+    /// The Bibles asked for while it reads others, by their ids: read after those.
+    pub to_read: Vec<String>,
     /// This computer had a Bible page saved when the app started (read or not): it has been set
     /// up, so the first-time setup's Skip on Bibles leaves it alone.
     pub set_up_before: bool,
@@ -1581,6 +1588,7 @@ impl Default for BiblePage {
             page_live_seen: None,
             search_centre: None,
             read_ahead: None,
+            to_read: Vec::new(),
             set_up_before: false,
         }
     }
@@ -2439,41 +2447,60 @@ impl BiblePage {
     /// (two Bibles took 20 ms of a 40 ms frame on a fast Mac, and several times that on a slower
     /// one). The others are still read the first time they are asked for. One asked for before
     /// its copy has come is read where it is asked for, as before.
-    pub fn read_ahead(&mut self) {
+    pub fn read_ahead(&mut self, ctx: &egui::Context) {
         let (places, _) = self.in_use();
-        let readers: Vec<crate::bible::BibleReader> = places
-            .into_iter()
+        self.read_soon(&places, ctx);
+    }
+
+    /// Has the Bibles at these places on the shelf read on that thread, but for those read or
+    /// tried already; after the ones it is reading now, if it is. A frame is asked for when they
+    /// have come (`keep_read_ahead`).
+    pub(crate) fn read_soon(&mut self, places: &[usize], ctx: &egui::Context) {
+        for place in places {
+            if self.shelf.read_so_far(*place).is_none()
+                && let Some(bible) = self.shelf.bibles.get(*place)
+                && !self.to_read.contains(&bible.id)
+            {
+                self.to_read.push(bible.id.clone());
+            }
+        }
+        if self.read_ahead.is_some() {
+            return;
+        }
+        let readers: Vec<crate::bible::BibleReader> = std::mem::take(&mut self.to_read)
+            .iter()
+            .filter_map(|id| self.shelf.position(id))
+            .filter(|at| self.shelf.read_so_far(*at).is_none())
             .filter_map(|at| self.shelf.reader(at))
-            .filter(|reader| reader.loaded.is_none())
             .collect();
         if readers.is_empty() {
             return;
         }
         let (send, coming) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
         let reading = std::thread::Builder::new().name("bibles read ahead".to_owned()).spawn(move || {
             for reader in readers {
-                let from = reader.read_from();
-                // One that can't be read says why when it is asked for on the window's thread.
-                if let Ok(bible) = reader.read()
-                    && send.send((from, bible)).is_err()
-                {
+                if send.send((reader.read_from(), reader.read())).is_err() {
                     return;
                 }
             }
+            // Let go first, so that the frame asked for finds the thread done.
+            drop(send);
+            ctx.request_repaint();
         });
         if reading.is_ok() {
             self.read_ahead = Some(coming);
         }
     }
 
-    /// Keeps the Bibles read ahead that have come since (see `read_ahead`). Called each frame;
-    /// once all have come it does nothing.
-    pub fn keep_read_ahead(&mut self) {
+    /// Keeps the Bibles read ahead that have come since (see `read_soon`), and has those asked for
+    /// meanwhile read. Called each frame; once all have come it does nothing.
+    pub fn keep_read_ahead(&mut self, ctx: &egui::Context) {
         let Some(coming) = &self.read_ahead else { return };
         let mut done = false;
         loop {
             match coming.try_recv() {
-                Ok((from, bible)) => self.shelf.keep(&from, bible),
+                Ok((from, tried)) => self.shelf.keep_tried(&from, tried),
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     done = true;
@@ -2483,6 +2510,7 @@ impl BiblePage {
         }
         if done {
             self.read_ahead = None;
+            self.read_soon(&[], ctx);
         }
     }
 
@@ -14213,17 +14241,18 @@ mod tests {
         };
         // As the app starts: the Synodal and the King James Version are in use, the others not.
         assert!(!read(&page, "syn") && !read(&page, "kjv"));
-        page.read_ahead();
+        let ctx = egui::Context::default();
+        page.read_ahead(&ctx);
         let began = std::time::Instant::now();
         while page.read_ahead.is_some() && began.elapsed() < std::time::Duration::from_secs(30) {
-            page.keep_read_ahead();
+            page.keep_read_ahead(&ctx);
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert!(page.read_ahead.is_none(), "the thread has finished and been let go");
         assert!(read(&page, "syn") && read(&page, "kjv"), "both in use are kept");
         assert!(!read(&page, "web") && !read(&page, "bsb"), "a Bible not in use is read only when asked for");
         // Nothing left to read: no thread is started again.
-        page.read_ahead();
+        page.read_ahead(&ctx);
         assert!(page.read_ahead.is_none());
     }
 

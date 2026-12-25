@@ -349,7 +349,8 @@ show from here. Only the keys that clear reach the screens (`home_key_command` i
   `split_passages_again` splits it again when that comes late or the Bible template changes. A
   playlist's passage runs as its own slides (`SlidesOf::Passage`); Open on the Bible Page opens
   it as the page opens any (`SlidesOf::Page`). The history notes the passage asked for
-  (`passage_held`).
+  (`passage_held`); its list reads no Bible on the window's thread: a row that needs one shows its
+  passage as it was kept until `BiblePage::read_soon` has it.
 - Page (`bible_page.rs`, `page_view`): the passage's whole chapter as the page's Bible numbers it,
   a verse to a row with the same verse in the next Bible under it (with that Bible's own reference
   in small faint figures when it numbers it otherwise); the passage's verses bright, the verse on screen tinted

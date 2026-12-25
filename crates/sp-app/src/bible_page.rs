@@ -813,24 +813,22 @@ fn history(ui: &mut egui::Ui, page: &mut BiblePage, live: Option<usize>) -> Opti
         );
         return None;
     }
-    let bibles = page.bibles_in_use();
-    let in_use: Vec<&Bible> = bibles.iter().map(|bible| bible.as_ref()).collect();
+    // Only Bibles read already: reading one here would hold the window. A row that needs another
+    // shows its passage as it was kept until that has been read on a thread of its own.
+    let (places, _) = page.in_use();
+    let in_use: Vec<Arc<Bible>> =
+        places.iter().filter_map(|at| page.shelf.read_so_far(*at)?.as_ref().ok().cloned()).collect();
+    let in_use: Vec<&Bible> = in_use.iter().map(|bible| bible.as_ref()).collect();
+    let mut to_read: Vec<usize> = places.into_iter().filter(|at| page.shelf.read_so_far(*at).is_none()).collect();
+    let all_read = to_read.is_empty();
     let language = page.names_language();
-    // What each passage is counted in, and that Bible, which may no longer be in use.
-    let kept: Vec<_> = page.history.iter().map(|entry| entry.kept_in()).collect();
-    let kept: Vec<_> = (kept.into_iter())
-        .map(|kept_in| {
-            let own = kept_in.as_ref().and_then(|kept_in| page.counting_bible(kept_in));
-            (kept_in, own)
-        })
-        .collect();
     let today = jiff::ZonedDateTime::now().date();
     let mut chosen = None;
     let mut clear = false;
     egui::ScrollArea::vertical().id_salt("bible history").auto_shrink([false, false]).show(ui, |ui| {
         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
         let width = ui.available_width();
-        for (at, (entry, (kept_in, own))) in page.history.iter().zip(&kept).enumerate() {
+        for (at, entry) in page.history.iter().enumerate() {
             let rect = ui.allocate_space(vec2(width, 34.0)).1;
             if !ui.is_rect_visible(rect) {
                 continue;
@@ -847,20 +845,28 @@ fn history(ui: &mut egui::Ui, page: &mut BiblePage, live: Option<usize>) -> Opti
                 TEXT_FAINT,
             );
             // Named in the operator's language and its numbering, from what it was counted in.
+            // Its own Bible may no longer be in use.
+            let kept_in = entry.kept_in();
+            let own_at = kept_in.as_ref().and_then(|kept_in| page.shelf.position(kept_in.bible.as_deref()?));
+            let own = own_at.map(|at| page.shelf.read_so_far(at));
+            if let (Some(at), Some(None)) = (own_at, own) {
+                to_read.push(at);
+            }
             let name = match in_use.first() {
-                None => entry.passage.clone(),
-                Some(lead) => {
+                Some(lead) if all_read && !matches!(own, Some(None)) => {
+                    let own = own.flatten().and_then(|own| own.as_ref().ok());
                     let counted = kept_in
                         .as_ref()
-                        .map_or((*lead).into(), |kept_in| kept_in.among(&entry.passage, own.as_deref(), &in_use));
+                        .map_or((*lead).into(), |kept_in| kept_in.among(&entry.passage, own.map(Arc::as_ref), &in_use));
                     crate::bible::named_in(&entry.passage, counted, &language, &in_use, true)
                 }
+                _ => entry.passage.clone(),
             };
             let ink = if response.hovered() { TEXT } else { TEXT_DIM };
             let galley = one_line(ui, &name, FontId::proportional(13.5), ink, when.min.x - 8.0 - rect.min.x - 10.0);
             ui.painter().galley(pos2(rect.min.x + 10.0, rect.center().y - galley.size().y / 2.0), galley, ink);
             if response.clicked() {
-                chosen = Some((entry.passage.clone(), kept_in.clone()));
+                chosen = Some((entry.passage.clone(), kept_in));
             }
         }
         ui.add_space(10.0);
@@ -886,6 +892,7 @@ fn history(ui: &mut egui::Ui, page: &mut BiblePage, live: Option<usize>) -> Opti
         page.history.clear();
         page.history_changed = true;
     }
+    page.read_soon(&to_read, ui.ctx());
     let (passage, kept_in) = chosen?;
     // Kept as it was on screen, in its numbering; the field says it in the operator's language.
     page.found.clear();
@@ -1528,6 +1535,53 @@ pub(crate) fn found_picked(show: &Show, state: &mut HomeState, picked: Option<Op
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A passage kept in a Bible no longer in use shows as it was kept until that Bible has been
+    /// read on a thread of its own; then as the operator reads it.
+    #[test]
+    fn opening_the_history_reads_no_bible_on_the_windows_thread() {
+        let ctx = crate::studio::tests::styled();
+        let mut page = BiblePage { slots: Some([0, 1]), ..BiblePage::default() };
+        page.rows.truncate(1);
+        page.rows[0].bible = page.shelf.position("syn");
+        let kept_in = crate::bible::KeptIn { numbering: sp_bible::Numbering::English, bible: Some("web".to_owned()) };
+        let at = jiff::civil::date(2026, 11, 19).at(9, 0, 0, 0);
+        page.note_shown("Romans 14:24", Some(kept_in), at);
+        let drawn = |page: &mut BiblePage| {
+            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                history(ui, page, None);
+            });
+            let text = |shape: &egui::epaint::ClippedShape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            };
+            let words: Vec<String> = output.shapes.iter().filter_map(text).collect();
+            output.drop_without_applying_deltas();
+            words
+        };
+        let read = |page: &BiblePage| -> Vec<String> {
+            let read = |at: &usize| page.shelf.read_so_far(*at).is_some();
+            (0..page.shelf.bibles.len()).filter(read).map(|at| page.shelf.bibles[at].id.clone()).collect()
+        };
+        let wait = |page: &mut BiblePage| {
+            let began = std::time::Instant::now();
+            while page.read_ahead.is_some() && began.elapsed() < std::time::Duration::from_secs(30) {
+                page.keep_read_ahead(&ctx);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        // The Bible in use is being read, as when the app starts.
+        page.read_ahead(&ctx);
+        let words = drawn(&mut page);
+        assert!(words.contains(&"Romans 14:24".to_owned()), "{words:?}");
+        assert_eq!(read(&page), Vec::<String>::new(), "none read by the drawing");
+        // The other is read after it: neither is lost.
+        wait(&mut page);
+        assert_eq!(read(&page), ["web", "syn"]);
+        let words = drawn(&mut page);
+        assert!(words.contains(&"К Римлянам 14:24".to_owned()), "{words:?}");
+        assert!(page.read_ahead.is_none(), "nothing more to read");
+    }
 
     #[test]
     fn a_double_click_puts_a_verse_on_only_when_its_first_click_picked_that_verse() {

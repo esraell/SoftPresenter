@@ -17926,7 +17926,7 @@ impl App {
         });
         thumbs.begin_frame();
         thumbs.set_timers(&running.home_state.timers);
-        running.home_state.bible.keep_read_ahead();
+        running.home_state.bible.keep_read_ahead(egui_ctx);
         let mut commands = take_off_commands(&mut running.home_state, running.output.as_ref());
         // How far the preview's fade has got: the same time and easing as the output's.
         let seconds = running.home_state.dissolve_seconds();
@@ -20975,7 +20975,7 @@ impl App {
                 // The language a session of the Bible view starts in, read once on a thread.
                 running.home_state.bible.system_language.start(&running.egui_ctx);
                 // The Bibles in use, read on a thread of their own, not as the Bible view opens.
-                running.home_state.bible.read_ahead();
+                running.home_state.bible.read_ahead(&running.egui_ctx);
                 self.bible_page_saved = running.home_state.bible.choices();
                 let (prefs, unread) = service::load_prefs();
                 self.unread.extend(unread);
