@@ -320,7 +320,7 @@ function remoteApply(all, changed = []) {
   // The typed message is the app's own kept one, marked `quick` in its list; the Messages plate shows it as its own, never among
   // the saved cards. An app that doesn't say (before dev.36) is read by that message's English name, as well as can be done.
   if (has('messages')) { const list = P.messages || [], says = list.some(m => typeof m.quick === 'boolean');
-    DOC.messages = list.map(m => ({ id: nameId('rm', m.name), name: m.name, text: m.text || '', leaves: m.leaves_after || 0, look: '', showing: !!m.showing, quick: says ? m.quick === true : m.name === 'Quick message' })); }
+    DOC.messages = list.map(m => ({ id: nameId('rm', m.name), appId: okId(m.id) ? m.id : null, name: m.name, text: m.text || '', leaves: m.leaves_after || 0, look: '', showing: !!m.showing, quick: says ? m.quick === true : m.name === 'Quick message' })); }
   if (has('props')) DOC.props = (P.props || []).map(p => ({ id: nameId('rp', p.name), name: p.name, clears: p.clears_after || 0, objects: [], showing: !!p.showing }));
   if (has('macros')) DOC.macros = (P.macros || []).map(m => ({ id: nameId('rc', m.name), name: m.name, color: okColour(m.color), atStart: !!m.startup, steps: [], appSteps: m.steps || [] }));
   if (has('versions')) DOC.versions = ((P.versions || {}).versions || []).filter(v => okId(v.id)).map(v => ({ id: v.id, name: v.name }));
@@ -765,7 +765,9 @@ remoteWrapA('out', (orig, a) => { const [k] = a; if (!switched('out', a)) remote
 remoteWrapA('identify', () => remoteSend(['identify', state.identify ? 'off' : 'on']));
 remoteWrapA('test', (orig, [k]) => remoteSend(['test', k]));
 remoteWrapA('timer', (orig, [what, id]) => { const t = byId(DOC.timers, id); if (!switched('timer', [what, id]) && t) remoteSend(['timer', what === 'run' ? (t.run ? 'stop' : 'start') : 'reset', t.name]); });
-remoteWrapA('message', (orig, [id]) => { const m = byId(DOC.messages, id); if (!switched('message', [id]) && m) remoteSend(state.message === id ? ['message', 'hide'] : ['message', 'show', m.name]); });
+// Hide names the message read here: another may be up at the computer by now, and that one stays. (Clear is for whatever is up.)
+const hideMessage = id => { const m = byId(DOC.messages, id); return remoteSend(['message', 'hide', ...(m ? [m.appId || m.name] : [])]); };
+remoteWrapA('message', (orig, [id]) => { const m = byId(DOC.messages, id); if (!switched('message', [id]) && m) { if (state.message === id) hideMessage(id); else remoteSend(['message', 'show', m.name]); } });
 remoteWrapA('prop', (orig, [id]) => { const p = byId(DOC.props, id); if (!switched('prop', [id]) && p) remoteSend(['prop', state.propsOn.includes(id) ? 'hide' : 'show', p.name]); });
 remoteWrapA('macro', (orig, [id]) => { const m = byId(DOC.macros, id); if (m) remoteSend(['macro', 'run', m.name]); });
 const REMOTE_JUMP = { fwd: 10, fwd1: 1, back1: -1, back10: -10 };      // the handle's jumps, kept between the video's points
@@ -777,7 +779,7 @@ remoteWrapA('vidEnd', (orig, [e]) => remoteSend(['video', 'end', e]));
 remoteWrapA('vidMark', (orig, [w]) => w === 'in' ? remoteSend(['video', 'starts-at', 'here']) : w === 'out' ? remoteSend(['video', 'ends-at', 'here']) : remoteSend(['video', 'starts-at', 'reset']).then(() => remoteSend(['video', 'ends-at', 'reset'])));
 // The Messages plate's own message: for the stage (the app's `stage message`), or typed for the screens (its quick message)
 remoteWrapA('stageMsg', (orig, [what]) => { const f = $('stageMsg'), text = f ? f.value.trim() : ''; if (what !== 'show') { state.stageDraft = ''; return remoteSend(['stage', 'message', 'clear']); } if (!text) return refuse('Type the message first.'); remoteSend(['stage', 'message', text]); });
-remoteWrapA('messageQuick', (orig, [what]) => { const f = $('quickMsg'), text = f ? f.value.trim() : ''; if (what !== 'show') { state.quickDraft = ''; return remoteSend(['message', 'hide']); } if (!text) return refuse('Type the message first.'); state.quickDraft = text; remoteSend(['message', 'show', '--text', text]); });      // the words stay in the field until the app says they are up
+remoteWrapA('messageQuick', (orig, [what]) => { const f = $('quickMsg'), text = f ? f.value.trim() : ''; if (what !== 'show') { state.quickDraft = ''; return hideMessage(state.message); } if (!text) return refuse('Type the message first.'); state.quickDraft = text; remoteSend(['message', 'show', '--text', text]); });      // the words stay in the field until the app says they are up
 // Video inputs (16 December): Add Video Input opens the window with the app's own sources, and a click adds one, as the window's
 // chooser does (`media input add ID`). A tile's input is changed at the computer (that is a change, refused as one), and NDI is
 // installed there.

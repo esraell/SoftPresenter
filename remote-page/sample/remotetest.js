@@ -185,13 +185,18 @@
     const L = () => REMOTE.parts.live, at = { bubbles: true, cancelable: true, button: 0, detail: 1 }, tab = state.tab;
     app.take({ props: [{ name: 'Logo', clears_after: null, showing: false }] }); const M = REMOTE.parts.messages.find(m => !m.quick).name, T = REMOTE.parts.timers[0], P = 'Logo';
     const each = [['Audience', '#outAudience', on => ({ live: { ...L(), audience_on: on } }), 'audience on', 'audience off'], ['Stage', '#outStage', on => ({ live: { ...L(), stage_on: on } }), 'stage on', 'stage off'],
-      ['a message', `#tabbody [data-a="message:${nameId('rm', M)}"]`, on => ({ live: { ...L(), message: on ? M : null } }), `message show ${M}`, 'message hide', 'Messages'],
+      ['a message', `#tabbody [data-a="message:${nameId('rm', M)}"]`, on => ({ live: { ...L(), message: on ? M : null } }), `message show ${M}`, `message hide ${(REMOTE.parts.messages.find(m => m.name === M) || {}).id || M}`, 'Messages'],
       ['a prop', `#tabbody [data-a="prop:${nameId('rp', P)}"]`, on => ({ live: { ...L(), props: on ? [P] : [] } }), `prop show ${P}`, `prop hide ${P}`, 'Props'],
       ['a timer', `#tabbody [data-a="timer:run,${T.id}"]`, on => ({ timers: REMOTE.parts.timers.map(t => t.id === T.id ? { ...t, running: on, started_at: on ? serverNow() : null } : t) }), `timer start ${T.name}`, `timer stop ${T.name}`, 'Timers']];
     for (const [what, sel, parts, onSays, offSays, inTab] of each) { if (inTab) click('tab:' + inTab);
       // the click lands on the key that stands there as the finger lifts
       const press = mid => app.sends(async () => { q(sel).dispatchEvent(new PointerEvent('pointerdown', at)); if (mid) { mid(); await wait(20); } q(sel).dispatchEvent(new PointerEvent('pointerup', at)); q(sel).dispatchEvent(new MouseEvent('click', at)); if (state.sheet && state.sheet.cls === 'ph-ask-off') { if (mid) closeSheet(); else click('sheetBtn:0'); } });      // (a phone asks before it switches Audience or Stage off)
       for (const on of [true, false]) { app.take(parts(on)); let sent = await press(() => app.take(parts(!on))); ok(`${what}, ${on ? 'off' : 'on'} under the finger, isn’t switched back (${sent})`, !sent); sent = await press(); ok(`${what}: the next press does what the key says then (${sent})`, sent === (on ? onSays : offSays)); } }
+    // another message has gone up at the computer, and this page hasn't been told: Hide names the one it read, by its id
+    { const [X, Y] = ['Parking', 'Nursery'].map((name, n) => ({ id: `d${n}000000-0000-4000-8000-000000000000`, name, text: name, showing: !n, leaves_after: null, quick: false })); click('tab:Messages'); app.take({ messages: [X, Y], live: { ...L(), message: X.name } }); await wait();
+      let sent = await app.sends(() => click(`message:${nameId('rm', X.name)}`)); ok(`Hide is for the message it was read on (${sent})`, sent === `message hide ${X.id}`);
+      app.take({ messages: [{ ...X, quick: true }, Y] }); await wait(); sent = await app.sends(() => A.messageQuick(['clear'])); ok(`and so is Take off (${sent})`, sent === `message hide ${X.id}`);
+      const i = REMOTE.sent.length; A.clear(['messages']); await wait(20); ok('Clear takes off whatever message is up', sentSince(i).includes('clear messages')); }
     { const parts = each[0][2], sel = '#outAudience'; app.take(parts(true)); q(sel).dispatchEvent(new PointerEvent('pointerdown', at)); app.take(parts(false)); await wait();      // a press dragged off its key, and the key used from the keyboard afterwards
       const sent = await app.sends(() => q(sel).click()); ok(`a press that came to nothing isn’t held against the keyboard (${sent})`, sent === 'audience on');
       app.take(parts(true)); q(sel).dispatchEvent(new PointerEvent('pointerdown', at)); document.body.dispatchEvent(new PointerEvent('pointerup', at)); app.take(parts(false)); await wait(); const told = await app.sends(() => { key('F13'); A.out(['audience']); }); ok(`nor against a key that switches with no click (${told})`, told === 'audience on'); q(sel).dispatchEvent(new PointerEvent('pointercancel', at)); }
@@ -305,7 +310,7 @@
     i = REMOTE.sent.length; click('out:audience'); if (!q('#sheet').hidden) click([...q('#sheet').querySelectorAll('[data-a^="sheetBtn:"]')].find(b => /Switch Off/.test(b.textContent)));      // on a phone it asks first
     ok('the audience switch', sentSince(i).includes('audience off'));
     i = REMOTE.sent.length; click('tab:Messages'); click(`message:${DOC.messages[0].id}`);
-    ok('a message showing is hidden by name', sentSince(i).includes('message hide'));
+    ok('a message showing is hidden by name', sentSince(i).includes(`message hide ${DOC.messages[0].appId || DOC.messages[0].name}`));
     i = REMOTE.sent.length; click('tab:Timers'); click(`timer:run,${DOC.timers[0].id}`);
     ok('a running timer is stopped by name', sentSince(i).includes('timer stop Countdown'));
     ok('nothing here changed the page’s copy: the app’s answer does that', state.audience === true && state.message === DOC.messages[0].id && DOC.messages[0].name === 'Parking');
@@ -1732,7 +1737,7 @@ r0 = refusals; s = await since(() => asRole('buttons', () => { const is = pageRo
     remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { messages: [{ name: 'Быстрое сообщение', text: 'Lights on, north lot', showing: true, leaves_after: null, quick: true }, { name: 'Parking', text: 'Move your car', showing: false, leaves_after: null, quick: false }], live: { ...was.live, message: 'Быстрое сообщение' } } }); await wait(60);
     const off = q('[data-a="messageQuick:clear"]');
     ok('the typed message on screen is the plate’s own: its words in the field, Take off ready, and not among the saved', !!off && !off.disabled && q('#quickMsg').value === 'Lights on, north lot' && all('#tabbody .tm-card').length === 1 && !/Быстрое/.test(q('#tabbody').textContent));
-    let i = REMOTE.sent.length; if (off) click(off); ok('and Take off takes it off at the app', sentSince(i).includes('message hide'));
+    let i = REMOTE.sent.length; if (off) click(off); ok('and Take off takes it off at the app', sentSince(i).includes('message hide Быстрое сообщение'));
     remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { messages: [{ name: 'Quick message', text: 'Old app', showing: true, leaves_after: null }], live: { ...was.live, message: 'Quick message' } } }); await wait(60);
     ok('an app that doesn’t mark it is read by the message’s English name', !!quickMsg() && state.message === quickMsg().id && !all('#tabbody .tm-card').length);
     remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { messages: was.messages, live: was.live } }); click('tab:Timers'); await wait(40);
@@ -2097,7 +2102,7 @@ r0 = refusals; s = await since(() => asRole('buttons', () => { const is = pageRo
     { const at = got.length, off = k => got.slice(at).filter(m => m.args.join(' ') === 'clear ' + k && near(m.sent, Date.now() + HOUR)).length;
       A.clear(['all']); A.clear(['slide']); A.clear(['media']); A.clear(['announcements']); runKeyAction('clearAll'); runKeyAction('clearSlide'); await wait(20);
       ok('but Clear All, Clear Slide, Clear Media and the rest are sent, from the page and the keyboard, however many wait', off('all') === 2 && off('slide') === 2 && off('media') === 1 && off('announcements') === 1 && refusals === r1 + 2 && !band.hidden);
-      const s0 = state.message, i = got.length; state.message = DOC.messages[0].id; A.message([DOC.messages[0].id]); state.message = s0; await wait(5); ok('and so is a message’s Hide', got.length === i + 1 && got[i].args.join(' ') === 'message hide');
+      const s0 = state.message, i = got.length; state.message = DOC.messages[0].id; A.message([DOC.messages[0].id]); state.message = s0; await wait(5); ok('and so is a message’s Hide', got.length === i + 1 && got[i].args.join(' ') === `message hide ${DOC.messages[0].appId || DOC.messages[0].name}`);
       for (const m of got.slice(at)) answer(m); await wait(20); }
     beat(Date.now()); await wait(5); ok('a beat doesn’t end it: the app is there, but the press may still be waiting in it', !band.hidden);
     answer(lost); await wait(20); ok('its answer does, and the press kept before is not sent after it', band.hidden && !document.body.classList.contains('rm-away') && !got.slice(n1).some(m => m.args[0] === 'next'));
