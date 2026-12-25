@@ -2699,7 +2699,9 @@ pub struct MeasuredWords<'a> {
     pub object: &'a Object,
     /// The look they have in the slide's template.
     pub look: &'a BoxStyle,
-    /// The size they come to in their box, in slide units.
+    /// The box as it is drawn.
+    pub rect: SlideRect,
+    /// The size they come to in it, in slide units.
     pub size: f32,
     /// They don't fit it all the same.
     pub overflow: bool,
@@ -2740,7 +2742,7 @@ pub fn measure_words(
             None => rect,
         };
         let Placed { size, overflow, .. } = place_text(fonts, (text, spans), &look, rect, 0.0);
-        each(fonts, MeasuredWords { object, look: &look, size, overflow })
+        each(fonts, MeasuredWords { object, look: &look, rect, size, overflow })
     })
 }
 

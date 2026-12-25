@@ -951,6 +951,48 @@ fn words_the_theme_has_too_small_are_said_once_about_the_theme() {
     assert_eq!(codes(&in_hall(vec![far("One"), far("Two")])), ["theme_too_small"; 2]);
 }
 
+/// The theme with its main words at another size.
+fn sized(size: f32) -> Theme {
+    let mut theme = Theme { id: Uuid::new_v4(), name: format!("Size {size}"), ..Theme::builtin() };
+    for style in theme.templates.iter_mut().flat_map(|template| &mut template.boxes) {
+        if style.role == sp_model::Role::primary() {
+            style.size = size;
+        }
+    }
+    theme
+}
+
+/// A theme whose full size is a little less than the last row needs gets its one line, not one for
+/// every song whose words were made a step smaller to fit.
+#[test]
+fn a_theme_just_too_small_is_said_and_not_its_songs() {
+    let theme = Arc::new(sized(68.0));
+    let song = |title| DeckUse { theme: theme.clone(), ..asked(&of_lines(title, &[2, 7, 8]), a_tv(10.0)) };
+    let report = in_hall(vec![song("One"), song("Two"), song("Three")]);
+    assert_eq!(codes(&report), ["theme_too_small"], "{:?}", report.findings);
+}
+
+/// Words a theme has a box of their own for, as a copyright line, are no words the room reads along
+/// with, along the bottom or elsewhere.
+#[test]
+fn a_copyright_line_in_a_box_of_its_own_is_passed_over() {
+    let role = sp_model::Role("copyright".to_owned());
+    for y in [1000.0, 60.0] {
+        let mut theme = Theme::builtin();
+        for template in &mut theme.templates {
+            let mut style =
+                template.boxes.first().cloned().unwrap_or_else(|| Theme::builtin().templates[0].boxes[0].clone());
+            (style.role, style.size, style.min_size) = (role.clone(), 30.0, 20.0);
+            (style.rect.y, style.rect.h) = (y, 60.0);
+            template.boxes.push(style);
+        }
+        let mut song = (*of_lines("Grace", &[2])).clone();
+        song.groups[0].slides[0].objects.push(sp_model::Object::text(role.clone(), "Public domain"));
+        let deck = DeckUse { theme: Arc::new(theme), ..asked(&Arc::new(song), a_tv(10.0)) };
+        assert_eq!(codes(&in_hall(vec![deck])), [""; 0], "at {y}");
+    }
+}
+
 /// The slides of a PowerPoint file, as they come in: the one with small words is named, and told
 /// nothing of the theme, which doesn't give their size. Its footer, and a page that is a picture,
 /// are passed over.

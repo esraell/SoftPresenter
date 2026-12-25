@@ -1,9 +1,9 @@
 //! Which slides the last row can't read, once a screen has its room's measures: from the size their
 //! words really come to on it ([`sp_render::measure_words`]).
 //!
-//! A box is judged by most of its letters, so one small word costs nothing. References, linked text
-//! and small print along the bottom of a slide aren't what a room reads along with, and pictures
-//! of words (a PDF's pages) can't be measured: nothing is said of either.
+//! A box is judged by most of its letters, so one small word costs nothing. References, copyright
+//! lines, linked text and small print along the bottom of a slide aren't what a room reads along
+//! with, and pictures of words (a PDF's pages) can't be measured: nothing is said of either.
 
 use std::collections::BTreeSet;
 
@@ -13,8 +13,8 @@ use sp_render::{Fonts, MeasuredWords, SHRINK_STEP};
 use super::{Deck, DeckUse, TooSmall};
 use crate::passage_split::{SplitBy, small_letter};
 
-/// A text box that begins below this, and is for no words of a song's, is small print: a
-/// presentation's footer, or where a picture is from.
+/// A text box that is drawn below this is small print: a presentation's footer, or where a picture
+/// is from.
 const SMALL_PRINT: f32 = SLIDE_HEIGHT * 0.9;
 
 /// What the last row asks of a deck's slides.
@@ -61,23 +61,26 @@ impl Hard {
         let enough = asked.letters * SHRINK_STEP;
         let (mut hard, mut own_size, mut verse) = (false, false, false);
         sp_render::measure_words(fonts, slide, theme, &mut |fonts, words| {
-            if !is_read_along(words.object) || !is_too_small(fonts, &words, enough) {
+            if !is_read_along(&words) {
                 return false;
             }
-            let full = words.look.size * small_letter(fonts, words.look);
+            let Some(height) = letters_height(fonts, &words) else { return false };
+            // At the size they have before they are made to fit.
+            let full = height * words.look.size / words.size.max(1.0);
+            let too_small_in_full = full < asked.letters && height < asked.letters;
             if asked.split_by.is_some() {
-                if full < enough {
+                if too_small_in_full {
                     self.in_theme.insert(TooSmall::Bible);
                 }
-                verse = true;
+                verse |= height < enough;
                 return false;
             }
             let own = has_own_size(words.object);
             let grows = matches!(words.look.scaling, Scaling::TextUp | Scaling::TextUpOrDown);
-            if full < enough && !own && !grows {
+            if too_small_in_full && !own && !grows {
                 let second = words.object.role == Some(Role::translation());
                 self.in_theme.insert(if second { TooSmall::SecondLanguage } else { TooSmall::Words });
-            } else {
+            } else if height < enough {
                 (hard, own_size) = (true, own_size || own);
             }
             false
@@ -97,27 +100,35 @@ impl Hard {
     }
 }
 
-/// Whether an object's words are for the room to read along with.
-fn is_read_along(object: &Object) -> bool {
-    let reference =
-        [Role::reference(), Role::translation_reference()].iter().any(|role| object.role.as_ref() == Some(role));
-    let small_print = object.role.is_none() && object.frame.is_some_and(|frame| frame.y >= SMALL_PRINT);
-    !object.is_linked_text() && !reference && !small_print
+/// Whether a box's words are for the room to read along with: a song's in either language, and those
+/// of a text box that isn't along the bottom. Words a theme has another box for (a reference, a
+/// copyright line, an author) aren't, wherever it is.
+fn is_read_along(words: &MeasuredWords) -> bool {
+    if words.object.is_linked_text() {
+        return false;
+    }
+    match &words.object.role {
+        Some(role) => *role == Role::primary() || *role == Role::translation(),
+        None => words.rect.y < SMALL_PRINT,
+    }
 }
 
-/// Whether words of it have a size of their own in place of the theme's.
+/// Whether the words' size isn't the theme's to give: they have their own, or are in a text box
+/// that is no box of the theme's.
 fn has_own_size(object: &Object) -> bool {
     let ObjectKind::Text { style, spans, .. } = &object.kind else { return false };
-    style.size.is_some() || spans.iter().any(|span| span.style.size.is_some())
+    object.role.is_none() || style.size.is_some() || spans.iter().any(|span| span.style.size.is_some())
 }
 
-/// Whether most of a box's letters are drawn lower than `enough`.
-fn is_too_small(fonts: &mut Fonts, words: &MeasuredWords, enough: f32) -> bool {
-    let ObjectKind::Text { text, spans, .. } = &words.object.kind else { return false };
+/// How high the small letters are that more than half of a box's letters are no higher than, as they
+/// are drawn. `None` with no letters.
+fn letters_height(fonts: &mut Fonts, words: &MeasuredWords) -> Option<f32> {
+    let ObjectKind::Text { text, spans, .. } = &words.object.kind else { return None };
     let shrunk = words.size / words.look.size.max(1.0);
     let letters = |from: usize, long: usize| text.chars().skip(from).take(long).filter(|c| !c.is_whitespace()).count();
     let all = letters(0, usize::MAX);
-    let (mut small, mut in_spans) = (0, 0);
+    let mut heights = Vec::with_capacity(spans.len() + 1);
+    let mut in_spans = 0;
     for span in spans {
         let mut look = words.look.clone();
         look.font_family = span.style.font_family.clone().unwrap_or(look.font_family);
@@ -125,12 +136,13 @@ fn is_too_small(fonts: &mut Fonts, words: &MeasuredWords, enough: f32) -> bool {
         look.italic = span.style.italic.unwrap_or(look.italic);
         let count = letters(span.start, span.end.saturating_sub(span.start));
         in_spans += count;
-        if span.style.size.unwrap_or(look.size) * shrunk * small_letter(fonts, &look) < enough {
-            small += count;
-        }
+        heights.push((span.style.size.unwrap_or(look.size) * shrunk * small_letter(fonts, &look), count));
     }
-    if words.size * small_letter(fonts, words.look) < enough {
-        small += all.saturating_sub(in_spans);
-    }
-    small * 2 > all
+    heights.push((words.size * small_letter(fonts, words.look), all.saturating_sub(in_spans)));
+    heights.sort_by(|one, other| one.0.total_cmp(&other.0));
+    let mut so_far = 0;
+    heights.into_iter().find_map(|(height, count)| {
+        so_far += count;
+        (so_far * 2 > all).then_some(height)
+    })
 }
