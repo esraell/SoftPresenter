@@ -487,9 +487,19 @@ pub fn hold_reference(mut range: Range, counted: Counted) -> HeldReference {
 /// given, a chapter's end from the numbering's own table), each turned through the
 /// versification tables. "Psalm 23" in the English numbering is the Synodal's 22:1-6. A last verse
 /// that is two in the other ends at the second: 1 Samuel 20:42 at the Synodal's 20:43. The end of
-/// a chapter that stands in another chapter there is left out (see [`last_together`]).
+/// a chapter that stands in another chapter there is left out (see [`last_together`]), and so are
+/// last verses the other lacks: the Synodal's Joshua 24:1-36 is the English 24:1-33.
 pub fn renumber<'a, 'b>(range: Range, from: impl Into<Counted<'a>>, to: impl Into<Counted<'b>>) -> Range {
-    let (from, to) = (from.into(), to.into());
+    let to = to.into();
+    let Range { start, end } = turned(range, from.into(), to);
+    let last = VerseRef { verse: to.last_verse(end.book, end.chapter), ..end };
+    // Unless they are all there is, or the chapter's end isn't known.
+    let past = end.verse != LAST && last.verse > 0 && end > last && start <= last;
+    Range { start, end: if past { last } else { end } }
+}
+
+/// The same, with the numbers of last verses the other lacks too.
+fn turned(range: Range, from: Counted, to: Counted) -> Range {
     let verses = from.bible().map(|bible| bible.verses(range));
     let (first, last) = match verses.as_deref() {
         Some([(first, _), .., (last, _)]) => (*first, *last),
@@ -555,14 +565,17 @@ pub fn renumbered(name: &str, from: Counted, bibles: &[&Bible]) -> String {
 /// named again in a language (`en`, `ru`, `uk`) with that language's numbering (see
 /// [`numbering_of`]): for people (`read`: one psalm is "Psalm 23", see
 /// `sp_bible::reading_label`) or to keep (the books' own names). So the name read back in that
-/// language is the same passage. The name as it was when it can't be read.
+/// language is the same passage (one to keep says last verses that numbering lacks too, or they
+/// would be lost). The name as it was when it can't be read.
 pub fn named_in(kept: &str, from: Counted, language: &str, bibles: &[&Bible], read: bool) -> String {
     let Some(lead) = bibles.first() else { return kept.to_owned() };
     let Ok(range) = parse_reference_in(kept, &lead.info.language) else { return kept.to_owned() };
-    let there = renumber(range, from, numbering_of(language, bibles));
+    let to = numbering_of(language, bibles);
     if read {
+        let there = renumber(range, from, to);
         sp_bible::reading_label(language, there.start, there.end)
     } else {
+        let there = turned(range, from, to);
         sp_bible::label_in(language, there.start, there.end)
     }
 }
@@ -2848,6 +2861,38 @@ mod tests {
         let kjv = Counted::among(English, &all);
         assert_eq!(renumber(last, kjv, &french), last);
         assert_eq!(renumber(last, &french, kjv), last);
+    }
+
+    /// Whole chapters, between the Bibles that come with the app and the numberings alone.
+    #[test]
+    fn no_whole_chapter_ends_past_its_end_in_the_other_bible() {
+        let mut shelf = Shelf::shipped();
+        let bibles: Vec<_> = (0..shelf.bibles.len()).map(|at| shelf.get(at).unwrap()).collect();
+        let alone = [Numbering::English, Numbering::Synodal, Numbering::Original].map(Counted::from);
+        let all: Vec<Counted> = bibles.iter().map(|bible| Counted::from(&**bible)).chain(alone).collect();
+        for (from, to) in all.iter().flat_map(|from| all.iter().map(move |to| (*from, *to))) {
+            for book in 0..sp_bible::BOOKS.len() {
+                for chapter in 1..=from.chapter_count(book) {
+                    let at = |verse| VerseRef { book, chapter, verse };
+                    let there = renumber(Range { start: at(1), end: at(from.last_verse(book, chapter)) }, from, to);
+                    let last = to.last_verse(there.end.book, there.end.chapter);
+                    assert!(
+                        last == 0 || there.start <= there.end && there.end.verse <= last,
+                        "{:?} is {there:?}",
+                        at(1)
+                    );
+                }
+            }
+        }
+        // Verses the other lacks, alone, keep their numbers; and a passage kept says them.
+        let syn = shelf.get(shelf.position("syn").unwrap()).unwrap();
+        let kjv = shelf.get(shelf.position("kjv").unwrap()).unwrap();
+        let joshua = |typed: &str| parse_reference_in(typed, "en").unwrap();
+        assert_eq!(renumber(joshua("Joshua 24:34-36"), &*syn, &*kjv), joshua("Joshua 24:34-36"));
+        let name = syn.label(joshua("Joshua 24:1").start, joshua("Joshua 24:36").end);
+        let named = |read| named_in(&name, Counted::from(&*syn), "en", &[&*syn], read);
+        assert_eq!(named(false), "Joshua 24:1-36");
+        assert_eq!(renumbered(&named(false), Counted::from(Numbering::English), &[&*syn]), name);
     }
 
     /// A Ukrainian Bible numbered as the English, with 1 Samuel 23 and 24 divided as the Synodal (as
