@@ -770,7 +770,8 @@ const SWITCHES = { out: k => state[k], identify: () => state.identify, continuou
   audio: k => state.audio[{ play: 'playing', mute: 'muted', through: 'through', shuffle: 'shuffle', loop: 'loop' }[k]],
   video: k => k === 'mute' && typeof state.ndiMuted === 'boolean' ? state.ndiMuted : state.video[{ play: 'playing', mute: 'mute', loop: 'loop' }[k]],
   message: id => state.message === id, prop: id => state.propsOn.includes(id), timer: (what, id) => what === 'run' && (byId(DOC.timers, id) || {}).run };
-const switchOn = a => { const [name, args = ''] = a.split(':'); return Object.hasOwn(SWITCHES, name) && !!SWITCHES[name](...args.split(',')); };
+const isSwitch = a => Object.hasOwn(SWITCHES, a.split(':')[0]);
+const switchOn = a => { const [name, args = ''] = a.split(':'); return isSwitch(a) && !!SWITCHES[name](...args.split(',')); };
 remoteWrapA('out', (orig, [k]) => remoteSend([k, state[k] ? 'off' : 'on']));
 remoteWrapA('identify', () => remoteSend(['identify', state.identify ? 'off' : 'on']));
 remoteWrapA('test', (orig, [k]) => remoteSend(['test', k]));

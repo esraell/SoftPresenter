@@ -11048,7 +11048,8 @@ const SWITCHES = { out: k => state[k], identify: () => state.identify, continuou
   audio: k => state.audio[{ play: 'playing', mute: 'muted', through: 'through', shuffle: 'shuffle', loop: 'loop' }[k]],
   video: k => k === 'mute' && typeof state.ndiMuted === 'boolean' ? state.ndiMuted : state.video[{ play: 'playing', mute: 'mute', loop: 'loop' }[k]],
   message: id => state.message === id, prop: id => state.propsOn.includes(id), timer: (what, id) => what === 'run' && (byId(DOC.timers, id) || {}).run };
-const switchOn = a => { const [name, args = ''] = a.split(':'); return Object.hasOwn(SWITCHES, name) && !!SWITCHES[name](...args.split(',')); };
+const isSwitch = a => Object.hasOwn(SWITCHES, a.split(':')[0]);
+const switchOn = a => { const [name, args = ''] = a.split(':'); return isSwitch(a) && !!SWITCHES[name](...args.split(',')); };
 remoteWrapA('out', (orig, [k]) => remoteSend([k, state[k] ? 'off' : 'on']));
 remoteWrapA('identify', () => remoteSend(['identify', state.identify ? 'off' : 'on']));
 remoteWrapA('test', (orig, [k]) => remoteSend(['test', k]));
@@ -11618,6 +11619,8 @@ document.addEventListener('keydown', e => { const f = e.target.closest && e.targ
 // comes, so its words change just then). A click with no press behind it (a key, a screen reader, the page's own) isn't asked. A scroll doesn't let go of the press: the list
 // drawn anew scrolls too, and a finger's own scroll cancels the press.
 let pressed = null;
+// Held on a key that switches something, Enter presses it once: each repeat would switch it back
+document.addEventListener('keydown', e => { const el = e.key === 'Enter' && e.repeat && e.target.closest && e.target.closest('[data-a]'); if (el && isSwitch(el.dataset.a)) e.preventDefault(); }, true);
 const PRESS_STEPS = new Set(['clear', 'step']), PRESS_SHOWS = new Set(['go', 'goAt', 'arrGo', 'media', 'playMp', 'brVerse', 'bnShow', 'phBShow', 'phBTap', 'phBVerse', 'pickSongRow', 'vox', 'macro', 'message', 'messageQuick', 'stageMsg', 'prop', 'timer', 'out', 'test',
   'identify', 'video', 'annVideo', 'audio', 'remoteAnswer', 'sheetBtn', 'menuPick']);
 const pressPic = el => { const i = el.querySelector('img'); return i ? i.getAttribute('src') : ''; };
