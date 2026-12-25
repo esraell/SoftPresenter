@@ -1114,7 +1114,8 @@ const slideNow = (d, r, s) => { const near = is => d.slides.reduce((a, x, i) => 
 // The slides cued and picked stay the same slides when their song changes at the computer. Of one that has gone the mark goes, and for a
 // second Enter puts nothing up: meant for that slide, it would show the open item's first.
 let enterFrom = 0, tabbed = false, tileOn = null;      // tabbed, tileOn: the slide the keyboard was moved to (keepTile, in show.js)
-const chosen = () => { enterFrom = 0; tabbed = false; tileOn = null; };      // something is chosen for Enter in another way
+const STEP_KEYS = '[data-a^="step:"], [data-a^="clear:"]';
+const chosen = () => { enterFrom = 0; tabbed = false; tileOn = null; const key = document.activeElement; if (key && key.matches(STEP_KEYS)) key.blur(); };      // something is chosen for Enter in another way
 function followMarks() {
   if (!onApp()) return;
   const c = state.cue, p = state.picked, was = p.set.length, unread = d => d && (!d.song || !d.song.loaded);
@@ -11616,12 +11617,13 @@ document.addEventListener('click', e => {
 // event of its own, a moment later, and none comes after a long press: then the press is over CLICK_COMES after it lifts. A scroll or a drag cancels it at once.
 const CLICK_COMES = 400;
 let lifted = 0;      // the timer that runs from the release on
-// The keyboard doesn't stay on what was pressed, or Enter would press that again and not show the slide chosen. A key reached with Tab keeps it.
-const pointerGone = () => { const key = pointerEl && pointerEl.closest && pointerEl.closest('button, summary, a, [role="button"]'); clearTimeout(lifted); lifted = 0; pointerHeld = false; pointerEl = null;
+// The keyboard doesn't stay on what was pressed, or Enter would press that again and not show the slide chosen. A key reached with Tab keeps it; and Next, Previous and
+// the Clear keys once clicked, as pressing them again does no harm, until a slide is marked for Enter (chosen, in core.js).
+const pointerGone = clicked => { let key = pointerEl && pointerEl.closest && pointerEl.closest('button, summary, a, [role="button"]'); if (key && clicked === true && key.matches(STEP_KEYS)) key = null; clearTimeout(lifted); lifted = 0; pointerHeld = false; pointerEl = null;
   setTimeout(() => { if (key && document.activeElement === key) key.blur(); flushRender(); }, 0); };
 document.addEventListener('pointerdown', e => { clearTimeout(lifted); lifted = 0; pointerHeld = true; pointerEl = e.target; }, true);
 document.addEventListener('pointerup', e => { clearTimeout(lifted); lifted = setTimeout(pointerGone, e.pointerType === 'touch' || e.pointerType === 'pen' ? CLICK_COMES : 0); }, true);
-document.addEventListener('click', () => { if (lifted) pointerGone(); }, true);      // before the click does anything: what it changes is drawn at once
+document.addEventListener('click', () => { if (lifted) pointerGone(true); }, true);      // before the click does anything: what it changes is drawn at once
 document.addEventListener('pointercancel', pointerGone, true); window.addEventListener('blur', pointerGone);
 document.addEventListener('contextmenu', e => {
   const el = e.target.closest('[data-m]'); if (!el) return;

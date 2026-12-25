@@ -36,12 +36,13 @@ document.addEventListener('click', e => {
 // event of its own, a moment later, and none comes after a long press: then the press is over CLICK_COMES after it lifts. A scroll or a drag cancels it at once.
 const CLICK_COMES = 400;
 let lifted = 0;      // the timer that runs from the release on
-// The keyboard doesn't stay on what was pressed, or Enter would press that again and not show the slide chosen. A key reached with Tab keeps it.
-const pointerGone = () => { const key = pointerEl && pointerEl.closest && pointerEl.closest('button, summary, a, [role="button"]'); clearTimeout(lifted); lifted = 0; pointerHeld = false; pointerEl = null;
+// The keyboard doesn't stay on what was pressed, or Enter would press that again and not show the slide chosen. A key reached with Tab keeps it; and Next, Previous and
+// the Clear keys once clicked, as pressing them again does no harm, until a slide is marked for Enter (chosen, in core.js).
+const pointerGone = clicked => { let key = pointerEl && pointerEl.closest && pointerEl.closest('button, summary, a, [role="button"]'); if (key && clicked === true && key.matches(STEP_KEYS)) key = null; clearTimeout(lifted); lifted = 0; pointerHeld = false; pointerEl = null;
   setTimeout(() => { if (key && document.activeElement === key) key.blur(); flushRender(); }, 0); };
 document.addEventListener('pointerdown', e => { clearTimeout(lifted); lifted = 0; pointerHeld = true; pointerEl = e.target; }, true);
 document.addEventListener('pointerup', e => { clearTimeout(lifted); lifted = setTimeout(pointerGone, e.pointerType === 'touch' || e.pointerType === 'pen' ? CLICK_COMES : 0); }, true);
-document.addEventListener('click', () => { if (lifted) pointerGone(); }, true);      // before the click does anything: what it changes is drawn at once
+document.addEventListener('click', () => { if (lifted) pointerGone(true); }, true);      // before the click does anything: what it changes is drawn at once
 document.addEventListener('pointercancel', pointerGone, true); window.addEventListener('blur', pointerGone);
 document.addEventListener('contextmenu', e => {
   const el = e.target.closest('[data-m]'); if (!el) return;

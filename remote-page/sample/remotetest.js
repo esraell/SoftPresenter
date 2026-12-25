@@ -164,17 +164,23 @@
     tab('A', 1); click(`openItem:ru${app.uid('B')}`); sent = await enter(); ok(`another item opened since: Enter is for that one (${sent})`, sent === app.go('B', 1));
     const t = q(`[data-a="${name('A', 1)}"]`); t.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); t.dispatchEvent(new PointerEvent('pointercancel', { bubbles: true })); t.focus(); render(); ok(`a slide pressed with a finger or a mouse doesn’t keep it (${on()})`, !on()); if (phone) click('phTab:' + was);
   }));
-  await run('Enter is for the slide chosen, never for the key last pressed with a mouse or a finger', () => atComputer(async app => {
+  await run('Enter after a key is pressed with a mouse or a finger', () => atComputer(async app => {
     const was = state.phTab, phone = matchMedia(PH_QUERY).matches, B = 'ru' + app.uid('B'); if (phone) click('phTab:slides'); app.put(['A', 'B']); await app.read('A'); await app.read('B'); app.up('A', 1); await wait(40);
-    const said = async g => { const i = REMOTE.sent.length; await g(); await wait(40); return sentSince(i).filter(x => /^(go|audience|stage|clear) /.test(x)).join('|'); }, has = el => el === document.activeElement;
-    const enter = () => { chosen(); state.cue = null; state.picked = { deck: null, set: [] }; state.openItem = B; return said(() => { const el = document.activeElement; if (el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })) && el.matches('button')) el.click(); }); };
+    const said = async g => { const i = REMOTE.sent.length; await g(); await wait(40); return sentSince(i).filter(x => /^(go|audience|stage|clear|next|previous)( |$)/.test(x)).join('|'); }, has = el => el === document.activeElement;
+    const enter = (mark = () => {}) => { enterFrom = 0; state.cue = null; state.picked = { deck: null, set: [] }; state.openItem = B; mark(); return said(() => { const el = document.activeElement; if (el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })) && el.matches('button')) el.click(); }); };
     // a press as Chrome makes it: it gives the key the keyboard, a mouse's as it goes down, a finger's just before the click
     const press = (el, pointerType, off) => said(async () => { const at = { bubbles: true, cancelable: true, button: 0, pointerType }; el.dispatchEvent(new PointerEvent('pointerdown', at)); if (pointerType === 'mouse') el.focus();
       (off ? document.body : el).dispatchEvent(new PointerEvent('pointerup', at)); if (off) return; if (pointerType === 'touch') { await wait(20); el.focus(); } el.dispatchEvent(new MouseEvent('click', { ...at, detail: 1 })); });
     const dark = () => app.take({ live: { ...REMOTE.parts.live, audience_on: false, stage_on: false } }), lit = () => app.take({ live: { ...REMOTE.parts.live, audience_on: true, stage_on: true } }), tile = () => q(`[data-a="go:ru${app.uid('A')},1"]`);
     let sent = await press(tile(), 'mouse', true); const next = await enter(); ok(`a slide pressed and the mouse dragged off it: Enter shows the open item (${sent} · ${next})`, !sent && next === app.go('B', 1));
-    for (const how of ['mouse', 'touch']) for (const [sel, says] of [['#outAudience', 'audience on'], ['#outStage', 'stage on'], ['[data-a="clear:slide"]', 'clear slide'], ['[data-a="clear:all"]', 'clear all']]) {
+    for (const how of ['mouse', 'touch']) for (const [sel, says] of [['#outAudience', 'audience on'], ['#outStage', 'stage on']]) {
       dark(); await wait(40); const el = all(sel).find(e => e.getClientRects().length) || q(sel); sent = await press(el, how); lit(); await wait(40); const then = await enter(); ok(`${says} with a ${how === 'mouse' ? 'mouse' : 'finger'}, then Enter: the open item, and the key isn’t pressed again (${sent} · ${then})`, sent === says && then === app.go('B', 1)); }
+    // Next, Previous and the Clear keys do no harm twice: Enter is the same key again, until a slide is marked
+    app.still = true; let pressable = 0; for (const how of ['mouse', 'touch']) for (const [sel, says] of [['[data-a="step:1"]', 'next'], ['[data-a="step:-1"]', 'previous'], ['[data-a="clear:slide"]', 'clear slide']]) {
+      const el = all(sel).find(e => e.getClientRects().length), rest = async () => { app.up('A', 2); await stepped(); REMOTE.lastStep = 0; state.openItem = B; }; if (!el) continue; pressable++;
+      await rest(); sent = await press(el, how); await rest(); const twice = await enter(); ok(`${says} with a ${how}, then Enter: the same key again (${sent} · ${twice})`, sent.startsWith(says) && twice.startsWith(says) && !/go /.test(twice));
+      for (const [what, mark] of [['cued', () => { setCue(B, null, 1); render(); }], ['picked', () => pickSlide(B, 1)]]) { await rest(); await press(el, how); await rest(); const then = await enter(mark); ok(`${says} with a ${how}, a slide ${what}, then Enter: that slide (${then})`, then === app.go('B', 2)); } }
+    ok(`these keys were there to press (${pressable})`, pressable === 6 || (phone && pressable > 0)); app.still = false; state.cue = null; state.picked = { deck: null, set: [] };
     key('Tab'); q('#outAudience').focus(); if (has(q('#outAudience'))) { q('#outAudience').click(); await wait(40); ok('a key reached with Tab keeps the keyboard', has(q('#outAudience'))); q('#outAudience').blur(); } if (state.sheet) closeSheet(); if (phone) click('phTab:' + was);
   }));
   await run('The slides stay where they are scrolled to while a song is read again', () => atComputer(async app => {

@@ -670,7 +670,8 @@ const slideNow = (d, r, s) => { const near = is => d.slides.reduce((a, x, i) => 
 // The slides cued and picked stay the same slides when their song changes at the computer. Of one that has gone the mark goes, and for a
 // second Enter puts nothing up: meant for that slide, it would show the open item's first.
 let enterFrom = 0, tabbed = false, tileOn = null;      // tabbed, tileOn: the slide the keyboard was moved to (keepTile, in show.js)
-const chosen = () => { enterFrom = 0; tabbed = false; tileOn = null; };      // something is chosen for Enter in another way
+const STEP_KEYS = '[data-a^="step:"], [data-a^="clear:"]';
+const chosen = () => { enterFrom = 0; tabbed = false; tileOn = null; const key = document.activeElement; if (key && key.matches(STEP_KEYS)) key.blur(); };      // something is chosen for Enter in another way
 function followMarks() {
   if (!onApp()) return;
   const c = state.cue, p = state.picked, was = p.set.length, unread = d => d && (!d.song || !d.song.loaded);
