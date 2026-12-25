@@ -16627,7 +16627,9 @@ pub mod tests {
             };
             let mut asked = Vec::new();
             let output = self.ctx.run_ui(raw, |ui| {
-                toolbar(ui, &self.show, &mut self.state, &mut asked);
+                // (At a time of its own: the clock asks for its next second, which may be near.)
+                let now = jiff::civil::time(11, 0, 20, 0);
+                toolbar_at(ui, &self.show, &mut self.state, &mut asked, now);
                 let amount = if self.fading { 0.5 } else { 1.0 };
                 let preview = crate::home::Preview { amount, ..Default::default() };
                 right_column(ui, &self.show, &mut self.state, preview, &mut asked, |ui, state| {
@@ -17224,7 +17226,8 @@ pub mod tests {
         }
     }
 
-    /// Scrolled anywhere and left alone, the column asks for nothing more.
+    /// Scrolled anywhere and left alone, the column asks for nothing more: the next drawing is for the
+    /// clock's next second.
     #[test]
     fn a_scrolled_right_side_comes_to_rest() {
         for (zoom, size) in [(1.0, vec2(1280.0, 800.0)), (0.9, vec2(1057.0, 600.0))] {
@@ -17234,7 +17237,11 @@ pub mod tests {
             for _ in 0..12 {
                 side.turn(77.0);
                 (0..30).for_each(|_| side.draw(vec![]));
-                assert!(side.again.is_none_or(|again| again > Duration::from_millis(50)), "{size:?}: {:?}", side.again);
+                assert!(
+                    side.again.is_none_or(|again| again > Duration::from_millis(900)),
+                    "{size:?}: {:?}",
+                    side.again
+                );
             }
         }
     }
