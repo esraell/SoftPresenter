@@ -9874,11 +9874,20 @@ impl App {
     /// song the playlist holds twice: the item it was put on screen from, then the open one,
     /// then the first ([`home::HomeState::item_on_screen`]).
     fn cursor_item(&self, stops: &[running::Stop]) -> running::Here {
+        let open = self.running.as_ref().and_then(|running| running.home_state.services.chosen);
+        self.cursor_item_with(stops, open)
+    }
+
+    /// [`Self::cursor_item`] for someone who has `open` open. A page's Next and Previous are aimed at
+    /// its own open item: with a song on screen that came from no item and is in the playlist twice,
+    /// they go on in the copy aimed at, wherever it has been moved to since. The first copy may be
+    /// another item by then, and Next would start the song again.
+    fn cursor_item_with(&self, stops: &[running::Stop], open: Option<usize>) -> running::Here {
         use running::Here;
         let Some(cursor) = self.show.cursor() else { return Here::Nothing };
         let Some(running) = self.running.as_ref() else { return Here::Nothing };
         let holds = self.items_holding(cursor.presentation, stops);
-        running.home_state.item_on_screen(&holds).map_or(Here::Elsewhere, Here::Item)
+        running.home_state.item_on_screen_with(&holds, open).map_or(Here::Elsewhere, Here::Item)
     }
 
     /// The items of the playlist in front that show this presentation: the items of its song,
@@ -10038,6 +10047,7 @@ impl App {
                 Some(at) => {
                     state.reading_item(at.presentation, open).map_or(running::Here::Elsewhere, running::Here::Item)
                 }
+                None if aim.is_some() => self.cursor_item_with(&stops, aim),
                 None => self.cursor_item(&stops),
             };
             // The keys never stick on an item that would be refused. A video input that isn't
