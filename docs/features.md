@@ -1528,7 +1528,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   SOUND, its lamp lit while the sound plays. Under
   the row, the VIDEO bar has a lamp, green while it plays, what happens at the end (THEN STOPS,
   THEN CLEARS, LOOPS or THEN NEXT; nothing while a media playlist runs it) and CONTROLS, which
-  opens a box under it and moves the layer keys down by its height, in six rows (five while a
+  opens a box under it and moves the layer keys down by its height, with the preview and the bar
+  where they were (in a lower window the tools under Clear All give it their room, down to their
+  tab keys, and then the box scrolls), in six rows (five while a
   media playlist runs it, without AT THE END): FILE, its name; GONE and
   LENGTH, counted from the start point to the end point; AT THE END (STOP, CLEAR, LOOP, or NEXT,
   which does what the Next key would do as the video ends and takes the video off: with a song's
