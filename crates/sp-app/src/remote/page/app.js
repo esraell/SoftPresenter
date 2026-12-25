@@ -10591,6 +10591,10 @@ function remotePlaylists() {
   const switched = REMOTE.frontName !== undefined && REMOTE.frontName !== front.name; REMOTE.frontName = front.name;
   const was = (() => { const pl = DOC.playlists.find(p => p.front), it = pl && pl.items.find(i => i.id === state.openItem); if (!it) return null;
     const so = it.song && byId(DOC.songs, it.song); return { kind: it.kind, appId: so && so.appId, title: so ? so.title : it.name || '', rev: pl.rev, uid: it.uid }; })();
+  // An item changed in place at the computer keeps its own id, so its slides are kept under what it holds as well: the song's id, or a passage's words and Bibles
+  const holds = i => nameId('t', i.id || [i.title, ...(i.bibles || [])].join('\n'));
+  // Read again when the library changes, and a passage when long ones come to be split another way
+  const splitOf = i => i.kind === 'passage' ? `p${Number((P.passages || {}).split) || 0}` : '', keyOf = i => (okId(i.uid) ? `is${i.uid}r${okId((P.library || {}).rev) ? P.library.rev : 'x'}` : `is${okId(front.rev) ? front.rev : 'x'}n${Number(i.item) | 0}`) + splitOf(i) + holds(i);
   const item = i => {
     const uid = okId(i.uid) ? i.uid : null, id = uid ? 'ru' + uid : 'ri' + (Number(i.item) | 0), base = { id, num: Number(i.item) | 0, uid };      // an item's own id, kept across moves
     if (i.kind === 'header') return { ...base, kind: 'header', name: i.title };
@@ -10599,16 +10603,15 @@ function remotePlaylists() {
     if (i.kind === 'media_playlist') { const mp = DOC.mediaPlaylists.find(x => x.name === i.title); return { ...base, kind: 'mediaPlaylist', mp: mp ? mp.id : 'gone' }; }
     if (i.missing) return { ...base, kind: 'song', song: 'gone', title: i.title };
     // a song or a passage: its slides come with `slides item N`, kept under the item's number and the playlist's rev
-    const lib = (P.library || {}).rev, split = i.kind === 'passage' ? `p${Number((P.passages || {}).split) || 0}` : '';      // read again when the library changes, and a passage when long ones come to be split another way
-    const key = (uid ? `is${uid}r${okId(lib) ? lib : 'x'}` : `is${okId(front.rev) ? front.rev : 'x'}n${Number(i.item) | 0}`) + split;
-    songs.set(key, songObject(key, i.title, { appId: okId(i.id) ? i.id : null, num: i.number || null, item: i.item, uid, passage: i.kind === 'passage', notInLibrary: true, same: uid ? uid + split : '' }));
+    const key = keyOf(i);
+    songs.set(key, songObject(key, i.title, { appId: okId(i.id) ? i.id : null, num: i.number || null, item: i.item, uid, passage: i.kind === 'passage', notInLibrary: true, same: uid ? uid + splitOf(i) + holds(i) : '' }));
     return { ...base, kind: 'song', song: key };
   };
   // An item's slides are asked for by its place in the playlist in front. With another put in front, or an item put in or moved, the answer may
   // be of the item that has the place now: one the list has changed under is asked for again (remotePump), and one that came just before the change isn't kept.
-  const list = [front.name, ...(front.items || []).map(i => i.uid || i.title)].join('\n');
+  const list = [front.name, ...(front.items || []).map(i => (i.uid || '') + holds(i))].join('\n');
   if (list !== REMOTE.list) { REMOTE.list = list; REMOTE.listed = (REMOTE.listed || 0) + 1;
-    for (const [key, x] of REMOTE.slides) if (x.item && Date.now() - x.at < 3000 && !(front.items || []).some(i => okId(i.uid) && Number(i.item) === x.item && key.startsWith(`is${i.uid}r`))) REMOTE.slides.delete(key); }
+    for (const [key, x] of REMOTE.slides) if (x.item && Date.now() - x.at < 3000 && !(front.items || []).some(i => Number(i.item) === x.item && keyOf(i) === key)) REMOTE.slides.delete(key); }
   const frontItems = (front.items || []).map(item);
   // A built-in playlist shows its label in the app's language ("Culto") while its stored name ("Service") keeps its id the
   // same through a language switch; commands name it by its number (the app refuses the stored name while it shows another)

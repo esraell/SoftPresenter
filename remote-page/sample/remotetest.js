@@ -94,6 +94,11 @@
       else { const answers = old.map(m => () => { app.order = ['X', 'Y']; app.answer(m); }); app.put(['A', 'B', 'C']); answers.forEach(f => f()); app.order = ['A', 'B', 'C']; app.release(); }
       await app.read('A'); await app.read('B'); ok(`the first opened again ${back} the answers has its own (${app.words('A')} · ${app.words('B')})`, app.words('A') === 'A 1|A 2|A 3' && app.words('B') === 'B 1|B 2|B 3'); }
     sent = await app.tap('A', 2); ok(`and a tap there shows the slide read (${sent})`, sent === app.go('A', 3));
+    // an item changed in place keeps its own id: another song in it, or another passage
+    { app.put(['A', 'B']); await app.read('A'); await app.read('B'); const own = REMOTE.parts.playlist.items[0], C = { id: app.sid('C'), title: 'C' }, holds = (k, x) => { app.order = [k, 'B']; const P = REMOTE.parts.playlist; app.take({ playlist: { ...P, rev: P.rev + 'a', items: [{ ...own, ...x }, P.items[1]] } }); }, says = k => app.words('A') === `${k} 1|${k} 2|${k} 3`;
+      app.held = []; holds('C', C); await wait(20); ok(`another song in the same item: the old one’s slides are gone at once (${app.words('A')})`, app.words('A') === ''); app.release(); await app.read('A'); ok(`and its own are read (${app.words('A')})`, says('C'));
+      holds('A', {}); await app.read('A'); app.held = []; app.library(); await until(() => app.held.length === 2); app.order = ['C', 'B']; app.release(); await wait(20); holds('C', C); await app.read('A'); holds('A', {}); await app.read('A'); ok(`changed as its slides were read, and changed back: its own again (${app.words('A')})`, says('A'));
+      const verse = { id: null, kind: 'passage' }; holds('D', { ...verse, title: 'John 3:16' }); await app.read('A'); holds('E', { ...verse, title: 'John 3:17' }); await app.read('A'); ok(`another passage in it (${app.words('A')})`, says('E')); holds('A', {}); await app.read('A'); }
     // one id twice, in a song's file changed by hand: only its number says which
     app.songs.A = [...app.songs.A, app.songs.A[1]]; app.library(); await app.read('A'); sent = await app.tap('A', 3); ok(`of two slides with one id the one tapped goes up (${sent})`, sent === `go --aim ${app.uid('A')} 4`);
   }));
