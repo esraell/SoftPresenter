@@ -6989,16 +6989,20 @@ pub fn right_column(
             // What the open box left them is less than the tools need: they scroll under
             // Clear All, and nothing over them moves.
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(under));
-            egui::ScrollArea::vertical()
+            let mut area = egui::ScrollArea::vertical()
                 .id_salt("tools under an open box")
                 .auto_shrink([false, false])
-                .min_scrolled_height(0.0)
-                .show_viewport(&mut child, |ui, seen| {
-                    let size = vec2(under.width(), LEAST_BODY_WITH_VIDEO_CONTROLS);
-                    let whole = Rect::from_min_size(under.min - seen.min.to_vec2(), size);
-                    ui.allocate_rect(whole, Sense::hover());
-                    column_body(ui, whole, state, body);
-                });
+                .min_scrolled_height(0.0);
+            // From their tab keys each time it opens, as the box is from its top.
+            if box_just_turned(ui) {
+                area = area.vertical_scroll_offset(0.0);
+            }
+            area.show_viewport(&mut child, |ui, seen| {
+                let size = vec2(under.width(), LEAST_BODY_WITH_VIDEO_CONTROLS);
+                let whole = Rect::from_min_size(under.min - seen.min.to_vec2(), size);
+                ui.allocate_rect(whole, Sense::hover());
+                column_body(ui, whole, state, body);
+            });
         } else {
             column_body(ui, under, state, body);
         }
@@ -16024,6 +16028,42 @@ pub mod tests {
             assert_eq!(state.video_request, None, "{size:?}: STOP, let go later");
             click_the_column(&ctx, &show, &mut state, size, stop);
             assert_eq!(state.video_request, Some(VideoRequest::EndAction(sp_model::VideoEnd::Stop)), "{size:?}");
+        }
+    }
+
+    /// The tools scroll under Clear All while the open box leaves them little room; opened again,
+    /// the box finds their tab keys in sight, wherever they were scrolled to before.
+    #[test]
+    fn the_tab_keys_are_in_sight_each_time_the_video_box_opens() {
+        let show = Show::new(vec![Arc::new(sp_model::parse_song_text("Song", "One\n\nTwo\n"))]);
+        for size in [vec2(1056.0, 600.0), vec2(1280.0, 800.0), vec2(1440.0, 900.0)] {
+            let ctx = styled();
+            let mut state = HomeState {
+                video_live: Some(announced_video("Walk-in.mp4")),
+                video_controls_open: true,
+                ..HomeState::default()
+            };
+            let tab = || ctx.read_response(egui::Id::unique(("live tab key", 0usize))).expect("a tab key").rect;
+            let wait = |state: &mut HomeState, open: bool| {
+                state.video_controls_open = open;
+                (0..14).for_each(|_| column_frame_after(&ctx, &show, state, size, vec![]));
+            };
+            wait(&mut state, true);
+            let at = tab();
+            let wheel = Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, -60.0),
+                modifiers: Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+            };
+            column_frame_after(&ctx, &show, &mut state, size, vec![Event::PointerMoved(at.center())]);
+            column_frame_after(&ctx, &show, &mut state, size, vec![wheel]);
+            wait(&mut state, true);
+            assert!(tab().min.y < at.min.y - 20.0, "{size:?}: the tools scroll: {:?}, {at:?}", tab());
+            wait(&mut state, false);
+            wait(&mut state, true);
+            assert_eq!(tab(), at, "{size:?}: opened again");
         }
     }
 
