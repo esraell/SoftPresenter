@@ -15586,7 +15586,8 @@ mod tests {
     #[test]
     fn any_other_change_put_off_between_a_videos_pictures_is_drawn_whole_for_ndi() {
         let test = "any_other_change_put_off_between_a_videos_pictures_is_drawn_whole_for_ndi";
-        let changes: [(&str, fn(&mut Output, Uuid)); 11] = [
+        type Change = fn(&mut Output, Uuid);
+        let changes: [(&str, Change); 11] = [
             ("another slide", |output, _| {
                 output.frame.slide = Some(slide_saying("Evening"));
                 output.draw(true);
