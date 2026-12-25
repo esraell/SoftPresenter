@@ -22073,6 +22073,9 @@ impl App {
     /// and written, every time.
     fn leaving(&mut self) {
         let kept = self.running.as_ref().and_then(|r| backdrop::at_next_start(r.home_state.backdrop.clone()));
+        // A Mac ending the app itself (the Dock's Quit, a log-out) ends the program once this returns:
+        // the app is never dropped.
+        let never_dropped = cfg!(target_os = "macos") && !self.left;
         if self.left {
             self.hand_over_since();
             // With what the writer did meanwhile: a song or theme whose save failed is kept in Not
@@ -22089,8 +22092,11 @@ impl App {
         // backdrop not kept past the quit goes with them.
         gear::here::stand_still("backdrops");
         backdrop::sweep(kept.as_ref());
-        // What the rest of the app's end would still wait for on the disk.
-        self.packs_copying.clear();
+        // What the rest of the app's end would still wait for on the disk. (Where the app isn't dropped,
+        // a pack's folder that doesn't answer must not hold a log-out up.)
+        if !never_dropped {
+            self.packs_copying.clear();
+        }
         self.writer.finish();
         // (With its socket file, which would stay.)
         if let Ok(mut listening) = self._control.lock() {

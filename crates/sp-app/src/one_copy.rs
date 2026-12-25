@@ -243,12 +243,12 @@ pub fn held_words(at: &jiff::ZonedDateTime, before_log: Duration) -> String {
 
 /// What the log says last, as the program ends and its hold on the data folder goes with it: how
 /// long after the quit began (when it did, with the app's own Quit), and how long letting go of
-/// everything took once the window's loop had ended.
+/// everything took once all was saved.
 pub fn ending_words(since_quit: Option<Duration>, letting_go: Duration) -> String {
     let since =
         since_quit.map_or(String::new(), |since| format!(", {:.1} s after the quit began", since.as_secs_f64()));
     format!(
-        "the program ends{since}: letting go of everything took {} ms once its loop had ended, and its hold on the \
+        "the program ends{since}: letting go of everything took {} ms once all was saved, and its hold on the \
          data folder goes now",
         letting_go.as_millis()
     )
@@ -370,8 +370,8 @@ mod tests {
         );
         assert_eq!(
             ending_words(Some(Duration::from_millis(2500)), Duration::from_millis(1830)),
-            "the program ends, 2.5 s after the quit began: letting go of everything took 1830 ms once its loop had \
-             ended, and its hold on the data folder goes now"
+            "the program ends, 2.5 s after the quit began: letting go of everything took 1830 ms once all was \
+             saved, and its hold on the data folder goes now"
         );
         assert!(ending_words(None, Duration::from_millis(40)).starts_with("the program ends: letting go"));
     }

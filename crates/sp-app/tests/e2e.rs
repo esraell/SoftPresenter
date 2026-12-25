@@ -3073,6 +3073,79 @@ fn a_quit_ends_though_a_driver_stands_still_and_the_next_start_opens() {
     assert!(crashes(&it).is_empty(), "no crash is reported{}", run.context());
 }
 
+/// Makes a safety copy of the library as it is, as an update makes one (`safety_copy::make`), which a
+/// build with no version of its own never does.
+fn make_safety_copy(data: &Path) {
+    use sha2::{Digest, Sha256};
+    const NOT_COPIED: [&str; 4] =
+        ["ai-assistants.json", "canva-test-sign-in.json", "song-ids-index.json", "ndi-check.json"];
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let (mut songs, mut files) = (0, 0);
+    for (folder, start) in [("", ""), ("Songs", "Songs/"), ("Themes", "Themes/")] {
+        for entry in std::fs::read_dir(data.join(folder)).into_iter().flatten().flatten() {
+            let file = entry.file_name().to_string_lossy().into_owned();
+            let copied = if start.is_empty() {
+                file == "themes-in-use.txt" || (file.ends_with(".json") && !NOT_COPIED.contains(&file.as_str()))
+            } else {
+                file.ends_with(".sppres") || file.ends_with(".sptheme")
+            };
+            if !copied || file.starts_with('.') {
+                continue;
+            }
+            zip.start_file(format!("{start}{file}"), zip::write::SimpleFileOptions::default()).expect("a file");
+            zip.write_all(&std::fs::read(entry.path()).expect("the file")).expect("its bytes");
+            songs += u32::from(start == "Songs/");
+            files += 1;
+        }
+    }
+    let bytes = zip.finish().expect("the zip").into_inner();
+    let sha256: String = Sha256::digest(&bytes).iter().map(|byte| format!("{byte:02x}")).collect();
+    let made = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("the time").as_secs();
+    let record = serde_json::json!({
+        "format": 1, "made": made, "why": "update", "from": "1.0.0", "to": "1.1.0", "songs": songs,
+        "files": files, "bytes": bytes.len(), "sha256": sha256, "state": "",
+    });
+    let folder = data.join("Safety copies").join("Before the change");
+    std::fs::create_dir_all(&folder).expect("the copy's folder");
+    std::fs::write(folder.join("Songs and settings.zip"), &bytes).expect("the copy");
+    std::fs::write(folder.join("copy.json"), record.to_string()).expect("its record");
+}
+
+/// A copy is put back though a driver stands still in the quit that does it: whole, and SoftPresenter
+/// starts again by itself with it. (Testing aid: SOFTPRESENTER_LETTING_GO_HANGS.)
+#[test]
+fn a_copy_is_put_back_whole_though_a_driver_stands_still_and_the_next_start_has_it() {
+    let name = "a_copy_is_put_back_whole_though_a_driver_stands_still_and_the_next_start_has_it";
+    let Some(run) = Run::new(name) else { return };
+    let (before, since) = ("Morning light on the hill", "Changed since the copy was made");
+    let file = run.file("Hill Road.txt");
+    std::fs::write(&file, song_text(&[("Verse 1", before)])).expect("the song's file");
+    let copy = run.start(&[]);
+    copy.ok(&["song", "import", &file.to_string_lossy()]);
+    copy.quit().assert_clean(&run);
+    make_safety_copy(&run.data);
+    let copy = run.start(&[("SOFTPRESENTER_LETTING_GO_HANGS", "graphics")]);
+    copy.ok(&["slide", "text", "Hill Road", "1", since]);
+    copy.ok(&["update", "put-back", "1", "--yes"]);
+    let ended = copy.wait_for_quit(QUIT_WITHIN);
+    let starts = || starts_logged(&run.log());
+    wait_until(&run, "it starts again by itself", START_WITHIN, || starts() == 3 && run.sp(&["status"]).ok);
+    let words = run.sp(&["song", "text", "Hill Road"]);
+    // Quit before anything is checked: this start is no child of the test's. (It has the same testing
+    // aid, so its note goes as its own watch ends it.)
+    let quit = run.sp(&["menu", "Quit"]);
+    wait_until(&run, "it quits too", QUIT_WITHIN, || !run.data.join("running").exists());
+    assert!(ended.status.success(), "the exit code stays: {}{}", ended.status, run.context());
+    assert!(ended.log.contains("letting go of the graphics and the sound hasn't ended"), "{}", run.context());
+    assert!(run.log().contains("\u{201c}Before the change\u{201d} was put back"), "{}", run.context());
+    assert!(song_file_with(&run.data, before).is_some(), "the copy's song is back{}", run.context());
+    assert!(song_file_with(&run.data, since).is_none(), "and only it{}", run.context());
+    let left = run.data.join("Safety copies").join(".putting-back.json");
+    assert!(!left.exists(), "nothing of it is left to do{}", run.context());
+    assert!(words.ok && words.text.contains(before), "the start opened with it: {words:?}{}", run.context());
+    assert!(quit.ok && !run.log().contains("ended without quitting"), "{quit:?}{}", run.context());
+}
+
 /// Where the watcher may be, and that it does nothing but send a crash: it runs while the app does,
 /// and is gone after a quit, after Off, and after a kill, which sends nothing. With reports off there is none.
 #[test]

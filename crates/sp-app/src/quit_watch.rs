@@ -12,7 +12,9 @@
 //! same way, as the libraries' exit handlers run there ([`ending`]).
 //!
 //! The watch ends the program without running those handlers ([`end_now`]), with the exit code it
-//! would have had.
+//! would have had. Two ends differ. Where a Mac or Linux can't start `sh`, the program ends by the
+//! signal SIGTERM, and that is what its exit code says. And on Windows the libraries are still told of
+//! the end, inside ExitProcess: one that stands still there is not helped.
 
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -156,24 +158,38 @@ pub fn begin(what: &'static str, after: After) {
     }
     // Without a thread nothing is watched, and the app ends as it always did.
     let _ = std::thread::Builder::new().name("quit watch".to_owned()).spawn(|| {
-        let seconds = WITHIN.as_secs();
-        match WATCH.late(WITHIN) {
-            Late::LettingGo { what, after } => {
-                let code = i32::from(after.failed);
-                applog::problem("quit", &not_let_go(what, seconds));
-                let since = after.quit_began.map_or(String::new(), |began| {
-                    format!(", {:.1} s after the quit began", began.elapsed().as_secs_f64())
-                });
-                after.finish(&format!("the program is ended{since}, and its hold on the data folder goes now"));
-                end_now(code);
-            }
-            Late::Ending(code) => {
-                applog::problem("quit", &not_ended(seconds));
-                applog::last_run::ended();
-                end_now(code);
-            }
-        }
+        let late = WATCH.late(WITHIN);
+        end_now(code_of(|| do_the_rest(late)));
     });
+}
+
+/// Says what stands still and does what was to come after it. Gives the program's exit code.
+fn do_the_rest(late: Late) -> i32 {
+    let seconds = WITHIN.as_secs();
+    match late {
+        Late::LettingGo { what, after } => {
+            let code = i32::from(after.failed);
+            applog::problem("quit", &not_let_go(what, seconds));
+            let since = after.quit_began.map_or(String::new(), |began| {
+                format!(", {:.1} s after the quit began", began.elapsed().as_secs_f64())
+            });
+            after.finish(&format!("the program is ended{since}, and its hold on the data folder goes now"));
+            code
+        }
+        Late::Ending(code) => {
+            applog::problem("quit", &not_ended(seconds));
+            applog::last_run::ended();
+            code
+        }
+    }
+}
+
+/// The exit code `work` gives, or a panic's: `main` may be waiting for this thread to end the
+/// program, so a panic here must not end the thread alone. (The panic is in the log and in the run's
+/// note, by the panic hook.)
+fn code_of(work: impl FnOnce() -> i32) -> i32 {
+    const PANICKED: i32 = 101;
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or(PANICKED)
 }
 
 fn not_let_go(what: &str, seconds: u64) -> String {
@@ -197,22 +213,27 @@ pub fn now(letting_go_of: &'static str) {
     }
 }
 
-/// On the main thread, with everything let go: does what comes after. Where the watch does that
-/// already (the letting go ended after all, too late), waits for it to end the program.
+/// [`Watch::take`] on the main thread. Where the watch does what comes after already (the letting go
+/// ended after all, too late), waits for it to end the program: a copy put back isn't cut short.
+/// `None`: nothing was begun.
+fn take_or_wait() -> Option<(Instant, Box<After>)> {
+    let taken = WATCH.take();
+    while taken.is_none() && matches!(*WATCH.stage(), Stage::Finishing) {
+        std::thread::park_timeout(Duration::from_secs(1));
+    }
+    taken
+}
+
+/// On the main thread, with everything let go: does what comes after.
 pub fn finish() {
-    let Some((since, after)) = WATCH.take() else {
-        while matches!(*WATCH.stage(), Stage::Finishing) {
-            std::thread::park_timeout(Duration::from_secs(1));
-        }
-        return;
-    };
+    let Some((since, after)) = take_or_wait() else { return };
     let said = one_copy::ending_words(after.quit_began.map(|began| began.elapsed()), since.elapsed());
     after.finish(&said);
 }
 
 /// The window system failed, which may be said in a message first: nothing is watched until [`ending`].
 pub fn hold_off() {
-    drop(WATCH.take());
+    drop(take_or_wait());
 }
 
 /// Nothing is left but the program's own end, with this exit code. (Nothing is watched of an app that
@@ -237,15 +258,20 @@ pub fn stand_still_if_asked(at: &str) {
 ///
 /// On a Mac and Linux the program becomes `sh`, which ends with that code: the system stops every other
 /// thread and closes the files, and none of the program's own code runs again. (`_exit` does the same,
-/// but only through `unsafe`; and a signal, which is safe to send, would change the exit code.) On
-/// Windows it is the system's ExitProcess, which stops the other threads before it tells the libraries.
+/// but only through `unsafe`.) Should `sh` not start, a SIGTERM ends the program as surely, and the exit
+/// code is then that signal's. On Windows it is the system's ExitProcess, which stops the other threads
+/// and then tells the libraries, so one of those can still hold the end up.
 fn end_now(code: i32) -> ! {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
         let mut sh = std::process::Command::new("/bin/sh");
         let failed = sh.args(["-c", "exit \"$0\"", &code.to_string()]).env_clear().exec();
-        applog::problem("quit", &format!("the program couldn't be ended at once ({failed}): ended as usual"));
+        applog::problem("quit", &format!("the program couldn't become sh ({failed}): ended by SIGTERM"));
+        // Twice: the first may only reach the app's own handler, which is there for one. Never
+        // `exit`, which waits for ever where the main thread stands still in it.
+        sp_winapi::stop_signal::end_by_it();
+        sp_winapi::stop_signal::end_by_it();
     }
     std::process::exit(code)
 }
@@ -286,6 +312,12 @@ mod tests {
         watch.ending(0);
         assert!(matches!(*watch.stage(), Stage::Running));
         assert!(watch.take().is_none());
+    }
+
+    #[test]
+    fn a_panic_in_what_comes_after_still_gives_the_program_its_end() {
+        assert_eq!(code_of(|| 1), 1);
+        assert_eq!(code_of(|| std::panic::resume_unwind(Box::new("a fault"))), 101);
     }
 
     #[test]
