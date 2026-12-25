@@ -308,7 +308,14 @@ impl crate::App {
                 {
                     let item = &self.show.media()[at];
                     let data = json!({"item": item.name, "number": at + 1, "id": item.id.to_string(), "source": source_name(&source)});
-                    let words = format!("AirPlay is in the media bin already, as {} (number {}).", item.name, at + 1);
+                    let mut words =
+                        format!("AirPlay is in the media bin already, as {} (number {}).", item.name, at + 1);
+                    // At a Room box, its admin adding it again switches it on.
+                    let was_off = self.airplay_still_off().is_some();
+                    self.airplay_for_tile(true);
+                    if was_off && self.airplay_still_off().is_none() {
+                        words.push_str(" AirPlay is switched on now.");
+                    }
                     return Ok(self.saying_airplay_is_off(Reply::with(words, data), &source));
                 }
                 let before: Vec<&str> = self

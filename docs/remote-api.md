@@ -940,7 +940,8 @@ slide 9.", and `code` says what kind of refusal it is ([codes](#codes)): a progr
 through but needs attention: `not_saved` is a change made but not on the disk (its song's file
 changed outside the app, or the settings of the mixer, the switcher, the sources or the outputs
 couldn't be saved; `ok: true`, `data.applied: true`; show its `text`), and `airplay_off` an AirPlay tile made while
-AirPlay stays off, its `text` saying who switches it on. Next or Previous at an end is not a refusal: `ok: true`, with `data` `{"at_end": true}`,
+AirPlay stays off, its `text` saying who switches it on (at a Room box its admin alone: a page signed in with the
+password that sends `media input add` for AirPlay, its tile there or not, or the box itself). Next or Previous at an end is not a refusal: `ok: true`, with `data` `{"at_end": true}`,
 and the window shows nothing for it, so a page shouldn't either. Every command gets exactly one reply, within 15
 seconds ("SoftPresenter did not answer in time." otherwise). A command the app gets to only after
 that is not carried out any more.
@@ -1073,7 +1074,9 @@ Refused before they reach the app, with words saying so (read as the app would r
 - **AirPlay**: `mirror …` (switching it on or off, its name, whether each device is asked about).
   The answer to "may this device show its screen?" (`notices answer N mirror:allow|mirror:deny`)
   is open at a Room box only, to a page with Control and to a room phone; at any other computer
-  it is decided there (`refused_here`). `inputs.airplay.let_in` says which;
+  it is decided there (`refused_here`). `inputs.airplay.let_in` says which. At a Room box a tile
+  added by a room phone or a paired program never switches AirPlay on; one added by a page signed
+  in with the password does;
 - **the app's language**: `settings set language=…`;
 - **starting with the computer**: `settings set start_at_login=…` (Settings › About › Start when
   this computer starts, the computer's own sign-in items);

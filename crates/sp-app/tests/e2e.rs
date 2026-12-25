@@ -33415,8 +33415,8 @@ fn a_new_phone_may_take_the_room_once_the_main_lets_go_or_quits() {
 }
 
 /// At a room's box, its phones run AirPlay as they run any video input: they add the tile, let
-/// a device in or turn it away, and show it. The switch stays the computer's: once off there, a
-/// phone can't bring it back by taking the tile away and adding it. The box's admin may let a
+/// a device in or turn it away, and show it. The switch is the box's admin's: a phone's tile
+/// leaves it off, and the admin's page adding AirPlay again switches it on. The admin may let a
 /// device in from a page too. On an ordinary computer somebody sits at it: no page and no device
 /// lets anybody in there, whatever its role.
 #[test]
@@ -33432,8 +33432,15 @@ fn a_room_phone_lets_a_screen_in_at_the_rooms_own_box_only() {
         assert_eq!(reply["ok"], true, "{args:?}: {reply}{}", run.context());
         reply
     };
-    // The phone adds it, which switches it on.
-    ok(&mut phone, 1, &["media", "input", "add", "AirPlay"]);
+    // The phone adds it and is told it is off; the admin, adding it again, switches it on.
+    let mut admin = signed_in_page(&page);
+    let added = ok(&mut phone, 1, &["media", "input", "add", "AirPlay"]);
+    assert_eq!(added["warnings"][0]["code"], "airplay_off", "{added}");
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(boxed.ok(&["mirror"]).data["on"], false, "a phone's tile{}", run.context());
+    let again = ok(&mut admin, 1, &["media", "input", "add", "AirPlay"]);
+    assert!(again["text"].as_str().is_some_and(|text| text.contains("switched on now")), "{again}");
+    assert!(again["warnings"].as_array().is_none_or(Vec::is_empty), "{again}");
     wait_for_mirror(&boxed, "it listening", |mirror| mirror["on"] == true && !mirror["port"].is_null());
     let question = |name: &str| {
         let mut id = String::new();
@@ -33450,8 +33457,7 @@ fn a_room_phone_lets_a_screen_in_at_the_rooms_own_box_only() {
     // The box's admin answers from a page signed in with the password.
     mirror.says(&serde_json::json!({"event": "asks", "id": 7, "name": "A visitor"}));
     let asked = question("A visitor");
-    let mut admin = signed_in_page(&page);
-    ok(&mut admin, 1, &["notices", "answer", &asked, "mirror:deny"]);
+    ok(&mut admin, 2, &["notices", "answer", &asked, "mirror:deny"]);
     // By a phone, one is turned away, the next let in: nothing is on the screens until it is shown.
     mirror.says(&serde_json::json!({"event": "asks", "id": 1, "name": "A stranger"}));
     let asked = question("A stranger");
@@ -33513,14 +33519,13 @@ fn a_room_phone_lets_a_screen_in_at_the_rooms_own_box_only() {
     copy.quit().assert_clean(&other);
 }
 
-/// A tile added from a phone or a page switches AirPlay on only while each device is asked about,
-/// and never after somebody switched it off at the computer, though by a version that wrote no
-/// more than `on`: else anyone on the network could show a screen with no question. The reply
-/// says who switches it on.
+/// At a room's box only its admin switches AirPlay on, at the box or on a page signed in with
+/// the password. A room phone's tile, a paired program's, one that Undo or a restart brings back
+/// and one given AirPlay leave it off, and the reply says who may switch it on.
 #[test]
 #[cfg(unix)]
-fn a_page_never_switches_airplay_on_past_the_computers_choice() {
-    let Some(run) = Run::new("a_page_never_switches_airplay_on_past_the_computers_choice") else { return };
+fn only_a_rooms_admin_switches_airplay_on_at_its_box() {
+    let Some(run) = Run::new("only_a_rooms_admin_switches_airplay_on_at_its_box") else { return };
     let mirror = StandInMirror::new(&run);
     let program = mirror.program();
     // The settings as 1.0.1 left them, switched off at the box; asking is on.
@@ -33542,33 +33547,99 @@ fn a_page_never_switches_airplay_on_past_the_computers_choice() {
         let said = reply["warnings"][0]["text"].as_str().unwrap_or_default();
         assert!(said.contains("Only the room\u{2019}s admin can switch it on"), "{what}: {reply}");
         assert!(!is_on(), "{what}: AirPlay was switched on{}", run.context());
-        boxed.ok(&["media", "delete", "AirPlay", "--yes"]);
     };
     let add = ["media", "input", "add", "AirPlay"];
+    let delete = || boxed.ok(&["media", "delete", "AirPlay", "--yes"]);
     stays_off(&mut phone, 1, &add, "switched off under 1.0.1, a phone's tile");
-    stays_off(&mut admin, 1, &add, "switched off under 1.0.1, the admin's page");
+    stays_off(&mut phone, 2, &add, "the phone adds it again");
+    // The phone's tile there or not, the admin's page switches it on.
+    let switches_on = |socket: &mut remote::Socket, id: u64, what: &str| {
+        let reply = page.command(socket, id, &add);
+        assert_eq!(reply["ok"], true, "{what}: {reply}{}", run.context());
+        assert!(reply["warnings"].as_array().is_none_or(Vec::is_empty), "{what}: {reply}");
+        assert!(is_on(), "{what}: AirPlay stayed off{}", run.context());
+        delete();
+        assert!(!is_on(), "{what}: it goes with its last tile");
+    };
+    switches_on(&mut admin, 1, "the phone's tile is there");
+    switches_on(&mut admin, 2, "no tile is there");
 
-    // On at the box, where nobody is asked; it goes with its last tile, and a page's tile doesn't
+    // On at the box, where nobody is asked; it goes with its last tile, and a phone's tile doesn't
     // bring it back.
     boxed.ok(&["mirror", "ask", "off"]);
     let added = boxed.ok(&add);
     assert!(!added.text.contains("switched off"), "{}", added.text);
     assert!(is_on(), "the box's own tile switches it on");
-    boxed.ok(&["media", "delete", "AirPlay", "--yes"]);
+    delete();
     assert!(!is_on(), "it goes with its last tile");
-    stays_off(&mut phone, 2, &add, "nobody is asked, a phone's tile");
-    stays_off(&mut admin, 2, &add, "nobody is asked, the admin's page");
+    stays_off(&mut phone, 3, &add, "nobody is asked, a phone's tile");
+    delete();
+    boxed.ok(&["mirror", "ask", "on"]);
     boxed.ok(&["media", "input", "add", "Lectern"]);
     let given = ["media", "input", "set", "Lectern", "to", "AirPlay"];
-    stays_off(&mut phone, 3, &given, "nobody is asked, a tile given AirPlay");
+    stays_off(&mut phone, 4, &given, "a tile given AirPlay");
+    delete();
 
-    // Asked about again, a phone's tile switches it on, and says nothing of it.
-    boxed.ok(&["mirror", "ask", "on"]);
-    let reply = page.command(&mut phone, 4, &add);
-    assert_eq!(reply["ok"], true, "{reply}");
-    assert!(reply["warnings"].as_array().is_none_or(Vec::is_empty), "{reply}");
-    assert!(is_on(), "each device is asked about: a phone may{}", run.context());
+    // Off by itself, and each device asked about: still no phone's or paired program's to switch on.
+    stays_off(&mut phone, 5, &add, "a phone's tile");
+    delete();
+    let editing = boxed.ok(&["remote", "pair", "--editing"]);
+    let token = page.pair(editing.data["code"].as_str().expect("the code"), "A program that edits");
+    let mut program = page.socket(&token);
+    page.send(&mut program, serde_json::json!({"type": "hello"}));
+    assert_eq!(page.receive_type(&mut program, "snapshot")["you"]["role"], "control");
+    stays_off(&mut program, 1, &add, "a paired program's tile");
+    // Whatever Undo and Redo bring back or take away (they may have nothing to do here).
+    delete();
+    for (id, args) in [(6, ["undo"]), (7, ["redo"]), (8, ["undo"])] {
+        page.command(&mut phone, id, &args);
+        assert!(!is_on(), "{args:?} switched AirPlay on{}", run.context());
+    }
+    // Started again with a phone's tile in the bin.
+    stays_off(&mut phone, 9, &add, "a phone's tile before the restart");
     boxed.quit().assert_clean(&run);
+    let again = run.start_with(&["--screens-only"], &environment);
+    std::thread::sleep(Duration::from_millis(500));
+    let bin = again.ok(&["media"]).data.to_string();
+    assert!(bin.contains("AirPlay"), "the tile is kept: {bin}");
+    assert_eq!(again.ok(&["mirror"]).data["on"], false, "a restart switched AirPlay on{}", run.context());
+    again.quit().assert_clean(&run);
+}
+
+/// At an ordinary computer nothing of that holds: a page's or a room phone's tile switches
+/// AirPlay on while each device is asked about and nobody switched it off at the computer, and
+/// adding it again where its tile is switches nothing on.
+#[test]
+#[cfg(unix)]
+fn a_page_never_switches_airplay_on_past_an_ordinary_computers_choice() {
+    let Some(run) = Run::new("a_page_never_switches_airplay_on_past_an_ordinary_computers_choice") else { return };
+    let mirror = StandInMirror::new(&run);
+    let program = mirror.program();
+    let copy = run.start_with(&[], &[("SOFTPRESENTER_MIRROR_HELPER", &program)]);
+    let (page, mut phone) = joined_room_phone(&run, &copy);
+    let mut admin = signed_in_page(&page);
+    let is_on = || {
+        std::thread::sleep(Duration::from_millis(300));
+        copy.ok(&["mirror"]).data["on"] == true
+    };
+    let add = ["media", "input", "add", "AirPlay"];
+    for (who, socket) in [("a room phone", &mut phone), ("the admin's page", &mut admin)] {
+        let reply = page.command(socket, 1, &add);
+        assert!(reply["ok"] == true && is_on(), "{who}, each device is asked about: {reply}{}", run.context());
+        copy.ok(&["media", "delete", "AirPlay", "--yes"]);
+        assert!(!is_on(), "{who}: it goes with its last tile");
+    }
+    copy.ok(&add);
+    copy.ok(&["mirror", "off"]);
+    for (id, tile) in [(2, "its tile there"), (3, "a new tile")] {
+        let reply = page.command(&mut admin, id, &add);
+        assert_eq!(reply["warnings"][0]["code"], "airplay_off", "{tile}: {reply}");
+        assert!(!is_on(), "{tile}: AirPlay was switched on{}", run.context());
+        copy.ok(&["media", "delete", "AirPlay", "--yes"]);
+    }
+    copy.ok(&add);
+    assert!(is_on(), "the computer's own tile does{}", run.context());
+    copy.quit().assert_clean(&run);
 }
 
 /// A page signed in with the password [`joined_room_phone`] sets.
