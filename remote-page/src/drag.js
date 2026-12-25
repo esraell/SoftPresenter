@@ -61,8 +61,10 @@ document.addEventListener('dragstart', e => {
   try { e.dataTransfer.setData('text/plain', d.el.dataset.drag); e.dataTransfer.effectAllowed = 'copyMove'; } catch (_) { /* a scripted drag has no data transfer */ }
 });
 document.addEventListener('dragover', e => { if (dragging) { const o = dragOf(e.target); dragging.home = !!o && o.el === dragging.el; } const t = dropFor(e.target, e); clearDropMarks(); if (!t) return; e.preventDefault(); if (t.what === 'stay') return; t.el.classList.add('dropping'); if ('after' in t) { t.el.classList.toggle('drop-after', t.after); t.el.classList.toggle('drop-across', !!t.across); } else t.el.classList.add('drop-into'); });
+// A drag is over: at its drop, its end, or a new press, as a drag whose thing was taken off the page never says that it has ended
+function dragOver() { const d = dragging; dragging = null; clearDropMarks(); if (d) d.el.classList.remove('drag-src'); document.body.classList.remove('is-dragging', 'is-dragging-song', 'is-dragging-find'); pointerHeld = false; setTimeout(flushRender, 0); return d; }
 document.addEventListener('dragend', e => {
-  const d = dragging; dragging = null; clearDropMarks(); if (d) d.el.classList.remove('drag-src'); document.body.classList.remove('is-dragging', 'is-dragging-song', 'is-dragging-find'); pointerHeld = false; flushRender();
+  const d = dragOver(); flushRender();
   if (d && Math.hypot(e.clientX - d.x, e.clientY - d.y) > 10) return;      // it really was dragged, then brought back: that is a change of mind, not a click
   if (d && d.home && d.el.isConnected && d.el.dataset.a) act(d.el.dataset.a, d.el, e);      // a sloppy click: it ended on the thing it started on
 });
@@ -88,8 +90,8 @@ function listDrop(t, d) {
   return false;
 }
 document.addEventListener('drop', e => {
-  const t = dropFor(e.target, e), d = dragging; if (!t) return; if (t.what === 'stay') return e.preventDefault();      // not a place to drop: the drag's end decides what happens
-  dragging = null; clearDropMarks(); if (d) d.el.classList.remove('drag-src'); document.body.classList.remove('is-dragging', 'is-dragging-song', 'is-dragging-find'); pointerHeld = false; e.preventDefault();
+  const t = dropFor(e.target, e); if (!t) return; if (t.what === 'stay') return e.preventDefault();      // not a place to drop: the drag's end decides what happens
+  const d = dragOver(); e.preventDefault();
   if (listDrop(t, d)) return flushRender();
   mutate(() => {
     if (t.what === 'moveSlide') {       // the picked slides move together, in their order; the slide on screen stays on screen

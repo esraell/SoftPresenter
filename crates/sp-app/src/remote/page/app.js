@@ -1493,6 +1493,7 @@ const voxReady = () => DOC.voxlive.connected && DOC.voxlive.screens.length > 0;
 
 const canMake = () => !onApp() || atBox();      // a new presentation: at a Room box a page may make one, elsewhere it is done at the computer and the key isn't there
 function renderShowLeft() {
+  if (waits(renderShowLeft)) return;
   const f = state.filter.trim().toLowerCase(), hit = t => !f || t.toLowerCase().includes(f);
   const dots = (kind, id) => !hasMenu(kind) ? '' : html`<button class="iconbtn sh-dots" data-a="menu:${kind},${id}" aria-label="More">${I.more}</button>`;
   const itemMore = key => hasMenu('item') ? html`<span class="sh-rowmore" data-a="menu:item,${key}" title="More">${I.more}</span>` : '';
@@ -5794,8 +5795,10 @@ document.addEventListener('dragstart', e => {
   try { e.dataTransfer.setData('text/plain', d.el.dataset.drag); e.dataTransfer.effectAllowed = 'copyMove'; } catch (_) { /* a scripted drag has no data transfer */ }
 });
 document.addEventListener('dragover', e => { if (dragging) { const o = dragOf(e.target); dragging.home = !!o && o.el === dragging.el; } const t = dropFor(e.target, e); clearDropMarks(); if (!t) return; e.preventDefault(); if (t.what === 'stay') return; t.el.classList.add('dropping'); if ('after' in t) { t.el.classList.toggle('drop-after', t.after); t.el.classList.toggle('drop-across', !!t.across); } else t.el.classList.add('drop-into'); });
+// A drag is over: at its drop, its end, or a new press, as a drag whose thing was taken off the page never says that it has ended
+function dragOver() { const d = dragging; dragging = null; clearDropMarks(); if (d) d.el.classList.remove('drag-src'); document.body.classList.remove('is-dragging', 'is-dragging-song', 'is-dragging-find'); pointerHeld = false; setTimeout(flushRender, 0); return d; }
 document.addEventListener('dragend', e => {
-  const d = dragging; dragging = null; clearDropMarks(); if (d) d.el.classList.remove('drag-src'); document.body.classList.remove('is-dragging', 'is-dragging-song', 'is-dragging-find'); pointerHeld = false; flushRender();
+  const d = dragOver(); flushRender();
   if (d && Math.hypot(e.clientX - d.x, e.clientY - d.y) > 10) return;      // it really was dragged, then brought back: that is a change of mind, not a click
   if (d && d.home && d.el.isConnected && d.el.dataset.a) act(d.el.dataset.a, d.el, e);      // a sloppy click: it ended on the thing it started on
 });
@@ -5821,8 +5824,8 @@ function listDrop(t, d) {
   return false;
 }
 document.addEventListener('drop', e => {
-  const t = dropFor(e.target, e), d = dragging; if (!t) return; if (t.what === 'stay') return e.preventDefault();      // not a place to drop: the drag's end decides what happens
-  dragging = null; clearDropMarks(); if (d) d.el.classList.remove('drag-src'); document.body.classList.remove('is-dragging', 'is-dragging-song', 'is-dragging-find'); pointerHeld = false; e.preventDefault();
+  const t = dropFor(e.target, e); if (!t) return; if (t.what === 'stay') return e.preventDefault();      // not a place to drop: the drag's end decides what happens
+  const d = dragOver(); e.preventDefault();
   if (listDrop(t, d)) return flushRender();
   mutate(() => {
     if (t.what === 'moveSlide') {       // the picked slides move together, in their order; the slide on screen stays on screen
@@ -11641,7 +11644,7 @@ let lifted = 0;      // the timer that runs from the release on
 // the Clear keys once clicked, as pressing them again does no harm, until a slide is marked for Enter (chosen, in core.js).
 const pointerGone = clicked => { let key = pointerEl && pointerEl.closest && pointerEl.closest('button, summary, a, [role="button"]'); if (key && clicked === true && key.matches(STEP_KEYS)) key = null; clearTimeout(lifted); lifted = 0; pointerHeld = false; pointerEl = null;
   setTimeout(() => { if (key && document.activeElement === key) key.blur(); flushRender(); }, 0); };
-document.addEventListener('pointerdown', e => { clearTimeout(lifted); lifted = 0; pointerHeld = true; pointerEl = e.target; }, true);
+document.addEventListener('pointerdown', e => { if (dragging) dragOver(); clearTimeout(lifted); lifted = 0; pointerHeld = true; pointerEl = e.target; }, true);
 document.addEventListener('pointerup', e => { clearTimeout(lifted); lifted = setTimeout(pointerGone, e.pointerType === 'touch' || e.pointerType === 'pen' ? CLICK_COMES : 0); }, true);
 document.addEventListener('click', () => { if (lifted) pointerGone(true); }, true);      // before the click does anything: what it changes is drawn at once
 document.addEventListener('pointercancel', pointerGone, true); window.addEventListener('blur', pointerGone);

@@ -10,6 +10,7 @@ const voxReady = () => DOC.voxlive.connected && DOC.voxlive.screens.length > 0;
 
 const canMake = () => !onApp() || atBox();      // a new presentation: at a Room box a page may make one, elsewhere it is done at the computer and the key isn't there
 function renderShowLeft() {
+  if (waits(renderShowLeft)) return;
   const f = state.filter.trim().toLowerCase(), hit = t => !f || t.toLowerCase().includes(f);
   const dots = (kind, id) => !hasMenu(kind) ? '' : html`<button class="iconbtn sh-dots" data-a="menu:${kind},${id}" aria-label="More">${I.more}</button>`;
   const itemMore = key => hasMenu('item') ? html`<span class="sh-rowmore" data-a="menu:item,${key}" title="More">${I.more}</span>` : '';

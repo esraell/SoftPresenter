@@ -183,6 +183,15 @@
     ok(`these keys were there to press (${pressable})`, pressable === 6 || (phone && pressable > 0)); app.still = false; state.cue = null; state.picked = { deck: null, set: [] };
     key('Tab'); q('#outAudience').focus(); if (has(q('#outAudience'))) { q('#outAudience').click(); await wait(40); ok('a key reached with Tab keeps the keyboard', has(q('#outAudience'))); q('#outAudience').blur(); } if (state.sheet) closeSheet(); if (phone) click('phTab:' + was);
   }));
+  await run('A drag never leaves the page standing still', () => atComputer(async app => {
+    app.put(['A', 'B']); await app.read('A'); click('src:lib,all'); await until(() => !!REMOTE.library && librarySongs().length === 2); const read = () => until(() => decks()[0] && decks()[0].song.loaded && !REMOTE.waiting.size), id = t => librarySongs().find(s => s.title === t).id;
+    click(`openSong:${id('Y')}`); await read(); await wait(40); const row = q(`#left [data-drag="song:${id('Y')}"]`), ev = (type, on) => on.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true }));
+    ev('dragstart', row); ok('a song is dragged', !!dragging && dragging.el === row); app.library(); await read(); await wait(60); ok('the library is read again meanwhile: what is dragged stays on the page', row.isConnected);
+    app.listed = ['X', 'Y', 'A']; app.library(); await until(() => librarySongs().length === 3 && !REMOTE.waiting.size); await wait(40);
+    // it is taken off the page all the same, so its end never reaches it
+    row.remove(); ev('dragend', row); ok('its end is not told then', !!dragging); $('slides').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); $('slides').dispatchEvent(new PointerEvent('pointerup', { bubbles: true })); await wait(60);
+    const left = !!dragging; if (left) { dragging = null; render(); } ok('the next press ends it, and the page is drawn again', !left && !document.body.classList.contains('is-dragging') && all('#left [data-a^="openSong:"]').length === 3);
+  }));
   await run('The slides stay where they are scrolled to while a song is read again', () => atComputer(async app => {
     const was = state.phTab, phone = matchMedia(PH_QUERY).matches, id = n => `41${String(n + 10).padStart(6, '0')}-0000-4000-8000-000000000000`, tile = `[data-a="go:ru${app.uid('A')},20"]`, box = $('slides'), at = { bubbles: true, cancelable: true, button: 0, detail: 1 };
     app.songs.A = [...Array(30)].map((_, n) => ({ id: id(n), group: `Verse ${n + 1}`, words: `A ${n + 1}` })); app.put(['A', 'B']); await app.read('A'); await app.read('B'); if (phone) click('phTab:slides'); await wait(60);

@@ -52,7 +52,7 @@ let lifted = 0;      // the timer that runs from the release on
 // the Clear keys once clicked, as pressing them again does no harm, until a slide is marked for Enter (chosen, in core.js).
 const pointerGone = clicked => { let key = pointerEl && pointerEl.closest && pointerEl.closest('button, summary, a, [role="button"]'); if (key && clicked === true && key.matches(STEP_KEYS)) key = null; clearTimeout(lifted); lifted = 0; pointerHeld = false; pointerEl = null;
   setTimeout(() => { if (key && document.activeElement === key) key.blur(); flushRender(); }, 0); };
-document.addEventListener('pointerdown', e => { clearTimeout(lifted); lifted = 0; pointerHeld = true; pointerEl = e.target; }, true);
+document.addEventListener('pointerdown', e => { if (dragging) dragOver(); clearTimeout(lifted); lifted = 0; pointerHeld = true; pointerEl = e.target; }, true);
 document.addEventListener('pointerup', e => { clearTimeout(lifted); lifted = setTimeout(pointerGone, e.pointerType === 'touch' || e.pointerType === 'pen' ? CLICK_COMES : 0); }, true);
 document.addEventListener('click', () => { if (lifted) pointerGone(true); }, true);      // before the click does anything: what it changes is drawn at once
 document.addEventListener('pointercancel', pointerGone, true); window.addEventListener('blur', pointerGone);
