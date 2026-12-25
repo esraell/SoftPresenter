@@ -6786,7 +6786,7 @@ pub fn right_column(
         // The open box under a video's row moves what is under it down by its height, and nothing
         // over it.
         let wide = column.width() - 2.0 * RIGHT_INSET - VIDEO_ROWS_IN;
-        let fold = video_fold_room(state, wide);
+        let fold = video_fold_room(ui.ctx(), state, wide);
         let block = preview_block_height(column.width(), shape.narrow);
         let page = crate::small_window::RightPage::new(block, fold, 6 / in_a_row);
         note_row(ui, row_holds(show, state));
@@ -7199,11 +7199,8 @@ fn preview_block(
     let PreviewRoom { block, picture: picture_tall, narrow, fold } = room;
     let on = show.output_enabled();
     let on_screen = anything_shows && on;
-    let fold = fold.unwrap_or_else(|| video_fold_room(state, block.width() - VIDEO_ROWS_IN));
+    let fold = fold.unwrap_or_else(|| video_fold_room(ui.ctx(), state, block.width() - VIDEO_ROWS_IN));
     let whole = block.with_max_y(block.max.y + fold);
-    // Its picture, its time left and its meters are kept going for as long as any of it is in
-    // sight.
-    state.preview_painted = ui.is_rect_visible(whole);
     ui.painter().rect_filled(whole, 13.0, Color32::BLACK);
     let inner = block.shrink(10.0);
 
@@ -7277,6 +7274,9 @@ fn preview_block(
     let room = Rect::from_min_size(pos2(inner.min.x, block.min.y + 46.0), vec2(inner.width(), picture_tall));
     let tall = room.height().min(room.width() * 9.0 / 16.0);
     let picture = Rect::from_center_size(room.center(), vec2((tall * 16.0 / 9.0).round(), tall));
+    // Scrolled out of sight, neither the picture nor what is under it has the window drawn again.
+    state.preview_painted = ui.is_rect_visible(picture);
+    state.preview_words_painted = ui.is_rect_visible(whole.with_min_y(room.max.y));
     const CORNER: f32 = 6.0;
     ui.painter().rect_filled(picture, CORNER, Color32::BLACK);
     // While the output fades from one picture to the next, so does this.
@@ -7288,7 +7288,7 @@ fn preview_block(
         let veil = if fading { Color32::WHITE.gamma_multiply(preview.amount.clamp(0.0, 1.0)) } else { Color32::WHITE };
         egui::Image::from_texture((texture, picture.size())).corner_radius(CORNER).tint(veil).paint_at(ui, picture);
     }
-    if fading {
+    if fading && state.preview_painted {
         ui.ctx().request_repaint();
     }
     // What the operator must know is said over the picture, so nothing under it moves.
@@ -7349,7 +7349,7 @@ fn preview_block(
     // one number that matters for it, and its second line goes where "Next:" goes.
     let now = std::time::Instant::now();
     let media = crate::media_readout::of(show, state, now);
-    if let Some(wake) = media.as_ref().and_then(|media| media.wake) {
+    if let Some(wake) = media.as_ref().and_then(|media| media.wake).filter(|_| state.preview_words_painted) {
         // A video input's time on screen counts on once a second.
         ui.ctx().request_repaint_after(wake);
     }
@@ -7539,7 +7539,7 @@ fn preview_rows(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, row: Rect
         let handle = Rect::from_min_size(pos2(row.min.x, row.max.y + VIDEO_GAP), vec2(row.width(), VIDEO_HANDLE));
         let open = fold > 0.0;
         let mut asked = video_row(ui, video, row).filter(|_| for_row);
-        let form = video_box_form(row.width());
+        let form = video_box_form(ui.ctx(), row.width());
         let toggled = video_handle(ui, video, of.then(video.end_action), video_shown_at(ui, video), handle, open);
         if open {
             let panel = Rect::from_min_size(handle.left_bottom(), vec2(handle.width(), fold - VIDEO_FOLD_BELOW));
@@ -7760,7 +7760,9 @@ fn settle_page(
         if !line_alone {
             kept.box_changed = Some(now);
         }
-        if (before + grown - to).abs() > 0.5 {
+        // Part of the box was in sight, its bar over the top edge: what is over the bar comes there.
+        let in_part = box_over_the_top && !line_alone && before < page.open_box + kept.fold;
+        if (before + grown - to).abs() > 0.5 || in_part {
             let first =
                 kept.moved.filter(|moved| keys_fresh(moved.at, now) && pointer_still(moved.pointer, kept.pointer));
             let moved = first.unwrap_or(KeysMoved { at: now, pointer: kept.pointer, keys: kept.keys, all: false });
@@ -8127,6 +8129,8 @@ const VIDEO_FOLD_HEIGHT: f32 = 2.0 * VIDEO_FOLD_PADDING
 /// In a column narrower than the usual one, the captions of AT THE END, JUMP and the points stand on a
 /// line of their own over their keys ([`VideoBoxForm::Narrow`]).
 const VIDEO_CAPTION_ROW: f32 = 12.0;
+/// The line a point's time has of its own in [`VideoBoxForm::Narrowest`].
+const VIDEO_TIME_LINE: f32 = 13.0;
 const VIDEO_CAPTION_OVER: f32 = VIDEO_CAPTION_ROW + 3.0;
 /// The line at the box's foot while a point is set, with the key that plays the whole video again.
 const VIDEO_RESET_LINE: f32 = VIDEO_FOLD_GAP + VIDEO_KEYS_ROW;
@@ -8156,15 +8160,19 @@ enum VideoBoxForm {
     /// In a column narrower than the usual one: a name stands beside a value or a fader, and over a
     /// row of keys, those as wide as each other.
     Narrow,
+    /// In one so narrow that a point's caption and a time of hours don't fit over its key side by
+    /// side: that time has a line of its own under its caption.
+    Narrowest,
 }
 
 /// How tall the box is for `video` in this form: without AT THE END while a media playlist
 /// decides how the video ends, and with the line for the whole video while a point is set.
 fn video_fold_height(video: &crate::home::VideoLive, form: VideoBoxForm) -> f32 {
-    let over = if form == VideoBoxForm::Narrow { VIDEO_CAPTION_OVER } else { 0.0 };
+    let over = if form == VideoBoxForm::Design { 0.0 } else { VIDEO_CAPTION_OVER };
+    let times = if form == VideoBoxForm::Narrowest { VIDEO_TIME_LINE } else { 0.0 };
     let end = if video.in_playlist { -VIDEO_KEYS_ROW - VIDEO_FOLD_GAP } else { over };
     let reset = if video_points_set(video) { VIDEO_RESET_LINE } else { 0.0 };
-    VIDEO_FOLD_HEIGHT + end + 2.0 * over + reset
+    VIDEO_FOLD_HEIGHT + end + 2.0 * over + times + reset
 }
 
 /// Whether the video starts or ends anywhere but at its own start and end.
@@ -8205,19 +8213,28 @@ fn video_point_words() -> ([&'static str; 2], [&'static str; 2]) {
     )
 }
 
-/// The form of the video's box, `wide` across: by the width alone, so a video starting, ending or
-/// changing never changes it.
-fn video_box_form(wide: f32) -> VideoBoxForm {
+/// The form of the video's box, `wide` across: by the width and the captions' words alone, so a video
+/// starting, ending or changing never changes it.
+fn video_box_form(ctx: &egui::Context, wide: f32) -> VideoBoxForm {
     let usual = RIGHT_WIDTH - 2.0 * RIGHT_INSET - VIDEO_ROWS_IN;
-    if wide >= usual - 0.01 { VideoBoxForm::Design } else { VideoBoxForm::Narrow }
+    if wide >= usual - 0.01 {
+        return VideoBoxForm::Design;
+    }
+    let half = (wide - 2.0 * VIDEO_FOLD_PADDING - VIDEO_POINT_GAP) / 2.0;
+    let time = spaced_in(ctx, "00:00:00", fixed(VIDEO_POINT_TIME), TEXT_DIM, 0.0).size().x;
+    let fits = |caption: &str| {
+        let caption = spaced_in(ctx, &caption.to_uppercase(), video_point_font(), TEXT_FAINT, 0.6);
+        caption.size().x + VIDEO_POINT_GAP + time <= half
+    };
+    if video_point_words().0.into_iter().all(fits) { VideoBoxForm::Narrow } else { VideoBoxForm::Narrowest }
 }
 
 /// How much room the open box wants under the preview: the box whole, `wide` across, and the
 /// room under it.
-fn video_fold_room(state: &HomeState, wide: f32) -> f32 {
+fn video_fold_room(ctx: &egui::Context, state: &HomeState, wide: f32) -> f32 {
     match (row_video(state), &state.input_live) {
         (Some((_, video)), _) if state.video_controls_open && !state.identify => {
-            video_fold_height(video, video_box_form(wide)) + VIDEO_FOLD_BELOW
+            video_fold_height(video, video_box_form(ctx, wide)) + VIDEO_FOLD_BELOW
         }
         // A video input's stats box, in the same place.
         (None, Some(live)) if state.input_stats_open && !state.identify && state.test_picture().is_none() => {
@@ -8574,14 +8591,15 @@ fn video_box_rows(panel: Rect, at_the_end: bool, reset: bool, form: VideoBoxForm
         top += tall + VIDEO_FOLD_GAP;
         row
     };
-    let keys = VIDEO_KEYS_ROW + if form == VideoBoxForm::Narrow { VIDEO_CAPTION_OVER } else { 0.0 };
+    let keys = VIDEO_KEYS_ROW + if form == VideoBoxForm::Design { 0.0 } else { VIDEO_CAPTION_OVER };
+    let times = if form == VideoBoxForm::Narrowest { VIDEO_TIME_LINE } else { 0.0 };
     VideoBoxRows {
         file: next(VIDEO_FILE_ROW),
         gone: next(VIDEO_GONE_ROW),
         at_the_end: at_the_end.then(|| next(keys)),
         jump: next(keys),
         volume: next(VIDEO_VOLUME_ROW),
-        points: next(keys),
+        points: next(keys + times),
         reset: reset.then(|| next(VIDEO_KEYS_ROW)),
     }
 }
@@ -8647,7 +8665,7 @@ fn video_controls(
     let corner = egui::CornerRadius { nw: 0, ne: 0, sw: 8, se: 8 };
     ui.painter().rect(panel, corner, Color32::from_gray(16), Stroke::new(1.0, VIDEO_EDGE), StrokeKind::Inside);
     let id = ui.scope_id().with("video fold");
-    let narrow = form == VideoBoxForm::Narrow;
+    let narrow = form != VideoBoxForm::Design;
     let rows = video_box_rows(panel, !video.in_playlist, video_points_set(video), form);
     // In the narrow form what stands beside FILE, GONE and VOLUME begins at one place.
     let captions = if narrow {
@@ -8766,7 +8784,7 @@ fn video_controls(
         ui,
         rows.points,
         id,
-        narrow,
+        form,
         [
             (
                 starts_at,
@@ -8897,6 +8915,8 @@ const VIDEO_END_KEYS: (f32, f32) = (5.0, 9.0);
 const VIDEO_JUMP_KEYS: (f32, f32) = (6.0, 4.0);
 /// The room between the parts of the points' row.
 const VIDEO_POINT_GAP: f32 = 6.0;
+/// How large a point's time is set in a narrow box.
+const VIDEO_POINT_TIME: f32 = 11.0;
 
 /// The room between a row's keys and either side of their words (`usual`): in the narrow form, the
 /// least that leaves the words clear, so that the keys are as wide as each other.
@@ -8911,36 +8931,34 @@ fn video_point_font() -> FontId {
 
 /// The box's row for the video's points, as the design has it: STARTS AT over its time, START HERE,
 /// ENDS AT over its time, END HERE (`points`: each caption and time; `keys`: each key's words, its
-/// hint and whether it can be used). The two keys share the room the rest leaves. In the narrow form
-/// each has half the row: its caption and time on a line, over its key.
+/// hint and whether it can be used). The two keys share the room the rest leaves. In the narrow forms
+/// each has half the row: its caption and time over its key, on one line or on two.
 fn video_points(
     ui: &egui::Ui,
     row: Rect,
     id: egui::Id,
-    narrow: bool,
+    form: VideoBoxForm,
     points: [(&str, String, &str); 2],
     keys: [(&str, &str, bool); 2],
 ) -> Option<crate::home::VideoRequest> {
     use crate::home::VideoRequest;
     const GAP: f32 = VIDEO_POINT_GAP;
     let half = (row.width() - GAP) / 2.0;
+    let narrow = form != VideoBoxForm::Design;
+    // The caption and its time on one line; else the time under it.
+    let one_line = form == VideoBoxForm::Narrow;
     let parts = points.map(|(caption, time, about)| {
-        let time = spaced(ui, &time, fixed(if narrow { 11.0 } else { 13.0 }), TEXT_DIM, 0.0);
-        let caption = if narrow {
-            // (Cut short only by a time over an hour in the narrowest column.)
-            let room = half - time.size().x - 3.0;
-            spaced_within(ui, &caption.to_uppercase(), video_point_font(), TEXT_FAINT, 0.6, room)
-        } else {
-            spaced(ui, &caption.to_uppercase(), video_point_font(), TEXT_FAINT, 0.6)
-        };
+        let time = spaced(ui, &time, fixed(if narrow { VIDEO_POINT_TIME } else { 13.0 }), TEXT_DIM, 0.0);
+        let caption = spaced(ui, &caption.to_uppercase(), video_point_font(), TEXT_FAINT, 0.6);
         (caption, time, about)
     });
     // Where each point's caption and time are, and its key.
     let places: [(Rect, Rect); 2] = if narrow {
+        let time_line = if one_line { 0.0 } else { VIDEO_TIME_LINE };
         [row.min.x, row.max.x - half].map(|x| {
             let part = Rect::from_min_size(pos2(x, row.min.y), vec2(half, row.height()));
-            let key = Rect::from_min_size(pos2(x, row.min.y + VIDEO_CAPTION_OVER), vec2(half, 26.0));
-            (part.with_max_y(row.min.y + VIDEO_CAPTION_ROW), key)
+            let key = Rect::from_min_size(pos2(x, row.min.y + VIDEO_CAPTION_OVER + time_line), vec2(half, 26.0));
+            (part.with_max_y(row.min.y + VIDEO_CAPTION_ROW + time_line), key)
         })
     } else {
         let wide = [0, 1].map(|at| parts[at].0.size().x.max(parts[at].1.size().x));
@@ -8958,9 +8976,8 @@ fn video_points(
         parts.into_iter().zip(places).zip(keys).zip([VideoRequest::MarkStart, VideoRequest::MarkEnd])
     {
         let middle = part.center().y;
-        if narrow {
-            let after = (caption.size().x + GAP).min(part.width() - time.size().x);
-            let after = pos2(part.min.x + after, middle - time.size().y / 2.0);
+        if one_line {
+            let after = pos2(part.min.x + caption.size().x + GAP, middle - time.size().y / 2.0);
             ui.painter().galley(pos2(part.min.x, middle - caption.size().y / 2.0), caption, TEXT_FAINT);
             ui.painter().galley(after, time, TEXT_DIM);
         } else {
@@ -12171,13 +12188,8 @@ pub mod tests {
         let video = crate::home::VideoLive { duration: Some(100.0), ..announced_video("Walk-in") };
         // As the window system's touches reach the window: each with the pointer it stands for.
         let finger = |at: egui::Pos2, phase: egui::TouchPhase| {
-            let touch = Event::Touch {
-                device_id: egui::TouchDeviceId(1),
-                id: egui::TouchId(1),
-                phase,
-                pos: at,
-                force: None,
-            };
+            let touch =
+                Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(1), phase, pos: at, force: None };
             match phase {
                 egui::TouchPhase::Start => vec![touch, Event::PointerMoved(at), press(at, true)],
                 egui::TouchPhase::Move => vec![touch, Event::PointerMoved(at)],
@@ -15705,7 +15717,7 @@ pub mod tests {
                             };
                             let output = ctx.run_ui(raw, |ui| {
                                 video_row(ui, video, row);
-                                form = video_box_form(wide);
+                                form = video_box_form(ui.ctx(), wide);
                                 let tall = video_fold_height(video, form);
                                 panel = Rect::from_min_size(pos2(20.0, 60.0), vec2(wide, tall));
                                 video_controls(ui, video, 100, panel, form);
@@ -15750,6 +15762,13 @@ pub mod tests {
                                 words
                             };
                             assert!(texts.iter().any(|(said, _)| *said == words.to_uppercase()), "{what}: {words}");
+                        }
+                        // So are STARTS AT and ENDS AT, and their times, though of hours: over each
+                        // other or side by side, never cut.
+                        let (from, to) = video.bounds();
+                        let times = [from, to.expect("its length")].map(video_clock);
+                        for words in video_point_words().0.map(str::to_uppercase).iter().chain(&times) {
+                            assert!(texts.iter().any(|(said, _)| said == words), "{what}: {words}: {texts:?}");
                         }
                         for (at, (said, place)) in texts.iter().enumerate() {
                             assert!(panel.contains_rect(*place), "{what}: {said} {place:?} in {panel:?}");
@@ -15855,7 +15874,7 @@ pub mod tests {
                             }
                             let moved = tops[1] - tops[0];
                             let wide = ctx.read_response(egui::Id::unique("clear all")).expect("drawn").rect.width();
-                            let fold = video_fold_height(video, video_box_form(wide - VIDEO_ROWS_IN));
+                            let fold = video_fold_height(video, video_box_form(&ctx, wide - VIDEO_ROWS_IN));
                             let fold = fold + VIDEO_FOLD_BELOW;
                             assert!((moved - fold).abs() < 0.01, "{language:?} {size:?}: moved {moved}, not {fold}");
                             opened.push(tops[1]);
@@ -15976,7 +15995,7 @@ pub mod tests {
                         let rows = if of_input {
                             crate::video_inputs::stats_height(&input)
                         } else {
-                            video_fold_height(&announced_video("Walk-in.mp4"), video_box_form(at.width()))
+                            video_fold_height(&announced_video("Walk-in.mp4"), video_box_form(&ctx, at.width()))
                         };
                         assert!((sheet.height() - rows).abs() < 0.01, "{what}: {sheet:?} for {rows}");
                         let closed = look(false, vec![]);
@@ -16427,6 +16446,8 @@ pub mod tests {
         /// What was asked since it was last read, and how soon the last frame asked for another.
         commands: Vec<Command>,
         again: Option<std::time::Duration>,
+        /// Whether the screens are in the middle of a fade.
+        fading: bool,
         /// What the last frame drew: the preview's picture, the open box whole, and every piece of
         /// text with whether all of it is in sight.
         picture: Option<Rect>,
@@ -16453,6 +16474,7 @@ pub mod tests {
                 time: 0.0,
                 commands: vec![],
                 again: None,
+                fading: false,
                 picture: None,
                 sheet: None,
                 texts: vec![],
@@ -16498,7 +16520,8 @@ pub mod tests {
             let mut asked = Vec::new();
             let output = self.ctx.run_ui(raw, |ui| {
                 toolbar(ui, &self.show, &mut self.state, &mut asked);
-                let preview = crate::home::Preview { amount: 1.0, ..Default::default() };
+                let amount = if self.fading { 0.5 } else { 1.0 };
+                let preview = crate::home::Preview { amount, ..Default::default() };
                 right_column(ui, &self.show, &mut self.state, preview, &mut asked, |ui, state| {
                     crate::live_tabs::live_tabs(ui, &self.show, state, &mut |_| None);
                 });
@@ -17032,6 +17055,55 @@ pub mod tests {
             side.draw(vec![touch(egui::TouchPhase::Start, target), Event::PointerMoved(target), press(target, true)]);
             side.draw(vec![touch(egui::TouchPhase::End, target), press(target, false), Event::PointerGone]);
             assert_eq!(side.commands, vec![], "a tap as it runs out, from {what}");
+        }
+    }
+
+    /// Scrolled out of sight, the preview's picture doesn't have the window drawn for it, not in the
+    /// middle of a fade either; nor do the time left and the meters under it, once those are.
+    #[test]
+    fn a_preview_scrolled_out_of_sight_asks_for_no_drawing() {
+        let mut side = RightSide::with_video(1.0, vec2(1280.0, 800.0), true);
+        let painted = |side: &RightSide| (side.state.preview_painted, side.state.preview_words_painted);
+        assert_eq!(painted(&side), (true, true));
+        side.point_beside();
+        // Down to the box's own top: the picture is over the edge, the box in sight.
+        let bar = side.key(egui::Id::unique("video controls")).rect;
+        side.turn(bar.min.y - TOP_BAR);
+        side.rest();
+        assert_eq!(painted(&side), (false, true), "the box alone");
+        side.to_the_end(true);
+        assert_eq!(painted(&side), (false, false), "the list alone");
+        side.fading = true;
+        (0..30).for_each(|_| side.draw(vec![]));
+        assert!(side.again.is_none_or(|again| again > Duration::from_millis(50)), "a fade: {:?}", side.again);
+        side.to_the_end(false);
+        assert_eq!(painted(&side), (true, true), "back");
+        assert!(side.again.is_some_and(|again| again <= Duration::from_millis(50)), "the fade is drawn");
+    }
+
+    /// The box in sight in part, its bar over the top edge: as its video ends, what is over the bar
+    /// comes where its keys were, and a press just then asks nothing of it.
+    #[test]
+    fn a_video_that_ends_with_its_box_in_sight_in_part_leaves_nothing_to_press_there() {
+        let mut side = RightSide::with_video(1.0, vec2(1280.0, 800.0), true);
+        side.show.apply(Command::GoTo(SlideRef { presentation: 0, slide: 0 }));
+        side.rest();
+        side.point_beside();
+        for by in [15.0, 45.0, 75.0, 105.0, 135.0] {
+            side.state.video_live = Some(announced_video("Walk-in.mp4"));
+            side.point_beside();
+            side.to_the_end(false);
+            let bar = side.key(egui::Id::unique("video controls")).rect;
+            side.turn(bar.max.y - TOP_BAR + 40.0);
+            side.rest();
+            let at = pos2(bar.center().x, TOP_BAR + by);
+            side.draw(vec![Event::PointerMoved(at)]);
+            (side.state.menu_asked, side.state.video_request) = (None, None);
+            side.state.video_live = None;
+            side.draw(vec![]);
+            side.draw(vec![]);
+            assert_eq!(side.press_here(at), vec![], "{by}");
+            assert!(side.state.menu_asked.is_none() && side.state.video_request.is_none(), "{by}");
         }
     }
 
