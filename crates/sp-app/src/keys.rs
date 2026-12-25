@@ -396,7 +396,7 @@ pub fn frame(ctx: &egui::Context, state: &mut HomeState, voxlive: bool) -> Optio
             .iter()
             .position(|key| pressed_tab(input, *key));
         if let Some(tab) = numbered.filter(|tab| *tab < tabs) {
-            state.live_tab = tab;
+            state.open_tab(tab);
             state.numbers = Some(Numbers { of: NumbersOf::Tab, since: now, picked: None });
         }
         if pressed(input, Key::M, true) {
@@ -1115,6 +1115,7 @@ mod tests {
         let mut state = HomeState::default();
         press(&ctx, &mut state, 1.0, Key::Num4, egui::Modifiers::ALT);
         assert_eq!(state.live_tab, 3, "Macros");
+        assert!(state.tools_asked, "and it comes into sight");
         assert!(Numbers::showing(&state.numbers, NumbersOf::Tab));
         // Then 2 picks the second macro, for that frame only, and the numbers stay.
         press(&ctx, &mut state, 2.0, Key::Num2, egui::Modifiers::NONE);

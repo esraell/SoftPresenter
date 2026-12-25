@@ -6806,7 +6806,8 @@ pub fn right_column(
             .min_scrolled_height(0.0)
             .content_margin(0.0);
         let id = ui.make_persistent_id(egui::IdSalt::new("right side"));
-        if let Some(to) = settle_page(ui, &page, fold, column, state.live_tab) {
+        let asked = std::mem::take(&mut state.tools_asked);
+        if let Some(to) = settle_page(ui, &page, fold, column, state.live_tab, asked) {
             area = scroll_at(ui, id, area, to);
         }
         if let Some(to) = scrolled_for_a_picture() {
@@ -7698,6 +7699,9 @@ fn settle_page(
         lists: [0.0; COLUMN_TABS],
         tab_tall: [None; COLUMN_TABS],
         keys: [(Rect::NOTHING, Command::ClearAll); 7],
+/// - The tools were asked for (`asked`: a tab opened by anything but its own key): the page goes only as
+///   far as it takes to have the tab's first nine cards in sight, those that can be numbered, and the list
+///   is at its top.
         pointer: None,
         moved: None,
         motion: None,
@@ -7705,6 +7709,7 @@ fn settle_page(
         focus: None,
     });
     kept.pointer = pointer.or(kept.pointer);
+    asked: bool,
     let before = kept.scrolled;
     let grown = page.stops_at() - kept.stops_at;
     let box_over_the_top = before > page.open_box;
@@ -7719,7 +7724,11 @@ fn settle_page(
         }
         kept.tab = tab;
     }
-    if (another_tab || grown.abs() > 0.01)
+    if asked {
+        let tall = kept.tab_tall.get(tab).copied().flatten().unwrap_or(TOOLS_NUMBERED).min(TOOLS_NUMBERED);
+        to = to.max(page.tools + tall - column.height()).min(page.stops_at());
+    }
+    if (another_tab || asked || grown.abs() > 0.01)
         && let Some(Some(tall)) = kept.tab_tall.get(tab)
     {
         to = to.min(page.tools + tall - column.height());
@@ -8055,6 +8064,8 @@ fn playing_line(
     let font = FontId::proportional(12.0);
     let key_wide = ui.painter().layout_no_wrap(key.to_owned(), font.clone(), TEXT).size().x + 18.0;
     let button = Rect::from_min_size(pos2(row.max.x - key_wide, row.center().y - 13.0), vec2(key_wide, 26.0));
+/// How much of the page the tab keys, the tab's heading and nine of its tallest cards take.
+const TOOLS_NUMBERED: f32 = 77.0 + 36.0 + 9.0 * 85.0 + RIGHT_INSET;
     let response = ui.interact(button, egui::Id::unique(("playing line", what)), Sense::click());
     let fill = if response.hovered() { BUTTON_HOVER } else { Color32::from_rgb(0x1e, 0x1e, 0x1e) };
     ui.painter().rect_filled(button, 13.0, fill);

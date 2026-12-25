@@ -967,6 +967,8 @@ pub struct HomeState {
     /// The tab open under the Program panel: 0 Timers, 1 Messages, 2 Props, 3 Macros, 4 Stage,
     /// 5 Audio.
     pub live_tab: usize,
+    /// The tools are to come into sight in the right column, which clears it ([`Self::open_tab`]).
+    pub tools_asked: bool,
     /// The timers, and true when their settings have changed and are to be saved.
     pub timers: Vec<crate::timers::Timer>,
     pub live_values: crate::live_values::LiveValues,
@@ -3545,6 +3547,7 @@ impl Default for HomeState {
             prop_name_focus: false,
             prop_rename: None,
             live_tab: 0,
+            tools_asked: false,
             timers: Vec::new(),
             live_values: Default::default(),
             timers_changed: false,
@@ -3702,6 +3705,13 @@ impl HomeState {
 
     pub fn screens_settings_open(&self) -> bool {
         self.preferences_open && self.preferences_pane == Pane::Screens
+    }
+
+    /// Opens a tool tab, as anything but its own key does (a key of the keyboard, the View menu, the ready
+    /// sheet): it comes into sight too, also when it was open already.
+    pub fn open_tab(&mut self, tab: usize) {
+        self.live_tab = tab;
+        self.tools_asked = true;
     }
 
     pub fn open_settings_at(&mut self, pane: Pane) {

@@ -19787,12 +19787,12 @@ impl App {
                     state.open_words(song, || sp_model::to_song_text(presentation));
                 }
             }
-            A::TimersTab => state.live_tab = 0,
-            A::MessagesTab => state.live_tab = 1,
-            A::PropsTab => state.live_tab = 2,
-            A::MacrosTab => state.live_tab = 3,
-            A::StageTab => state.live_tab = 4,
-            A::AudioTab => state.live_tab = 5,
+            A::TimersTab => state.open_tab(0),
+            A::MessagesTab => state.open_tab(1),
+            A::PropsTab => state.open_tab(2),
+            A::MacrosTab => state.open_tab(3),
+            A::StageTab => state.open_tab(4),
+            A::AudioTab => state.open_tab(5),
             A::MediaBin => state.media_hidden = !state.media_hidden,
             A::ShowLiveSong => {
                 // The song on screen, chosen in the Service view; a passage a command put up, on
