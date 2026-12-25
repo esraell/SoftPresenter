@@ -531,7 +531,8 @@ function runKeyAction(does, e) {
   if (does === 'addToPlaylist') { took(); const pl = front();
     if (phBOpen()) return A.brAdd([]), true;
     if (state.mode === 'bible') return A.bibleAdd([pl.id]), true;
-    if (state.mode === 'show' && state.src.type === 'lib' && state.openSong) { const sg = songById(state.openSong); mutate(() => { pl.items.push({ id: newId('it'), kind: 'song', song: sg.id }); }); toast(`Added ${sg.title} to ${pl.name}.`); return true; }
+    if (state.mode === 'show' && state.src.type === 'lib' && state.openSong) { const sg = songById(state.openSong); if (!sg) return true;      // the open one was deleted at the computer
+      mutate(() => { pl.items.push({ id: newId('it'), kind: 'song', song: sg.id }); }); toast(`Added ${sg.title} to ${pl.name}.`); return true; }
     refuse('Open a song in a library, or a passage in Bible, to add it to the playlist'); return true; }
   if (does === 'removeFromPlaylist') { took(); if (state.mode === 'show' && !phBOpen() && state.src.type === 'pl' && itemSel().length) removeItems(itemSel()); else refuse('Pick an item in the playlist to take it out'); return true; }
   if (does === 'goBible') { took(); A.mode(['bible']); return true; }
