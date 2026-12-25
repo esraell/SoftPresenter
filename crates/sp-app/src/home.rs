@@ -733,6 +733,8 @@ pub struct HomeState {
     pub page_finder: crate::find::Finder<crate::find::PageFound>,
     /// How the computer writes the time of day, for the clock in the bar along the top.
     pub clock: crate::clock::SystemClock,
+    /// Whether the bar's clock shows its seconds on this computer (`clock::shows_seconds`).
+    pub clock_seconds: bool,
     /// Whether nobody can see the window, minimised or covered as it is: the bar's clock doesn't
     /// have it drawn each second then.
     pub window_hidden: bool,
@@ -3408,6 +3410,7 @@ impl Default for HomeState {
             finder: crate::find::Finder::default(),
             page_finder: crate::find::Finder::new(crate::find::search_page),
             clock: crate::clock::SystemClock::default(),
+            clock_seconds: true,
             window_hidden: false,
             reflow: None,
             reflow_from: None,

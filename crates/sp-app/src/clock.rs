@@ -18,6 +18,23 @@ use sp_model::{ClockFormat, ClockHours};
 /// ask for another at once.
 pub const LATE: Duration = Duration::from_millis(5);
 
+/// Whether the clock in the bar shows its seconds on this computer, for which the window is drawn
+/// once a second: everywhere but where the window is drawn in software. Asked once, as the app
+/// starts, so the clock never changes its form meanwhile.
+///
+/// Testing aid: SOFTPRESENTER_CLOCK_SECONDS=1 or 0 has them shown or left out, whatever draws.
+pub fn shows_seconds(drawn_in_software: bool) -> bool {
+    seconds_by(crate::testing_aids::var("SOFTPRESENTER_CLOCK_SECONDS").as_deref(), drawn_in_software)
+}
+
+fn seconds_by(asked: Option<&str>, drawn_in_software: bool) -> bool {
+    match asked {
+        Some("1") => true,
+        Some("0") => false,
+        _ => !drawn_in_software,
+    }
+}
+
 /// How long after `now` the window is drawn for its clock while it shows: [`LATE`] after the next
 /// second begins, so never at once.
 pub fn until_next_second(now: jiff::civil::Time) -> Duration {
@@ -25,7 +42,8 @@ pub fn until_next_second(now: jiff::civil::Time) -> Duration {
         + LATE
 }
 
-/// How long after `now` the window is drawn for its clock while nobody can see it: [`LATE`] after
+/// How long after `now` the window is drawn for its clock while nobody can see it, or for one
+/// without seconds: [`LATE`] after
 /// the next minute begins, so never at once, whatever the time. The time is asked anew at every
 /// drawing, so a clock set anew, daylight saving or a computer that slept are right again at the
 /// next one, a minute later at most.
@@ -498,6 +516,13 @@ impl SystemClock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_bars_clock_leaves_its_seconds_out_only_where_the_window_is_drawn_in_software() {
+        assert!(seconds_by(None, false));
+        assert!(!seconds_by(None, true));
+        assert_eq!((seconds_by(Some("1"), true), seconds_by(Some("0"), false)), (true, false));
+    }
 
     #[test]
     fn the_figures_are_written_on_either_clock() {
