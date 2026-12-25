@@ -11148,7 +11148,7 @@ function brDraw() {
   const m = phBR();
   if (!$('brBody')) {
     put('slides', html`<div class="bn-top"><div class="reader-h bi-head bn-head br-head"><div class="bi-look"><input class="field" id="bRef" placeholder="John 3:16 · Пс 22 · or words" autocomplete="off" spellcheck="false" enterkeyhint="search" aria-label="A book, chapter and verse"></div><span id="brKeys" class="br-keys"></span></div><div id="brHead"></div><div id="brSays"></div></div><div id="brBody"></div>`);
-    brNow.drawn = null; brNow.up = brNow.was = phBUp(); $('bRef').value = m.typed || (m.found ? m.found.passage : ''); $('bRef').addEventListener('input', () => { phBSet($('bRef').value); brDraw(); }); }
+    brNow.drawn = brNow.refs = null; brNow.up = brNow.was = phBUp(); $('bRef').value = m.typed || (m.found ? m.found.passage : ''); $('bRef').addEventListener('input', () => { phBSet($('bRef').value); brDraw(); }); }
   phBMind(m); brRead(); brSpent(m);
   const f = m.found, looking = !!m.want, ready = phBReady(), pl = frontPl(), nx = phBNext(), other = !!f && phBTyped() !== f.passage;
   phBPart('brKeys', [looking && phBTyped() === m.want.ref, looking, B().lists, B().view, ready, pl && pl.id], () => html`<button class="btn" data-a="phBLook" ${{ disabled: looking && phBTyped() === m.want.ref }}>${looking ? 'Looking…' : 'Look Up'}</button>
@@ -11181,6 +11181,7 @@ function brHead(m, f, other) {
 }
 function brBody(m, f) {
   const held = pointerHeld && pointerEl && $('brBody').contains(pointerEl), up = phBUp(), rose = !!up && up !== brNow.up; if (!held || m.hits) brNow.up = up;
+  if (m.hits || !f) brNow.refs = null;      // something else stands here: the verses that come after it are new under a pointer, the same ones too
   if (m.hits) { const mixed = m.hits.verses.some(v => v.bible !== m.hits.verses[0].bible);
     return phBPart('brBody', ['hits', m.hits], () => { brNow.drawn = null; return html`${m.hits.verses.map((v, k) => html`<div class="bi-hit"><button class="verse" data-a="phBHit:${k}"><span class="v">${v.verse}${mixed ? html` ${v.bible}` : ''}</span><span class="t">${v.words}</span></button></div>`)}`; }); }
   // The verse under a finger is never drawn anew between its press and its click, or the click would be lost: drawn when it is let go
