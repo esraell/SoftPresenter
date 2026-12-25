@@ -1066,7 +1066,7 @@ B043C003V016\t43\t3\t16\tСлова для перевірки, і ще її сл
         std::fs::write(&waits, &good).unwrap();
         // Not moved yet, or it can't be: the one that reads is the Bible, once.
         let found: Vec<PathBuf> = installed_in(&folder).into_iter().map(|(path, _)| path).collect();
-        assert_eq!(found, [waits.clone()]);
+        assert_eq!(found, std::slice::from_ref(&waits));
         let mut trashed = Vec::new();
         settle(&waits, &mut takes(&mut trashed)).unwrap();
         assert_eq!(trashed, ["tb.spbible"], "the damaged one");
