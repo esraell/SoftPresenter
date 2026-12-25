@@ -2526,7 +2526,8 @@ struct Bringing<'a> {
 use load::import_key;
 
 /// Where the library (`songs`) has a song being imported already: the song `look` names (`have`,
-/// by [`import_key`]), else the one with its id (`ids`).
+/// by [`import_key`]), else the one with its id (`ids`). Never one deleted (`deleted`, by their
+/// places), which `have` leaves out already ([`App::import_compares_with`]).
 fn already_here(
     look: &(String, String),
     id: Uuid,
@@ -2534,11 +2535,13 @@ fn already_here(
     have: &HashMap<(String, String), usize>,
     ids: &std::collections::HashSet<Uuid>,
     songs: &[Arc<sp_model::Presentation>],
+    deleted: &[usize],
 ) -> Option<usize> {
+    let of_its_id = || songs.iter().enumerate().position(|(at, song)| song.id == id && !deleted.contains(&at));
     have.get(look)
         .or_else(|| other_keys.iter().find_map(|key| have.get(key)))
         .copied()
-        .or_else(|| ids.contains(&id).then(|| songs.iter().position(|s| s.id == id)).flatten())
+        .or_else(|| ids.contains(&id).then(of_its_id).flatten())
 }
 
 /// Whether a song's file is one of the library's own, in its Songs folder.
@@ -15113,7 +15116,8 @@ impl App {
             Some(Bring::AsWritten(_)) | None => load::Files::Untold,
         };
         let look = import_key(&song, &files);
-        if let Some(at) = already_here(&look, song.id, other_keys, have, ids, self.show.presentations()) {
+        let (songs, deleted) = (self.show.presentations(), self.removed_songs());
+        if let Some(at) = already_here(&look, song.id, other_keys, have, ids, songs, deleted) {
             done.problems.push(format!("{}{}", song.title, already()));
             done.first.get_or_insert(at);
             done.landed.push(at);
@@ -15156,8 +15160,9 @@ impl App {
             }
             return;
         }
-        // A song made from another file gets an id of its own, so the two are never mixed up.
-        if !load::is_song_file(path) {
+        // A song made from another file gets an id of its own, so the two are never mixed up. So does
+        // one whose id a song deleted had: its file is never the deleted one's, which may be there yet.
+        if !load::is_song_file(path) || ids.contains(&song.id) {
             song.id = Uuid::new_v4();
         }
         // A file that brings no pictures or videos with it shows only those of this computer.
@@ -26710,7 +26715,7 @@ mod tests {
         let mut landed = Vec::new();
         for read in &opened.songs {
             let look = import_key(&read.song, &load::Files::Bundle(read, &opened.files));
-            let at = already_here(&look, read.song.id, &[], &have, &ids, &songs).unwrap_or_else(|| {
+            let at = already_here(&look, read.song.id, &[], &have, &ids, &songs, &[]).unwrap_or_else(|| {
                 songs.push(Arc::new(read.song.clone()));
                 have.insert(look.clone(), songs.len() - 1);
                 ids.insert(read.song.id);
