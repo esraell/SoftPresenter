@@ -127,10 +127,10 @@
       await put(song); mark(1); app.put(['B', 'A']); await app.read('A'); sent = await app.enter(); ok(`its item moved in the playlist: it goes up (${sent})`, sent === aim(2)); app.put(['A', 'B']); await app.read('A'); state.openItem = A; none();
       mark(1); app.held = []; app.songs.A = more; app.library(); await wait(40); sent = await app.enter(); ok(`nothing is sent while the song is read again (${sent})`, !sent && marks() === 1); sent = await app.sends(() => go(A, 1)); ok(`and a slide shown meanwhile goes by its id (${sent})`, sent === aim(2));
       if (what === 'cued') { mark(1); sent = await onward(); ok(`but Next puts it up (${sent})`, sent === aim(2)); } app.release(); await app.read('A'); none();
-      await put(song); mark(1); await put([song[0]]); sent = await app.enter(); ok(`the one ${what} deleted: nothing goes up (${sent})`, !sent && !marks()); sent = await app.enter(); ok(`nor by a second Enter (${sent})`, !sent); sent = await onward(); ok(`Next does what it always does (${sent})`, sent === next); none();
+      await put(song); mark(1); await put([song[0]]); sent = await app.enter(); ok(`the one ${what} deleted: nothing goes up (${sent})`, !sent && !marks()); sent = await app.enter(); ok(`nor by a second Enter (${sent})`, !sent); sent = await onward(); ok(`nor by Next within a second (${sent})`, !sent); await wait(1050); sent = await onward(); ok(`then Next does what it always does (${sent})`, sent === next); none();
       // deleted, and this page hasn't been told yet: the app says no
       await put(song); mark(1); app.songs.A = [song[0]]; sent = await app.enter(); const second = await app.enter(); ok(`deleted just now: a second Enter puts nothing up after the app’s no (${sent} · ${second})`, sent === aim(2) && !second);
-      mark(1); { const r0 = refusals; sent = await onward(); await wait(40); if (what === 'cued') { ok(`Next then puts nothing else up: the mark goes, and the page says why (${sent})`, sent === aim(2) && !state.cue && refusals === r0 + 1); sent = await onward(); } ok(`the next Next does what it always does (${sent})`, sent === next); } none();
+      mark(1); { const r0 = refusals; sent = await onward(); await wait(40); if (what === 'cued') { ok(`Next then puts nothing else up: the mark goes, and the page says why (${sent})`, sent === aim(2) && !state.cue && refusals === r0 + 1); sent = await onward(); ok(`nor does another within a second (${sent})`, !sent); await wait(1050); sent = await onward(); } ok(`the next Next does what it always does (${sent})`, sent === next); } none();
       await put(song); mark(1); await put([song[0], { ...song[1], words: 'A 2 mended' }, song[2]]); sent = await app.enter(); ok(`another word in it, or a change elsewhere, and it goes up at once (${sent})`, sent === aim(2)); none(); await put(song); }
     app.held = []; app.put(['A', 'B', 'C']); await until(() => app.held.length > 0); { const sent = await app.sends(() => go('ru' + app.uid('C'), 1)); ok(`one never read yet isn’t sent without a number (${sent})`, !sent); } app.release(); await app.read('C'); app.put(['A', 'B']); await app.read('A');
     // a slide with no lasting id (a passage's), or with one that another has too, can't be named while it is read again: Next waits with its mark
@@ -262,9 +262,10 @@
       take({ playlist: { ...P, items, live_item: num } }); ok('another item on screen leaves its slides as they are', deck().slides.length === 2);
       take({ playlist: { ...P, items, live_item: null } }); ok('and so does Clear', deck().slides.length === 2);
       moves('passages'); const late = await tap('ru' + uid, 1); ok('a tap just after a new split, not yet heard of, is refused', late && !late.passed);
-      parts = 3; take({ passages: { split: 4 } });
+      take({ live: { ...REMOTE.parts.live, live: null, live_item: null } }); setCue('ru' + uid, null, 1); parts = 3; take({ passages: { split: 4 } });
       ok('split another way, the old slides are gone at once', deck().slides.length !== 2);
       ok('and are read again', await until(() => deck().slides.length === 4));
+      ok(`a verse marked for Next is still the one marked, where it stands now (${state.cue && state.cue.s})`, !!state.cue && state.cue.s === 3);
       const now = await tap('ru' + uid, 3); ok('verse 10 is slide 4 now', now && now.args.join(' ') === `go --aim ${uid} 4` && now.passed && now.expect.version > old.expect.version);
       const song = await tap(HK(), 0); ok('a song’s slide is asked for as ever', song && !song.expect);
     } finally { delete sock.send; remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { playlist: P, passages: null, live: REMOTE.parts.live } }); state.openItem = HK(); render(); await wait(60); }

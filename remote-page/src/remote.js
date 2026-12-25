@@ -694,7 +694,8 @@ remoteWrap('step', (orig, dir, at = Date.now(), waited = false) => {
   // is told as well (--going-on), and refuses the press unless a slide is on screen when it comes. waited: pressed there and let go now, maybe after a change to Service.
   const here = phBOpen(), bible = here || waited;
   if (bible && !state.on && !REMOTE.stepping) return here && dir > 0 ? refuse(phBHeld()) : undefined;
-  const marked = cueHere(); followMarks(); if (!bible && !state.on && marked && !cueHere()) return render();      // gone just now: as when the app says so
+  const marked = cueHere(); followMarks(); 
+  if (!bible && !state.on && (dir > 0 ? Date.now() < enterFrom : marked && !cueHere())) return render();      // the marked slide has gone just now, or is on its way up: Next waits as Enter does
   if (!bible && cueHere() && !state.on) { if (dir < 0) return moveCue(-1);
     // Next puts the marked slide up. When the app says it has gone, that is all this press does: nothing else goes up later, past a Clear maybe; the next press is a plain Next
     const c = state.cue, sent = goMarked(c.deck, c.q, c.s, c.read);

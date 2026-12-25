@@ -1103,9 +1103,11 @@ function moveCue(dir) {
 // time it is read, and a song's file changed by hand can have one id twice.
 const SLIDE_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const slideId = (d, x) => x && d.song && !d.song.passage && SLIDE_ID.test(x.id) && d.slides.filter(y => y.id === x.id).length < 2 ? x.id : '';
-// Where the slide read as `r` at place `s` stands now: by its id, the nearest with it; one with no lasting id only where it was, with the same words. -1: gone
-const slideNow = (d, r, s) => { const at = d.slides.flatMap((x, i) => x.id === r.id ? [i] : []), x = d.slides[s];
-  return at.length ? at.reduce((a, b) => Math.abs(b - s) < Math.abs(a - s) ? b : a) : !slideId(d, r) && x && x.group === r.group && slideWords(x) === slideWords(r) ? s : -1; };
+// Where the slide read as `r` at place `s` stands now: by its id, the nearest with it; one with no lasting id is the nearest that
+// reads the same, and a passage's, split another way since, else the first of its verse. -1: gone
+const slideNow = (d, r, s) => { const near = is => d.slides.reduce((a, x, i) => is(x) && (a < 0 || Math.abs(i - s) < Math.abs(a - s)) ? i : a, -1), at = near(x => x.id === r.id);
+  if (at >= 0 || slideId(d, r)) return at;
+  const same = near(x => x.group === r.group && slideWords(x) === slideWords(r)); return same < 0 && d.song && d.song.passage && r.group ? d.slides.findIndex(x => x.group === r.group) : same; };
 // The slides cued and picked stay the same slides when their song changes at the computer. Of one that has gone the mark goes, and for a
 // second Enter puts nothing up: meant for that slide, it would show the open item's first.
 let enterFrom = 0, tailRoom = 0, tabbed = false, tileOn = null;      // tabbed, tileOn: the slide the keyboard was moved to (keepTile, in show.js)
@@ -1123,7 +1125,7 @@ function followMarks() {
 }
 const enterWaits = () => { followMarks(); return Date.now() < enterFrom || (!!tileOn && beingRead(tileOn.deck) && !deckByKey(tileOn.deck).slides.length); };
 const beingRead = key => { const d = deckByKey(key); return onApp() && !!d && !!d.song && !d.song.loaded; };      // a mark there waits as well
-// Until the app has said it is up, and for a second after it says no, Enter waits too
+// Until the app has said it is up, and for a second after it says no, Enter waits too, and Next while nothing is on screen
 function goMarked(key, q, s, read) {
   const sent = go(key, q, s, read); if (!sent || !sent.then) return;
   const mine = enterFrom = Date.now() + 6000; return sent.then(r => { if (enterFrom === mine) enterFrom = r.ok ? 0 : Date.now() + 1000; return r; });
@@ -10940,7 +10942,8 @@ remoteWrap('step', (orig, dir, at = Date.now(), waited = false) => {
   // is told as well (--going-on), and refuses the press unless a slide is on screen when it comes. waited: pressed there and let go now, maybe after a change to Service.
   const here = phBOpen(), bible = here || waited;
   if (bible && !state.on && !REMOTE.stepping) return here && dir > 0 ? refuse(phBHeld()) : undefined;
-  const marked = cueHere(); followMarks(); if (!bible && !state.on && marked && !cueHere()) return render();      // gone just now: as when the app says so
+  const marked = cueHere(); followMarks(); 
+  if (!bible && !state.on && (dir > 0 ? Date.now() < enterFrom : marked && !cueHere())) return render();      // the marked slide has gone just now, or is on its way up: Next waits as Enter does
   if (!bible && cueHere() && !state.on) { if (dir < 0) return moveCue(-1);
     // Next puts the marked slide up. When the app says it has gone, that is all this press does: nothing else goes up later, past a Clear maybe; the next press is a plain Next
     const c = state.cue, sent = goMarked(c.deck, c.q, c.s, c.read);
