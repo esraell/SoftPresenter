@@ -6980,12 +6980,9 @@ fn column_page(
         ),
     ];
     let mut keys: ColumnKeys = [(Rect::NOTHING, Command::ClearAll); 7];
-    let mut lit_layers = [false; 6];
-    let mut all_in_sight = true;
     for (place, ((name_key, name_english), layer, held, hint)) in layers.into_iter().enumerate() {
         // Lit while its layer shows; a layer with something on it has something to clear.
         let lit = if layer == Layer::Slides { slide_lit } else { held };
-        lit_layers[place] = lit;
         let row = keys_top + (LAYER_KEY + BETWEEN_KEYS) * (place / in_a_row) as f32;
         let rect = Rect::from_min_size(
             pos2(left + (each + LAYER_BETWEEN) * (place % in_a_row) as f32, row),
@@ -7006,7 +7003,6 @@ fn column_page(
             .glowing((amount > 0.0).then(|| TALLY.gamma_multiply(amount)));
         let (response, face) = kit::key(&over, rect, id, &look);
         keys[place] = (in_sight(&response), Command::Clear(layer));
-        all_in_sight &= over.clip_rect().contains_rect(rect);
         // The lamp shows the amount the face has: one value under the key's id, read once.
         kit::paint_lamp(over.painter(), pos2(face.min.x + 12.5, face.center().y), 7.0, TALLY, amount);
         let ink = kit::mixed(TEXT, TEXT_FAINT, amount);
@@ -7049,15 +7045,7 @@ fn column_page(
     let (response, face) = kit::key(ui, rect, id, &clear_all_look(amount));
     keys[6] = (in_sight(&response), Command::ClearAll);
     let ink = kit::mixed(Color32::WHITE, TEXT_FAINT, amount);
-    // While not every layer key is in sight, it says which layers are on.
-    let on = (!all_in_sight).then_some(lit_layers);
-    let on = on.and_then(|on| layers_on_words(ui, on, width - 2.0 * CLEAR_ALL_WORDS_IN));
-    let middle = face.center() - vec2(0.0, if on.is_some() { CLEAR_ALL_NAME_UP } else { 0.0 });
-    ui.painter().text(middle, Align2::CENTER_CENTER, t("right.clear_all", "Clear All"), bold(15.0), ink);
-    if let Some(on) = on {
-        let at = face.center() + vec2(-on.size().x / 2.0, CLEAR_ALL_LAYERS_DOWN - on.size().y / 2.0);
-        ui.painter().galley_with_override_text_color(at, on, ink);
-    }
+    ui.painter().text(face.center(), Align2::CENTER_CENTER, t("right.clear_all", "Clear All"), bold(15.0), ink);
     let pressed = response
         .hint(hint(t("right.clear_all.hint", "Clear All: take everything off the screens"), KeyAction::ClearAll));
     if clicked_by_pointer(&pressed) {
@@ -7081,36 +7069,9 @@ fn column_page(
 /// foot, over them.
 const FADE_OVER_CLEAR: f32 = 26.0;
 
-/// How far in from Clear All's sides the layers' names under its own may reach, how far over its middle
-/// its name then stands, and how far under it they do.
-const CLEAR_ALL_WORDS_IN: f32 = 10.0;
-const CLEAR_ALL_NAME_UP: f32 = 7.0;
-const CLEAR_ALL_LAYERS_DOWN: f32 = 11.0;
-
 /// Where a key can be pressed: what of it is in sight.
 fn in_sight(key: &egui::Response) -> Rect {
     if key.interact_rect.is_positive() { key.interact_rect } else { Rect::NOTHING }
-}
-
-/// The small words under Clear All's name while not every layer key is in sight: the layers that are
-/// on, in the keys' order ("MEDIA · SLIDE"), or their short names where those don't fit in `room`;
-/// `None` where even they don't.
-fn layers_on_words(ui: &egui::Ui, on: [bool; 6], room: f32) -> Option<Arc<egui::Galley>> {
-    let font = fixed_semibold(crate::small_window::key_text(ui.ctx(), 10.0));
-    let words = |name: fn(&'static str, &'static str) -> &'static str| {
-        let names: Vec<String> = LAYER_NAMES
-            .iter()
-            .zip(on)
-            .filter(|(_, on)| *on)
-            .map(|(&(key, english), _)| name(key, english).to_uppercase())
-            .collect();
-        spaced(ui, &names.join(" \u{b7} "), font.clone(), Color32::WHITE, 0.6)
-    };
-    if on == [false; 6] {
-        return None;
-    }
-    let names: [fn(&'static str, &'static str) -> &'static str; 2] = [t, ts];
-    names.into_iter().map(words).find(|words| words.size().x <= room)
 }
 
 /// The Edit view's right column, in each of its kinds (slides, themes, props, stage layouts):
@@ -17083,49 +17044,45 @@ pub mod tests {
         }
     }
 
-    /// While the layer keys are out of sight, or some of them, small words in Clear All name the
-    /// layers that are on, whole and inside the key in every language, however many are; with
-    /// nothing on it says nothing.
+    /// Clear All says its name and nothing else, in the middle of the key, in every language: with
+    /// media and a slide up, at the column's foot, at its own place and stopped at the top.
     #[test]
-    fn clear_all_names_the_layers_that_are_on_while_their_keys_are_out_of_sight() {
+    fn clear_all_says_only_its_name_wherever_it_stands() {
         use crate::i18n::{Language, with_language};
         for language in Language::ALL {
             with_language(language, || {
-                for (zoom, size) in [(1.0, vec2(1280.0, 800.0)), (0.9, vec2(1057.0, 600.0))] {
+                for (zoom, size, open) in [
+                    (1.0, vec2(1440.0, 900.0), false),
+                    (1.0, vec2(1280.0, 800.0), true),
+                    (0.9, vec2(1057.0, 600.0), true),
+                ] {
                     let mut side = RightSide::new(zoom, size);
                     side.show = two_videos(0);
-                    side.show.apply(Command::Clear(Layer::Media));
-                    side.rest();
-                    side.point_beside();
-                    side.scroll_to_end(true);
-                    let inside = |side: &RightSide| {
-                        let clear = side.clear_all().rect;
-                        let said = side.texts.iter().filter(|(_, at, seen)| *seen && clear.contains(at.center()));
-                        said.map(|(said, at, _)| (said.clone(), clear.shrink(3.0).contains_rect(*at)))
-                            .collect::<Vec<_>>()
-                    };
-                    assert_eq!(inside(&side).len(), 1, "{language:?} {size:?}: its name alone: {:?}", inside(&side));
                     side.show.apply(Command::GoTo(SlideRef { presentation: 0, slide: 0 }));
-                    side.show.apply(Command::ShowMedia(0));
+                    side.state.video_live = Some(announced_video("Walk-in.mp4"));
+                    side.state.video_controls_open = open;
                     side.rest();
-                    let said = inside(&side);
-                    let names = [t("right.layer.media", "Media"), t("right.layer.slide", "Slide")];
-                    let names = names.map(str::to_uppercase).join(" \u{b7} ");
-                    assert!(said.iter().any(|(said, _)| *said == names), "{language:?} {size:?}: {names}: {said:?}");
-                    assert!(said.iter().all(|(_, inside)| *inside), "{language:?} {size:?}: {said:?}");
-                    // More of them: whole all the same, or not there at all.
-                    side.state.props_live.push((crate::props::Prop::new("Logo".to_owned()), Instant::now()));
-                    let mut message = crate::messages::Message::new("Notice".to_owned());
-                    message.text = "Welcome".to_owned();
-                    side.state.message_live = Some((message, Instant::now()));
-                    side.rest();
-                    let said = inside(&side);
-                    assert!(said.iter().all(|(said, inside)| *inside && !said.contains('\u{2026}')), "{said:?}");
-                    // Back at the top, with all six keys in sight in the high enough one.
-                    side.scroll_to_end(false);
-                    if size.y >= 800.0 {
-                        assert_eq!(inside(&side).len(), 1, "{language:?}: {:?}", inside(&side));
-                    }
+                    assert!(side.show.live().is_some() && side.show.live_media().is_some());
+                    side.point_beside();
+                    let says_its_name = |side: &RightSide, place: &str| {
+                        let clear = side.clear_all().rect;
+                        let what = format!("{language:?} {size:?} {place}, {clear:?}");
+                        let inside: Vec<_> =
+                            side.texts.iter().filter(|(_, at, seen)| *seen && clear.contains(at.center())).collect();
+                        assert_eq!(inside.len(), 1, "{what}: {inside:?}");
+                        let (said, at, _) = inside[0];
+                        assert_eq!(said, t("right.clear_all", "Clear All"), "{what}");
+                        assert!((at.center().x - clear.center().x).abs() < 2.0, "{what}: {at:?}");
+                        assert!((at.center().y - clear.center().y).abs() < 3.5, "{what}: {at:?}");
+                    };
+                    let foot = size.y - GAP - RIGHT_INSET - CLEAR_ALL;
+                    let stands = side.clear_all().rect.min.y;
+                    assert!(!open || (stands - foot).abs() < 0.51, "{size:?}: at the foot, {stands}");
+                    says_its_name(&side, "as it opens");
+                    side.scroll_to_end(true);
+                    let stands = side.clear_all().rect.min.y;
+                    assert!(!open || (stands - TOP_BAR - RIGHT_INSET).abs() < 0.51, "{size:?}: at the top, {stands}");
+                    says_its_name(&side, "scrolled to the end");
                 }
             });
         }

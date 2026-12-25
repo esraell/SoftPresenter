@@ -2456,8 +2456,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   top, with the tab keys under it, once that is scrolled past; from there only the open tab's
   list goes on. Back up, the list goes to its top first, then the page. The page scrolls no
   further than what is in it. Opening another tab leaves the page where it is, and each tab's
-  list is where it was left. While not all six layer keys are wholly in sight, small words in
-  Clear All name the layers that are on ("MEDIA · SLIDE"), if they fit it. A key that has just
+  list is where it was left. A key that has just
   come under a resting pointer, by scrolling, by a box opened or closed or a video that began or
   ended, takes no press for a moment (0.4 seconds); one the pointer moved to does at once. What
   the keyboard goes to is scrolled into sight. In the Edit view (slides, themes, props and stage layouts) the right
