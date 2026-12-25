@@ -2658,7 +2658,11 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   understood keeps the keyboard in the field instead). Leaving the field with a reference in it
   (Escape, a click beside it, Tab, a key that clears the screens) picks its first verse just as
   Return does, so the verse marked on the page is the one Enter shows; a verse clicked is picked or
-  shown instead, and words, a book without a chapter or a chapter there isn't pick nothing. In the Bible view a letter or number
+  shown instead, and words, a book without a chapter or a chapter there isn't pick nothing. With something on the screens
+  Escape does there what it is set to do in Settings › Keys (Clear All, Clear Slide), leaves the
+  field in the same press and keeps the verse picked, so Escape and Enter show the next verse; set
+  to nothing, or with nothing on the screens, it only leaves the field. With the books listed
+  under the field it closes the list and nothing else, and held down it acts once. In the Bible view a letter or number
   typed with no field taking the keyboard starts the next reference in the field (so "ps 23"
   typed after Return goes there); it never jumps the song on screen to a group, as letters do in
   the Service view. Command-2 or Command-B (Ctrl elsewhere), from anywhere, goes back to the field

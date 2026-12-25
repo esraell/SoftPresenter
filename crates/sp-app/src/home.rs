@@ -1465,6 +1465,12 @@ pub struct BiblePage {
     /// What is typed in Scripture Lookup, until it is looked up (by Return, or as the field is
     /// left: `scripture_lookup_left`) or something else is.
     pub typing: Option<Typing>,
+    /// Whether the list of books is open under Scripture Lookup, as the window was last drawn:
+    /// Escape closes it then, and does nothing else.
+    pub books_offered: bool,
+    /// Whether Scripture Lookup had the keyboard as Escape last went down: held down, it did what
+    /// it does there, and its repeats do nothing (`held_escape_ignored` in `main.rs`).
+    pub escape_typed: bool,
     /// When the operator last typed in Scripture Lookup, until what is typed is looked up or its
     /// passage goes on screen ([`BiblePage::begun`]).
     pub begun_at: Option<std::time::Instant>,
@@ -1578,6 +1584,8 @@ impl Default for BiblePage {
             found_slides: Default::default(),
             live_words: None,
             typing: None,
+            books_offered: false,
+            escape_typed: false,
             begun_at: None,
             focus_lookup: false,
             history: Vec::new(),
@@ -12833,9 +12841,17 @@ fn bible_field(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, rect: Rect
         .align(egui::RectAlign::BOTTOM_START)
         .max_height(240.0)
         .show(&mut place, field, |query| book_suggestions(query.text, &preferred, &allowed));
+    // The list has Escape and Tab from the moment it opens, and the field gives them up as it
+    // closes: the toolkit does both a frame later, so that a quick Escape left the field.
+    let offered = completion.is_open;
+    state.bible.books_offered = offered;
+    ui.memory_mut(|memory| {
+        let keys = egui::EventFilter { tab: offered, escape: offered, horizontal_arrows: true, vertical_arrows: true };
+        memory.set_focus_lock_filter(lookup_id, keys);
+    });
     let lookup = completion.text_edit.response.response.clone().hint(tf(
         "bible.field.hint",
-        "Type a reference, such as John 3:16, or words to find. Return picks its first verse, Enter puts it on screen; with nothing on screen the arrows pick another ({key} comes here)",
+        "Type a reference, such as John 3:16, or words to find. Return or Esc picks its first verse, Enter puts it on screen. Esc also clears what is on screen, as set in Settings \u{203a} Keys. With nothing on screen the arrows pick another ({key} comes here)",
         &[("key", &crate::keys::hint_key("2"))],
     ));
     if lookup.has_focus() {

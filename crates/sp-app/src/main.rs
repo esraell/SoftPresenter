@@ -2887,8 +2887,38 @@ fn typing_with_f_rows(state: &home::HomeState, ctx: &egui::Context) -> bool {
         && (state.typing_in_find() || ctx.memory(|memory| memory.has_focus(home::scripture_lookup_id())))
 }
 
+/// Whether `key` is Escape pressed while Scripture Lookup has the keyboard: set to a clear
+/// (Settings › Keys) it clears from there in the one press (`typed_key`, as the F rows do), and
+/// the verse typed is picked as the field is left. Not while the books are listed under the field:
+/// Escape closes the list then.
+fn escape_in_lookup(state: &home::HomeState, ctx: &egui::Context, key: &Pressed) -> bool {
+    matches!(key.logical, Key::Named(NamedKey::Escape))
+        && !state.preferences_open
+        && !state.bible.books_offered
+        && ctx.memory(|memory| memory.has_focus(home::scripture_lookup_id()))
+}
+
+/// Whether `key` is Escape held down (`repeat`) since it was pressed in Scripture Lookup: it did
+/// what it does there once (closed the list of books, left the field, cleared), and its repeats
+/// must not go on to clear the screens, or the music.
+fn held_escape_ignored(state: &mut home::HomeState, ctx: &egui::Context, key: &Pressed, repeat: bool) -> bool {
+    if !matches!(key.logical, Key::Named(NamedKey::Escape)) {
+        return false;
+    }
+    if !repeat {
+        state.bible.escape_typed = ctx.memory(|memory| memory.has_focus(home::scripture_lookup_id()));
+    }
+    repeat && state.bible.escape_typed
+}
+
+/// Whether `key`, typed in a field (`KeyGoes::Typed`), only leaves the field: Escape, with nothing
+/// on the screens (`up`) for it to clear. Sound isn't on the screens, and plays on.
+fn only_leaves_the_field(key: &Pressed, up: on_screen::OnScreen) -> bool {
+    matches!(key.logical, Key::Named(NamedKey::Escape)) && up.is_empty()
+}
+
 /// What an F row set to `action` does while the find box or Scripture Lookup has the keyboard
-/// (`typing_with_f_rows`). Nothing leaves the typing alone, and so do a macro and a stage layout,
+/// (`typing_with_f_rows`), or Escape set to a clear in Scripture Lookup (`escape_in_lookup`). Nothing leaves the typing alone, and so do a macro and a stage layout,
 /// which no key does while words are typed: the field keeps the keyboard and its words. Show
 /// Selected and Add to Playlist act on what is typed, as the field's own Return does, which the
 /// field carries out as it next draws (`HomeState::typed_key`). For any other action the field
@@ -3063,10 +3093,11 @@ fn show_key_held_back(state: &home::HomeState, ctx: &egui::Context, key: &Presse
 /// (with the F keys read or not, as `show_key_action`), or `None` when the key is the window's:
 /// while Settings is open (Screens too, one of its pages), as when it was a window of its own,
 /// since it covers the slides; while a text box is typed in (but for an F row in the find box or
-/// Scripture Lookup, `typing_with_f_rows`), the key is held back (`show_key_held_back`), or it is
-/// Escape set to Nothing. Escape runs the show only when there is nothing else for it to close (it
-/// closes Settings). The rules every window keeps (a question or the new-song sheet open, a key
-/// held down, the Edit view) are `show_key_command`'s.
+/// Scripture Lookup, `typing_with_f_rows`, and Escape set to a clear in Scripture Lookup,
+/// `escape_in_lookup`), the key is held back (`show_key_held_back`), or it is Escape set to
+/// Nothing. Escape runs the show only when there is nothing else for it to close (it closes
+/// Settings). The rules every window keeps (a question or the new-song sheet open, a key held
+/// down, the Edit view) are `show_key_command`'s.
 fn home_key_command(
     state: &home::HomeState,
     ctx: &egui::Context,
@@ -3076,8 +3107,9 @@ fn home_key_command(
     f_keys: bool,
 ) -> Option<KeyPress> {
     let f_row_typed = f_row(key) && typing_with_f_rows(state, ctx);
+    let escape_typed = escape_in_lookup(state, ctx, key);
     if state.preferences_open
-        || (ctx.text_edit_focused() && !f_row_typed)
+        || (ctx.text_edit_focused() && !f_row_typed && !escape_typed)
         || show_key_held_back(state, ctx, key, f_keys)
         || input_window_takes(state, key)
     {
@@ -3085,6 +3117,10 @@ fn home_key_command(
     }
     let press = show_key_command(state, ctx, key, repeat, show, f_keys)?;
     if matches!(key.logical, Key::Named(NamedKey::Escape)) && escape_closes_something(state, ctx) {
+        return None;
+    }
+    // Set to anything but a clear, Escape only leaves the field.
+    if escape_typed && !matches!(press, KeyPress::Action(action) if action.group() == ActionGroup::Clear) {
         return None;
     }
     Some(press)
@@ -3462,13 +3498,15 @@ enum KeyGoes {
     /// A key that runs the show, acted on at once (`home_key_command`): Space, the arrows, a hot
     /// key, Escape, each doing what the table says.
     Show(KeyPress),
-    /// An F row pressed while the find box or Scripture Lookup has the keyboard (off a Mac),
-    /// doing what the table says there (`typed_key`).
+    /// An F row pressed while the find box or Scripture Lookup has the keyboard (off a Mac), or
+    /// Escape set to a clear in Scripture Lookup (`escape_in_lookup`), doing what the table says
+    /// there (`typed_key`).
     Typed(KeyAction),
     /// Enter: the slide picked goes on screen, or the open item of the playlist
     /// (`enter_key_is_free`).
     Enter,
-    /// Nowhere: the next key of a name whose field went away (`name_key_ignored`), or a key held
+    /// Nowhere: the next key of a name whose field went away (`name_key_ignored`), Escape held
+    /// down since it was pressed in Scripture Lookup (`held_escape_ignored`), or a key held
     /// with Alt off a Mac (`alt_key_ignored`), or refused as it went down (`refused_key_goes`).
     Ignored,
     /// The window's: passed to the interface, which acts on it as it next draws.
@@ -3479,9 +3517,9 @@ enum KeyGoes {
 /// find box, from wherever the keyboard runs the show; the keys that run the show act at once
 /// and are not passed on, so Space can never also press whatever control happens to have the
 /// keyboard, set to Nothing too (only Escape set to Nothing is passed on, to close a menu or
-/// pop-up; see `show_key_press`); an F row in the find box or Scripture Lookup does what it does
-/// there (`KeyGoes::Typed`); Enter puts the slide picked on screen, or the open item, when no control has the
-/// keyboard and nothing is open over the window, and not when held down, so a Return held in
+/// pop-up; see `show_key_press`); an F row in the find box or Scripture Lookup, and Escape in
+/// Scripture Lookup, does what it does there (`KeyGoes::Typed`); Enter puts the slide picked on
+/// screen, or the open item, when no control has the keyboard and nothing is open over the window, and not when held down, so a Return held in
 /// the find box can't go on to put what it opened on screen. Anything else is the window's.
 fn home_key_goes(
     state: &home::HomeState,
@@ -3503,7 +3541,11 @@ fn home_key_goes(
         && let Some(asked) = home_key_command(state, ctx, key, repeat, show, f_keys)
     {
         return match asked {
-            KeyPress::Action(action) if f_row(key) && typing_with_f_rows(state, ctx) => KeyGoes::Typed(action),
+            KeyPress::Action(action)
+                if (f_row(key) && typing_with_f_rows(state, ctx)) || escape_in_lookup(state, ctx, key) =>
+            {
+                KeyGoes::Typed(action)
+            }
             asked => KeyGoes::Show(asked),
         };
     }
@@ -19769,14 +19811,15 @@ impl App {
         }
     }
 
-    /// An F row pressed while the find box or Scripture Lookup has the keyboard
-    /// (`KeyGoes::Typed`): what it does there (`typed_key`), and what that leaves is done as
-    /// anywhere.
+    /// An F row pressed while the find box or Scripture Lookup has the keyboard, or Escape in
+    /// Scripture Lookup (`KeyGoes::Typed`): what it does there (`typed_key`), and what that leaves
+    /// is done as anywhere, but for an Escape with nothing on the screens (`only_leaves_the_field`).
     fn typed_key_press(&mut self, key: &Pressed, action: KeyAction) {
+        let only_leaves = only_leaves_the_field(key, self.on_screen());
         let Some(running) = self.running.as_mut() else { return };
         let rest = typed_key(&mut running.home_state, &running.egui_ctx, action);
         running.home_window.request_redraw();
-        if let Some(action) = rest {
+        if let Some(action) = rest.filter(|_| !only_leaves) {
             self.key_press(key, KeyPress::Action(action));
         }
     }
@@ -21944,7 +21987,9 @@ impl App {
             && let Some(running) = self.running.as_mut()
         {
             let pressed = Pressed::of(key, self.held);
-            let goes = if name_key_ignored(&mut running.home_state, &running.egui_ctx, &pressed, Instant::now()) {
+            let goes = if name_key_ignored(&mut running.home_state, &running.egui_ctx, &pressed, Instant::now())
+                || held_escape_ignored(&mut running.home_state, &running.egui_ctx, &pressed, key.repeat)
+            {
                 KeyGoes::Ignored
             } else {
                 let (state, ctx) = (&running.home_state, &running.egui_ctx);
@@ -26900,7 +26945,9 @@ mod tests {
             if key_waits_for_drawing(&self.waiting, asked, &key, repeat, &self.state.keys, &self.show, self.f_keys) {
                 self.draw();
             }
-            if name_key_ignored(&mut self.state, &self.ctx, &key, self.now) {
+            if name_key_ignored(&mut self.state, &self.ctx, &key, self.now)
+                || held_escape_ignored(&mut self.state, &self.ctx, &key, repeat)
+            {
                 return;
             }
             match home_key_goes(&self.state, &self.ctx, &self.show, &key, repeat, self.f_keys) {
@@ -26913,7 +26960,9 @@ mod tests {
                 // An F row typed in the find box or Scripture Lookup: what it leaves is done as
                 // anywhere, as `App::typed_key_press` does.
                 KeyGoes::Typed(action) => {
-                    if let Some(action) = typed_key(&mut self.state, &self.ctx, action) {
+                    let up = on_screen::of(&self.show, |_| "song", Some(&self.state), false, false);
+                    let rest = typed_key(&mut self.state, &self.ctx, action);
+                    if let Some(action) = rest.filter(|_| !only_leaves_the_field(&key, up)) {
                         self.key_action(&key, action);
                     }
                 }
@@ -31216,7 +31265,7 @@ mod tests {
 
     /// As a church met it in a service (25 December 2026): a verse on screen, the next typed and
     /// shown on the page without Return, Esc out of the field, Esc again to clear the screens, and
-    /// Enter did nothing.
+    /// Enter did nothing. Now the first Esc clears, a second changes nothing, and Enter shows it.
     #[test]
     fn a_verse_typed_and_left_with_escape_goes_on_screen_with_enter_after_a_clear() {
         let mut keyboard = verse_up_and_the_next_typed("rom 8:28", true);
@@ -31224,10 +31273,10 @@ mod tests {
         keyboard.press(Key::Named(NamedKey::Escape));
         keyboard.draw();
         assert!(!scripture_lookup_has_the_keyboard(&keyboard), "the first Esc leaves the field");
-        assert_eq!(live_name(&keyboard).as_deref(), Some("От Иоанна 3:16"), "and changes no screen");
+        assert_eq!(keyboard.live(), None, "and clears the screens");
         keyboard.press(Key::Named(NamedKey::Escape));
         keyboard.draw();
-        assert_eq!(keyboard.live(), None, "the second clears the screens");
+        assert_eq!(keyboard.live(), None, "the second leaves them clear");
         keyboard.press(Key::Named(NamedKey::Enter));
         keyboard.draw();
         assert_eq!(live_name(&keyboard).as_deref(), Some("К Римлянам 8:28"), "Enter puts the verse typed on");
@@ -31281,6 +31330,8 @@ mod tests {
     fn scripture_lookup_left_is_as_return_leaves_it() {
         let left = |how: &str, pause: bool| {
             let mut keyboard = verse_up_and_the_next_typed("rom 8:28", pause);
+            // (Escape clears from there by itself; set to nothing, it only leaves the field.)
+            keyboard.state.keys.set(ShowKey::Escape, KeyAction::Nothing);
             match how {
                 "Return" => keyboard.press(Key::Named(NamedKey::Enter)),
                 "Escape" => keyboard.press(Key::Named(NamedKey::Escape)),
@@ -31357,13 +31408,10 @@ mod tests {
         for typed in ["valley of the shadow", "jo", "john", "john 99:1", "nosuchbook 9", "7"] {
             for pause in [false, true] {
                 let mut keyboard = verse_up_and_the_next_typed(typed, pause);
-                // (A list of books open under the field takes the first Escape to close, once drawn.)
-                keyboard.draw();
+                // (A list of books open under the field takes the first Escape to close.)
                 let mut presses = 0;
                 while scripture_lookup_has_the_keyboard(&keyboard) {
                     keyboard.press(Key::Named(NamedKey::Escape));
-                    // (Drawn twice: the field learns a frame late that its list has closed.)
-                    keyboard.draw();
                     keyboard.draw();
                     presses += 1;
                     assert!(presses < 3, "{typed}");
@@ -31540,7 +31588,8 @@ mod tests {
                 keyboard.press(Key::Named(NamedKey::Enter));
                 keyboard.draw();
                 assert_eq!(keyboard.live(), Some(picked));
-                (picked, live_name(&keyboard), keyboard.show.presentations()[picked.0].slide_count())
+                // (Not its place among the presentations: Escape's clear frees the one on screen.)
+                (picked.1, live_name(&keyboard), keyboard.show.presentations()[picked.0].slide_count())
             };
             let (left, returned) = (up(NamedKey::Escape), up(NamedKey::Enter));
             assert_eq!(left, returned, "{each}");
@@ -31580,18 +31629,192 @@ mod tests {
         assert_eq!(top(&keyboard), before);
     }
 
-    /// For the owner to decide: Esc in the field clearing the screens at once, with the verse typed
-    /// kept lined up. Today the first Esc only leaves the field.
+    /// The keys in this style, Esc set to `action` if any (Settings › Keys), a verse on screen and
+    /// `next` typed.
+    fn next_typed_with_escape(style: key_table::KeyStyle, action: Option<KeyAction>, next: &str) -> Keyboard {
+        let mut keyboard = verse_up_and_the_next_typed(next, true);
+        keyboard.state.keys.set_style(style);
+        if let Some(action) = action {
+            keyboard.state.keys.set(ShowKey::Escape, action);
+        }
+        keyboard
+    }
+
+    /// Esc in Scripture Lookup with a verse on screen, in both styles of keys (Clear All, and Clear
+    /// Slide) and set to each: one press clears, gives the keyboard back and leaves the verse typed
+    /// lined up, before the window draws too; nothing goes on until Enter, which shows it.
     #[test]
-    #[ignore = "waits for the owner's decision: Esc in Scripture Lookup clearing the screens at once"]
     fn escape_in_scripture_lookup_clears_at_once_and_keeps_the_verse_lined_up() {
-        let mut keyboard = verse_up_and_the_next_typed("rom 8:28", true);
-        keyboard.press(Key::Named(NamedKey::Escape));
-        keyboard.draw();
-        assert_eq!(keyboard.live(), None, "cleared by the one Esc");
-        keyboard.press(Key::Named(NamedKey::Enter));
-        keyboard.draw();
-        assert_eq!(live_name(&keyboard).as_deref(), Some("К Римлянам 8:28"));
+        use key_table::KeyStyle as S;
+        for (style, set, does) in [
+            (S::SoftPresenter, None, KeyAction::ClearAll),
+            (S::SoftProjector, None, KeyAction::ClearSlide),
+            (S::SoftPresenter, Some(KeyAction::ClearSlide), KeyAction::ClearSlide),
+            (S::SoftProjector, Some(KeyAction::ClearAll), KeyAction::ClearAll),
+        ] {
+            for drawn in [false, true] {
+                let how = format!("{style:?}, set to {set:?}, drawn {drawn}");
+                let mut keyboard = next_typed_with_escape(style, set, "rom 8:28");
+                let escape = us(&Key::Named(NamedKey::Escape));
+                let goes = home_key_goes(&keyboard.state, &keyboard.ctx, &keyboard.show, &escape, false, false);
+                assert_eq!(goes, KeyGoes::Typed(does), "{how}: what Esc is set to");
+                keyboard.press(Key::Named(NamedKey::Escape));
+                assert_eq!(keyboard.live(), None, "{how}: cleared by the one press");
+                assert!(!scripture_lookup_has_the_keyboard(&keyboard), "{how}: the keyboard given back");
+                if drawn {
+                    for _ in 0..10 {
+                        keyboard.draw();
+                    }
+                    assert_eq!((keyboard.live(), picked_at(&keyboard).map(|at| at.1)), (None, Some(27)), "{how}");
+                    assert_eq!(next_said(&keyboard), running::NextUp::Nothing, "{how}");
+                    assert_eq!(keyboard.state.bible.lookup, "Romans 8:28", "{how}: written out, as Return does");
+                }
+                keyboard.press(Key::Named(NamedKey::Enter));
+                keyboard.draw();
+                assert_eq!(live_name(&keyboard).as_deref(), Some("К Римлянам 8:28"), "{how}");
+            }
+        }
+    }
+
+    /// Esc set to Nothing, or to something that is no clear, only leaves the field, whatever is on
+    /// screen: nothing is cleared, and the verse typed is lined up for Enter.
+    #[test]
+    fn escape_not_set_to_clear_only_leaves_scripture_lookup() {
+        for action in [KeyAction::Nothing, KeyAction::Next, KeyAction::ShowSelected] {
+            for style in [key_table::KeyStyle::SoftPresenter, key_table::KeyStyle::SoftProjector] {
+                let mut keyboard = next_typed_with_escape(style, Some(action), "rom 8:28");
+                keyboard.press(Key::Named(NamedKey::Escape));
+                for _ in 0..3 {
+                    keyboard.press_as(Key::Named(NamedKey::Escape), true);
+                    keyboard.draw();
+                }
+                assert!(!scripture_lookup_has_the_keyboard(&keyboard), "{action:?}");
+                assert_eq!(live_name(&keyboard).as_deref(), Some("От Иоанна 3:16"), "{action:?}: nothing changed");
+                assert_eq!(picked_at(&keyboard).map(|at| at.1), Some(27), "{action:?}");
+                keyboard.press(Key::Named(NamedKey::Enter));
+                keyboard.draw();
+                assert_eq!(live_name(&keyboard).as_deref(), Some("К Римлянам 8:28"), "{action:?}");
+            }
+        }
+    }
+
+    /// With nothing on the screens Esc only leaves the field: the clear it is set to, which would
+    /// stop the music too, isn't done. With a message up, or the verse alone, it is.
+    #[test]
+    fn escape_in_scripture_lookup_with_nothing_on_the_screens_only_leaves_it() {
+        let escape = us(&Key::Named(NamedKey::Escape));
+        for style in [key_table::KeyStyle::SoftPresenter, key_table::KeyStyle::SoftProjector] {
+            let mut keyboard = next_typed_with_escape(style, None, "rom 8:28");
+            let up =
+                |keyboard: &Keyboard| on_screen::of(&keyboard.show, |_| "passage", Some(&keyboard.state), false, false);
+            assert!(!only_leaves_the_field(&escape, up(&keyboard)), "a verse is up");
+            keyboard.act(KeyAction::ClearAll);
+            assert!(only_leaves_the_field(&escape, up(&keyboard)), "nothing is");
+            assert!(!only_leaves_the_field(&us(&Key::Named(NamedKey::F1)), up(&keyboard)), "an F row does its action");
+            keyboard.state.stage_message_live = true;
+            assert!(!only_leaves_the_field(&escape, up(&keyboard)), "a stage message is up");
+            keyboard.state.stage_message_live = false;
+            assert!(scripture_lookup_has_the_keyboard(&keyboard));
+            keyboard.press(Key::Named(NamedKey::Escape));
+            keyboard.draw();
+            assert!(!scripture_lookup_has_the_keyboard(&keyboard), "left in one press");
+            assert_eq!((keyboard.live(), picked_at(&keyboard).map(|at| at.1)), (None, Some(27)));
+            keyboard.press(Key::Named(NamedKey::Enter));
+            keyboard.draw();
+            assert_eq!(live_name(&keyboard).as_deref(), Some("К Римлянам 8:28"));
+        }
+    }
+
+    /// The list of books open under the field: Esc closes it and nothing else, pressed as soon as
+    /// it opens too, and the next Esc clears. A book alone lines nothing up.
+    #[test]
+    fn escape_with_the_books_listed_closes_only_the_list() {
+        for drawn in [0, 1, 5] {
+            let mut keyboard = verse_up_and_the_next_typed("roman", false);
+            for _ in 0..drawn {
+                keyboard.draw();
+            }
+            assert!(keyboard.state.bible.books_offered, "drawn {drawn}");
+            keyboard.press(Key::Named(NamedKey::Escape));
+            keyboard.draw();
+            assert!(!keyboard.state.bible.books_offered, "drawn {drawn}: closed");
+            assert!(scripture_lookup_has_the_keyboard(&keyboard), "drawn {drawn}: still being typed in");
+            assert_eq!(live_name(&keyboard).as_deref(), Some("От Иоанна 3:16"), "drawn {drawn}: nothing cleared");
+            keyboard.press(Key::Named(NamedKey::Escape));
+            keyboard.draw();
+            assert_eq!((keyboard.live(), picked_at(&keyboard)), (None, None), "drawn {drawn}: the next one clears");
+            assert!(!scripture_lookup_has_the_keyboard(&keyboard));
+            assert_eq!(keyboard.state.bible.lookup, "roman");
+        }
+    }
+
+    /// Esc held down acts once: with the books listed it closes the list and no more; else its
+    /// repeats don't clear again what goes up while it is held. Let go and pressed again, it acts.
+    #[test]
+    fn a_held_escape_in_scripture_lookup_acts_once() {
+        let hold = |keyboard: &mut Keyboard| {
+            keyboard.press(Key::Named(NamedKey::Escape));
+            for _ in 0..5 {
+                keyboard.press_as(Key::Named(NamedKey::Escape), true);
+                keyboard.draw();
+            }
+        };
+        for style in [key_table::KeyStyle::SoftPresenter, key_table::KeyStyle::SoftProjector] {
+            let mut keyboard = next_typed_with_escape(style, None, "roman");
+            hold(&mut keyboard);
+            assert!(scripture_lookup_has_the_keyboard(&keyboard), "{style:?}: only the list closed");
+            assert_eq!(live_name(&keyboard).as_deref(), Some("От Иоанна 3:16"), "{style:?}");
+            hold(&mut keyboard);
+            assert_eq!(keyboard.live(), None, "{style:?}: pressed again, it clears");
+            let mut keyboard = next_typed_with_escape(style, None, "rom 8:28");
+            hold(&mut keyboard);
+            assert_eq!((keyboard.live(), picked_at(&keyboard).map(|at| at.1)), (None, Some(27)), "{style:?}");
+            keyboard.show.apply(Command::GoTo(sp_engine::SlideRef { presentation: 0, slide: 1 }));
+            keyboard.press_as(Key::Named(NamedKey::Escape), true);
+            assert_eq!(keyboard.live(), Some((0, 1)), "{style:?}: still held, it clears nothing more");
+            keyboard.press(Key::Named(NamedKey::Escape));
+            assert_eq!(keyboard.live(), None, "{style:?}: a new press, out of the field, clears");
+        }
+    }
+
+    /// Words to find, half a reference or none there is: Esc clears and leaves the field all the
+    /// same, and lines nothing up; Enter says so.
+    #[test]
+    fn escape_with_no_passage_typed_clears_and_lines_nothing_up() {
+        for typed in ["valley of the shadow", "john", "john 99:1", "nosuchbook 9"] {
+            let mut keyboard = next_typed_with_escape(key_table::KeyStyle::SoftPresenter, None, typed);
+            keyboard.press(Key::Named(NamedKey::Escape));
+            keyboard.draw();
+            assert_eq!((keyboard.live(), picked_at(&keyboard)), (None, None), "{typed}");
+            assert!(!scripture_lookup_has_the_keyboard(&keyboard), "{typed}");
+            assert_eq!(keyboard.state.bible.lookup, typed, "the words stay");
+            keyboard.press(Key::Named(NamedKey::Enter));
+            assert_eq!(keyboard.live(), None, "{typed}");
+            assert!(keyboard.state.notices.refused().is_some(), "{typed}: Enter says why");
+        }
+    }
+
+    /// A menu, a question or a sheet open over the field has Escape first: nothing is cleared.
+    #[test]
+    fn escape_in_scripture_lookup_closes_what_is_open_over_it_first() {
+        let escape = us(&Key::Named(NamedKey::Escape));
+        let goes =
+            |keyboard: &Keyboard| home_key_goes(&keyboard.state, &keyboard.ctx, &keyboard.show, &escape, false, false);
+        let mut keyboard = next_typed_with_escape(key_table::KeyStyle::SoftPresenter, None, "rom 8:28");
+        assert_eq!(goes(&keyboard), KeyGoes::Typed(KeyAction::ClearAll));
+        egui::Popup::open_id(&keyboard.ctx, egui::Id::unique("a menu"));
+        assert_eq!(goes(&keyboard), KeyGoes::Window, "a menu");
+        egui::Popup::close_all(&keyboard.ctx);
+        keyboard.state.bible.options.open = true;
+        assert_eq!(goes(&keyboard), KeyGoes::Window, "the Options window");
+        keyboard.state.bible.options.open = false;
+        keyboard.state.key_sheet = true;
+        assert_eq!(goes(&keyboard), KeyGoes::Window, "the list of keys");
+        keyboard.state.key_sheet = false;
+        keyboard.state.preferences_open = true;
+        assert_eq!(goes(&keyboard), KeyGoes::Window, "Settings");
+        keyboard.state.preferences_open = false;
+        assert_eq!(goes(&keyboard), KeyGoes::Typed(KeyAction::ClearAll), "nothing over it");
     }
 
     #[test]

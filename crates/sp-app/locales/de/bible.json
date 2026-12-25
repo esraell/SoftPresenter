@@ -34,7 +34,7 @@
   "bible.add.new": "Neuer Ablauf…",
   "bible.add.new.hint": "Ein neuer Ablauf mit dieser Bibelstelle",
   "bible.field.example": "Joh 3,16 · Пс 22 · oder Wörter",
-  "bible.field.hint": "Gib eine Bibelstelle wie Johannes 3,16 ein oder Wörter, die du suchst. Enter wählt ihren ersten Vers, ein zweites Enter zeigt ihn; ist nichts live, wählen die Pfeiltasten einen anderen ({key} führt hierher)",
+  "bible.field.hint": "Gib eine Bibelstelle wie Johannes 3,16 ein oder Wörter, die du suchst. Enter oder Esc wählt ihren ersten Vers, ein weiteres Enter zeigt ihn. Esc blendet außerdem aus, was live ist, wie unter Einstellungen › Tasten festgelegt. Ist nichts live, wählen die Pfeiltasten einen anderen ({key} führt hierher)",
   "bible.translations": "Übersetzungen",
   "bible.translations.pill.hint": "{bible} – Text: {verse}, Stellenangabe: {reference}",
   "bible.translations.nowhere": "nirgends",
