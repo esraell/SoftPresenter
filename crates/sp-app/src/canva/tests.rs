@@ -1047,3 +1047,21 @@ fn the_switch_off_lines_paste_as_one_block() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A sync has the window drawn when its words change, not at each pass of the app's loop.
+#[test]
+fn a_sync_has_the_window_drawn_only_when_its_words_change() {
+    let mut view = View::default();
+    assert!(!view.take_phase(&Phase::Idle));
+    let begun = Instant::now();
+    let exporting = Phase::Exporting { since: begun };
+    assert!(view.take_phase(&exporting));
+    let drawn = (0..1000).filter(|_| view.take_phase(&exporting)).count();
+    // (Its words count the seconds: on a slow computer some may pass here.)
+    assert!(drawn as u64 <= begun.elapsed().as_secs(), "{drawn} drawings");
+    let since = begun.checked_sub(Duration::from_secs(5)).expect("a computer on for five seconds");
+    assert!(view.take_phase(&Phase::Exporting { since }), "a later second is drawn");
+    assert!(view.take_phase(&Phase::Downloading { done: 45, total: Some(100) }));
+    assert!(!view.take_phase(&Phase::Downloading { done: 45, total: Some(100) }));
+    assert!(view.take_phase(&Phase::Idle), "its end is drawn");
+}
