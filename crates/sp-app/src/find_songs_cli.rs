@@ -355,11 +355,8 @@ impl crate::App {
             busy: self.finding.libraries_busy.clone(),
         };
         let songs: Vec<_> = self.import_compares_with().into_iter().map(|(_, song)| song).collect();
-        let library = find_songs::Library {
-            ids: songs.iter().map(|song| song.id).collect(),
-            songs,
-            bin: self.import_bin(),
-        };
+        let library =
+            find_songs::Library { ids: songs.iter().map(|song| song.id).collect(), songs, bin: self.import_bin() };
         self.finding.searches += 1;
         let id = self.finding.searches;
         let waker = self.waker.clone();

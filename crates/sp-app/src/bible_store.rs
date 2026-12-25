@@ -320,13 +320,8 @@ fn swap(
     if let Some(folder) = path.parent() {
         crate::whole_file::flush_folder(folder);
     }
-    let written = std::fs::read(path).and_then(|kept| {
-        if kept == bytes {
-            Ok(())
-        } else {
-            Err(std::io::ErrorKind::InvalidData.into())
-        }
-    });
+    let written = std::fs::read(path)
+        .and_then(|kept| if kept == bytes { Ok(()) } else { Err(std::io::ErrorKind::InvalidData.into()) });
     if let Err(e) = written {
         undo(&moved);
         return Err(not_saved(&e));

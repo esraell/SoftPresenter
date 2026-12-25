@@ -70,15 +70,13 @@ mod mac {
             let url = url
                 .filter(|url| url.to_file_path().is_some_and(|named| named == path))
                 .ok_or_else(|| format!("{} can't be named to the system", path.display()))?;
-            NSFileManager::defaultManager()
-                .trashItemAtURL_resultingItemURL_error(&url, None)
-                .map_err(|error| {
-                    // Its number is for the log: the words are the same for a file and for a Trash the
-                    // app may not use.
-                    let refused = format!("the Trash refused a file: {} {}", error.domain(), error.code());
-                    crate::applog::event("trash", &refused);
-                    error.localizedDescription().to_string()
-                })
+            NSFileManager::defaultManager().trashItemAtURL_resultingItemURL_error(&url, None).map_err(|error| {
+                // Its number is for the log: the words are the same for a file and for a Trash the
+                // app may not use.
+                let refused = format!("the Trash refused a file: {} {}", error.domain(), error.code());
+                crate::applog::event("trash", &refused);
+                error.localizedDescription().to_string()
+            })
         })
     }
 }
