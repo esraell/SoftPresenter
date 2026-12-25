@@ -15,7 +15,8 @@ const PRESS_STEPS = new Set(['clear', 'step']), PRESS_SHOWS = new Set(['go', 'go
   'identify', 'video', 'annVideo', 'audio', 'remoteAnswer', 'sheetBtn', 'menuPick']);
 const pressPic = el => { const i = el.querySelector('img'); return i ? i.getAttribute('src') : ''; };
 // data-ref: what a key is of, where two can read alike (a verse's reference)
-const samePress = (p, el) => { const name = el.dataset.a.split(':')[0]; if (!PRESS_STEPS.has(name) && !PRESS_SHOWS.has(name)) return true;
+const samePress = (p, el) => { const name = el.dataset.a.split(':')[0]; if (p.a === el.dataset.a && p.on !== switchOn(p.a)) return false;      // switched by somebody else since (SWITCHES, in remote.js)
+  if (!PRESS_STEPS.has(name) && !PRESS_SHOWS.has(name)) return true;
   if (PRESS_STEPS.has(name)) return !p.a || p.a === el.dataset.a;      // a tap just beside a key: a phone gives it to the nearest one
   return p.a === el.dataset.a && p.ref === el.dataset.ref && (p.text === el.textContent && (!p.pic || !pressPic(el) || p.pic === pressPic(el))); };
 const pressOf = e => { const el = e.target.closest && e.target.closest('[data-a]'); pressed = el ? { a: el.dataset.a, ref: el.dataset.ref, text: el.textContent, pic: pressPic(el), on: switchOn(el.dataset.a), up: 0 } : { a: '', up: 0 }; };

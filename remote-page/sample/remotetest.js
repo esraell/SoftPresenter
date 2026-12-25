@@ -74,13 +74,13 @@
     app.put = (list, name = was.playlist.name) => { app.order = list; const now = `${9000 + ++rev}-1`; take({ playlists: was.playlists.map(p => p.front ? { ...p, name, rev: now, items: list.length } : p), playlist: { ...was.playlist, name, rev: now, live_item: null, items: list.map((k, n) => ({ item: n + 1, uid: uid(k), id: app.kinds[k] ? null : sid(k), number: n + 1, kind: app.kinds[k] || 'song', title: k, missing: false })) } }); };
     app.library = () => take({ library: { ...was.library, rev: `${9000 + ++rev}-1` } });      // some song was changed
     app.read = async k => { const done = await until(() => app.deck(k) && app.deck(k).song.loaded && !REMOTE.waiting.size); await wait(60); return done; };
-    app.sends = async g => { const i = REMOTE.sent.length; await g(); await wait(20); return sentSince(i).filter(x => /^(go|next|audience|stage|message|prop|timer) /.test(x)).join('|'); };
+    app.sends = async g => { const i = REMOTE.sent.length; await g(); await wait(20); return sentSince(i).filter(x => /^(go|next|audience|stage|message|prop|timer|audio|video|continuous) /.test(x)).join('|'); };
     app.up = (k, n) => take({ live: { ...REMOTE.parts.live, live_item: app.order.indexOf(k) + 1, live: { id: sid(k), kind: 'song', number: 1, song: k, slide: n, slides: app.songs[k].length, words: app.songs[k][n - 1].words, item: null, playlist: null } } });
     app.enter = () => app.sends(() => runKeyAction('showSelected'));
     app.tap = (k, n) => app.sends(() => click(`go:ru${uid(k)},${n}`));
     try { REMOTE.library = null; REMOTE.libs = {}; take({ live: { ...was.live, live: null, live_item: null, next_item: null, last_item: null, audience_on: true } }); await f(app); }
     finally { app.release(); delete sock.send; REMOTE.library = null; REMOTE.libs = {}; state.cue = null; state.picked = { deck: null, set: [] }; if (state.src.type !== 'pl') state.src = { type: 'pl', id: frontPl().id };
-      take(Object.fromEntries(['playlist', 'playlists', 'library', 'live', 'messages', 'props', 'timers'].filter(k => was[k] !== undefined).map(k => [k, was[k]]))); await until(() => !REMOTE.waiting.size);
+      take(Object.fromEntries(['playlist', 'playlists', 'library', 'live', 'messages', 'props', 'timers', 'bin', 'media', 'audio'].filter(k => was[k] !== undefined).map(k => [k, was[k]]))); await until(() => !REMOTE.waiting.size);
       for (const key of [...REMOTE.slides.keys()]) if (Object.keys(app.songs).some(k => key.includes(uid(k)) || key.includes(sid(k)))) REMOTE.slides.delete(key);      // the next check has other songs under these ids, at the library's old revision
       await wait(120); }
   };
@@ -220,16 +220,22 @@
     if (phone) click('phTab:' + was);
   }));
   await run('A switch somebody else has just switched is left as it is', () => atComputer(async app => {
-    const L = () => REMOTE.parts.live, at = { bubbles: true, cancelable: true, button: 0, detail: 1 }, tab = state.tab;
+    const L = () => REMOTE.parts.live, at = { bubbles: true, cancelable: true, button: 0, detail: 1 }, tab = state.tab, tracks = REMOTE.tracks, vid = 'aaaaaaaa-0000-4000-8000-000000000001';
+    const sound = more => ({ audio: { ...REMOTE.parts.audio, track: 'Hymn.mp3', playing: true, paused: false, mute: false, ...more } }), film = more => ({ media: { announcements: null, media_playlist: null, showing: { id: vid }, video: { playing: true, position_ms: 0, duration_ms: 60000, loop: false, mute: false, volume: 80, ...more } } });
+    REMOTE.tracks = ['Hymn.mp3']; app.take({ bin: { ...REMOTE.parts.bin, items: [...REMOTE.parts.bin.items, { id: vid, kind: 'video', name: 'Welcome.mp4', number: 2, fit: 'fill', loop: false }] } });
+    const cont = document.createElement('button'); cont.id = 'contKey'; cont.dataset.a = 'continuous'; document.body.append(cont);      // the page draws it in one of its looks only
     app.take({ props: [{ name: 'Logo', clears_after: null, showing: false }] }); const M = REMOTE.parts.messages.find(m => !m.quick).name, T = REMOTE.parts.timers[0], P = 'Logo';
     const each = [['Audience', '#outAudience', on => ({ live: { ...L(), audience_on: on } }), 'audience on', 'audience off'], ['Stage', '#outStage', on => ({ live: { ...L(), stage_on: on } }), 'stage on', 'stage off'],
       ['a message', `#tabbody [data-a="message:${nameId('rm', M)}"]`, on => ({ live: { ...L(), message: on ? M : null } }), `message show ${M}`, `message hide ${(REMOTE.parts.messages.find(m => m.name === M) || {}).id || M}`, 'Messages'],
       ['a prop', `#tabbody [data-a="prop:${nameId('rp', P)}"]`, on => ({ live: { ...L(), props: on ? [P] : [] } }), `prop show ${P}`, `prop hide ${P}`, 'Props'],
-      ['a timer', `#tabbody [data-a="timer:run,${T.id}"]`, on => ({ timers: REMOTE.parts.timers.map(t => t.id === T.id ? { ...t, running: on, started_at: on ? serverNow() : null } : t) }), `timer start ${T.name}`, `timer stop ${T.name}`, 'Timers']];
+      ['a timer', `#tabbody [data-a="timer:run,${T.id}"]`, on => ({ timers: REMOTE.parts.timers.map(t => t.id === T.id ? { ...t, running: on, started_at: on ? serverNow() : null } : t) }), `timer start ${T.name}`, `timer stop ${T.name}`, 'Timers'],
+      ['the music', '#tabbody [data-a="audio:play"]', on => sound({ paused: !on }), 'audio pause', 'audio pause', 'Audio'], ['its sound', '#tabbody [data-a="audio:mute"]', on => sound({ mute: on }), 'audio mute on', 'audio mute off', 'Audio'],
+      ['a video', '[data-a="video:play"]', on => film({ playing: on }), 'video play', 'video pause'], ['its sound', '[data-a="video:mute"]', on => film({ mute: on }), 'video mute on', 'video mute off'],
+      ['Continuous', '#contKey', on => ({ live: { ...L(), continuous: on } }), 'continuous on', 'continuous off']];
     for (const [what, sel, parts, onSays, offSays, inTab] of each) { if (inTab) click('tab:' + inTab);
       // the click lands on the key that stands there as the finger lifts
       const press = mid => app.sends(async () => { q(sel).dispatchEvent(new PointerEvent('pointerdown', at)); if (mid) { mid(); await wait(20); } q(sel).dispatchEvent(new PointerEvent('pointerup', at)); q(sel).dispatchEvent(new MouseEvent('click', at)); if (state.sheet && state.sheet.cls === 'ph-ask-off') { if (mid) closeSheet(); else click('sheetBtn:0'); } });      // (a phone asks before it switches Audience or Stage off)
-      for (const on of [true, false]) { app.take(parts(on)); let sent = await press(() => app.take(parts(!on))); ok(`${what}, ${on ? 'off' : 'on'} under the finger, isn’t switched back (${sent})`, !sent); sent = await press(); ok(`${what}: the next press does what the key says then (${sent})`, sent === (on ? onSays : offSays)); } }
+      for (const on of [true, false]) { app.take(parts(on)); await until(() => !!q(sel)); let sent = await press(() => app.take(parts(!on))); ok(`${what}, ${on ? 'off' : 'on'} under the finger, isn’t switched back (${sent})`, !sent); sent = await press(); ok(`${what}: the next press does what the key says then (${sent})`, sent === (on ? onSays : offSays)); } }
     // another message has gone up at the computer, and this page hasn't been told: Hide names the one it read, by its id
     { const [X, Y] = ['Parking', 'Nursery'].map((name, n) => ({ id: `d${n}000000-0000-4000-8000-000000000000`, name, text: name, showing: !n, leaves_after: null, quick: false })); click('tab:Messages'); app.take({ messages: [X, Y], live: { ...L(), message: X.name } }); await wait();
       let sent = await app.sends(() => click(`message:${nameId('rm', X.name)}`)); ok(`Hide is for the message it was read on (${sent})`, sent === `message hide ${X.id}`);
@@ -239,7 +245,7 @@
     { const parts = each[0][2], sel = '#outAudience'; app.take(parts(true)); q(sel).dispatchEvent(new PointerEvent('pointerdown', at)); app.take(parts(false)); await wait();      // a press dragged off its key, and the key used from the keyboard afterwards
       const sent = await app.sends(() => q(sel).click()); ok(`a press that came to nothing isn’t held against the keyboard (${sent})`, sent === 'audience on');
       app.take(parts(true)); q(sel).dispatchEvent(new PointerEvent('pointerdown', at)); document.body.dispatchEvent(new PointerEvent('pointerup', at)); app.take(parts(false)); await wait(); const told = await app.sends(() => { key('F13'); A.out(['audience']); }); ok(`nor against a key that switches with no click (${told})`, told === 'audience on'); q(sel).dispatchEvent(new PointerEvent('pointercancel', at)); }
-    click('tab:' + tab);
+    cont.remove(); REMOTE.tracks = tracks; click('tab:' + tab);
   }));
   await run('A tap shows what was pressed, or nothing', () => atComputer(async app => {
     const at = { bubbles: true, cancelable: true, button: 0, detail: 1 }, tile = (k, n) => `[data-a="go:ru${app.uid(k)},${n}"]`, aim = (k, n) => app.go(k, n + 1), ev = (sel, C, type, more) => q(sel).dispatchEvent(new C(type, { ...at, ...more }));

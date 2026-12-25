@@ -11032,19 +11032,21 @@ remoteWrap('slideOp', () => refuse(AT_THE_COMPUTER));      // a slide's words ar
 remoteWrap('exportSheet', () => refuse('Exporting is done at the computer for now.'));
 remoteWrapA('mode', (orig, [m]) => REASON[m] ? refuse(REASON[m]) : orig([m]));      // Edit isn't on the page yet: a tap says so
 // A key that switches something on and off does what it said when the press began. Switched by somebody else since, it would undo that (Audience stays the
-// same key under a finger, and a phone's tap lands on whatever key stands there as the finger lifts): then it does nothing.
-const SWITCHES = { out: k => !!state[k], message: id => state.message === id, prop: id => state.propsOn.includes(id), timer: (what, id) => what === 'run' && !!(byId(DOC.timers, id) || {}).run };
-const switchOn = a => { const [name, args] = a.split(':'); return Object.hasOwn(SWITCHES, name) && args ? SWITCHES[name](...args.split(',')) : null; };
-const switched = (name, args) => !!pressed && pressed.a === `${name}:${args}` && pressed.on !== SWITCHES[name](...args);      // (pressed: main.js)
-remoteWrapA('out', (orig, a) => { const [k] = a; if (!switched('out', a)) remoteSend([k, state[k] ? 'off' : 'on']); });
+// same key under a finger, and a phone's tap lands on whatever key stands there as the finger lifts): then it does nothing (samePress, in main.js).
+const SWITCHES = { out: k => state[k], identify: () => state.identify, continuous: () => DOC.settings.continuous,
+  audio: k => state.audio[{ play: 'playing', mute: 'muted', through: 'through', shuffle: 'shuffle', loop: 'loop' }[k]],
+  video: k => k === 'mute' && typeof state.ndiMuted === 'boolean' ? state.ndiMuted : state.video[{ play: 'playing', mute: 'mute', loop: 'loop' }[k]],
+  message: id => state.message === id, prop: id => state.propsOn.includes(id), timer: (what, id) => what === 'run' && (byId(DOC.timers, id) || {}).run };
+const switchOn = a => { const [name, args = ''] = a.split(':'); return Object.hasOwn(SWITCHES, name) && !!SWITCHES[name](...args.split(',')); };
+remoteWrapA('out', (orig, [k]) => remoteSend([k, state[k] ? 'off' : 'on']));
 remoteWrapA('identify', () => remoteSend(['identify', state.identify ? 'off' : 'on']));
 remoteWrapA('test', (orig, [k]) => remoteSend(['test', k]));
-remoteWrapA('timer', (orig, [what, id]) => { const t = byId(DOC.timers, id); if (!switched('timer', [what, id]) && t) remoteSend(['timer', what === 'run' ? (t.run ? 'stop' : 'start') : 'reset', t.name]); });
+remoteWrapA('timer', (orig, [what, id]) => { const t = byId(DOC.timers, id); if (t) remoteSend(['timer', what === 'run' ? (t.run ? 'stop' : 'start') : 'reset', t.name]); });
 // Hide names the message read here: another may be up at the computer by now, and that one stays. (Clear is for whatever is up.)
 // Two may have one name, and the app says by name which is up: it is the one marked as showing.
 const hideMessage = id => { const first = byId(DOC.messages, id), m = first && (DOC.messages.find(x => x.name === first.name && x.showing) || first); return remoteSend(['message', 'hide', ...(m ? [m.appId || m.name] : [])]); };
-remoteWrapA('message', (orig, [id]) => { const m = byId(DOC.messages, id); if (!switched('message', [id]) && m) { if (state.message === id) hideMessage(id); else remoteSend(['message', 'show', m.name]); } });
-remoteWrapA('prop', (orig, [id]) => { const p = byId(DOC.props, id); if (!switched('prop', [id]) && p) remoteSend(['prop', state.propsOn.includes(id) ? 'hide' : 'show', p.name]); });
+remoteWrapA('message', (orig, [id]) => { const m = byId(DOC.messages, id); if (m) { if (state.message === id) hideMessage(id); else remoteSend(['message', 'show', m.name]); } });
+remoteWrapA('prop', (orig, [id]) => { const p = byId(DOC.props, id); if (p) remoteSend(['prop', state.propsOn.includes(id) ? 'hide' : 'show', p.name]); });
 remoteWrapA('macro', (orig, [id]) => { const m = byId(DOC.macros, id); if (m) remoteSend(['macro', 'run', m.name]); });
 const REMOTE_JUMP = { fwd: 10, fwd1: 1, back1: -1, back10: -10 };      // the handle's jumps, kept between the video's points
 remoteWrapA('video', (orig, [what]) => { const v = state.video;
@@ -11609,7 +11611,8 @@ const PRESS_STEPS = new Set(['clear', 'step']), PRESS_SHOWS = new Set(['go', 'go
   'identify', 'video', 'annVideo', 'audio', 'remoteAnswer', 'sheetBtn', 'menuPick']);
 const pressPic = el => { const i = el.querySelector('img'); return i ? i.getAttribute('src') : ''; };
 // data-ref: what a key is of, where two can read alike (a verse's reference)
-const samePress = (p, el) => { const name = el.dataset.a.split(':')[0]; if (!PRESS_STEPS.has(name) && !PRESS_SHOWS.has(name)) return true;
+const samePress = (p, el) => { const name = el.dataset.a.split(':')[0]; if (p.a === el.dataset.a && p.on !== switchOn(p.a)) return false;      // switched by somebody else since (SWITCHES, in remote.js)
+  if (!PRESS_STEPS.has(name) && !PRESS_SHOWS.has(name)) return true;
   if (PRESS_STEPS.has(name)) return !p.a || p.a === el.dataset.a;      // a tap just beside a key: a phone gives it to the nearest one
   return p.a === el.dataset.a && p.ref === el.dataset.ref && (p.text === el.textContent && (!p.pic || !pressPic(el) || p.pic === pressPic(el))); };
 const pressOf = e => { const el = e.target.closest && e.target.closest('[data-a]'); pressed = el ? { a: el.dataset.a, ref: el.dataset.ref, text: el.textContent, pic: pressPic(el), on: switchOn(el.dataset.a), up: 0 } : { a: '', up: 0 }; };
