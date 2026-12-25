@@ -4804,7 +4804,7 @@ fn capture_visibility(
         screen.kind == screens::Kind::Audience && shows_layer(screen) && !screen.is_off() && screen_active(screen.id)
     }) {
         CaptureVisibility::Screens
-    } else if state.preview_painted
+    } else if state.preview_in_view
         && !state.preview_stage
         && home_visible
         && state.screens.iter().find(|screen| Some(screen.id) == state.preview_screen).is_none_or(shows_layer)
@@ -18117,6 +18117,7 @@ impl App {
         let theme = edited.unwrap_or(if on_bible { bible_theme } else { songs_theme });
         let canvas = running.canvas;
         let home_state = &mut running.home_state;
+        home_state.preview_in_view = false;
         home_state.preview_painted = false;
         home_state.preview_words_painted = false;
         home_state.theme_waits = !self.themes_on_screen.is_empty();
@@ -24158,7 +24159,7 @@ mod tests {
 
         let screen = screens::Screen::new("Room".into(), screens::Output::Window);
         let id = screen.id;
-        let mut state = HomeState { screens: vec![screen], preview_painted: false, ..HomeState::default() };
+        let mut state = HomeState { screens: vec![screen], preview_in_view: false, ..HomeState::default() };
         let visibility = |state: &HomeState, home_visible, active| {
             capture_visibility(true, state, home_visible, |_| active, capture_media_shown)
         };
@@ -24168,8 +24169,10 @@ mod tests {
 
         assert!(!visible(&state, true, false), "Program preview hasn't been painted");
         assert!(visible(&state, false, true), "audience output works with the operator window hidden");
-        state.preview_painted = true;
+        state.preview_in_view = true;
         assert!(visible(&state, true, false), "visible Program preview works with no active output");
+        state.preview_painted = false;
+        assert!(visible(&state, true, false), "scrolled out of sight, a camera goes on");
         assert!(!visible(&state, false, false), "covered or minimised operator window and no active output");
         assert_eq!(visibility(&state, true, false), CaptureVisibility::Preview);
         assert_eq!(visibility(&state, true, true), CaptureVisibility::Screens);
@@ -24223,7 +24226,7 @@ mod tests {
         screen.look.media = false;
         let mut state = HomeState {
             preview_screen: Some(screen.id),
-            preview_painted: false,
+            preview_in_view: false,
             screens: vec![screen],
             ..HomeState::default()
         };
@@ -24238,7 +24241,7 @@ mod tests {
         assert_eq!(wanted(&state, true, false, true), all, "a screen can show slides with Media hidden");
         state.screens[0].look.see_through = Some(screens::Alpha::Straight);
         assert_eq!(wanted(&state, true, false, true), all, "see-through screens still show slide boxes");
-        state.preview_painted = true;
+        state.preview_in_view = true;
         assert_eq!(wanted(&state, true, true, false), all, "preview only");
         assert_eq!(wanted(&state, false, true, true), network_only, "audience switched off");
         state.test_pattern = Some(TestPattern::Grid);

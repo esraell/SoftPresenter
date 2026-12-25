@@ -7249,6 +7249,7 @@ fn preview_block(
     state.preview_painted = ui.is_rect_visible(picture);
     state.preview_words_painted = ui.is_rect_visible(whole.with_min_y(room.max.y));
     const CORNER: f32 = 6.0;
+    state.preview_in_view = true;
     ui.painter().rect_filled(picture, CORNER, Color32::BLACK);
     // While the output fades from one picture to the next, so does this.
     let fading = preview.amount < 1.0;
@@ -17622,6 +17623,8 @@ pub mod tests {
             (5, Layer::Audio),
         ] {
             pressed_only_by_the_pointer(
+        side.state.preview_in_view = false;
+        side.draw(vec![]);
                 &ctx,
                 &mut state,
                 egui::Id::unique(("layer key", place)),
@@ -17632,6 +17635,7 @@ pub mod tests {
         }
         pressed_only_by_the_pointer(
             &ctx,
+        assert!(side.state.preview_in_view, "the view has it all the same, for the cameras");
             &mut state,
             egui::Id::unique("clear all"),
             column,
