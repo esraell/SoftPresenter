@@ -2698,11 +2698,11 @@ TAB.Messages = () => { const qm = quickMsg(), qOn = !!qm && state.message === qm
     <div class="tm-row tm-over" title="Take the message off by itself after some seconds. Off, it stays until you hide it."><span class="tm-what"><b>Leaves by itself</b><small>${m.leaves ? 'After these seconds' : 'Stays until you hide it'}</small></span>${m.leaves ? html`<input class="field mono lv-secs" data-c="${set('leaves')}" value="${m.leaves}" aria-label="Seconds">` : ''}<span class="tm-rock" role="group" aria-label="Leaves by itself"><button class="${m.leaves ? '' : 'on'}" data-a="messageLeaves:${m.id},off" aria-pressed="${!m.leaves}">Off</button><button class="${m.leaves ? 'on' : ''}" data-a="messageLeaves:${m.id},on" aria-pressed="${!!m.leaves}"><i></i>On</button></span></div></div>` : ''}`; };
   if (!state.tabLook) return html`${head('Messages', 'messageEdit')}${saved.map(card)}`;
   // one plate, two places it can go: the screens, or the stage. Each keeps its own message, and both can be up together;
-  // the lamp on each of the two keys says which is up.
+  // the lamp on each of the two keys says which is up. Words typed and not sent yet stand in the field before those that are up: they are what Change it sends.
   const st = state.msgTo === 'stage', on = st ? !!state.stageMsg : qOn, anyStage = stageScreens().length > 0;
   return html`<div class="card lv-smsg ${on ? 'shown' : ''}"><div class="lv-smsg-h"><span class="cap">Message</span><span class="lv-smsg-on">${on ? (st ? 'On stage' : 'On screen') : ''}</span></div>
       ${anyStage ? html`<div class="tm-rock lv-to" role="group" aria-label="Where the message goes"><button class="${st ? '' : 'on'} ${qOn ? 'lit' : ''}" data-a="msgTo:screens" aria-pressed="${!st}"><i></i>Screens</button><button class="${st ? 'on' : ''} ${state.stageMsg ? 'lit' : ''}" data-a="msgTo:stage" aria-pressed="${st}"><i></i>Stage</button></div>` : ''}
-      ${st ? html`<input class="field" id="stageMsg" placeholder="A note for the people on stage" value="${state.stageMsg || state.stageDraft || ''}" data-i="stageDraft" data-enter="stageMsg:show">` : html`<input class="field" id="quickMsg" placeholder="Type a message for the screens" value="${qOn ? qm.text : state.quickDraft || ''}" data-i="quickDraft" data-enter="messageQuick:show"><small class="lv-none" id="quickNone" ${{ hidden: !messageNoTimer(qOn ? qm : { text: state.quickDraft || '' }) }}>There is no such timer</small>`}
+      ${st ? html`<input class="field" id="stageMsg" placeholder="A note for the people on stage" value="${state.stageDraft || state.stageMsg || ''}" data-i="stageDraft" data-enter="stageMsg:show">` : html`<input class="field" id="quickMsg" placeholder="Type a message for the screens" value="${state.quickDraft || (qOn ? qm.text : '')}" data-i="quickDraft" data-enter="messageQuick:show"><small class="lv-none" id="quickNone" ${{ hidden: !messageNoTimer(state.quickDraft || !qOn ? { text: state.quickDraft || '' } : qm) }}>There is no such timer</small>`}
       <div class="lv-smsg-k"><button class="btn" data-a="${st ? 'stageMsg' : 'messageQuick'}:show">${sw(on, 'Change it', 'Show')}</button><button class="btn" data-a="${st ? 'stageMsg' : 'messageQuick'}:clear" ${{ disabled: !on }}>Take off</button></div></div>
     ${state.stageMsg && !st ? html`<div class="card tm-card shown lv-stage-up"><div class="t"><b data-say>On stage</b><span>${state.stageMsg}</span></div><button class="btn" data-a="stageMsg:clear">Take off</button></div>` : ''}
     ${head('Saved', 'messageEdit')}${saved.map(card)}`; };
@@ -10751,6 +10751,8 @@ function remoteLive() {
   state.ndiMuted = media.ndi_muted;
   state.inputNow = media.input && okId(media.input.id) ? media.input : null;      // whether the video input there has a picture; an app from before it sends none, and nothing is said
   state.message = L.message ? ((DOC.messages.find(m => m.name === L.message) || {}).id || null) : null;
+  // words typed here that are up by now are no longer waiting to be sent: the field is what is up again, whoever changes it
+  { const up = quickMsg(); if (up && state.message === up.id && up.text === state.quickDraft) state.quickDraft = ''; if (state.stageMsg && state.stageMsg === state.stageDraft) state.stageDraft = ''; }
   state.propsOn = (L.props || []).map(n => (DOC.props.find(p => p.name === n) || {}).id).filter(Boolean);
   remoteAudio();
   // the announcements layer: the app says whether it is on and what is on it; the page shows that it is, and its name
@@ -11057,7 +11059,7 @@ remoteWrapA('video', (orig, [what]) => { const v = state.video;
 remoteWrapA('vidEnd', (orig, [e]) => remoteSend(['video', 'end', e]));
 remoteWrapA('vidMark', (orig, [w]) => w === 'in' ? remoteSend(['video', 'starts-at', 'here']) : w === 'out' ? remoteSend(['video', 'ends-at', 'here']) : remoteSend(['video', 'starts-at', 'reset']).then(() => remoteSend(['video', 'ends-at', 'reset'])));
 // The Messages plate's own message: for the stage (the app's `stage message`), or typed for the screens (its quick message)
-remoteWrapA('stageMsg', (orig, [what]) => { const f = $('stageMsg'), text = f ? f.value.trim() : ''; if (what !== 'show') { state.stageDraft = ''; return remoteSend(['stage', 'message', 'clear']); } if (!text) return refuse('Type the message first.'); remoteSend(['stage', 'message', text]); });
+remoteWrapA('stageMsg', (orig, [what]) => { const f = $('stageMsg'), text = f ? f.value.trim() : ''; if (what !== 'show') { state.stageDraft = ''; return remoteSend(['stage', 'message', 'clear']); } if (!text) return refuse('Type the message first.'); state.stageDraft = text; remoteSend(['stage', 'message', text]); });
 remoteWrapA('messageQuick', (orig, [what]) => { const f = $('quickMsg'), text = f ? f.value.trim() : ''; if (what !== 'show') { state.quickDraft = ''; return hideMessage(state.message); } if (!text) return refuse('Type the message first.'); state.quickDraft = text; remoteSend(['message', 'show', '--text', text]); });      // the words stay in the field until the app says they are up
 // Video inputs (16 December): Add Video Input opens the window with the app's own sources, and a click adds one, as the window's
 // chooser does (`media input add ID`). A tile's input is changed at the computer (that is a change, refused as one), and NDI is
