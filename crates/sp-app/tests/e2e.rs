@@ -28397,7 +28397,8 @@ fn a_video_whose_copy_is_gone_goes_on_from_its_file_added_again() {
     copy.ok(&["media", "set", "1", "loop=on"]);
     copy.ok(&["media", "copy", "1"]);
     copy.ok(&["media", "show", "1"]);
-    wait_for(&run, "the video on", &|| copy.sp(&["video", "status"]).data["ends_at"].is_number());
+    // (Its length is known before FFmpeg has opened the file, which it must have before the file goes.)
+    wait_for(&run, "the video on", &|| copy.sp(&["video", "status"]).data["position"].as_f64() > Some(0.5));
     std::fs::remove_file(run.data.join("Media").join("Loop.mkv")).expect("the copy deleted");
     let from = run.log().len();
     copy.ok(&["media", "add", &video]);
