@@ -23,6 +23,8 @@ pub struct Asked<'a> {
     letters: f32,
     /// What a Bible passage is split by.
     split_by: Option<&'a SplitBy>,
+    /// The boxes the words are in that the room reads along with, by their roles.
+    roles: Vec<Role>,
 }
 
 impl Asked<'_> {
@@ -33,12 +35,31 @@ impl Asked<'_> {
             return None;
         }
         match &deck.deck {
-            Deck::Song(_) => Some(Asked { letters: deck.last_row?, split_by: None }),
+            Deck::Song(_) => Some(Asked {
+                letters: deck.last_row?,
+                split_by: None,
+                roles: vec![Role::primary(), Role::translation()],
+            }),
             Deck::Passage(passage) => {
                 let by = passage.splitting_by.as_ref()?;
-                Some(Asked { letters: by.letters?, split_by: Some(by) })
+                // A translation's verses may be in any box of the template, as those of a third Bible are.
+                let roles = passage.rows.iter().filter_map(|(_, verse, _)| verse.clone()).collect();
+                Some(Asked { letters: by.letters?, split_by: Some(by), roles })
             }
             Deck::Prop(_) | Deck::Message { .. } => None,
+        }
+    }
+
+    /// Whether a box's words are for the room to read along with: a song's in either language, a
+    /// passage's in each translation, and those of a text box that isn't along the bottom. Words a
+    /// theme has another box for (a reference, a copyright line, an author) aren't, wherever it is.
+    fn is_read_along(&self, words: &MeasuredWords) -> bool {
+        if words.object.is_linked_text() {
+            return false;
+        }
+        match &words.object.role {
+            Some(role) => self.roles.contains(role),
+            None => words.rect.y < SMALL_PRINT,
         }
     }
 }
@@ -69,7 +90,7 @@ impl Hard {
         let enough = asked.letters * SHRINK_STEP;
         let (mut hard, mut verse) = (false, false);
         sp_render::measure_words(fonts, slide, theme, &mut |fonts, words| {
-            if !is_read_along(&words) {
+            if !asked.is_read_along(&words) {
                 return false;
             }
             let Some(height) = letters_height(fonts, &words) else { return false };
@@ -112,19 +133,6 @@ impl Hard {
         {
             self.in_theme.insert(TooSmall::Bible);
         }
-    }
-}
-
-/// Whether a box's words are for the room to read along with: a song's in either language, and those
-/// of a text box that isn't along the bottom. Words a theme has another box for (a reference, a
-/// copyright line, an author) aren't, wherever it is.
-fn is_read_along(words: &MeasuredWords) -> bool {
-    if words.object.is_linked_text() {
-        return false;
-    }
-    match &words.object.role {
-        Some(role) => *role == Role::primary() || *role == Role::translation(),
-        None => words.rect.y < SMALL_PRINT,
     }
 }
 

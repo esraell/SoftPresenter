@@ -1032,6 +1032,54 @@ fn long_lines_are_told_apart_from_many() {
     assert_eq!(codes(&report(broken)), [""; 0]);
 }
 
+/// The verses of a third Bible are in a box of the template's own, and the room reads them too.
+#[test]
+fn a_verse_in_a_box_of_its_own_is_measured() {
+    let role = sp_model::Role("es-verse".to_owned());
+    let row = |bible: &str, verse: &str| crate::service::SavedRow {
+        bible: bible.to_owned(),
+        verse: Some(verse.to_owned()),
+        reference: None,
+    };
+    let saved = crate::service::SavedPassage {
+        lookup: "John 11:35".to_owned(),
+        numbering: None,
+        counted_by: None,
+        rows: vec![row("kjv", "primary"), row("web", &role.0)],
+        show_verse_numbers: false,
+        break_on_new_verse: false,
+        display_translation: false,
+        reference_style: "verse".to_owned(),
+        show_with: None,
+    };
+    for (size, found) in [(40.0, vec!["theme_too_small"]), (96.0, vec![])] {
+        let mut theme = Theme::builtin();
+        let at = theme.bible_template_index();
+        let mut own = theme.templates[at].boxes[0].clone();
+        (own.role, own.size, own.min_size, own.scaling) = (role.clone(), size, 20.0, sp_model::Scaling::TextDown);
+        (own.rect.x, own.rect.w, own.rect.h) = (120.0, 1680.0, 300.0);
+        theme.templates[at].boxes.push(own);
+        let theme = Arc::new(theme);
+        let mut state = crate::home::HomeState::default();
+        state.bible.template = Some(sp_model::BIBLE_TEMPLATE);
+        state.bible.splits = crate::passage_split::Splits::starting(&theme, &egui::Context::default());
+        state.bible.splits.set_letters(a_tv(10.0));
+        let deck = DeckUse {
+            goto: Goto::Item(0, None),
+            own: true,
+            name: "John 11:35".to_owned(),
+            deck: Deck::Passage(Box::new(state.bible.passage_to_make(&saved))),
+            theme,
+            version: None,
+            screen: None,
+            last_row: None,
+        };
+        let report = in_hall(vec![deck]);
+        assert_eq!(codes(&report), found, "at {size}");
+        assert!(report.findings.iter().all(|finding| finding.fault.text().contains("Bible words")));
+    }
+}
+
 /// The theme with its main words at another size.
 fn sized(size: f32) -> Theme {
     let mut theme = Theme { id: Uuid::new_v4(), name: format!("Size {size}"), ..Theme::builtin() };
