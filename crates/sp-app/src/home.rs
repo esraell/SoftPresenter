@@ -882,7 +882,6 @@ pub struct HomeState {
     /// How many pixels wide and high each screen's picture is, where that is known: its display
     /// or window, or the size it is sent out at.
     pub screen_sizes: Vec<Option<(u32, u32)>>,
-    pub screen_shapes: crate::screens::Shapes,
     /// The screen chosen in the Screens window.
     pub screen_selected: usize,
     /// A header or placeholder being renamed, by its id (`Service::uids`), and its name as typed so far.
@@ -3421,7 +3420,6 @@ impl Default for HomeState {
             screens_changed: false,
             screen_status: Vec::new(),
             screen_sizes: Vec::new(),
-            screen_shapes: crate::screens::Shapes::default(),
             screen_selected: 0,
             show_notes: false,
 
