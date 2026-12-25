@@ -168,6 +168,9 @@ function nodes(x, ns = null, out = []) {
 // Replaces el's children with what is given.
 function put(el, ...content) {
   if (typeof el === 'string') el = document.getElementById(el);
+  // The button just pressed has the keyboard. Chrome says that it is gone in the middle of the replacing, and with the list half empty then its
+  // place is lost: it stands at its top. So the keyboard is taken off before; the button goes, and the keyboard with it, in any case.
+  const kb = document.activeElement; if (kb && kb !== el && el.contains(kb) && kb.matches('button')) kb.blur();
   el.replaceChildren(...nodes(content, el.namespaceURI === SVG_NS ? SVG_NS : null));
   if (typeof LANG_PASS === 'function') LANG_PASS(el);      // design aid only (langtool.js, never shipped): the words in another language, or stretched
   return el;
