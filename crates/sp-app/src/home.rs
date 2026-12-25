@@ -1873,7 +1873,9 @@ impl BiblePage {
         let choices = self.choices_for(&rows)?;
         // Its numbers as they were counted when it was kept, as its first translation has them.
         let in_use: Vec<&sp_bible::Bible> = choices.iter().map(|choice| choice.bible.as_ref()).collect();
-        let counted = saved.kept_in().map_or(in_use[0].into(), |kept_in| kept_in.among(&in_use));
+        let kept_in = saved.kept_in();
+        let own = kept_in.as_ref().and_then(|kept_in| self.counting_bible(kept_in));
+        let counted = kept_in.map_or(in_use[0].into(), |kept_in| kept_in.among(&saved.lookup, own.as_deref(), &in_use));
         let lookup = crate::bible::renumbered(&saved.lookup, counted, &in_use);
         let range = crate::bible::range_typed(&lookup, &choices)?;
         let mut asking = asking(&mut self.splits);
@@ -1888,7 +1890,8 @@ impl BiblePage {
         let (rows, _, _) = self.saved_choices(saved);
         let rows = if rows.is_empty() { &self.rows } else { &rows };
         let read = |at: usize| self.shelf.reader(at).is_some_and(|reader| reader.loaded.is_some());
-        if !rows.iter().filter_map(|row| row.bible).all(read) {
+        let counted_by = saved.counted_by.as_deref().and_then(|id| self.shelf.position(id));
+        if !rows.iter().filter_map(|row| row.bible).chain(counted_by).all(read) {
             return None;
         }
         self.passage_in_passing(saved).ok().map(|(passage, _)| passage)
@@ -1904,9 +1907,11 @@ impl BiblePage {
             .iter()
             .filter_map(|row| Some((self.shelf.reader(row.bible?)?, row.verse.clone(), row.reference.clone())))
             .collect();
+        let counted_by = saved.counted_by.as_deref().and_then(|id| self.shelf.position(id));
         crate::bible::PassageToMake {
             saved: saved.clone(),
             rows,
+            counted_by: counted_by.and_then(|at| self.shelf.reader(at)),
             options,
             template: self.template,
             missing,
@@ -2278,6 +2283,13 @@ impl BiblePage {
         self.make(live, false, BibleLookup::Named, true, keep);
     }
 
+    /// The Bible a passage kept is counted in, read, when it is installed: it may no longer be in
+    /// use.
+    pub(crate) fn counting_bible(&mut self, kept_in: &KeptIn) -> Option<std::sync::Arc<sp_bible::Bible>> {
+        let at = self.shelf.position(kept_in.bible.as_deref()?)?;
+        self.shelf.get(at).ok()
+    }
+
     /// The Bibles in use, read, the first translation first.
     pub(crate) fn bibles_in_use(&mut self) -> Vec<std::sync::Arc<sp_bible::Bible>> {
         let (places, _) = self.in_use();
@@ -2340,20 +2352,18 @@ impl BiblePage {
         self.open_in(lookup, Some(language), live);
     }
 
-    /// The Bible in use whose numbers a reference typed this way is read in: the first of the
-    /// numbering of the language typed (see `bible::numbering_of`), else the first Bible.
-    pub fn counted_in(&mut self, typed: &str) -> Option<std::sync::Arc<sp_bible::Bible>> {
+    /// How many chapters the book of a reference typed this way has, and its first chapter how many
+    /// verses, by what the reference is read in (see `bible::numbering_of`).
+    pub fn typed_lengths(&mut self, typed: &str) -> Option<(u16, u16)> {
         let bibles = self.bibles_in_use();
-        let lead = bibles.first()?.clone();
         let in_use: Vec<&sp_bible::Bible> = bibles.iter().map(|bible| bible.as_ref()).collect();
-        let said = sp_bible::read_reference(typed, &lead.info.language).map(|r| r.languages).unwrap_or_default();
+        let lead = *in_use.first()?;
+        let reference = sp_bible::read_reference(typed, &lead.info.language).ok()?;
         let (_, languages) = self.in_use();
-        let Some(typed_in) = crate::bible_language::typed_bible(&said, &self.session_language(), &languages).1 else {
-            return Some(lead);
-        };
-        let counted = crate::bible::numbering_of(&typed_in, &in_use).bible();
-        let is_it = |bible: &sp_bible::Bible| counted.is_some_and(|counted| std::ptr::eq(counted, bible));
-        Some(bibles.iter().find(|bible| is_it(bible)).cloned().unwrap_or(lead))
+        let typed_in = crate::bible_language::typed_bible(&reference.languages, &self.session_language(), &languages).1;
+        let counted = typed_in.map_or(lead.into(), |language| crate::bible::numbering_of(&language, &in_use));
+        let start = reference.range.start;
+        Some((counted.chapter_count(start.book), counted.last_verse(start.book, start.chapter)))
     }
 
     /// The place of the passage shown's slides among the slides made for it: its verses among
@@ -2663,6 +2673,10 @@ impl BiblePage {
         } else {
             None
         };
+        let own = match &keep {
+            Keep::As(_, Some(kept_in)) => self.counting_bible(kept_in),
+            _ => None,
+        };
         let asked = if let Some(range) = held {
             // Build the converted range directly so a missing verse in the lead Bible
             // cannot fall back to the numbers typed.
@@ -2671,7 +2685,8 @@ impl BiblePage {
             let lookup = match (&typed_in, &keep) {
                 (Some(_), _) => crate::bible::renumbered(&self.lookup, from, &in_use),
                 (None, Keep::As(name, kept_in)) => {
-                    let counted = kept_in.as_ref().map_or(first, |kept_in| kept_in.among(&in_use));
+                    let counted =
+                        kept_in.as_ref().map_or(first, |kept_in| kept_in.among(name, own.as_deref(), &in_use));
                     crate::bible::renumbered(name, counted, &in_use)
                 }
                 _ => self.lookup.clone(),
@@ -14404,6 +14419,12 @@ mod tests {
         assert_eq!(page.shown, "Псалтирь 118:1", "the Synodal first: its 118th");
         page.open_kept("Psalms 119:1".to_owned(), kept_in(Some("kjv")), None);
         assert_eq!(page.shown, "Псалтирь 118:1", "the same with its Bible's name");
+        // Its Bible not in use, only installed.
+        page.open_kept("Psalms 119:1".to_owned(), kept_in(Some("web")), None);
+        assert_eq!(page.shown, "Псалтирь 118:1", "as the World English Bible numbers it");
+        // Which has the end of Romans at 14:24, where the Synodal has it and the King James hasn't.
+        page.open_kept("Romans 14:24".to_owned(), kept_in(Some("web")), None);
+        assert_eq!(page.shown, "К Римлянам 14:24", "counted in its own Bible");
         reordered.open_kept("Psalms 119:1".to_owned(), kept_in(None), None);
         assert_eq!(reordered.shown, "Psalms 119:1", "the King James first: its 119th");
         // A passage kept before numberings were kept opens in the first translation's, as it did.

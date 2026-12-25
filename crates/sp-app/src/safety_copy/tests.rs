@@ -1092,6 +1092,8 @@ fn every_field_added_since_1_0_2_is_on_the_list() {
                 Holder::ObjectOf(kind) => kind_named(kind),
                 Holder::MediaPlaylist => "Playlist".to_owned(),
                 Holder::MediaItem => "Entry".to_owned(),
+                Holder::Passage => "SavedPassage".to_owned(),
+                Holder::HistoryEntry => "HistoryEntry".to_owned(),
             };
             format!("{name} {}", added.field)
         })
@@ -1155,6 +1157,18 @@ fn all_filled() -> Vec<(&'static str, Value)> {
     }))
     .unwrap();
     let media = crate::media::List { entries: vec![entry], playlists: vec![playlist], ..Default::default() };
+    let kept_in = crate::bible::KeptIn { numbering: sp_bible::Numbering::Original, bible: Some("lsg".to_owned()) };
+    let passage: crate::service::SavedPassage =
+        serde_json::from_value(json!({"lookup": "", "rows": [{"bible": "lsg"}], "reference_style": "verse"})).unwrap();
+    let mut playlists = crate::service::Services::default();
+    playlists.add(crate::service::Item::song("amazing", "Amazing Grace"));
+    playlists.add(crate::service::Item::Passage(passage.with_passage("Exodus 22:5".to_owned(), Some(kept_in))));
+    let history = [crate::service::HistoryEntry {
+        passage: "Exodus 22:5".to_owned(),
+        at: "2026-12-24T10:42:05".to_owned(),
+        numbering: Some("original".to_owned()),
+        counted_by: Some("lsg".to_owned()),
+    }];
     let read = |text: String| serde_json::from_str(&text).unwrap();
     vec![
         (SONG, read(sp_model::to_library_json(&song))),
@@ -1165,6 +1179,8 @@ fn all_filled() -> Vec<(&'static str, Value)> {
         (PREFERENCES, read(serde_json::to_string(&prefs).unwrap())),
         (TIMERS, read(serde_json::to_string(&[timer]).unwrap())),
         (MEDIA, read(serde_json::to_string(&media).unwrap())),
+        (SERVICES, read(playlists.to_json())),
+        (BIBLE_HISTORY, read(serde_json::to_string(&history).unwrap())),
     ]
 }
 
@@ -1182,6 +1198,10 @@ fn saved_by_1_0_2(file: &str, list: &str, value: &mut Value, lost: &mut BTreeSet
                 (MEDIA, "playlists") => shape()
                     .find(|(from, of, _)| from.ends_with("media.rs") && *of == "Playlist")
                     .map(|(.., fields)| fields),
+                (SERVICES, "items") if fields["kind"] == "passage" => {
+                    Some(known("SavedPassage").into_iter().chain(["kind"]).collect())
+                }
+                (BIBLE_HISTORY, "") => Some(known("HistoryEntry")),
                 (_, "objects") => {
                     let kind = known(&kind_named(fields["kind"].as_str().unwrap()));
                     Some(known("Object").into_iter().chain(kind).collect())
@@ -1247,11 +1267,12 @@ fn what_1_0_2_drops_comes_back_with_the_newer_version() {
         .iter()
         .map(|added| {
             let list = match added.of {
-                Holder::Preferences | Holder::Timer => "",
+                Holder::Preferences | Holder::Timer | Holder::HistoryEntry => "",
                 Holder::Screen => "screens",
                 Holder::Object | Holder::ObjectOf(_) => "objects",
                 Holder::MediaPlaylist => "playlists",
                 Holder::MediaItem => "entries",
+                Holder::Passage => "items",
             };
             (list.to_owned(), added.field.to_owned())
         })
@@ -1380,6 +1401,45 @@ fn nothing_comes_back_to_what_became_something_else() {
     let was = json!({"objects": [{"id": 1, "kind": "image", "corner": 0.5, "mask": "rounded"}]});
     let mut now = json!({"objects": [{"id": 1, "kind": "shape"}]});
     assert_eq!(bring_in(&was, &mut now, SONG, "", &lost), 0);
+}
+
+/// A passage has no id: it gets its Bible back wherever it is now, in another playlist too, while
+/// its reference and numbering are as they were, and while only one Bible is said for them.
+#[test]
+fn a_passage_is_known_again_by_its_reference_and_numbering() {
+    let lost: Vec<&Added> = ADDED.iter().collect();
+    let passage = |lookup: &str, numbering: &str, counted_by: Option<&str>| {
+        let mut passage = json!({"kind": "passage", "lookup": lookup, "numbering": numbering, "rows": []});
+        if let Some(bible) = counted_by {
+            passage["counted_by"] = json!(bible);
+        }
+        passage
+    };
+    let song = json!({"kind": "song", "key": "amazing", "title": "Amazing Grace"});
+    let was = json!({"list": [
+        {"name": "Friday", "items": [song, passage("Exodus 22:5", "original", Some("lsg")),
+            passage("Exodus 22:6", "original", Some("lsg"))]},
+        {"name": "Sunday", "items": [passage("Exodus 22:6", "original", Some("lut")),
+            passage("John 3:16", "english", Some("kjv")), passage("John 3:17", "english", None)]}]});
+    let now = |bible: Option<&str>| {
+        json!({"list": [{"name": "Sunday", "items": [
+            passage("John 3:16", "synodal", None), passage("Exodus 22:6", "original", None),
+            passage("John 3:17", "english", None), song, passage("Exodus 22:5", "original", bible)]}]})
+    };
+    let mut there = now(None);
+    assert_eq!(bring_in_passages(was.clone(), &mut there, SERVICES, &lost), 1);
+    assert_eq!(there, now(Some("lsg")));
+    // What is said there already stays.
+    let mut there = now(Some("lut"));
+    assert_eq!(bring_in_passages(was, &mut there, SERVICES, &lost), 0);
+    assert_eq!(there, now(Some("lut")));
+
+    let entry = |passage: &str| json!({"passage": passage, "at": "2026-12-24T10:42:05", "numbering": "english"});
+    let mut was = json!([entry("John 3:16")]);
+    was[0]["counted_by"] = json!("kjv");
+    let mut there = json!([entry("John 3:17"), entry("John 3:16")]);
+    assert_eq!(bring_in_passages(was, &mut there, BIBLE_HISTORY, &lost), 1);
+    assert_eq!((&there[0], &there[1]["counted_by"]), (&entry("John 3:17"), &json!("kjv")));
 }
 
 #[test]

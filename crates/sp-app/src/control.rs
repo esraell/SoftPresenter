@@ -6651,17 +6651,15 @@ impl crate::App {
         let running = self.running.as_mut()?;
         let page = &mut running.home_state.bible;
         let language = page.typed_language(reference);
-        // Counted in the Bible of the numbering it is read in (the language typed's).
+        // Counted in the numbering it is read in (the language typed's).
         let lead = page.lead().and_then(|lead| page.shelf.get(lead).ok());
-        if let (Some(bible), Some(lead)) = (page.counted_in(reference), lead)
+        if let (Some((chapters, verses)), Some(lead)) = (page.typed_lengths(reference), lead)
             && let Ok(range) = sp_bible::parse_reference_in(reference, &lead.info.language)
         {
             let book = sp_bible::book_name(range.start.book, &language);
-            let chapters = bible.chapter_count(range.start.book);
             if chapters > 0 && (range.start.chapter > chapters || range.end.chapter > chapters) {
                 return Some(crate::bible::chapter_limit(book, chapters));
             }
-            let verses = bible.last_verse(range.start.book, range.start.chapter);
             if verses > 0 && range.start.verse != sp_bible::LAST && range.start.verse > verses {
                 return Some(crate::bible::verse_limit(book, range.start.chapter, verses));
             }
