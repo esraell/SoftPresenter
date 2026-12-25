@@ -785,21 +785,24 @@ impl Making {
         }
     }
 
-    /// The passage split into slides that fit, by whether each does (see `passage_split`).
-    pub fn split(&self, fits: &mut dyn FnMut(&Slide) -> bool) -> Vec<Piece> {
+    /// The passage split into slides that fit, by whether each does at each of so many `floors`
+    /// (see `passage_split`).
+    pub fn split(&self, floors: usize, fits: &mut dyn FnMut(&Slide, usize) -> bool) -> Vec<Piece> {
         let words = |verse: usize| self.words_shown(verse);
         // A reference that doesn't fit its box, however few words are over it, isn't mended by
         // splitting: the words are then measured without it.
-        let mut piece_fits = |piece: &Piece, part: usize| {
-            if fits(&self.slide(piece, part, true, true)) {
+        let mut piece_fits = |piece: &Piece, part: usize, floor: usize| {
+            if fits(&self.slide(piece, part, true, true), floor) {
                 return true;
             }
             let reference = self.slide(piece, part, false, true);
-            !reference.objects.is_empty() && !fits(&reference) && fits(&self.slide(piece, part, true, false))
+            !reference.objects.is_empty()
+                && !fits(&reference, floor)
+                && fits(&self.slide(piece, part, true, false), floor)
         };
         let mut pieces = Vec::new();
         for whole in self.unsplit() {
-            pieces.extend(crate::passage_split::split(whole.verses, &words, &mut piece_fits));
+            pieces.extend(crate::passage_split::split(whole.verses, &words, floors, &mut piece_fits));
         }
         pieces
     }

@@ -5,7 +5,8 @@
 //! no screen's room has been measured, than [`READABLE`] of their size there ([`SplitBy`]).
 //! Verses are kept whole while they fit; a verse that doesn't fit alone is cut at the end of a
 //! sentence, else at a comma or the like, else between two words, and into as many parts in every
-//! translation, so they stay side by side.
+//! translation, so they stay side by side. Where the last row asks for words too large for any cut
+//! to help, a verse is cut for the largest that one does ([`cut_lower`]).
 //!
 //! Setting words takes too long for the window's thread, so a thread of its own measures, with
 //! fonts of its own, and what it found is kept until what they are split by changes. Opening a passage
@@ -28,6 +29,13 @@ use crate::repaints::WakeLoop;
 /// The smallest a passage's words are made to fit their box before it is split, as a share of
 /// the size the template gives them, while nothing says how large the last row needs them.
 pub const READABLE: f32 = 0.7;
+
+/// How high SoftPresenter Sans' small letters are, as a share of the size: taken for a font whose
+/// own can't be measured.
+const SMALL_LETTER: f32 = 0.432;
+
+/// How many steps lead from the size the last row needs down to [`READABLE`].
+const STEPS: u8 = 8;
 
 /// The most slides one verse is cut into.
 const MOST_PARTS: usize = 12;
@@ -69,32 +77,64 @@ impl Piece {
 }
 
 /// Splits a run of verses into pieces that fit. `fits` says whether a piece's slide does, asked
-/// with a piece of one slide or, for a verse cut into parts, one part of it at a time. `words` are
-/// a verse's words in each translation.
+/// with a piece of one slide or, for a verse cut into parts, one part of it at a time, and at
+/// which of the `floors` (how small words may get, the largest first). `words` are a verse's
+/// words in each translation.
 pub fn split(
     verses: Range<usize>,
     words: &dyn Fn(usize) -> Vec<String>,
-    fits: &mut dyn FnMut(&Piece, usize) -> bool,
+    floors: usize,
+    fits: &mut dyn FnMut(&Piece, usize, usize) -> bool,
 ) -> Vec<Piece> {
     let mut pieces = Vec::new();
     let mut from = verses.start;
     while from < verses.end {
         let mut piece = Piece::whole(from..from + 1);
-        if fits(&piece, 0) {
+        if fits(&piece, 0, 0) {
             while piece.verses.end < verses.end {
                 let longer = Piece::whole(from..piece.verses.end + 1);
-                if !fits(&longer, 0) {
+                if !fits(&longer, 0, 0) {
                     break;
                 }
                 piece = longer;
             }
-        } else if let Some(cuts) = cut_verse(from, &words(from), fits) {
-            piece.cuts = cuts;
+        } else {
+            let words = words(from);
+            let cuts = cut_verse(from, &words, &mut |piece, part| fits(piece, part, 0));
+            piece.cuts = cuts.or_else(|| cut_lower(from, &words, floors, fits)).unwrap_or_default();
         }
         from = piece.verses.end;
         pieces.push(piece);
     }
     pieces
+}
+
+/// Where a verse no cut helps at the first floor is cut, at the largest of the others it fits at
+/// (no cuts where it fits whole). `None` when it fits at none.
+fn cut_lower(
+    verse: usize,
+    words: &[String],
+    floors: usize,
+    fits: &mut dyn FnMut(&Piece, usize, usize) -> bool,
+) -> Option<Vec<Vec<usize>>> {
+    let mut at = |floor: usize| {
+        if fits(&Piece::whole(verse..verse + 1), 0, floor) {
+            return Some(Vec::new());
+        }
+        cut_verse(verse, words, &mut |piece, part| fits(piece, part, floor))
+    };
+    let mut lowest = floors.checked_sub(1).filter(|last| *last > 0)?;
+    let mut found = at(lowest)?;
+    // What fits at one fits at those below it: halved, as each floor is many slides to measure.
+    let mut too_large = 0;
+    while lowest - too_large > 1 {
+        let middle = usize::midpoint(lowest, too_large);
+        match at(middle) {
+            Some(cuts) => (lowest, found) = (middle, cuts),
+            None => too_large = middle,
+        }
+    }
+    Some(found)
 }
 
 /// Where a verse too long for a slide is cut: the fewest parts that all fit, at the best places
@@ -235,40 +275,76 @@ impl SplitBy {
         self.letters == other.letters && splits_alike(&self.theme, &other.theme)
     }
 
-    /// The theme a split measures with. A font whose small letters can't be measured is
-    /// kept to [`READABLE`].
-    fn measured(&self, fonts: &mut Fonts) -> Theme {
-        measured(&self.theme, &mut |style| {
-            let read = self.letters.and_then(|letters| Some(letters / sp_render::small_letter(fonts, style)?));
-            read.unwrap_or(style.size.max(1.0) * READABLE)
-        })
+    /// The themes a split measures with, one for each floor: the first with the Bible template's
+    /// words as large as the last row needs them, and where that is above [`READABLE`], others in
+    /// steps down to it.
+    fn floors(&self, fonts: &mut Fonts) -> Vec<Theme> {
+        let usual = |style: &BoxStyle| within(style, style.size.max(1.0) * READABLE);
+        let Some(letters) = self.letters else { return vec![measured(&self.theme, &mut |_, style| usual(style))] };
+        let bible = self.theme.bible_template_index();
+        let mut floors: Vec<Theme> = (0..=STEPS)
+            .map(|step| {
+                let down = f32::from(step) / f32::from(STEPS);
+                measured(&self.theme, &mut |template, style| {
+                    let usual = usual(style);
+                    if template != bible {
+                        return usual;
+                    }
+                    let needed = within(style, letters / small_letter(fonts, style));
+                    if needed > usual { needed * (1.0 - down) + usual * down } else { needed }
+                })
+            })
+            .collect();
+        floors.dedup();
+        floors
     }
+}
+
+/// How high the small letters of a box's font are, as a share of the size.
+fn small_letter(fonts: &mut Fonts, style: &BoxStyle) -> f32 {
+    static SAID: std::sync::Once = std::sync::Once::new();
+    sp_render::small_letter(fonts, style).unwrap_or_else(|| {
+        SAID.call_once(|| {
+            let font = &style.font_family;
+            let line = format!("The small letters of {font} can't be measured: taken to be as SoftPresenter Sans' are");
+            crate::applog::event("bible", &line);
+        });
+        SMALL_LETTER
+    })
+}
+
+/// A size kept between the smallest and the full size the template gives a box.
+fn within(style: &BoxStyle, size: f32) -> f32 {
+    size.max(style.min_size).min(style.size.max(1.0))
 }
 
 /// The theme as a split measures with it: words that shrink to fit are set once, at the smallest
 /// size they may come to, so `words_overflow` says whether they fit at that size or a larger one.
-/// `least` says that size for a box, kept between the smallest and the full size the template
+/// `least` says that size for a box of the template at a place, kept [`within`] what the template
 /// gives it. Words that keep their size, or scroll, are as they are.
-fn measured(theme: &Theme, least: &mut dyn FnMut(&BoxStyle) -> f32) -> Theme {
+fn measured(theme: &Theme, least: &mut dyn FnMut(usize, &BoxStyle) -> f32) -> Theme {
     let mut theme = theme.clone();
-    for style in theme.templates.iter_mut().flat_map(|template| &mut template.boxes) {
-        if matches!(style.scaling, Scaling::TextDown | Scaling::TextUpOrDown) {
-            let size = style.size.max(1.0);
-            let least = least(style).max(style.min_size).min(size);
-            let share = least / size;
-            style.size = least;
-            style.min_size = least;
-            style.letter_spacing *= share;
-            style.paragraph_spacing *= share;
-            style.scaling = Scaling::None;
+    for (at, template) in theme.templates.iter_mut().enumerate() {
+        for style in &mut template.boxes {
+            if matches!(style.scaling, Scaling::TextDown | Scaling::TextUpOrDown) {
+                let least = within(style, least(at, style));
+                let share = least / style.size.max(1.0);
+                style.size = least;
+                style.min_size = least;
+                style.letter_spacing *= share;
+                style.paragraph_spacing *= share;
+                style.scaling = Scaling::None;
+            }
         }
     }
     theme
 }
 
-/// How [`Piece`]s of a passage are found, with a theme made ready by [`measured`].
-fn split_making(making: &Making, theme: &Theme, fonts: &mut Fonts) -> Vec<Piece> {
-    making.split(&mut |slide: &Slide| !sp_render::words_overflow(fonts, slide, theme))
+/// How [`Piece`]s of a passage are found, with the themes of [`SplitBy::floors`].
+fn split_making(making: &Making, floors: &[Theme], fonts: &mut Fonts) -> Vec<Piece> {
+    making.split(floors.len(), &mut |slide: &Slide, floor: usize| {
+        !sp_render::words_overflow(fonts, slide, &floors[floor])
+    })
 }
 
 /// The thread's answer, or the question: which passage, made how.
@@ -308,16 +384,16 @@ impl Measurer {
         let started = std::thread::Builder::new().name("passages".to_owned()).spawn(move || {
             // Finding the computer's fonts takes a moment: done before the first passage asks.
             let mut fonts = Fonts::new();
-            let mut theme: Option<(u64, Theme)> = None;
+            let mut floors: Option<(u64, Vec<Theme>)> = None;
             for job in asked {
                 if now.load(Ordering::Relaxed) != job.look {
                     continue;
                 }
                 let began = Instant::now();
-                if theme.as_ref().is_none_or(|(look, _)| *look != job.look) {
-                    theme = Some((job.look, job.by.measured(&mut fonts)));
+                if floors.as_ref().is_none_or(|(look, _)| *look != job.look) {
+                    floors = Some((job.look, job.by.floors(&mut fonts)));
                 }
-                let Some((_, ready)) = &theme else { continue };
+                let Some((_, ready)) = &floors else { continue };
                 let pieces = split_making(&job.making, ready, &mut fonts);
                 let splits = pieces != job.making.unsplit();
                 let found = Answer { key: job.key, look: job.look, pieces, splits, took: began.elapsed() };
@@ -381,7 +457,7 @@ enum Source<'a> {
     /// The thread that measures, waited for so long.
     Thread(&'a mut Splits, Wait),
     /// Measured here and now, on a thread that isn't the window's, while `go_on` says so.
-    Here { fonts: &'a mut Fonts, theme: Box<Theme>, go_on: Option<&'a mut dyn FnMut() -> bool> },
+    Here { fonts: &'a mut Fonts, floors: Vec<Theme>, go_on: Option<&'a mut dyn FnMut() -> bool> },
 }
 
 /// Asks for a passage's split, waiting as long as whoever asks may.
@@ -401,16 +477,16 @@ impl<'a> Asking<'a> {
     #[cfg(test)]
     pub fn measuring(fonts: &'a mut Fonts, theme: &Theme) -> Asking<'a> {
         let by = SplitBy { theme: Arc::new(theme.clone()), letters: None };
-        let theme = Box::new(by.measured(fonts));
-        Asking { from: Source::Here { fonts, theme, go_on: None }, missed: false }
+        let floors = by.floors(fonts);
+        Asking { from: Source::Here { fonts, floors, go_on: None }, missed: false }
     }
 
     /// Measures with these fonts, for a thread that has its own: not for the window's. `go_on` is
     /// asked before each slide is measured; once it says no, the rest is taken to fit, so that it
     /// ends at once, and what is made then isn't to be used.
     pub fn measuring_while(fonts: &'a mut Fonts, by: &SplitBy, go_on: &'a mut dyn FnMut() -> bool) -> Asking<'a> {
-        let theme = Box::new(by.measured(fonts));
-        Asking { from: Source::Here { fonts, theme, go_on: Some(go_on) }, missed: false }
+        let floors = by.floors(fonts);
+        Asking { from: Source::Here { fonts, floors, go_on: Some(go_on) }, missed: false }
     }
 
     pub fn pieces(&mut self, making: &Making) -> Option<Arc<Vec<Piece>>> {
@@ -422,9 +498,12 @@ impl<'a> Asking<'a> {
                 None if splits.measurer.is_none() => return None,
                 found => found,
             },
-            Source::Here { fonts, theme, go_on } => Some(Arc::new(making.split(&mut |slide: &Slide| {
-                go_on.as_mut().is_some_and(|go_on| !go_on()) || !sp_render::words_overflow(fonts, slide, theme)
-            }))),
+            Source::Here { fonts, floors, go_on } => {
+                Some(Arc::new(making.split(floors.len(), &mut |slide: &Slide, floor: usize| {
+                    go_on.as_mut().is_some_and(|go_on| !go_on())
+                        || !sp_render::words_overflow(fonts, slide, &floors[floor])
+                })))
+            }
         };
         self.missed |= found.is_none();
         found
@@ -692,6 +771,11 @@ mod tests {
 
     /// Splits verses whose slides hold at most so many characters of each translation.
     fn split_at(verses: &[&[&str]], most: usize) -> Vec<Vec<Vec<String>>> {
+        split_at_floors(verses, &[most])
+    }
+
+    /// The same with so many at each floor.
+    fn split_at_floors(verses: &[&[&str]], most: &[usize]) -> Vec<Vec<Vec<String>>> {
         let words = |verse: usize| verses[verse].iter().map(|words| (*words).to_owned()).collect::<Vec<_>>();
         let shown = |piece: &Piece, part: usize| -> Vec<String> {
             let count = verses[0].len();
@@ -704,9 +788,10 @@ mod tests {
                 })
                 .collect()
         };
-        let mut fits =
-            |piece: &Piece, part: usize| shown(piece, part).iter().all(|words| words.chars().count() <= most);
-        let pieces = split(0..verses.len(), &words, &mut fits);
+        let mut fits = |piece: &Piece, part: usize, floor: usize| {
+            shown(piece, part).iter().all(|words| words.chars().count() <= most[floor])
+        };
+        let pieces = split(0..verses.len(), &words, most.len(), &mut fits);
         pieces.iter().map(|piece| (0..piece.slides()).map(|part| shown(piece, part)).collect()).collect()
     }
 
@@ -752,6 +837,23 @@ mod tests {
         assert_eq!(one("In the beginning was", 5).concat().len(), 1);
         assert_eq!(one("Amen", 2).concat().len(), 1);
         assert!(split_at(&[], 5).is_empty());
+    }
+
+    #[test]
+    fn a_verse_no_cut_helps_is_cut_at_the_largest_lower_floor_one_does() {
+        let verse: &[&[&str]] = &[&["In the beginning was the Word"]];
+        for most in [[3, 5, 8, 9, 14], [3, 9, 12, 20, 28], [3, 4, 5, 6, 9]] {
+            let works = most.into_iter().find(|most| *most >= "beginning".len()).unwrap();
+            let slides = split_at_floors(verse, &most).concat();
+            assert_eq!(slides, split_at(verse, works).concat(), "{most:?}");
+            assert!(slides.len() >= split_at(verse, most[4]).concat().len());
+        }
+        // It fits whole at a lower one, and at none.
+        assert_eq!(split_at_floors(&[&["Amen"]], &[2, 3, 4]).concat(), [["Amen"]]);
+        assert_eq!(split_at_floors(verse, &[3, 5, 8]).concat(), [["In the beginning was the Word"]]);
+        // The others are still held to the first.
+        let verses: &[&[&str]] = &[&["One two."], &["Threescore"], &["Four."], &["Six."]];
+        assert_eq!(split_at_floors(verses, &[8, 20]).len(), 4);
     }
 
     #[test]
@@ -1008,8 +1110,8 @@ mod tests {
         let rows = rows(&["kjv", "syn"]);
         let options = BibleOptions::default();
         let mut slides = |readable: f32| {
-            let theme = Box::new(measured(&theme, &mut |style| style.size * readable));
-            let mut asking = Asking { from: Source::Here { fonts: &mut fonts, theme, go_on: None }, missed: false };
+            let floors = vec![measured(&theme, &mut |_, style| style.size * readable)];
+            let mut asking = Asking { from: Source::Here { fonts: &mut fonts, floors, go_on: None }, missed: false };
             let deck = build_passage("Esther 8:7-10", &rows, &options, Some(BIBLE_TEMPLATE), &mut asking).unwrap();
             deck.slide_count()
         };
@@ -1033,15 +1135,82 @@ mod tests {
 
     #[test]
     fn with_no_last_row_words_shrink_to_the_share_they_always_did() {
-        let theme = Theme::builtin();
-        let now = by(None).measured(&mut Fonts::bundled_only());
-        let boxes = |theme: &Theme| -> Vec<BoxStyle> {
-            theme.templates.iter().flat_map(|template| template.boxes.clone()).collect()
-        };
-        for (was, now) in boxes(&theme).iter().zip(boxes(&now)) {
-            let size = was.size.max(1.0);
-            assert_eq!((now.size, now.min_size), ([(size * 0.7).max(was.min_size).min(size); 2]).into());
+        let mut fonts = Fonts::bundled_only();
+        // As it was before a screen could have measures.
+        let mut before = Theme::builtin();
+        for style in before.templates.iter_mut().flat_map(|template| &mut template.boxes) {
+            if matches!(style.scaling, Scaling::TextDown | Scaling::TextUpOrDown) {
+                let size = style.size.max(1.0);
+                let least = (size * 0.7).max(style.min_size).min(size);
+                style.letter_spacing *= least / size;
+                style.paragraph_spacing *= least / size;
+                (style.size, style.min_size, style.scaling) = (least, least, Scaling::None);
+            }
         }
+        assert_eq!(by(None).floors(&mut fonts), std::slice::from_ref(&before));
+        // And so the slides are the same.
+        let rows = rows(&["kjv", "syn"]);
+        for one_verse in [true, false] {
+            let options = BibleOptions { break_on_new_verse: one_verse, ..BibleOptions::default() };
+            let mut slides = |floors: Vec<Theme>| -> Vec<(String, Vec<Option<String>>)> {
+                let from = Source::Here { fonts: &mut fonts, floors, go_on: None };
+                let mut asking = Asking { from, missed: false };
+                let deck = build_passage("Esther 8:7-12", &rows, &options, Some(BIBLE_TEMPLATE), &mut asking).unwrap();
+                let roles = [Role::primary(), Role::translation(), Role::reference()];
+                let said = |slide: &Slide| roles.iter().map(|role| slide.text_for(role).map(str::to_owned)).collect();
+                deck.slides().map(|(group, slide)| (group.name.clone(), said(slide))).collect()
+            };
+            let then = slides(vec![before.clone()]);
+            assert!(then.len() > 6 || !one_verse, "verse 9 is cut");
+            let floors = by(None).floors(&mut Fonts::bundled_only());
+            assert_eq!(slides(floors), then);
+        }
+    }
+
+    /// A word too wide for a narrow box, and a box too low for one line, at the size the last row
+    /// needs: smaller words then, but never smaller or fewer slides than with no measures.
+    #[test]
+    fn a_box_too_small_for_what_the_last_row_needs_still_has_its_verses_cut() {
+        let mut fonts = Fonts::bundled_only();
+        let rows = rows(&["kjv"]);
+        let options = BibleOptions::default();
+        // At 120 the last row's 105 is "lasciviousness," 699 wide, or a line 131 high.
+        for (w, h) in [(680.0, 320.0), (1680.0, 125.0)] {
+            let mut theme = Theme::builtin();
+            let at = theme.bible_template_index();
+            for style in theme.templates[at].boxes.iter_mut().filter(|style| style.role == Role::primary()) {
+                (style.rect.w, style.rect.h) = (w, h);
+                (style.size, style.min_size, style.weight) = (120.0, 20.0, 700);
+            }
+            let theme = Arc::new(theme);
+            let mut slides = |letters| {
+                let by = SplitBy { theme: theme.clone(), letters };
+                let mut go_on = || true;
+                let mut asking = Asking::measuring_while(&mut fonts, &by, &mut go_on);
+                build_passage("Galatians 5:19", &rows, &options, Some(BIBLE_TEMPLATE), &mut asking).unwrap()
+            };
+            let (usual, far) = (slides(None), slides(tv(15.0)));
+            assert!(usual.slide_count() > 1, "{w} x {h}");
+            assert!(far.slide_count() >= usual.slide_count(), "{w} x {h}: {}", far.slide_count());
+            let larger = measured(&theme, &mut |_, style| style.size * 0.8);
+            for (_, slide) in far.slides() {
+                let words = slide.text_for(&Role::primary());
+                assert!(!sp_render::words_overflow(&mut fonts, slide, &larger), "{w} x {h}: {words:?}");
+            }
+        }
+    }
+
+    /// Only Bible slides are measured for the last row.
+    #[test]
+    fn the_other_templates_keep_their_share_whatever_the_last_row_needs() {
+        let mut fonts = Fonts::bundled_only();
+        let (usual, far) = (by(None).floors(&mut fonts), by(tv(15.0)).floors(&mut fonts));
+        let bible = usual[0].bible_template_index();
+        for (at, template) in usual[0].templates.iter().enumerate() {
+            assert_eq!(far[0].templates[at] == *template, at != bible, "{}", template.name);
+        }
+        assert_eq!(far.last(), usual.last(), "the last floor is the usual one");
+        assert_eq!(by(tv(0.5)).floors(&mut fonts).len(), 1, "a floor below the usual has no others");
     }
 
     #[test]
@@ -1051,7 +1220,7 @@ mod tests {
         let full = &theme.templates[at].boxes;
         let mut fonts = Fonts::bundled_only();
         let mut sizes = |letters| -> Vec<f32> {
-            by(letters).measured(&mut fonts).templates[at].boxes.iter().map(|style| style.size).collect()
+            by(letters).floors(&mut fonts)[0].templates[at].boxes.iter().map(|style| style.size).collect()
         };
         // The plan's hall, and the same TV in a smaller one: 70.1 and 42.1 by hand.
         for (distance, hand) in [(10.0, 70.1_f32), (6.0, 42.1)] {
