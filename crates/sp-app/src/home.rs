@@ -2282,6 +2282,14 @@ impl BiblePage {
         self.make(live, false, BibleLookup::Typed, true, Keep::Lead);
     }
 
+    /// Return in Scripture Lookup: looks up what is typed. The field as the last lookup left it is
+    /// the passage shown again: its name may say fewer verses than it has (the Synodal's Joshua
+    /// 24:1-36 in English is 24:1-33).
+    pub fn look_up_returned(&mut self, live: Option<usize>) {
+        let untouched = self.typed_at.is_none() && !self.shown.is_empty() && self.lookup == self.reading;
+        if untouched { self.remake(live) } else { self.look_up(live) }
+    }
+
     /// Looks up a command's reference after the command has checked its bounds.
     pub fn look_up_from_control(&mut self, live: Option<usize>) {
         self.typed_at = None;
@@ -12827,7 +12835,7 @@ fn bible_field(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, rect: Rect
             state.notices.refuse(nothing_to_add());
         }
     } else if returned {
-        state.bible.look_up(live);
+        state.bible.look_up_returned(live);
         state.bible.log_opened("a reference typed");
         // Its first verse is picked and the keyboard goes back to the show, as from the find
         // box: Enter puts the verse on screen; with nothing on screen the arrows pick another (with
@@ -22900,6 +22908,44 @@ mod tests {
         frame_then_app(&ctx, &mut show, &mut state, vec![key(Key::Enter)], 0.6);
         frame_then_app(&ctx, &mut show, &mut state, vec![], 0.7);
         assert!(ctx.text_edit_focused(), "still in Scripture Lookup");
+    }
+
+    /// The Synodal's Joshua 24 has three verses more than English Bibles: read in English its name
+    /// ends at 33.
+    #[test]
+    fn return_in_an_untouched_scripture_lookup_keeps_every_verse_of_the_passage() {
+        let ctx = egui::Context::default();
+        let mut show = service_with_bible_places();
+        let mut state = HomeState { bible_open: true, ..HomeState::default() };
+        state.bible.slots = Some([2, 3]);
+        state.bible.set_read_in(Some("en".to_owned()));
+        state.bible.lookup = "Нав 24".to_owned();
+        state.bible.look_up(None);
+        frame_then_app(&ctx, &mut show, &mut state, vec![], 0.0);
+        let whole = (state.bible.shown.clone(), state.bible.passage_slides());
+        assert_eq!((state.bible.lookup.as_str(), &whole.1), ("Joshua 24:1-33", &(0..36)));
+        let returned = |show: &mut Show, state: &mut HomeState, typed: Option<&str>, time: f64| {
+            state.bible.focus_lookup = true;
+            frame_then_app(&ctx, show, state, vec![], time);
+            if let Some(typed) = typed {
+                frame_then_app(&ctx, show, state, vec![Event::Text(typed.to_owned())], time + 0.01);
+            }
+            assert!(ctx.text_edit_focused(), "in Scripture Lookup");
+            let enter = Event::Key {
+                key: Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            };
+            frame_then_app(&ctx, show, state, vec![enter], time + 0.02);
+            frame_then_app(&ctx, show, state, vec![], time + 0.03);
+            (state.bible.shown.clone(), state.bible.passage_slides())
+        };
+        assert_eq!(returned(&mut show, &mut state, None, 1.0), whole, "the same passage");
+        assert_eq!(state.bible.lookup, "Joshua 24:1-33");
+        // The same words typed are those verses.
+        assert_eq!(returned(&mut show, &mut state, Some("Joshua 24:1-33"), 2.0).1, 0..33);
     }
 
     #[test]
