@@ -373,7 +373,9 @@ show from here. Only the keys that clear reach the screens (`home_key_command` i
   `bible_store::run` with the shelf as it was, `Shelf::known`; `finish_bible_work` takes the
   result in): the app's own `.spbible` as it is (under a name of its own if it names a Bible
   built in or offered), another program's format read by `sp_bible::import` and made into one.
-  The same Bible installed again replaces its earlier copy, which goes to the Trash. One that
+  The same Bible installed again replaces its earlier copy, which goes to the Trash once the
+  new one is in; until then it waits beside it (`kjv.earlier.spbible`), and a start that finds
+  one waiting puts it back or away (`bible_store::finish_replacing`). One that
   doesn't say its name, short name and language waits in the queue of sheets that ask
   (`bible::details_sheet`, a modal with Name, Short name, Language, Cancel and Install; several
   dropped together are asked about in turn), and its Install goes to a thread too.

@@ -175,6 +175,7 @@ impl Shelf {
 
     /// The Bibles that come with the app and the ones in the Bibles folder.
     pub fn with_installed() -> Shelf {
+        crate::bible_store::finish_replacing();
         let mut shelf = Shelf::shipped();
         for (path, info) in crate::bible_store::installed() {
             shelf.add_file(path, info);
