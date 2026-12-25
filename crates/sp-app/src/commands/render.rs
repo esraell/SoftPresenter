@@ -13,7 +13,7 @@
 
 use serde_json::{Value, json};
 
-use super::catalog::{CATALOG, Key, Param, Spec};
+use super::catalog::{CATALOG, Key, Param, Spec, Unit};
 
 /// The column a command's words about it start at, and the lines under it too.
 const ABOUT: usize = 31;
@@ -2150,6 +2150,15 @@ fn typed_param(given: &Param) -> Value {
 fn param(given: &Param) -> Value {
     match *given {
         Param::Name { key, of } => json!({"type": "name", "key": key, "of": name(of)}),
+        // Its number as any place, so a reader of `unit` goes on as before, and that its id does too.
+        Param::Number { key, min, max, unit: Unit::Slide } => json!({
+            "type": "number",
+            "key": key,
+            "min": limit(min),
+            "max": limit(max),
+            "unit": name(Unit::Place),
+            "or_id": true,
+        }),
         Param::Number { key, min, max, unit } => json!({
             "type": "number",
             "key": key,
@@ -2432,6 +2441,11 @@ mod tests {
         let item = commands.iter().find(|command| command["id"] == "value.current").expect("value.current");
         assert_eq!(item["params"][1]["max"], Value::Null);
         assert_eq!(item["params"][1]["min"], 1.0);
+        // A slide that may be named by its id says so, beside the number it always was.
+        let go = commands.iter().find(|command| command["id"] == "go").expect("go");
+        let slide = &go["params"][1];
+        let slide = slide.get("param").unwrap_or(slide);
+        assert_eq!((&slide["unit"], &slide["or_id"]), (&json!("place"), &json!(true)), "{go}");
     }
 
     /// The help's notes are the two lines that aren't commands.

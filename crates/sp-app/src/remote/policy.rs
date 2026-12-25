@@ -425,6 +425,8 @@ mod tests {
             &["go", "1", "2"],
             &["go", "Amazing Grace", "2"],
             &["go", "--aim", "item-uid", "2"],
+            &["go", "--aim", "item-uid", "#5e3ef509-315c-4805-bd8c-66638fb8308c"],
+            &["go", "song-uid", "#5e3ef509-315c-4805-bd8c-66638fb8308c"],
             &["go", "--aim", "3", "--rev", rev, "2"],
             &["clear", "all"],
             &["clear", "media"],
