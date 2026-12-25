@@ -1371,6 +1371,16 @@ pub const BEGUN_FOR: std::time::Duration = std::time::Duration::from_secs(60);
 /// came to.
 pub type ReadAhead = (crate::bible::ReadFrom, Result<std::sync::Arc<sp_bible::Bible>, String>);
 
+/// What is typed in Scripture Lookup and not looked up yet.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Typing {
+    /// Last typed in at this time (the window's clock): a moment after typing stops the page shows
+    /// it, without waiting for Return.
+    At(f64),
+    /// Typing has stopped: the page shows it, if it names a passage. No verse is picked.
+    Paused,
+}
+
 /// The Bible page: what is typed, the translations chosen, and the passage being shown.
 #[derive(Debug)]
 pub struct BiblePage {
@@ -1452,9 +1462,9 @@ pub struct BiblePage {
     pub found_slides: (String, std::collections::HashMap<String, FoundSlide>),
     /// The words typed in the reference field whose verses are listed now, if any.
     pub live_words: Option<String>,
-    /// When Scripture Lookup was last typed in: its passage is made a moment after typing
-    /// stops, without waiting for Return.
-    pub typed_at: Option<f64>,
+    /// What is typed in Scripture Lookup, until it is looked up (by Return, or as the field is
+    /// left: `scripture_lookup_left`) or something else is.
+    pub typing: Option<Typing>,
     /// When the operator last typed in Scripture Lookup, until what is typed is looked up or its
     /// passage goes on screen ([`BiblePage::begun`]).
     pub begun_at: Option<std::time::Instant>,
@@ -1567,7 +1577,7 @@ impl Default for BiblePage {
             found: Vec::new(),
             found_slides: Default::default(),
             live_words: None,
-            typed_at: None,
+            typing: None,
             begun_at: None,
             focus_lookup: false,
             history: Vec::new(),
@@ -1786,7 +1796,7 @@ impl BiblePage {
     /// installed is left out, and said so.
     pub fn open_saved(&mut self, saved: &crate::service::SavedPassage, live: Option<usize>, slides: SlidesOf) {
         let missing = self.apply_settings(saved);
-        self.typed_at = None;
+        self.typing = None;
         self.lookup = saved.lookup.clone();
         let keep = Keep::As(saved.lookup.clone(), saved.kept_in());
         self.make(live, false, BibleLookup::Named, slides == SlidesOf::Page, keep);
@@ -2250,7 +2260,7 @@ impl BiblePage {
     /// presentation on screen now, if any. The operator reads it in the language it was typed
     /// in, and the session goes on in that language.
     pub fn look_up(&mut self, live: Option<usize>) {
-        self.typed_at = None;
+        self.typing = None;
         if self.live_words.take().is_some() {
             self.found.clear();
             self.message = None;
@@ -2262,13 +2272,13 @@ impl BiblePage {
     /// the passage shown again: its name may say fewer verses than it has (the Synodal's Joshua
     /// 24:1-36 in English is 24:1-33).
     pub fn look_up_returned(&mut self, live: Option<usize>) {
-        let untouched = self.typed_at.is_none() && !self.shown.is_empty() && self.lookup == self.reading;
+        let untouched = self.typing.is_none() && !self.shown.is_empty() && self.lookup == self.reading;
         if untouched { self.remake(live) } else { self.look_up(live) }
     }
 
     /// Looks up a command's reference after the command has checked its bounds.
     pub fn look_up_from_control(&mut self, live: Option<usize>) {
-        self.typed_at = None;
+        self.typing = None;
         self.make(live, false, BibleLookup::Command, true, Keep::Lead);
     }
 
@@ -2276,6 +2286,12 @@ impl BiblePage {
     /// typed and a reference not yet finished says nothing.
     pub fn preview(&mut self, live: Option<usize>) {
         self.make(live, true, BibleLookup::Typed, true, Keep::Lead);
+    }
+
+    /// A verse on the page or among its slides was clicked: what is typed in Scripture Lookup
+    /// waits no more, and doesn't take its place.
+    pub fn verse_clicked(&mut self) {
+        self.typing = None;
     }
 
     pub fn centre_search(&mut self, slide: usize, verse: Option<sp_bible::VerseRef>) {
@@ -2288,7 +2304,7 @@ impl BiblePage {
     /// verses, the page's verses found, what is clicked on the keypad), it is kept named in that
     /// language with its numbering; else as the first translation names it.
     pub fn open_in(&mut self, kept: String, language: Option<String>, live: Option<usize>) {
-        self.typed_at = None;
+        self.typing = None;
         self.lookup = kept;
         let keep = language.filter(|language| !language.is_empty()).map_or(Keep::Lead, Keep::In);
         self.make(live, false, BibleLookup::Named, true, keep);
@@ -2297,14 +2313,14 @@ impl BiblePage {
     /// Looks up a passage as it was kept (the history's): `kept` counted in what is given,
     /// or the first translation, so it is the same verses whatever the Bibles' order.
     pub fn open_kept(&mut self, kept: String, kept_in: Option<KeptIn>, live: Option<usize>) {
-        self.typed_at = None;
+        self.typing = None;
         self.lookup = kept.clone();
         self.make(live, false, BibleLookup::Named, true, Keep::As(kept, kept_in));
     }
 
     /// Makes the passage shown again (other translations, boxes or options), kept as it was.
     pub fn remake(&mut self, live: Option<usize>) {
-        self.typed_at = None;
+        self.typing = None;
         self.lookup = self.shown.clone();
         let keep = self.keep.clone();
         self.make(live, false, BibleLookup::Named, true, keep);
@@ -2837,7 +2853,7 @@ impl BiblePage {
                 Keep::In(language) => Keep::In(language.clone()),
                 _ => Keep::Lead,
             };
-            self.typed_at = None;
+            self.typing = None;
             self.lookup = bible.label(longer.start, longer.end);
             self.make(live, false, BibleLookup::Named, true, keep);
         }
@@ -4561,6 +4577,28 @@ impl HomeState {
         let [first, second, third, fourth] = self.bible.places();
         let [one, two] = self.catalog.slots.unwrap_or([usize::MAX; 2]);
         [first, second, third, fourth, self.voxlive_slot.unwrap_or(usize::MAX), one, two]
+    }
+
+    /// Says why Enter did nothing, in the Bible view, where only a verse picked goes on screen.
+    /// (Elsewhere it has the open item or the song chosen, or nothing is open, as anyone sees.)
+    pub(crate) fn say_nothing_picked(&mut self) {
+        if !self.bible_open {
+            return;
+        }
+        self.notices.refuse(if self.bible.shown.is_empty() && self.bible.found.is_empty() {
+            t("notices.bible.look_up_first", "Look a passage up first.")
+        } else {
+            t("notices.enter.none_picked", "No verse is picked. Click a verse, or type one and press Return.")
+        });
+    }
+
+    /// Whether a reference typed in Scripture Lookup waits to be looked up now that the field no
+    /// longer has the keyboard (`scripture_lookup_left`, as the Bible view is next drawn).
+    pub(crate) fn typed_and_left(&self, ctx: &egui::Context) -> bool {
+        self.bible.typing.is_some()
+            && self.bible_view_now()
+            && self.edit_kind().is_none()
+            && !ctx.memory(|memory| memory.has_focus(scripture_lookup_id()))
     }
 
     /// Whether the Bible view is open, or asked for this frame (the switch comes in the next).
@@ -12373,6 +12411,7 @@ fn bible_area(
                 None => bible_start(ui),
             }
         });
+        scripture_lookup_left(ui, show, state);
     });
 }
 
@@ -12768,7 +12807,7 @@ fn bible_field(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, rect: Rect
     let started = next_reference_typed(ui, state);
     if let Some(typed) = &started {
         state.bible.lookup = typed.clone();
-        state.bible.typed_at = Some(ui.input(|input| input.time));
+        state.bible.typing = Some(Typing::At(ui.input(|input| input.time)));
         state.bible.begun_at = Some(std::time::Instant::now());
     }
     let language = state
@@ -12807,7 +12846,7 @@ fn bible_field(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, rect: Rect
         state.bible.begun_at = Some(std::time::Instant::now());
     }
     if lookup.changed() && completion.accepted.is_none() {
-        state.bible.typed_at = Some(now);
+        state.bible.typing = Some(Typing::At(now));
     }
     // A key's Show Selected or Add to Playlist, while the field has the keyboard: its Return.
     let asked = state.typed_key.filter(|_| lookup.has_focus());
@@ -12824,36 +12863,33 @@ fn bible_field(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, rect: Rect
             state.notices.refuse(nothing_to_add());
         }
     } else if returned {
-        state.bible.look_up_returned(live);
-        state.bible.log_opened("a reference typed");
         // Its first verse is picked and the keyboard goes back to the show, as from the find
         // box: Enter puts the verse on screen; with nothing on screen the arrows pick another (with
         // something on screen they go on with it; see `bible_pick_keys`). A reference not understood
         // keeps the keyboard, its words selected, to be put right.
-        if !state.pick_passage(show) {
+        if !look_up_typed(show, state) {
             lookup.request_focus();
             select_all_text(ui.ctx(), lookup_id, &state.bible.lookup);
             if asked == Some(KeyAction::AddToPlaylist) {
                 state.notices.refuse(nothing_to_add());
             }
-        } else {
-            state.bible.centre_search(state.bible.passage_slides().start, None);
-            if let Some(action) = asked {
-                // An F key, unlike Return, leaves the field the keyboard: it is given back here.
-                lookup.surrender_focus();
-                if action == KeyAction::ShowSelected {
-                    state.enter_after = true;
-                } else if let Some(saved) = state.bible.saved() {
-                    let front = state.services.front_at();
-                    add_passage(state, Some(front), saved);
-                }
+        } else if let Some(action) = asked {
+            // An F key, unlike Return, leaves the field the keyboard: it is given back here.
+            lookup.surrender_focus();
+            if action == KeyAction::ShowSelected {
+                state.enter_after = true;
+            } else if let Some(saved) = state.bible.saved() {
+                let front = state.services.front_at();
+                add_passage(state, Some(front), saved);
             }
         }
-    } else if let Some(at) = state.bible.typed_at {
+    } else if let Some(Typing::At(at)) = state.bible.typing
+        && !state.typed_and_left(ui.ctx())
+    {
         // A moment after typing stops, the page shows what is typed. Nothing goes on screen.
         let wait = LOOKUP_PAUSE - (now - at);
         if wait <= 0.0 {
-            state.bible.typed_at = None;
+            state.bible.typing = Some(Typing::Paused);
             if has_chapter(&state.bible.lookup) {
                 state.bible.preview(live);
                 if state.bible.pending.is_some() {
@@ -12877,6 +12913,43 @@ fn bible_field(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, rect: Rect
         ui.ctx().request_repaint();
     }
     bible_live_search(ui.ctx(), state);
+}
+
+/// Looks up the reference typed in Scripture Lookup and picks its first verse for Enter: Return
+/// there, and leaving the field with a reference typed (`scripture_lookup_left`). Nothing goes on
+/// screen. Returns whether there was a verse to pick; the page says why not.
+fn look_up_typed(show: &Show, state: &mut HomeState) -> bool {
+    state.bible.look_up_returned(show.live().map(|at| at.presentation));
+    state.bible.log_opened("a reference typed");
+    let picked = state.pick_passage(show);
+    if picked {
+        state.bible.centre_search(state.bible.passage_slides().start, None);
+    }
+    picked
+}
+
+/// Scripture Lookup left with a reference typed and no Return (Escape, a click beside it, Tab, a
+/// key that clears the screens; or another view, once the Bible view is back): looked up as Return
+/// looks it up, so that the verse the page marks is the one Enter shows. Words, or a book with no
+/// chapter yet, mark nothing and are left alone. Run once the page has been drawn, and not while
+/// the mouse is down: a verse clicked on the page is what was asked for then
+/// (`BiblePage::verse_clicked`), and nothing moves under the pointer.
+fn scripture_lookup_left(ui: &egui::Ui, show: &Show, state: &mut HomeState) {
+    if !state.typed_and_left(ui.ctx()) || ui.input(|input| input.pointer.any_down()) {
+        return;
+    }
+    let shown = state.bible.typing.take() == Some(Typing::Paused);
+    if !has_chapter(&state.bible.lookup) {
+        return;
+    }
+    // Left by the mouse with the passage on the page already, the page stays where it is: the
+    // operator is at work there (its scroll bar, say).
+    let stays = state.bible.search_centre.filter(|_| shown && ui.input(|input| input.pointer.any_released()));
+    if look_up_typed(show, state) && stays.is_some() {
+        state.bible.search_centre = stays;
+        state.pick_scroll = 0;
+    }
+    ui.ctx().request_repaint();
 }
 
 /// The translations line: which Bibles are on the slides, as small pills (each says where its
@@ -14201,7 +14274,8 @@ mod tests {
         let mut state = HomeState { bible_open: true, ..HomeState::default() };
         state.bible.slots = Some([0, 1]);
         state.bible.lookup = "jn 3:16".to_owned();
-        state.bible.typed_at = Some(0.0);
+        state.bible.typing = Some(Typing::At(0.0));
+        state.bible.focus_lookup = true;
         bible_frames(&mut state, 3);
         let (_, passage) = state.bible.pending.as_ref().expect("the passage is made");
         assert_eq!(state.bible.shown, "От Иоанна 3:16", "made in the first translation (Russian Synodal)");

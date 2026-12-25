@@ -1309,6 +1309,7 @@ pub fn page_view(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands
         ui.ctx().request_repaint();
     }
     let Some((verse, slide)) = clicked else { return };
+    state.bible.verse_clicked();
     match (slide, held) {
         // A verse with a slide: its slide on screen, as a click on the slide does. The passage
         // stays as it is. Set to a double-click (Settings › Keys), the first click picks its

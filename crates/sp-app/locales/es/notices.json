@@ -30,6 +30,7 @@
   "notices.enter.verse": "Pulsa Intro para poner en pantalla el versículo elegido.",
   "notices.enter.slide": "Pulsa Intro para poner en pantalla la diapositiva elegida.",
   "notices.enter.other": "Pulsa Intro para poner en pantalla lo elegido ({what}).",
+  "notices.enter.none_picked": "No hay ningún versículo elegido. Haz clic en uno, o escríbelo y pulsa Retorno.",
   "notices.bible.look_up_first": "Busca primero un pasaje.",
   "notices.new_playlist.name": "Lista {n}",
   "notices.save.settings": "No se pudieron guardar los ajustes: {error}",

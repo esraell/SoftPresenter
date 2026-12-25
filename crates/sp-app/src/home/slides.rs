@@ -1687,6 +1687,7 @@ fn draw_slides(
                 // A click on a slide takes over from one picked by the keys.
                 if response.clicked() {
                     state.picked = None;
+                    state.bible.verse_clicked();
                 }
                 if response.clicked() && (mods.command || mods.shift) {
                     // Picked out without going on screen, to change several at once.

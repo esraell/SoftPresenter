@@ -3244,12 +3244,12 @@ fn page_passage_for_a_command(show: &mut Show, state: &mut HomeState, reference:
     let leave = state.place_to_leave(show);
     let page = &mut state.bible;
     let field = std::mem::replace(&mut page.lookup, reference.to_owned());
-    let (typed_at, message) = (page.typed_at, page.message.take());
+    let (typing, message) = (page.typing, page.message.take());
     page.look_up_from_control(leave);
     let Some((slot, passage)) = page.pending.take() else {
         // The page stays as the operator had it, the field and what is said under it.
         page.lookup = field;
-        page.typed_at = typed_at;
+        page.typing = typing;
         let why = std::mem::replace(&mut page.message, message);
         return Err(why.unwrap_or_else(|| format!("Could not look up {reference}.")));
     };
@@ -3530,8 +3530,9 @@ fn home_key_goes(
 /// and a quick Enter start the item ↓ opened, not the one open before. While an F row's Show
 /// Selected or Add to Playlist waits for the find box or Scripture Lookup to carry it out
 /// (`asked`, `HomeState::typed_key`), every key waits: a Space straight after F5 goes on from
-/// what it showed, and letters typed straight after F2 don't change what it adds. A key held down
-/// goes on at once.
+/// what it showed, and letters typed straight after F2 don't change what it adds. So it does while a
+/// reference typed waits to be picked, an F row having taken the keyboard from the field to clear a
+/// screen (`HomeState::typed_and_left`). A key held down goes on at once.
 fn key_waits_for_drawing(
     waiting: &[egui::Event],
     asked: bool,
@@ -10370,9 +10371,13 @@ impl App {
     /// Enter: the slide picked goes on screen (at the place in the order sung it was clicked at:
     /// `HomeState::pick_command`); otherwise the open item of the playlist from its first slide,
     /// with a library listed the song chosen, and in the Bible view nothing (see
-    /// `running::enter`).
+    /// `running::enter`), which a refusal's cue says (`HomeState::say_nothing_picked`).
     fn enter_key(&mut self) {
-        self.enter_does();
+        if self.enter_does().is_none()
+            && let Some(running) = self.running.as_mut()
+        {
+            running.home_state.say_nothing_picked();
+        }
     }
 
     /// What Enter does, carried out: for the key and Show Selected (`enter_key`), and for `sp
@@ -18631,7 +18636,7 @@ impl App {
                 // Testing aid: as if this had just been typed in Scripture Lookup, without Return.
                 if let Ok(typed) = std::env::var("SOFTPRESENTER_BIBLE_TYPING") {
                     running.home_state.bible.lookup = typed;
-                    running.home_state.bible.typed_at = Some(0.0);
+                    running.home_state.bible.typing = Some(home::Typing::At(0.0));
                     running.home_state.bible.focus_lookup = true;
                 }
                 // Testing aid: open the Options pop-up, or with "bibles" the Bibles window, with
@@ -21915,7 +21920,7 @@ impl App {
             && let Some(parts) = running.home_parts.as_ref()
             && key_waits_for_drawing(
                 &parts.egui_state.egui_input().events,
-                running.home_state.typed_key.is_some(),
+                running.home_state.typed_key.is_some() || running.home_state.typed_and_left(&running.egui_ctx),
                 &Pressed::of(key, self.held),
                 key.repeat,
                 &running.home_state.keys,
@@ -26841,6 +26846,8 @@ mod tests {
             let picked_command = self.state.pick_command(&self.show);
             if let Some(running::Do::Show(command)) = running::enter(&[], listed, picked) {
                 self.show.apply(picked_command.unwrap_or(command));
+            } else {
+                self.state.say_nothing_picked();
             }
         }
 
@@ -26889,7 +26896,7 @@ mod tests {
         /// A key pressed at its place, typing what it types there, with what is held
         /// (`Pressed`), or a repeat of one held down (`repeat`), as the window gets it.
         fn press_key(&mut self, key: Pressed, repeat: bool) {
-            let asked = self.state.typed_key.is_some();
+            let asked = self.state.typed_key.is_some() || self.state.typed_and_left(&self.ctx);
             if key_waits_for_drawing(&self.waiting, asked, &key, repeat, &self.state.keys, &self.show, self.f_keys) {
                 self.draw();
             }
@@ -30432,23 +30439,28 @@ mod tests {
         assert_eq!(keyboard.live(), Some((slot, 16)), "Enter put it on");
     }
 
+    /// `reference` typed in Scripture Lookup, shown by the page after the typing pause with nothing
+    /// picked, and the field left with Escape.
+    fn typed_paused_and_left(keyboard: &mut Keyboard, reference: &str) {
+        type_keys(keyboard, reference);
+        keyboard.pause();
+        keyboard.draw();
+        assert_eq!(picked_at(keyboard), None, "nothing picked after the pause");
+        keyboard.press(Key::Named(NamedKey::Escape));
+        keyboard.draw();
+    }
+
     /// After John 3:16 was shown and cleared, Romans 8:28 looked up in the same place (nothing
     /// being on screen): typed with Return, and its pick lost to the Service view and back when
-    /// `lose_pick`; or typed and left to show itself after the typing pause, with nothing picked.
+    /// `lose_pick`; or typed, shown after the typing pause, and the field left with Escape.
     fn another_passage_looked_up_after_a_clear(how: &str) -> Keyboard {
         let mut keyboard = verse_shown_then_cleared(key_table::KeyStyle::SoftPresenter);
         let slot = bible_place(&keyboard).unwrap();
-        keyboard.state.bible.lookup = "Romans 8:28".to_owned();
         if how == "pause" {
-            // Typed, then the keyboard gone from the field (a click elsewhere): it shows itself
-            // after the pause, with nothing picked.
-            let at = keyboard.time;
-            keyboard.state.bible.typed_at = Some(at);
-            for _ in 0..5 {
-                keyboard.draw();
-            }
-            assert_eq!(picked_at(&keyboard), None, "nothing picked after the pause");
+            typed_paused_and_left(&mut keyboard, "Romans 8:28");
+            assert_eq!(picked_at(&keyboard), Some((slot, 27)), "leaving the field picked Romans 8:28");
         } else {
+            keyboard.state.bible.lookup = "Romans 8:28".to_owned();
             keyboard.state.bible.focus_lookup = true;
             keyboard.draw();
             keyboard.press(Key::Named(NamedKey::Enter));
@@ -30620,7 +30632,7 @@ mod tests {
             "{:?}",
             (
                 (&page.lookup, &page.shown, &page.reading, &page.message, page.showing, &page.held, held),
-                (page.list_book, page.list_chapter, page.session_language(), page.found.len(), page.typed_at),
+                (page.list_book, page.list_chapter, page.session_language(), page.found.len(), page.typing),
                 (page.pending.is_some(), &keyboard.state.picked, keyboard.show.selected()),
             )
         )
@@ -30908,7 +30920,7 @@ mod tests {
         let mut keyboard = Keyboard::new(home::HomeState { bible_open: true, ..home::HomeState::default() });
         look_up(&mut keyboard, "John 3:16");
         keyboard.state.bible.lookup = "left there".to_owned();
-        keyboard.state.bible.typed_at = Some(1.0);
+        keyboard.state.bible.typing = Some(home::Typing::At(1.0));
         keyboard.state.bible.message = Some("Said before.".to_owned());
         let before = the_bible_page(&keyboard);
         let refused = super::page_passage_for_a_command(&mut keyboard.show, &mut keyboard.state, "Nowhere 3:16");
@@ -30985,18 +30997,16 @@ mod tests {
             keyboard.press(Key::Named(NamedKey::PageUp));
             keyboard.draw();
             assert_eq!(keyboard.live(), None, "{how}: Page Up put nothing on");
-            let back = if how == "return" { Some((slot, 26)) } else { None };
+            let back = if how == "lose pick" { None } else { Some((slot, 26)) };
             assert_eq!(picked_at(&keyboard), back, "{how}");
         }
         // → picks Romans 8:28, the passage's first verse, and puts nothing on; so do ↓ and ↑.
-        for how in ["lose pick", "pause"] {
-            for key in [NamedKey::ArrowRight, NamedKey::ArrowDown, NamedKey::ArrowUp] {
-                let mut keyboard = another_passage_looked_up_after_a_clear(how);
-                let slot = bible_place(&keyboard).unwrap();
-                keyboard.press(Key::Named(key));
-                keyboard.draw();
-                assert_eq!((keyboard.live(), picked_at(&keyboard)), (None, Some((slot, 27))), "{how} {key:?}");
-            }
+        for key in [NamedKey::ArrowRight, NamedKey::ArrowDown, NamedKey::ArrowUp] {
+            let mut keyboard = another_passage_looked_up_after_a_clear("lose pick");
+            let slot = bible_place(&keyboard).unwrap();
+            keyboard.press(Key::Named(key));
+            keyboard.draw();
+            assert_eq!((keyboard.live(), picked_at(&keyboard)), (None, Some((slot, 27))), "{key:?}");
         }
     }
 
@@ -31029,19 +31039,18 @@ mod tests {
 
     #[test]
     fn another_verse_of_the_same_chapter_after_a_clear_is_what_space_shows() {
-        // John 3:16 shown and cleared, then John 3:20 looked up: typed and shown after the typing
-        // pause, or typed with Return and its pick lost to another view. The same chapter's slides,
+        // John 3:16 shown and cleared, then John 3:20 looked up: typed and the field left after the
+        // typing pause, or typed with Return and its pick lost to another view. The same chapter's slides,
         // but not the passage cleared made longer: Space puts John 3:20 on, never John 3:17.
         for how in ["pause", "lose pick"] {
             let mut keyboard = verse_shown_then_cleared(key_table::KeyStyle::SoftPresenter);
-            keyboard.state.bible.lookup = "John 3:20".to_owned();
+            let slot = bible_place(&keyboard).unwrap();
+            let mut picked = None;
             if how == "pause" {
-                let at = keyboard.time;
-                keyboard.state.bible.typed_at = Some(at);
-                for _ in 0..5 {
-                    keyboard.draw();
-                }
+                typed_paused_and_left(&mut keyboard, "John 3:20");
+                picked = Some((slot, 19));
             } else {
+                keyboard.state.bible.lookup = "John 3:20".to_owned();
                 keyboard.state.bible.focus_lookup = true;
                 keyboard.draw();
                 keyboard.press(Key::Named(NamedKey::Enter));
@@ -31051,7 +31060,7 @@ mod tests {
                 keyboard.state.view_request = Some(2);
                 keyboard.draw();
             }
-            assert_eq!((keyboard.live(), picked_at(&keyboard)), (None, None), "{how}");
+            assert_eq!((keyboard.live(), picked_at(&keyboard)), (None, picked), "{how}");
             assert_eq!(keyboard.state.bible.shown, "От Иоанна 3:20", "{how}");
             assert_eq!(keyboard.show.cursor(), None, "{how}: John 3:16's place is let go of");
             keyboard.press(Key::Named(NamedKey::Space));
@@ -31182,7 +31191,7 @@ mod tests {
 
     /// John 3:16 put on screen from the Bible view as an operator does it (typed, Return, Enter),
     /// then `next` typed over it in Scripture Lookup, without Return; with `pause`, long enough ago
-    /// for its passage to be shown on the page.
+    /// for its passage to be shown on the page. With nothing to type, the verse on screen alone.
     fn verse_up_and_the_next_typed(next: &str, pause: bool) -> Keyboard {
         let mut keyboard = Keyboard::new(home::HomeState { bible_open: true, ..home::HomeState::default() });
         type_keys(&mut keyboard, "jn 3:16");
@@ -31191,6 +31200,9 @@ mod tests {
             keyboard.draw();
         }
         assert_eq!(live_name(&keyboard).as_deref(), Some("От Иоанна 3:16"), "on screen");
+        if next.is_empty() {
+            return keyboard;
+        }
         type_keys(&mut keyboard, next);
         if pause {
             keyboard.pause();
@@ -31238,6 +31250,348 @@ mod tests {
             keyboard.draw();
             assert_eq!(live_name(&keyboard).as_deref(), Some("К Римлянам 8:28"), "cleared: {clear}");
         }
+    }
+
+    /// Where the verse `verse` of the chapter on the Bible page was last drawn, to click it.
+    fn page_verse_at(keyboard: &Keyboard, verse: u16) -> egui::Pos2 {
+        let row = keyboard.ctx.read_response(egui::Id::unique(("bible page verse", verse))).expect("drawn");
+        assert!(row.interact_rect.height() > 10.0, "verse {verse} is in sight");
+        row.interact_rect.center()
+    }
+
+    /// A bare place just under Scripture Lookup, as the window last drew it.
+    fn beside_the_field(keyboard: &Keyboard) -> egui::Pos2 {
+        let field = keyboard.ctx.read_response(home::scripture_lookup_id()).expect("drawn").rect;
+        egui::pos2(field.center().x, field.max.y + 7.0)
+    }
+
+    /// What Next is said to do before it is pressed, as the line under the preview has it in the
+    /// Bible view.
+    fn next_said(keyboard: &Keyboard) -> running::NextUp {
+        running::next_up(&keyboard.state.bible_step(&keyboard.show, true), &[], &[], |at| running::NextUp::Slide {
+            name: None,
+            number: at.map_or(0, |at| at.slide + 1),
+        })
+    }
+
+    /// Leaving Scripture Lookup, however it is left and before or after the page has shown what is
+    /// typed, leaves everything as Return leaves it: the verse picked, the field, the page, what
+    /// Next says; the screens as they were; and then Enter puts the verse on.
+    #[test]
+    fn scripture_lookup_left_is_as_return_leaves_it() {
+        let left = |how: &str, pause: bool| {
+            let mut keyboard = verse_up_and_the_next_typed("rom 8:28", pause);
+            match how {
+                "Return" => keyboard.press(Key::Named(NamedKey::Enter)),
+                "Escape" => keyboard.press(Key::Named(NamedKey::Escape)),
+                "a click beside it" => keyboard.click(beside_the_field(&keyboard)),
+                "Tab" => keyboard.waiting.push(egui::Event::Key {
+                    key: egui::Key::Tab,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }),
+                how => panic!("{how}"),
+            }
+            keyboard.draw();
+            keyboard.draw();
+            assert!(!scripture_lookup_has_the_keyboard(&keyboard), "{how}");
+            assert_eq!(live_name(&keyboard).as_deref(), Some("От Иоанна 3:16"), "{how}: nothing goes on screen");
+            keyboard
+        };
+        for pause in [false, true] {
+            let returned = left("Return", pause);
+            let is = |keyboard: &Keyboard| {
+                let page = &keyboard.state.bible;
+                let (field, begun) = (page.lookup.clone(), keyboard.state.reference_begun());
+                (picked_at(keyboard), field, page.shown.clone(), page.message.clone(), begun, next_said(keyboard))
+            };
+            assert!(picked_at(&returned).is_some() && !returned.state.reference_begun());
+            for how in ["Escape", "a click beside it", "Tab"] {
+                let mut keyboard = left(how, pause);
+                assert_eq!(is(&keyboard), is(&returned), "{how}, paused {pause}");
+                if how == "Tab" {
+                    // The control Tab went to has the keyboard now, and Enter is its key.
+                    continue;
+                }
+                keyboard.press(Key::Named(NamedKey::Enter));
+                keyboard.draw();
+                assert_eq!(live_name(&keyboard).as_deref(), Some("К Римлянам 8:28"), "{how}, paused {pause}");
+            }
+        }
+    }
+
+    /// Escape, Escape and Enter pressed faster than the window draws, before the typing pause is over.
+    #[test]
+    fn escape_twice_and_enter_before_the_window_draws_show_the_verse_typed() {
+        let mut keyboard = verse_up_and_the_next_typed("rom 8:28", false);
+        for key in [NamedKey::Escape, NamedKey::Escape, NamedKey::Enter] {
+            keyboard.press(Key::Named(key));
+        }
+        assert_eq!(live_name(&keyboard).as_deref(), Some("К Римлянам 8:28"));
+    }
+
+    /// With nothing on screen the verse left in the field waits for Enter: Next says and starts
+    /// nothing, as after Return.
+    #[test]
+    fn a_verse_typed_and_left_waits_for_enter_with_nothing_on_screen() {
+        let mut keyboard = verse_up_and_the_next_typed("rom 8:28", true);
+        for _ in 0..2 {
+            keyboard.press(Key::Named(NamedKey::Escape));
+            keyboard.draw();
+        }
+        assert_eq!((keyboard.live(), picked_at(&keyboard).map(|at| at.1)), (None, Some(27)));
+        assert_eq!(next_said(&keyboard), running::NextUp::Nothing);
+        keyboard.act(KeyAction::Next);
+        for _ in 0..20 {
+            keyboard.draw();
+        }
+        assert_eq!(keyboard.live(), None, "nothing goes on by itself");
+    }
+
+    /// What names no passage lines nothing up: words to find, a book with no chapter, a chapter or a
+    /// book there isn't, an empty field. Enter then says in a notice that there is nothing for it.
+    #[test]
+    fn what_names_no_passage_lines_nothing_up_and_enter_says_so() {
+        for typed in ["valley of the shadow", "jo", "john", "john 99:1", "nosuchbook 9", "7"] {
+            for pause in [false, true] {
+                let mut keyboard = verse_up_and_the_next_typed(typed, pause);
+                // (A list of books open under the field takes the first Escape to close, once drawn.)
+                keyboard.draw();
+                let mut presses = 0;
+                while scripture_lookup_has_the_keyboard(&keyboard) {
+                    keyboard.press(Key::Named(NamedKey::Escape));
+                    // (Drawn twice: the field learns a frame late that its list has closed.)
+                    keyboard.draw();
+                    keyboard.draw();
+                    presses += 1;
+                    assert!(presses < 3, "{typed}");
+                }
+                assert_eq!(presses, if typed == "jo" { 2 } else { 1 }, "{typed}");
+                assert_eq!(picked_at(&keyboard), None, "{typed}, paused {pause}");
+                assert_eq!(keyboard.state.bible.lookup, typed, "the field is left as typed");
+                keyboard.press(Key::Named(NamedKey::Escape));
+                keyboard.draw();
+                assert_eq!(keyboard.live(), None, "cleared");
+                keyboard.press(Key::Named(NamedKey::Enter));
+                assert_eq!(keyboard.live(), None, "{typed}, paused {pause}: nothing to show");
+                let said = keyboard.state.notices.refused();
+                assert_eq!(said, Some("No verse is picked. Click a verse, or type one and press Return."), "{typed}");
+            }
+        }
+        // Nothing looked up yet.
+        let mut keyboard = Keyboard::new(home::HomeState { bible_open: true, ..home::HomeState::default() });
+        keyboard.press(Key::Named(NamedKey::Enter));
+        assert_eq!(keyboard.state.notices.refused(), Some("Look a passage up first."));
+        assert_eq!(keyboard.live(), Some((0, 0)));
+    }
+
+    /// A book chosen from the list under the field, with Return, keeps the keyboard in the field, for
+    /// its chapter: nothing is lined up until a passage is typed and the field left.
+    #[test]
+    fn a_book_chosen_in_the_list_under_the_field_leaves_it_being_typed() {
+        let mut keyboard = verse_up_and_the_next_typed("roman", true);
+        keyboard.press(Key::Named(NamedKey::Enter));
+        keyboard.draw();
+        assert_eq!(keyboard.state.bible.lookup, "Romans ");
+        assert!(scripture_lookup_has_the_keyboard(&keyboard), "to type the chapter");
+        assert_eq!(picked_at(&keyboard), None);
+        type_keys(&mut keyboard, "8:28");
+        keyboard.press(Key::Named(NamedKey::Escape));
+        keyboard.draw();
+        assert_eq!(picked_at(&keyboard).map(|at| at.1), Some(27));
+    }
+
+    /// The very verse on screen typed again: lined up as Return lines it up, and Enter shows it.
+    #[test]
+    fn the_verse_on_screen_typed_again_and_left_is_lined_up() {
+        let mut keyboard = verse_up_and_the_next_typed("john 3:16", true);
+        for _ in 0..2 {
+            keyboard.press(Key::Named(NamedKey::Escape));
+            keyboard.draw();
+        }
+        assert_eq!(keyboard.live(), None);
+        keyboard.press(Key::Named(NamedKey::Enter));
+        keyboard.draw();
+        assert_eq!(live_name(&keyboard).as_deref(), Some("От Иоанна 3:16"));
+    }
+
+    /// A verse picked by hand before the typing: a passage typed and left takes its place; words
+    /// typed, or a chapter there isn't, leave it.
+    #[test]
+    fn a_verse_picked_before_the_typing_gives_way_only_to_a_passage() {
+        for (typed, then) in [("rom 8:28", "К Римлянам 8:28"), ("john 99:1", "От Иоанна 3:18")] {
+            let mut keyboard = verse_up_and_the_next_typed("", false);
+            let slot = bible_place(&keyboard).unwrap();
+            keyboard.state.set_pick(&keyboard.show, sp_engine::SlideRef { presentation: slot, slide: 17 }, true);
+            type_keys(&mut keyboard, typed);
+            keyboard.press(Key::Named(NamedKey::Escape));
+            keyboard.draw();
+            keyboard.press(Key::Named(NamedKey::Enter));
+            keyboard.draw();
+            assert_eq!(live_name(&keyboard).as_deref(), Some(then), "{typed}");
+        }
+    }
+
+    /// A verse clicked with another typed: the one clicked is shown, or picked, and what was typed
+    /// never takes its place, before the typing pause (the page still shows the chapter before) or
+    /// after it.
+    #[test]
+    fn a_verse_clicked_right_after_typing_is_the_one_meant() {
+        for double in [false, true] {
+            for view in [home::BibleView::Page, home::BibleView::Slides] {
+                for (pause, then) in [(false, "От Иоанна 3:17"), (true, "К Римлянам 8:27")] {
+                    let how = format!("double {double}, {view:?}, paused {pause}");
+                    let mut keyboard = verse_up_and_the_next_typed("", false);
+                    if double {
+                        keyboard.state.choose_slide_click(key_table::SlideClick::Double);
+                    }
+                    keyboard.state.bible.view = view;
+                    keyboard.draw();
+                    type_keys(&mut keyboard, "rom 8:28");
+                    if pause {
+                        keyboard.pause();
+                        keyboard.draw();
+                    }
+                    let slot = bible_place(&keyboard).unwrap();
+                    let verse = if pause { 27 } else { 17 };
+                    let at = match view {
+                        home::BibleView::Page => page_verse_at(&keyboard, verse),
+                        home::BibleView::Slides => keyboard.slide_at(slot, usize::from(verse) - 1),
+                    };
+                    keyboard.click(at);
+                    for _ in 0..5 {
+                        keyboard.draw();
+                    }
+                    if double {
+                        assert_eq!(live_name(&keyboard).as_deref(), Some("От Иоанна 3:16"), "{how}: only picked");
+                        assert_eq!(picked_at(&keyboard), Some((slot, usize::from(verse) - 1)), "{how}");
+                        keyboard.press(Key::Named(NamedKey::Enter));
+                        keyboard.draw();
+                    }
+                    assert_eq!(live_name(&keyboard).as_deref(), Some(then), "{how}");
+                }
+            }
+        }
+    }
+
+    /// F1 and F2 while typing clear at once, as anywhere, and the verse typed is lined up; Enter
+    /// straight after, before the window draws, shows it.
+    #[test]
+    fn a_clear_key_while_typing_lines_the_verse_up() {
+        for key in [NamedKey::F1, NamedKey::F2] {
+            for pause in [false, true] {
+                for drawn in [false, true] {
+                    let mut keyboard = verse_up_and_the_next_typed("rom 8:28", pause);
+                    keyboard.f_keys = true;
+                    keyboard.press(Key::Named(key));
+                    assert_eq!(keyboard.live(), None, "{key:?} cleared at once");
+                    if drawn {
+                        keyboard.draw();
+                        assert_eq!((keyboard.live(), picked_at(&keyboard).map(|at| at.1)), (None, Some(27)));
+                    }
+                    keyboard.press(Key::Named(NamedKey::Enter));
+                    keyboard.draw();
+                    assert_eq!(live_name(&keyboard).as_deref(), Some("К Римлянам 8:28"), "{key:?} {pause} {drawn}");
+                }
+            }
+        }
+    }
+
+    /// Another view with the field being typed in: nothing is lined up there, and back in the
+    /// Bible view the verse the page shows is.
+    #[test]
+    fn another_view_while_typing_lines_the_verse_up_only_back_in_the_bible_view() {
+        let mut keyboard = verse_up_and_the_next_typed("rom 8:28", true);
+        keyboard.state.view_request = Some(0);
+        for _ in 0..3 {
+            keyboard.draw();
+        }
+        assert!(!keyboard.state.bible_open);
+        assert_eq!(picked_at(&keyboard), None, "nothing in the Service view");
+        assert_eq!(live_name(&keyboard).as_deref(), Some("От Иоанна 3:16"));
+        keyboard.state.view_request = Some(2);
+        for _ in 0..3 {
+            keyboard.draw();
+        }
+        assert_eq!(live_name(&keyboard).as_deref(), Some("От Иоанна 3:16"), "nothing goes on screen");
+        assert_eq!(picked_at(&keyboard).map(|at| at.1), Some(27));
+        keyboard.press(Key::Named(NamedKey::Enter));
+        keyboard.draw();
+        assert_eq!(live_name(&keyboard).as_deref(), Some("К Римлянам 8:28"));
+    }
+
+    /// A passage of several verses, with a slide for each or all on slides of their own: its first
+    /// slide is the one lined up, as Return has it.
+    #[test]
+    fn a_passage_of_several_slides_left_lines_its_first_up() {
+        for each in [true, false] {
+            let up = |key: NamedKey| {
+                let mut keyboard = verse_up_and_the_next_typed("", false);
+                keyboard.state.bible.options.break_on_new_verse = each;
+                keyboard.draw();
+                type_keys(&mut keyboard, "ps 119:1-60");
+                keyboard.press(Key::Named(key));
+                keyboard.draw();
+                let picked = picked_at(&keyboard).expect("lined up");
+                let first = keyboard.state.bible.passage_slides().start;
+                assert_eq!(picked.1, first, "{each} {key:?}: its first slide");
+                keyboard.press(Key::Named(NamedKey::Enter));
+                keyboard.draw();
+                assert_eq!(keyboard.live(), Some(picked));
+                (picked, live_name(&keyboard), keyboard.show.presentations()[picked.0].slide_count())
+            };
+            let (left, returned) = (up(NamedKey::Escape), up(NamedKey::Enter));
+            assert_eq!(left, returned, "{each}");
+            // (All on one slide here: its split comes with the theme's template, which moves a pick along.)
+            assert!(!each || left.2 > 1, "several slides");
+        }
+    }
+
+    /// The page already showing what is typed, scrolled by the operator, stays there when the field
+    /// is left by a press of the mouse (on its scroll bar, say).
+    #[test]
+    fn a_click_that_leaves_the_field_does_not_move_the_page() {
+        let mut keyboard = verse_up_and_the_next_typed("ps 119:100", true);
+        let over = page_verse_at(&keyboard, 100);
+        keyboard.waiting.push(egui::Event::PointerMoved(over));
+        keyboard.waiting.push(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -150.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        });
+        for _ in 0..20 {
+            keyboard.draw();
+        }
+        let top = |keyboard: &Keyboard| {
+            let row = keyboard.ctx.read_response(egui::Id::unique(("bible page verse", 103u16)));
+            row.expect("drawn").rect.min.y
+        };
+        let before = top(&keyboard);
+        assert!(scripture_lookup_has_the_keyboard(&keyboard));
+        keyboard.click(beside_the_field(&keyboard));
+        for _ in 0..5 {
+            keyboard.draw();
+        }
+        assert!(!scripture_lookup_has_the_keyboard(&keyboard) && picked_at(&keyboard).is_some());
+        assert_eq!(top(&keyboard), before);
+    }
+
+    /// For the owner to decide: Esc in the field clearing the screens at once, with the verse typed
+    /// kept lined up. Today the first Esc only leaves the field.
+    #[test]
+    #[ignore = "waits for the owner's decision: Esc in Scripture Lookup clearing the screens at once"]
+    fn escape_in_scripture_lookup_clears_at_once_and_keeps_the_verse_lined_up() {
+        let mut keyboard = verse_up_and_the_next_typed("rom 8:28", true);
+        keyboard.press(Key::Named(NamedKey::Escape));
+        keyboard.draw();
+        assert_eq!(keyboard.live(), None, "cleared by the one Esc");
+        keyboard.press(Key::Named(NamedKey::Enter));
+        keyboard.draw();
+        assert_eq!(live_name(&keyboard).as_deref(), Some("К Римлянам 8:28"));
     }
 
     #[test]
