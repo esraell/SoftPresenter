@@ -16565,12 +16565,11 @@ impl App {
         // what is on screen being the one answer the updaters have too. After Clear and
         // Install's Clear All, done in this same pass, the installer opens now if the screens
         // are clear; if it can't, the notices say so: the screens were cleared for it.)
-        running.home_state.ndi_download.set_on_screen(up);
         let wake = repaints::waker(&running.egui_ctx);
+        running.home_state.ndi_download.poll(up, &wake);
         if let Some(words) = running.home_state.ndi_download.after_clear(move || wake.wake()) {
             running.home_state.notices.trouble(words);
         }
-        running.home_state.ndi_download.poll();
         if running.home_state.ndi_download.take_changed() {
             running.ndi_checked = None;
         }
@@ -17732,8 +17731,9 @@ impl App {
     /// went is put in `steps`, for the anonymous reports to say of a slow one.
     fn draw_home(&mut self, steps: &mut reports::drawing::Steps) -> Vec<Command> {
         let _stall = stall::inside(stall::Doing::Drawing);
+        let up = self.on_screen();
         if let Some(running) = self.running.as_mut() {
-            running.home_state.take_answers();
+            running.home_state.take_answers(up, &repaints::waker(&running.egui_ctx));
         }
         self.refresh_playlist_song_titles();
         let settling = self.follow_interface_size();

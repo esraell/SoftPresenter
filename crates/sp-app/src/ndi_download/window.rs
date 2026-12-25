@@ -161,7 +161,6 @@ fn facts(installer: bool) -> [String; 4] {
 
 /// The window, over the window of `ctx`, while it is shown there.
 pub fn window(ctx: &egui::Context, download: &mut NdiDownload, place: Place) {
-    download.poll();
     if download.shown != Some(place) {
         return;
     }

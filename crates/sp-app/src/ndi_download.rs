@@ -547,11 +547,12 @@ impl NdiDownload {
         self.as_installer.unwrap_or_else(|| way().installer())
     }
 
-    /// The app says, every frame, what is on the screens: the one answer the updaters have too.
+    /// What is on the screens, as [`NdiDownload::poll`] is told it: the one answer the updaters have
+    /// too.
     /// Install's question lasts [`row::ASK_FOR`], and never past the screens clearing, whether
     /// the card or the window is in sight or not. A made-up state ([`NdiDownload::demo`]) keeps
     /// its own.
-    pub fn set_on_screen(&mut self, up: crate::on_screen::OnScreen) {
+    fn set_on_screen(&mut self, up: crate::on_screen::OnScreen) {
         if self.demo_found.is_some() {
             return;
         }
@@ -593,7 +594,7 @@ impl NdiDownload {
     }
 
     /// After Clear and Install's Clear All, in the same pass of the window's loop, once it has
-    /// said what is on screen just then ([`NdiDownload::set_on_screen`]): NDI's installer opens
+    /// said what is on screen just then ([`NdiDownload::poll`]): NDI's installer opens
     /// if the screens are clear. If it can't (something went on screen again, the Clear All
     /// wasn't done within [`row::AFTER_CLEAR_WITHIN`], or the download has gone), nothing opens,
     /// the card says why, and so do the words given back, for the notices: the screens were
@@ -1096,11 +1097,15 @@ impl NdiDownload {
         }
     }
 
-    /// Takes in what the threads have finished. Cheap: called every frame.
-    pub fn poll(&mut self) {
+    /// Takes in what the threads have finished, with what is on the screens (`up`) at this moment:
+    /// a download that has just ended opens NDI's installer only over empty ones (Windows). Cheap:
+    /// called as each drawing begins, and again as the screens are brought in line after it. `wake`
+    /// is told when an install begun here ends.
+    pub fn poll(&mut self, up: crate::on_screen::OnScreen, wake: &crate::repaints::WakeLoop) {
+        self.set_on_screen(up);
         while let Ok(finished) = self.rx.try_recv() {
             match finished {
-                Finished::Fetched(Ok(ready)) => self.fetched(ready),
+                Finished::Fetched(Ok(ready)) => self.fetched(ready, wake),
                 Finished::Fetched(Err(Problem::Cancelled)) => {
                     crate::applog::event("ndi", "the NDI download was cancelled");
                     self.stage = Stage::Idle;
@@ -1123,7 +1128,7 @@ impl NdiDownload {
 
     /// A download is read through: its licence is shown, or, where it is the one accepted
     /// before (an update) or NDI's own installer shows it, the install starts at once.
-    fn fetched(&mut self, ready: Ready) {
+    fn fetched(&mut self, ready: Ready, wake: &crate::repaints::WakeLoop) {
         crate::applog::event("ndi", &format!("NDI {} downloaded", ready.version().unwrap_or("")));
         let accepted = self.installed().map(|installed| installed.licence.clone()).unwrap_or_default();
         let same = self.update && !accepted.is_empty() && accepted == licence_mark(ready.licence());
@@ -1134,8 +1139,8 @@ impl NdiDownload {
             crate::applog::event("ndi", "something came on screen: NDI's installer waits for Install to be pressed");
             self.stage = Stage::Held(Box::new(ready));
         } else if self.installer() || same || self.by_itself {
-            // The install's thread wakes the window that the download's thread woke last.
-            self.install(ready, || {});
+            let wake = wake.clone();
+            self.install(ready, move || wake.wake());
         } else {
             // An update whose licence changed opens the window at its Licence step.
             if self.update && self.shown.is_none() {
@@ -1924,6 +1929,7 @@ mod tests {
         ] {
             assert!(!by_itself_due(way, wanted, found, tried, idle), "{way:?} {wanted} {found} {tried} {idle}");
         }
+        let nobody = crate::repaints::WakeLoop::default();
         // Never in the tests themselves (nor in a test copy without its switch).
         let folder = empty_folder("by-itself");
         let mut download = NdiDownload { data: Some(folder.clone()), ..NdiDownload::default() };
@@ -1933,14 +1939,14 @@ mod tests {
         download.by_itself = true;
         download.stage = Stage::Fetching;
         download.tx.send(Finished::Fetched(Err(Problem::Offline))).unwrap();
-        download.poll();
+        download.poll(crate::on_screen::OnScreen::NOTHING, &nobody);
         assert!(matches!(download.stage, Stage::Idle) && download.shown_in().is_none() && !download.by_itself);
         // Installed: no last step either, and NDI is looked for again, its screens started again.
         let installed = || Some(Installed { version: mac::SDK5_VERSION.to_owned(), ..Installed::default() });
         download.by_itself = true;
         download.stage = Stage::Installing;
         download.tx.send(Finished::Installed(Ok((installed(), false)))).unwrap();
-        download.poll();
+        download.poll(crate::on_screen::OnScreen::NOTHING, &nobody);
         assert!(matches!(download.stage, Stage::Idle) && download.shown_in().is_none());
         assert!(download.take_changed() && download.take_restart());
         // With the window opened meanwhile, its last step shows, as for any install.
@@ -1948,12 +1954,12 @@ mod tests {
         download.stage = Stage::Installing;
         download.shown = Some(Place::Settings);
         download.tx.send(Finished::Installed(Ok((installed(), false)))).unwrap();
-        download.poll();
+        download.poll(crate::on_screen::OnScreen::NOTHING, &nobody);
         assert!(matches!(&download.stage, Stage::Done { version: Some(v), .. } if v == mac::SDK5_VERSION));
         download.finish();
         // NDI removed on purpose isn't fetched by itself again in that run.
         download.tx.send(Finished::Removed(Ok(()))).unwrap();
-        download.poll();
+        download.poll(crate::on_screen::OnScreen::NOTHING, &nobody);
         assert!(download.tried_by_itself);
         // Nor one whose install was cancelled.
         let mut download = NdiDownload { data: Some(folder.clone()), ..NdiDownload::default() };

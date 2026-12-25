@@ -3599,9 +3599,10 @@ impl HomeState {
     /// Takes in what threads have finished since the last drawing. Called as each drawing begins,
     /// and in its place in a screens-only copy, before anything looks at it: a thread that is done
     /// has the window drawn once (`repaints::WakeLoop`), and that drawing shows what it found.
-    pub fn take_answers(&mut self) {
+    /// `up` is what is on the screens now; `wake` is told when work begun here ends.
+    pub fn take_answers(&mut self, up: crate::on_screen::OnScreen, wake: &crate::repaints::WakeLoop) {
         self.bible.splits.take_in();
-        self.ndi_download.poll();
+        self.ndi_download.poll(up, wake);
         // Bibles finished downloading go on the shelf whether or not the Bibles window is open.
         let bible = &mut self.bible;
         crate::bible::collect_downloads(&mut bible.options, &mut bible.shelf, &mut bible.downloads);

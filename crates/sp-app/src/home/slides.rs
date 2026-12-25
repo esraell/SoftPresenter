@@ -5222,11 +5222,11 @@ mod tests {
             state.passages.made.iter().map(|made| made.deck.as_ref().expect("made").slide_count()).collect()
         };
         let (ctx, mut time) = (egui::Context::default(), 0.0);
-        state.take_answers();
+        state.take_answers(crate::on_screen::OnScreen::NOTHING, &crate::repaints::WakeLoop::default());
         run(&ctx, &show, &mut state, Vec::new(), &mut time);
         assert_eq!(slides(&state), [1], "whole until its split is known");
         wakes.recv_timeout(std::time::Duration::from_secs(60)).expect("the thread wakes the loop");
-        state.take_answers();
+        state.take_answers(crate::on_screen::OnScreen::NOTHING, &crate::repaints::WakeLoop::default());
         run(&ctx, &show, &mut state, Vec::new(), &mut time);
         let split = slides(&state);
         assert!(split.len() == 1 && split[0] > 1, "{split:?}");
