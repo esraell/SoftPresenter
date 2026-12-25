@@ -10938,7 +10938,9 @@ remoteWrap('step', (orig, dir, at = Date.now(), waited = false) => {
   followMarks();
   if (!bible && cueHere() && !state.on) { if (dir < 0) return moveCue(-1);
     // Next puts the marked slide up; if that has gone by now, it is the Next it would be with none marked
-    const c = state.cue, sent = go(c.deck, c.q, c.s, c.read, true); state.cue = null;
+    const c = state.cue, sent = go(c.deck, c.q, c.s, c.read, true);
+    if (!sent && beingRead(c.deck)) return;      // no id to name it by until it is read (a passage's): the mark stays, and a plain Next would start the item from its first slide
+    state.cue = null;
     if (sent) return sent.then(r => { if (r.code === 'not_found') return step(dir, at); const says = remoteSays(r); if (says) refuse(says); }); }
   if (Date.now() - REMOTE.lastStep < 90) return;      // a held key repeats faster than the server takes messages
   // A press waits until what the one before did is on this page: sent sooner, it would be aimed at the item on screen before

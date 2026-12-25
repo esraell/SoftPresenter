@@ -59,7 +59,7 @@
   const atComputer = async f => {
     const was = { ...REMOTE.parts }, sock = REMOTE.socket, id = (k, n) => `${k.charCodeAt(0).toString(16)}00000${n}-0000-4000-8000-000000000000`, uid = k => id(k, 1), sid = k => id(k, 2), slide = (k, n) => id(k, n + 3);
     const take = parts => remoteTake({ type: 'change', version: REMOTE.version + 1, parts });
-    const app = { songs: {}, order: [], listed: ['X', 'Y'], held: null, still: false, uid, sid, slide, take, go: (k, n) => `go --aim ${uid(k)} #${slide(k, n)}`, deck: k => deckByKey('ru' + uid(k)), words: k => ((app.deck(k) || {}).slides || []).map(slideWords).join('|') };
+    const app = { songs: {}, order: [], listed: ['X', 'Y'], held: null, still: false, kinds: {}, uid, sid, slide, take, go: (k, n) => `go --aim ${uid(k)} #${slide(k, n)}`, deck: k => deckByKey('ru' + uid(k)), words: k => ((app.deck(k) || {}).slides || []).map(slideWords).join('|') };
     for (const k of 'ABCDEXY') app.songs[k] = [1, 2, 3].map(n => ({ id: slide(k, n), group: `Verse ${n}`, words: `${k} ${n}` }));
     const reply = (m, data) => remoteTake({ type: 'reply', id: m.id, reply: data ? { ok: true, text: '', data } : { ok: false, text: 'There is no such song.' } });
     app.answer = m => { const a = m.args, k = a[1] === 'item' ? app.order[+a[2] - 1] : Object.keys(app.songs).find(x => sid(x) === a[1]); reply(m, k && app.songs[k].map((x, n) => ({ slide: n + 1, ...x }))); };
@@ -71,7 +71,7 @@
         return setTimeout(() => there ? reply(m, {}) : remoteTake({ type: 'reply', id: m.id, reply: { ok: false, code: 'not_found', text: 'It changed.' } }), 0); }
       if (a[0] === 'next' && app.still) return setTimeout(() => reply(m, { at_end: true }), 0);
       return FixtureSocket.prototype.send.call(sock, text); };
-    app.put = (list, name = was.playlist.name) => { app.order = list; const now = `${9000 + ++rev}-1`; take({ playlists: was.playlists.map(p => p.front ? { ...p, name, rev: now, items: list.length } : p), playlist: { ...was.playlist, name, rev: now, live_item: null, items: list.map((k, n) => ({ item: n + 1, uid: uid(k), id: sid(k), number: n + 1, kind: 'song', title: k, missing: false })) } }); };
+    app.put = (list, name = was.playlist.name) => { app.order = list; const now = `${9000 + ++rev}-1`; take({ playlists: was.playlists.map(p => p.front ? { ...p, name, rev: now, items: list.length } : p), playlist: { ...was.playlist, name, rev: now, live_item: null, items: list.map((k, n) => ({ item: n + 1, uid: uid(k), id: app.kinds[k] ? null : sid(k), number: n + 1, kind: app.kinds[k] || 'song', title: k, missing: false })) } }); };
     app.library = () => take({ library: { ...was.library, rev: `${9000 + ++rev}-1` } });      // some song was changed
     app.read = async k => { const done = await until(() => app.deck(k) && app.deck(k).song.loaded && !REMOTE.waiting.size); await wait(60); return done; };
     app.sends = async g => { const i = REMOTE.sent.length; await g(); await wait(20); return sentSince(i).filter(x => /^(go|next|audience|stage|message|prop|timer) /.test(x)).join('|'); };
@@ -122,6 +122,13 @@
       mark(1); sent = await onward(); ok(`Next goes on all the same (${sent})`, sent === (what === 'cued' ? aim(2) + '|' : '') + next); none();
       await put(song); mark(1); await put([song[0], { ...song[1], words: 'A 2 mended' }, song[2]]); sent = await app.enter(); ok(`another word in it, or a change elsewhere, and it goes up at once (${sent})`, sent === aim(2)); none(); await put(song); }
     app.held = []; app.put(['A', 'B', 'C']); await until(() => app.held.length > 0); { const sent = await app.sends(() => go('ru' + app.uid('C'), 1)); ok(`one never read yet isn’t sent without a number (${sent})`, !sent); } app.release(); await app.read('C'); app.put(['A', 'B']); await app.read('A');
+    // a slide with no lasting id (a passage's), or with one that another has too, can't be named while it is read again: Next waits with its mark
+    { const had = app.songs.A, C = 'ru' + app.uid('C'); app.kinds.C = 'passage'; app.songs.C = [1, 2, 3].map(n => ({ group: `John 3:${n}`, words: `C ${n}` })); app.songs.A = [...song, song[1]];
+      app.put(['A', 'C']); await app.read('A'); await app.read('C');
+      for (const [what, deck, n, says] of [['a verse of a passage', C, 2, `go --aim ${app.uid('C')} 3`], ['one of two slides with one id', A, 3, `go --aim ${app.uid('A')} 4`]]) {
+        state.openItem = deck; setCue(deck, null, n); render(); app.held = []; app.library(); await until(() => app.held.length === 2); let sent = await onward(); ok(`${what} marked: Next puts nothing else up while it is read again (${sent})`, !sent && !!state.cue && state.cue.s === n);
+        app.release(); await app.read('A'); await app.read('C'); sent = await onward(); ok(`and then that one (${sent})`, sent === says); state.cue = null; }
+      delete app.kinds.C; app.songs.A = had; app.put(['A', 'B']); app.library(); await app.read('A'); }
     // the Enter key itself, with slides picked by Command-click
     { const enter = () => app.sends(() => key('Enter')), pick = (k, n) => q(`[data-a="go:ru${app.uid(k)},${n}"]`).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true })), none = () => { state.picked = { deck: null, set: [] }; };
       await app.read('B'); state.openItem = A; render(); let sent = await enter(); ok(`Enter with nothing picked: the open item from its first slide (${sent})`, sent === aim(1));
