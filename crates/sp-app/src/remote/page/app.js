@@ -11068,6 +11068,7 @@ document.addEventListener('error', e => { if (e.target && e.target.matches && e.
 // chapter: what the passage is read in, as bible text gave it. hist: the history as last read, or null; histFor: what was on
 // screen then. drawn: the passage last brought into view.
 // clicked: the verse the last plain click rang, for the click that puts it up; gone once anything else is looked up or it is up.
+// listed: the verses as they are drawn.
 // asked: the verse of the chapter last picked, while it is looked up, for an Enter pressed before the answer.
 // showed: the last click that put one up, so that the second click of a double-click there does nothing.
 const brNow = { clicked: null, asked: null, showed: null, was: null, chapter: null, hist: null, histWhy: '', histFor: null, adding: false, drawn: null, up: null, turned: 0, scrolled: 0 };
@@ -11170,7 +11171,7 @@ function brBody(m, f) {
   if (!f) return phBPart('brBody', ['none', brOneClick()], () => html`<p class="br-say">Type a book, a chapter and a verse in any of the app’s languages, such as John 3:16 or Johannes 3,16. The verses come in the translations chosen at the computer.</p>
     <p class="br-say">${brOneClick() ? 'Click a verse to put it on screen. Space and the arrows go on through the chapter.' : 'Click a verse to pick it; click it again to put it on screen. Space and the arrows go on through the chapter.'} <span>Enter puts up the verse with the ring; Space does too while nothing is on screen.</span></p>`);
   const rows = brRows(), ring = phBRing() ? rows.findIndex(r => r.on) : -1, live = sl => !!up && brSame({ group: '', words: up }, { group: '', words: sl.words }), slides = B().view === 'slides';
-  phBPart('brBody', [f.passage, rows, up, slides, ring], () => html`${slides ? html`<div class="grid">${rows.flatMap((row, at) => row.slides.map(sl => html`<button class="slide ${live(sl) ? 'live' : ''} ${row.on ? 'inrange' : ''} ${at === ring ? 'cued' : ''}" data-a="brVerse:${at}">${thumb(wordsSlideFrom({ words: sl.words, group: sl.group }), { kind: 'songs' })}<div class="strip"><span class="n">${row.label}</span><i class="dot"></i><span class="lbl rm-content">${sl.group}</span></div></button>`))}</div>`
+  brNow.listed = rows; phBPart('brBody', [f.passage, rows, up, slides, ring], () => html`${slides ? html`<div class="grid">${rows.flatMap((row, at) => row.slides.map(sl => html`<button class="slide ${live(sl) ? 'live' : ''} ${row.on ? 'inrange' : ''} ${at === ring ? 'cued' : ''}" data-a="brVerse:${at}">${thumb(wordsSlideFrom({ words: sl.words, group: sl.group }), { kind: 'songs' })}<div class="strip"><span class="n">${row.label}</span><i class="dot"></i><span class="lbl rm-content">${sl.group}</span></div></button>`))}</div>`
       : rows.map((row, at) => { const lines = row.slides.map(sl => brWords(sl.words)), many = Math.max(...lines.map(l => l.length));
         return html`<button class="verse ${row.slides.some(live) ? 'live' : ''} ${row.on ? 'inrange' : ''} ${at === ring ? 'cued' : ''}" data-a="brVerse:${at}" aria-pressed="${row.on}"><span class="v">${row.label}</span><span class="t">${Array.from({ length: many }, (_, n) => { const says = lines.map(l => l[n] || '').filter(Boolean).join(' '); return n ? html`<i>${says}</i>` : says; })}</span></button>`; })}`);
   if (slides) fitAll($('brBody'));
@@ -11237,6 +11238,8 @@ const brPlain = (el, ev) => { const p = brPress, on = p.on; p.on = null;      //
 // click of a double-click never lands on what the first one did: where that put a verse up, it does nothing.
 A.brVerse = ([n], el, ev) => {
   const rows = brRows(), row = rows[+n], at = Date.now(), m = phBR(), before = brNow.clicked, showed = brNow.showed, plain = brPlain(el, ev); brNow.clicked = brNow.showed = null; if (!row) return;
+  // What was read under the pointer, not what has come in its place: another passage's answer, or its chapter, isn't drawn while a verse is pressed (brBody)
+  const read = (brNow.listed || [])[+n]; if (!read || brRef(read, read) !== brRef(row, row) || brReads(read.slides) !== brReads(row.slides)) return;
   if (!plain) return A.brPick([n], el, ev);
   if (showed && at - showed.at <= BR_CLICK.within && Math.hypot(ev.clientX - showed.x, ev.clientY - showed.y) <= brPress.still) return;
   const ref = brRef(row, row), again = before === ref && (m.want ? m.want.ref === ref : phBRing() && m.found.ref === ref);
