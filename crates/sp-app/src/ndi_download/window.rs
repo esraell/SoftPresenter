@@ -238,10 +238,8 @@ pub fn window(ctx: &egui::Context, download: &mut NdiDownload, place: Place) {
             right = at.min.x - 8.0;
         }
     });
-    let wake = {
-        let ctx = ctx.clone();
-        move || ctx.request_repaint()
-    };
+    let wake = crate::repaints::waker(ctx);
+    let wake = move || wake.wake();
     match asked {
         Some(Asked::Cancel) => download.cancel(),
         Some(Asked::Begin) => download.begin(wake),

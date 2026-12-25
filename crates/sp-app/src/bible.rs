@@ -2577,8 +2577,8 @@ pub fn manage_bibles(
                         Right::Note("")
                     };
                     if bible_row(ui, ("offered", bible.id), bible.name, bible.short, Some(terms_shown(bible.terms)), right) {
-                        let ctx = ui.ctx().clone();
-                        downloads.start(bible.id, bible.checksum, move || ctx.request_repaint());
+                        let wake = crate::repaints::waker(ui.ctx());
+                        downloads.start(bible.id, bible.checksum, move || wake.wake());
                     }
                 }
                 if shown.is_empty() && can_download {

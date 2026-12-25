@@ -1565,14 +1565,10 @@ enum AppEvent {
     CatalogDone,
     /// A free songbook's download finished on its thread (see `free_songbooks_cli`).
     SongbookDone,
-    /// An offered Bible's download, asked for by `sp` or an assistant (`bible install NAME`),
-    /// ended on its thread: the window's next drawing takes it in, and `finish_bible_jobs`, after
-    /// it, ends its job.
-    BibleDownloaded,
     /// The check behind "Ready for the service?" is done (see `ready`).
     ReadyChecked,
-    /// A thread asked the toolkit to draw the window again: what it was doing is done, and the
-    /// window's next drawing takes it in (`repaints::wake_from_other_threads`).
+    /// What a thread was doing for the window is done, and the window's next drawing takes it in
+    /// (`repaints::WakeLoop`).
     DrawAgain,
     /// A search for songs on the computer found something, or its import read some songs (see
     /// `find_songs_cli`).
@@ -1643,7 +1639,6 @@ impl AppEvent {
             AppEvent::VoxLive => "VoxLive",
             AppEvent::CatalogDone => "CatalogDone",
             AppEvent::SongbookDone => "SongbookDone",
-            AppEvent::BibleDownloaded => "BibleDownloaded",
             AppEvent::ReadyChecked => "ReadyChecked",
             AppEvent::DrawAgain => "DrawAgain",
             AppEvent::FindSongs => "FindSongs",
@@ -5933,11 +5928,12 @@ impl App {
         studio::apply_style(&egui_ctx);
         repaints::watch(&egui_ctx);
         if let Some(waker) = self.waker.clone().map(std::sync::Mutex::new) {
-            repaints::wake_from_other_threads(&egui_ctx, move || {
+            let wake = repaints::WakeLoop::new(move || {
                 if let Ok(waker) = waker.lock() {
                     let _ = waker.send_event(AppEvent::DrawAgain);
                 }
             });
+            repaints::set_waker(&egui_ctx, wake);
         }
         // The window's surface, set up, and what the interface toolkit keeps of the window (its
         // input, its clipboard): none for a screens-only copy.
@@ -15692,7 +15688,7 @@ impl App {
     /// is added when it is done (see [`App::handle_decks`]).
     fn start_deck(&mut self, source: deck::Source, theme: Option<Uuid>) {
         applog::event("slides", &format!("making slides from {}", source.name()));
-        let Some(running) = self.running.as_ref() else {
+        if self.running.is_none() {
             // No window to wake: make it now.
             let named = self.decks_named.remove(&source.key());
             let job = self.decks_jobs.remove(&source.key());
@@ -15712,16 +15708,12 @@ impl App {
             applog::event("slides", text);
             self.finish_job(job, said);
             return;
-        };
-        // The event loop is woken directly: a repaint request alone doesn't reach a window that is
-        // hidden or behind others, and the deck would wait for the next time it is drawn.
-        let ctx = running.egui_ctx.clone();
+        }
         let waker = self.waker.clone();
-        self.decks.start(source, theme, move || match &waker {
-            Some(waker) => {
+        self.decks.start(source, theme, move || {
+            if let Some(waker) = &waker {
                 let _ = waker.send_event(AppEvent::DeckDone);
             }
-            None => ctx.request_repaint(),
         });
     }
 
@@ -15744,13 +15736,10 @@ impl App {
         if !self.decks_resumed && self.running.is_some() {
             self.decks_resumed = true;
             let waker = self.waker.clone();
-            let ctx = self.running.as_ref().map(|running| running.egui_ctx.clone());
-            let waiting = self.decks.resume(move || match (&waker, &ctx) {
-                (Some(waker), _) => {
+            let waiting = self.decks.resume(move || {
+                if let Some(waker) = &waker {
                     let _ = waker.send_event(AppEvent::DeckDone);
                 }
-                (None, Some(ctx)) => ctx.request_repaint(),
-                (None, None) => {}
             });
             if let Some(running) = self.running.as_mut() {
                 running.home_state.pages_waiting.extend(waiting);
@@ -16577,11 +16566,8 @@ impl App {
         // Install's Clear All, done in this same pass, the installer opens now if the screens
         // are clear; if it can't, the notices say so: the screens were cleared for it.)
         running.home_state.ndi_download.set_on_screen(up);
-        let wake = {
-            let ctx = running.egui_ctx.clone();
-            move || ctx.request_repaint()
-        };
-        if let Some(words) = running.home_state.ndi_download.after_clear(wake) {
+        let wake = repaints::waker(&running.egui_ctx);
+        if let Some(words) = running.home_state.ndi_download.after_clear(move || wake.wake()) {
             running.home_state.notices.trouble(words);
         }
         running.home_state.ndi_download.poll();
@@ -20975,13 +20961,7 @@ impl App {
                 // The language a session of the Bible view starts in, read once on a thread.
                 running.home_state.bible.system_language.start(&running.egui_ctx);
                 // The Bibles in use, read on a thread of their own, not as the Bible view opens.
-                if let Some(waker) = self.waker.clone().map(std::sync::Mutex::new) {
-                    running.home_state.bible.wake_loop = home::WakeLoop::new(move || {
-                        if let Ok(waker) = waker.lock() {
-                            let _ = waker.send_event(AppEvent::DrawAgain);
-                        }
-                    });
-                }
+                running.home_state.bible.wake_loop = repaints::waker(&running.egui_ctx);
                 running.home_state.bible.read_ahead();
                 self.bible_page_saved = running.home_state.bible.choices();
                 let (prefs, unread) = service::load_prefs();
@@ -21453,7 +21433,7 @@ impl App {
             }
             // Handed over by the loop (`tick_ready`), which comes round now.
             AppEvent::ReadyChecked => return,
-            AppEvent::BibleDownloaded | AppEvent::DrawAgain => {
+            AppEvent::DrawAgain => {
                 if let Some(running) = &self.running {
                     running.home_window.request_redraw();
                 }

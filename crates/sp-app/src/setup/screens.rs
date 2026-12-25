@@ -298,11 +298,8 @@ pub fn step(ui: &mut egui::Ui, state: &mut HomeState) {
         // NDI beside it: the key that opens the Install NDI window (the setup is back at this
         // step when it is left), or, once NDI is here, that it is, with a green light.
         if state.ndi_available {
-            let wake = {
-                let ctx = ui.ctx().clone();
-                move || ctx.request_repaint()
-            };
-            state.ndi_download.ask_version(true, wake);
+            let wake = crate::repaints::waker(ui.ctx());
+            state.ndi_download.ask_version(true, move || wake.wake());
             let words = ndi_installed_words(state.ndi_download.version().as_deref());
             let (light, _) = ui.allocate_exact_size(vec2(13.0, 30.0), Sense::hover());
             crate::studio::paint_light(ui.painter(), light.center(), Some(READY));

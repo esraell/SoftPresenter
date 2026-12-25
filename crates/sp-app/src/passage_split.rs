@@ -13,15 +13,16 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
-use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use sp_model::{Scaling, Slide, Theme};
 use sp_render::Fonts;
 
 use crate::bible::Making;
+use crate::repaints::WakeLoop;
 
 /// The smallest a passage's words are made to fit their box before it is split, as a share of
 /// the size the template gives them: 0.0 splits only what would spill at the template's own
@@ -271,7 +272,7 @@ struct Measurer {
 }
 
 impl Measurer {
-    fn start(readable: f32, wake: Arc<OnceLock<egui::Context>>) -> Option<Measurer> {
+    fn start(readable: f32, wake: WakeLoop) -> Option<Measurer> {
         let (jobs, asked) = channel::<Job>();
         let (answer, answers) = channel();
         let look = Arc::new(AtomicU64::new(0));
@@ -295,9 +296,7 @@ impl Measurer {
                 if answer.send(found).is_err() {
                     break;
                 }
-                if let Some(window) = wake.get() {
-                    window.request_repaint();
-                }
+                wake.wake();
             }
         });
         match started {
@@ -328,7 +327,7 @@ pub struct Splits {
     /// Of those asked for, the ones only pictures in the window wait for.
     only_pictures: HashSet<Key>,
     measurer: Option<Measurer>,
-    wake: Arc<OnceLock<egui::Context>>,
+    wake: WakeLoop,
     #[cfg(test)]
     pub held_back: bool,
 }
@@ -407,8 +406,7 @@ impl Splits {
     /// As the app starts, with the theme Bible slides are drawn with. `window` is drawn again
     /// when an answer has come.
     pub fn starting(theme: &Arc<Theme>, window: &egui::Context) -> Splits {
-        let mut splits = Splits::default();
-        let _ = splits.wake.set(window.clone());
+        let mut splits = Splits { wake: crate::repaints::waker(window), ..Splits::default() };
         splits.set_theme(theme);
         splits
     }

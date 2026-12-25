@@ -292,8 +292,8 @@ pub fn passed(setup: &mut Setup, state: &mut HomeState, env: &Env, ctx: &egui::C
     let mut start = Vec::new();
     apply(&choice, bible, env.bibles_download, &mut |offered| start.push(offered));
     for offered in start {
-        let ctx = ctx.clone();
-        bible.downloads.start(offered.id, offered.checksum, move || ctx.request_repaint());
+        let wake = crate::repaints::waker(ctx);
+        bible.downloads.start(offered.id, offered.checksum, move || wake.wake());
     }
     setup.bibles.passed = true;
     setup.bibles.recommended = None;
@@ -439,8 +439,8 @@ pub fn retry(state: &mut HomeState, ctx: &egui::Context) {
     let bible = &mut state.bible;
     for (id, row) in std::mem::take(&mut bible.wanted_failed) {
         if let Some(offered) = crate::bible::OFFERED.iter().find(|offered| offered.id == id) {
-            let ctx = ctx.clone();
-            bible.downloads.start(offered.id, offered.checksum, move || ctx.request_repaint());
+            let wake = crate::repaints::waker(ctx);
+            bible.downloads.start(offered.id, offered.checksum, move || wake.wake());
             bible.wanted.push((id, row));
         }
     }
@@ -740,7 +740,7 @@ fn row(ui: &mut egui::Ui, choice: &mut Choice, bible: &Entry, two: bool, recomme
 /// John 3:16 as passages will show, in the translations chosen that are on this computer; one
 /// still to download shows once it is in, and the frame says so when none is here yet. While a
 /// Bible on this computer is still being read the frame waits for it, empty, the same size, and
-/// the window is drawn again shortly to take it (a thread can't wake the window).
+/// the window is drawn again shortly to take it (the thread that reads it doesn't wake the window).
 fn preview(ui: &mut egui::Ui, width: f32, choice: &mut Choice, shelf: &mut Shelf, all: &[Entry]) {
     let chosen: Vec<String> = [choice.top.clone(), choice.below.clone()].into_iter().flatten().collect();
     let name_of =

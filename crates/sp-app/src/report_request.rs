@@ -899,8 +899,8 @@ pub fn window(ctx: &egui::Context, ask: &mut ReportRequest, place: Place) {
     // Testing aid: `demo("live-send")` presses Send once the gathering is in.
     if ask.send_once_gathered && ask.attachment().is_some() {
         ask.send_once_gathered = false;
-        let ctx = ctx.clone();
-        ask.send(move || ctx.request_repaint());
+        let wake = crate::repaints::waker(ctx);
+        ask.send(move || wake.wake());
     }
     let screen = ctx.content_rect();
     let sheet = Rect::from_center_size(screen.center(), SIZE);
@@ -974,21 +974,18 @@ pub fn window(ctx: &egui::Context, ask: &mut ReportRequest, place: Place) {
             right = at.min.x - 8.0;
         }
     });
-    let wake = {
-        let ctx = ctx.clone();
-        move || ctx.request_repaint()
-    };
+    let wake = crate::repaints::waker(ctx);
     match asked {
         Some(Asked::Issue) => ctx.open_url(egui::OpenUrl::new_tab(ask.kind.issue_url())),
         Some(Asked::Cancel | Asked::Done) => ask.close(),
-        Some(Asked::Send) => ask.send(wake),
+        Some(Asked::Send) => ask.send(move || wake.wake()),
         None if hide => ask.close(),
         None => {}
     }
     // Send refused: said under it for a moment, the usual way.
     let under = send_key.unwrap_or_else(|| Rect::from_center_size(sheet.center_bottom(), Vec2::ZERO));
     crate::notices::draw_cue(ctx, &mut ask.refusal, || under);
-    // The Settings window draws only when asked to, and the threads can't wake it: while the
+    // The Settings window draws only when asked to, and what gathers doesn't wake it: while the
     // answer is awaited, or what goes with it is gathered, it looks again five times a second.
     let gathering = ask.include && (ask.wants_seen() || ask.gathering.as_ref().is_some_and(|g| g.get().is_none()));
     if ask.waiting.is_some() || gathering {

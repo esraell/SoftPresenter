@@ -1317,10 +1317,10 @@ fn came_into_view(ctx: &egui::Context, view: &mut View) {
 /// Runs `work` on a thread of its own, and redraws the window when it is done.
 fn on_a_thread(ctx: &egui::Context, work: impl FnOnce() -> Answer + Send + 'static) -> Receiver<Answer> {
     let (send, receive) = std::sync::mpsc::channel();
-    let ctx = ctx.clone();
+    let wake = crate::repaints::waker(ctx);
     std::thread::spawn(move || {
         let _ = send.send(work());
-        ctx.request_repaint();
+        wake.wake();
     });
     receive
 }

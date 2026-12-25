@@ -256,8 +256,9 @@ impl App {
 
     /// Starts importing the files found, each with its kind.
     fn import_found(&mut self, files: Vec<(PathBuf, Kind)>, mut batch: Batch, pack_library: Option<Uuid>) {
-        let Some(running) = self.running.as_ref() else { return };
-        let ctx = running.egui_ctx.clone();
+        if self.running.is_none() {
+            return;
+        }
         let files: Vec<_> = files.into_iter().map(|(path, kind)| (Route::of(&path, kind), path)).collect();
         let mut pictures: Vec<_> =
             files.iter().filter(|(route, _)| *route == Route::Picture).map(|(_, path)| path.clone()).collect();
@@ -266,7 +267,7 @@ impl App {
                 Route::Bible => Entry::Bible(path),
                 Route::Video => Entry::Video(path),
                 Route::Picture if !pictures.is_empty() => {
-                    self.prepare_import_deck(deck::ordered_pictures(std::mem::take(&mut pictures)), &ctx)
+                    self.prepare_import_deck(deck::ordered_pictures(std::mem::take(&mut pictures)))
                 }
                 Route::Picture => continue,
                 Route::Presentation => {
@@ -274,10 +275,10 @@ impl App {
                     if mode == deck::ImportAs::Pictures && crate::convert::program_for(&path).is_none() {
                         Entry::Deck(Box::new(Err(crate::convert::none_installed(&path))))
                     } else {
-                        self.prepare_import_deck(deck::Source::Presentation { path, mode }, &ctx)
+                        self.prepare_import_deck(deck::Source::Presentation { path, mode })
                     }
                 }
-                Route::Slides => self.prepare_import_deck(deck::Source::File(path), &ctx),
+                Route::Slides => self.prepare_import_deck(deck::Source::File(path)),
                 // Its own playlist, and what comes of songs here already (`open_pack`).
                 Route::Pack => {
                     let said = self.open_pack(path, crate::pack_look::Asked::Window, Vec::new(), pack_library).said();
@@ -305,17 +306,15 @@ impl App {
         self.finish_file_imports();
     }
 
-    fn prepare_import_deck(&mut self, source: deck::Source, ctx: &egui::Context) -> Entry {
+    fn prepare_import_deck(&mut self, source: deck::Source) -> Entry {
         let key = PathBuf::from(Uuid::new_v4().to_string());
-        let (waker, ctx) = (self.waker.clone(), ctx.clone());
+        let waker = self.waker.clone();
         let name = source.name();
         crate::applog::event("slides", &format!("making slides from {name}"));
         // Drawn with the main theme, as anything imported is.
         if self.decks.start_as(key.clone(), source, None, move || {
             if let Some(waker) = &waker {
                 let _ = waker.send_event(AppEvent::DeckDone);
-            } else {
-                ctx.request_repaint();
             }
         }) {
             Entry::Pending { key, name }

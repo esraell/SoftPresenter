@@ -1371,30 +1371,6 @@ pub const BEGUN_FOR: std::time::Duration = std::time::Duration::from_secs(60);
 /// came to.
 pub type ReadAhead = (crate::bible::ReadFrom, Result<std::sync::Arc<sp_bible::Bible>, String>);
 
-/// Wakes the app's loop when that thread is done; nothing in tests. Never through the toolkit
-/// (`request_repaint`): with one drawing asked for and not yet drawn it wakes no one again, and a
-/// screens-only copy never draws, nor a window that is minimised.
-#[derive(Clone, Default)]
-pub struct WakeLoop(Option<std::sync::Arc<dyn Fn() + Send + Sync>>);
-
-impl WakeLoop {
-    pub fn new(wake: impl Fn() + Send + Sync + 'static) -> WakeLoop {
-        WakeLoop(Some(std::sync::Arc::new(wake)))
-    }
-
-    fn wake(&self) {
-        if let Some(wake) = &self.0 {
-            wake();
-        }
-    }
-}
-
-impl std::fmt::Debug for WakeLoop {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("WakeLoop").field(&self.0.is_some()).finish()
-    }
-}
-
 /// The Bible page: what is typed, the translations chosen, and the passage being shown.
 #[derive(Debug)]
 pub struct BiblePage {
@@ -1531,7 +1507,7 @@ pub struct BiblePage {
     /// The Bibles asked for while it reads others, by their ids: read after those.
     pub to_read: Vec<String>,
     /// How that thread says it is done.
-    pub wake_loop: WakeLoop,
+    pub wake_loop: crate::repaints::WakeLoop,
     /// This computer had a Bible page saved when the app started (read or not): it has been set
     /// up, so the first-time setup's Skip on Bibles leaves it alone.
     pub set_up_before: bool,
@@ -1615,7 +1591,7 @@ impl Default for BiblePage {
             search_centre: None,
             read_ahead: None,
             to_read: Vec::new(),
-            wake_loop: WakeLoop::default(),
+            wake_loop: crate::repaints::WakeLoop::default(),
             set_up_before: false,
         }
     }
@@ -14759,7 +14735,7 @@ mod tests {
             assert_eq!(slides_as_shown(&passage), slides_as_shown(&page.passage_in_passing(saved).unwrap().0));
         };
         let mut page = page_with_one_bible_in("nl");
-        page.wake_loop = WakeLoop::new(move || {
+        page.wake_loop = crate::repaints::WakeLoop::new(move || {
             let _ = woken.send(());
         });
         page.shelf.get(page.rows[0].bible.unwrap()).unwrap();

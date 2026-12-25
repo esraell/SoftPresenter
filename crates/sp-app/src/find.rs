@@ -371,7 +371,7 @@ pub struct SearchFailed;
 struct Question<T> {
     number: u64,
     work: Work<T>,
-    wake: egui::Context,
+    wake: crate::repaints::WakeLoop,
 }
 
 impl<T> Question<T> {
@@ -381,7 +381,7 @@ impl<T> Question<T> {
         if let Ok(mut arrived) = arrived.lock() {
             *arrived = Some((number, found));
         }
-        wake.request_repaint();
+        wake.wake();
     }
 }
 
@@ -456,7 +456,7 @@ impl<Q, T: Send + 'static> Asker<Q, T> {
         &mut self,
         current: impl Fn(&Q) -> bool,
         ask: impl FnOnce() -> (Q, Work<T>),
-        wake: &egui::Context,
+        ctx: &egui::Context,
     ) -> Result<Option<&mut T>, SearchFailed> {
         if !self.asked.as_ref().is_some_and(&current) {
             let (asked, work) = ask();
@@ -471,7 +471,7 @@ impl<Q, T: Send + 'static> Asker<Q, T> {
                 return Ok(self.have.as_mut());
             }
             self.asked_at = Some(std::time::Instant::now());
-            self.failed = !self.send(Question { number: self.number, work, wake: wake.clone() });
+            self.failed = !self.send(Question { number: self.number, work, wake: crate::repaints::waker(ctx) });
         }
         if let Some((number, answer)) = self.arrived.lock().ok().and_then(|mut arrived| arrived.take())
             && number == self.number
