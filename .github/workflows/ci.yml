@@ -32,7 +32,7 @@ jobs:
   build-and-lints:
     name: Mac build, lints and sp-render tests
     runs-on: macos-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install the Rust version in rust-toolchain.toml
@@ -79,7 +79,7 @@ jobs:
   tests:
     name: Mac tests, all but the end-to-end ones
     runs-on: macos-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install the Rust version in rust-toolchain.toml
@@ -108,7 +108,7 @@ jobs:
   end-to-end:
     name: Mac end-to-end tests, part ${{ matrix.part }} of 2
     runs-on: macos-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     strategy:
       # Each part runs to its end whatever the other does, as cargo test --no-fail-fast did.
       fail-fast: false

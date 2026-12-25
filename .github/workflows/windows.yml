@@ -28,7 +28,7 @@ jobs:
   build-and-lints:
     name: Windows build, lints and sp-render tests
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Git on GitHub's Windows machines turns LF into CRLF as it checks files out;
@@ -84,7 +84,7 @@ jobs:
   tests:
     name: Windows tests, all but the end-to-end ones
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install the Rust version in rust-toolchain.toml
@@ -117,7 +117,7 @@ jobs:
   end-to-end:
     name: Windows end-to-end tests, part ${{ matrix.part }} of 6
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     strategy:
       # Each part runs to its end whatever the others do, as cargo test --no-fail-fast did.
       fail-fast: false

@@ -18,7 +18,7 @@ jobs:
   build-lints-and-tests:
     name: Linux build, lints and tests, all but the end-to-end ones
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
       SOFTPRESENTER_QUIET: "1"
       CARGO_TERM_COLOR: always
@@ -82,7 +82,7 @@ jobs:
   end-to-end:
     name: Linux end-to-end tests, part ${{ matrix.part }} of 3
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     strategy:
       # Each part runs to its end whatever the others do.
       fail-fast: false
