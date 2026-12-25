@@ -268,6 +268,12 @@
       sent = await mouse(tile('A', 2), change([first, song[0], song[2]])); ok(`the slide pressed deleted meanwhile: nothing goes up (${sent})`, !sent);
       sent = await mouse(tile('A', 1), change([first, { ...song[0], words: 'Other words' }, song[2]])); ok(`given other words meanwhile: nothing goes up (${sent})`, !sent);
       app.songs.A = song; app.library(); await app.read('A'); await wait(40); }
+    // a press that gives neither a release nor a click: the page is drawn all the same
+    { const song = app.songs.A, shows = async words => { app.songs.A = [{ ...song[0], words }, ...song.slice(1)]; app.library(); await app.read('A'); await wait(40); return q(tile('A', 0)).textContent.includes(words); }, down = more => ev(tile('A', 0), PointerEvent, 'pointerdown', { pointerType: 'mouse', ...more });
+      down({ button: 2 }); ok('the right button holds nothing', await shows('Right'));
+      down({ ctrlKey: true }); ok('(the main one does)', !(await shows('Main'))); ev(tile('A', 0), MouseEvent, 'contextmenu'); closeMenu(); await wait(40); ok('a menu ends the press', q(tile('A', 0)).textContent.includes('Main'));
+      down(); const held = !(await shows('Held')); Object.defineProperty(document, 'hidden', { value: true, configurable: true }); try { document.dispatchEvent(new Event('visibilitychange')); } finally { delete document.hidden; } await wait(40); ok('and so does leaving the page', held && q(tile('A', 0)).textContent.includes('Held'));
+      ev(tile('A', 0), PointerEvent, 'pointercancel'); app.songs.A = song; app.library(); await app.read('A'); await wait(40); }
     // ordinary taps while the time and the stream redraw the page
     { let got = 0; for (let n = 0; n < 100; n++) { const L = REMOTE.parts.live; sent = await tap(tile(n % 2 ? 'A' : 'B', n % 3), async () => { app.take({ live: { ...L, stream: n }, timers: REMOTE.parts.timers.map(t => ({ ...t })) }); render(); await wait(1); }); if (sent === aim(n % 2 ? 'A' : 'B', n % 3)) got++; } ok(`a hundred taps while the page is drawn anew: none lost (${got})`, got === 100); }
   }));
