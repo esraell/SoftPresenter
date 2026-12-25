@@ -202,7 +202,7 @@
     } finally { app.release(); app.take({ passages: null }); box.scrollTop = 0; if (tab) phGo(tab); }
   }));
   await run('While a song is read again its old slides are only looked at', () => atComputer(async app => {
-    const tab = state.phTab, box = $('slides'), A = 'ru' + app.uid('A'), at = (k, n) => q(`#slides [data-a="go:ru${app.uid(k)},${n}"]`), frames = async () => { await wait(60); await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))); await wait(20); };
+    const tab = state.phTab, box = $('slides'), a = 'ru' + app.uid('A'), at = (k, n) => q(`#slides [data-a="go:ru${app.uid(k)},${n}"]`), frames = async () => { await wait(60); await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))); await wait(20); };
     const verses = (k, n) => Array.from({ length: n }, (_, i) => ({ id: `${k}${i + 1}`, group: `Verse ${i + 1}`, words: `${k} ${i + 1}` })), show = async (k, n, block = 'center') => { at(k, n).scrollIntoView({ block }); await frames(); return box.scrollTop; };
     const up = async (k, n) => { app.take({ live: { ...REMOTE.parts.live, live: { id: app.sid(k), kind: 'song', number: 1, song: k, slide: n + 1, slides: app.songs[k].length, words: app.songs[k][n].words }, live_item: app.order.indexOf(k) + 1 } }); await frames(); };
     const again = async () => { app.held = []; app.library(); await wait(60); const during = box.scrollTop; app.release(); for (const k of app.order) await app.read(k); await frames(); return during; };
@@ -210,9 +210,9 @@
     const sock = REMOTE.socket, send = sock.send; sock.send = text => { const m = JSON.parse(text); if (['next', 'previous', 'clear'].includes((m.args || [])[0])) setTimeout(() => remoteTake({ type: 'reply', id: m.id, reply: { ok: true, text: '' } }), 0); else send(text); };
     try {
       // every way to a slide's number, with a slide put in before them; and what works without one
-      state.openItem = A; render(); pickSlide(A, 2); app.held = []; app.songs.A = [{ id: 'A0', group: 'Intro', words: 'A 0' }, ...app.songs.A]; app.library(); await wait(60); const i = REMOTE.sent.length, goes = () => sentSince(i).filter(x => /^go /.test(x)).join('|');
+      state.openItem = a; render(); pickSlide(a, 2); app.held = []; app.songs.A = [{ id: 'A0', group: 'Intro', words: 'A 0' }, ...app.songs.A]; app.library(); await wait(60); const i = REMOTE.sent.length, goes = () => sentSince(i).filter(x => /^go /.test(x)).join('|');
       runKeyAction('showSelected'); await wait(); ok(`a slide picked before stays picked, and Enter shows none (${goes()})`, !goes() && state.picked.set.join() === '2'); state.picked = { deck: null, set: [] };
-      for (const f of [() => runKeyAction('showSelected'), () => runKeyAction('first'), () => runKeyAction('last'), () => A.goAt([A, 2]), () => go(A, null, 2)]) { f(); await wait(); } setCue(A, null, 2); ok('nothing is cued on the old slides', !state.cue); ok(`Enter, First, Last, a tap: none sends a number (${goes()})`, !goes());
+      for (const f of [() => runKeyAction('showSelected'), () => runKeyAction('first'), () => runKeyAction('last'), () => A.goAt([a, 2]), () => go(a, null, 2)]) { f(); await wait(); } setCue(a, null, 2); ok('nothing is cued on the old slides', !state.cue); ok(`Enter, First, Last, a tap: none sends a number (${goes()})`, !goes());
       for (const [says, f] of [['next', () => step(1)], ['previous', () => step(-1)], ['clear slide', () => click('clear:slide')]]) { REMOTE.lastStep = 0; await stepped(); const n = REMOTE.sent.length; f(); await wait(20); ok(`${says} works as ever (${sentSince(n).join('|')})`, sentSince(n).some(x => x.startsWith(says))); } await stepped();
       app.release(); await app.read('A'); await app.read('B'); await wait(300); ok(`and nothing goes up later by itself (${goes()})`, !goes()); const sent = await app.tap('A', 2); ok(`read again, a tap has the number of now (${sent})`, sent === `go --aim ${app.uid('A')} 3`);
       app.take({ live: { ...REMOTE.parts.live, live: null, live_item: null } }); await frames();
