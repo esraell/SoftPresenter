@@ -31451,6 +31451,72 @@ mod tests {
         assert_eq!(picked_at(&keyboard).map(|at| at.1), Some(27));
     }
 
+    /// A book clicked in the list under the field: it goes in the field, which keeps the keyboard for
+    /// the chapter; nothing is lined up and no screen changes until a passage is typed.
+    #[test]
+    fn a_book_clicked_in_the_list_under_the_field_leaves_it_being_typed() {
+        let mut keyboard = verse_up_and_the_next_typed("roman", true);
+        let field = keyboard.ctx.read_response(home::scripture_lookup_id()).expect("drawn").rect;
+        let book = |(words, at): &&(String, egui::Rect)| {
+            words.trim() == "Romans" && field.x_range().contains(at.center().x) && at.min.y > field.max.y
+        };
+        let at = keyboard.words.iter().find(book).unwrap_or_else(|| panic!("offered: {:?}", keyboard.words)).1.center();
+        keyboard.click(at);
+        keyboard.draw();
+        assert_eq!(keyboard.state.bible.lookup, "Romans ");
+        assert!(scripture_lookup_has_the_keyboard(&keyboard), "to type the chapter");
+        assert_eq!(picked_at(&keyboard), None);
+        assert_eq!(live_name(&keyboard).as_deref(), Some("От Иоанна 3:16"), "nothing changed on screen");
+        type_keys(&mut keyboard, "8:28");
+        keyboard.press(Key::Named(NamedKey::Escape));
+        keyboard.draw();
+        assert_eq!(picked_at(&keyboard).map(|at| at.1), Some(27));
+    }
+
+    /// A song clicked in the find box's list opens, and the search ends.
+    #[test]
+    fn a_song_clicked_in_the_find_boxs_list_ends_the_search() {
+        let mut keyboard = listed_keyboard(|state| state.library_search = Some(("beta".to_owned(), 0)));
+        keyboard.draw();
+        assert!(keyboard.ctx.text_edit_focused(), "the find box has the keyboard");
+        keyboard.click(keyboard.state.find_rows.first().expect("Beta is found").center());
+        keyboard.draw();
+        assert!(keyboard.state.library_search.is_none() && !keyboard.ctx.text_edit_focused());
+        assert_eq!(keyboard.live(), Some((0, 0)), "nothing goes on screen");
+    }
+
+    /// Esc held down in the find box closes it, and its repeats don't go on to clear the screens,
+    /// however soon they come; with the search left open after a drop too. A new press clears.
+    #[test]
+    fn a_held_escape_in_the_find_box_only_closes_it() {
+        for style in [key_table::KeyStyle::SoftPresenter, key_table::KeyStyle::SoftProjector] {
+            for resting in [false, true] {
+                for drawn in [false, true] {
+                    let how = format!("{style:?}, resting {resting}, drawn {drawn}");
+                    let mut keyboard = listed_keyboard(|state| {
+                        state.keys.set_style(style);
+                        state.library_search = Some(("beta".to_owned(), 0));
+                        state.search_resting = resting;
+                    });
+                    keyboard.draw();
+                    assert_eq!(keyboard.live(), Some((0, 0)), "{how}");
+                    keyboard.press(Key::Named(NamedKey::Escape));
+                    if drawn {
+                        keyboard.draw();
+                    }
+                    for _ in 0..5 {
+                        keyboard.press_as(Key::Named(NamedKey::Escape), true);
+                        keyboard.draw();
+                    }
+                    assert!(keyboard.state.library_search.is_none(), "{how}: closed");
+                    assert_eq!(keyboard.live(), Some((0, 0)), "{how}: held, it clears nothing");
+                    keyboard.press(Key::Named(NamedKey::Escape));
+                    assert_eq!(keyboard.live(), None, "{how}: pressed again, it clears");
+                }
+            }
+        }
+    }
+
     /// The very verse on screen typed again: lined up as Return lines it up, and Enter shows it.
     #[test]
     fn the_verse_on_screen_typed_again_and_left_is_lined_up() {
