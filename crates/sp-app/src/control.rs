@@ -5609,7 +5609,7 @@ impl crate::App {
                     "name": screen.name,
                     // Its own id, and its revision, for `if_rev`.
                     "id": screen.id,
-                    "rev": revs::rev_of(screen),
+                    "rev": revs::screen_rev(screen),
                     "kind": if audience { "audience" } else { "stage" },
                     "doing": doing,
                     "shown": shown_now,
