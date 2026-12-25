@@ -31485,6 +31485,97 @@ mod tests {
         assert_eq!(keyboard.live(), Some((0, 0)), "nothing goes on screen");
     }
 
+    /// Esc held down closes the one thing it was pressed on (a menu, Settings, the list of keys, a menu
+    /// over the find box, which stays open), and its repeats go on to nothing else, the screens
+    /// included. The next press works at once, though the key was let go while another program had
+    /// the keyboard, which the window is never told.
+    #[test]
+    fn a_held_escape_does_one_thing_whatever_is_open() {
+        let right_click = |keyboard: &mut Keyboard, at: egui::Pos2| {
+            let button = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            for event in [egui::Event::PointerMoved(at), button(true), button(false)] {
+                keyboard.waiting.push(event);
+                keyboard.draw();
+            }
+            keyboard.draw();
+        };
+        for style in [key_table::KeyStyle::SoftPresenter, key_table::KeyStyle::SoftProjector] {
+            for what in ["a menu", "Settings", "the list of keys", "a menu over the find box"] {
+                let how = format!("{style:?}, {what}");
+                let over_find = what == "a menu over the find box";
+                let mut keyboard = listed_keyboard(|state| {
+                    state.keys.set_style(style);
+                    state.preferences_open = what == "Settings";
+                    state.key_sheet = what == "the list of keys";
+                    state.library_search = over_find.then(|| ("beta".to_owned(), 0));
+                });
+                keyboard.draw();
+                match what {
+                    "a menu" => {
+                        let at = keyboard.slide_at(0, 1);
+                        right_click(&mut keyboard, at);
+                    }
+                    "a menu over the find box" => {
+                        let at = keyboard.state.find_rows.first().expect("Beta is found").center();
+                        right_click(&mut keyboard, at);
+                    }
+                    _ => {}
+                }
+                let open = |keyboard: &Keyboard| {
+                    keyboard.state.preferences_open
+                        || keyboard.state.key_sheet
+                        || egui::Popup::is_any_open(&keyboard.ctx)
+                };
+                assert!(open(&keyboard), "{how}: open");
+                keyboard.press(Key::Named(NamedKey::Escape));
+                for _ in 0..5 {
+                    keyboard.press_as(Key::Named(NamedKey::Escape), true);
+                    keyboard.draw();
+                }
+                assert!(!open(&keyboard), "{how}: closed");
+                assert_eq!(keyboard.state.library_search.is_some(), over_find, "{how}: the find box as it was");
+                assert_eq!(keyboard.live(), Some((0, 0)), "{how}: held, it clears nothing");
+                // Another program takes the keyboard, and the key is let go there.
+                for focused in [false, true] {
+                    keyboard.waiting.push(egui::Event::WindowFocused(focused));
+                    keyboard.draw();
+                }
+                keyboard.press(Key::Named(NamedKey::Escape));
+                keyboard.draw();
+                if over_find {
+                    assert!(keyboard.state.library_search.is_none(), "{how}: the next press closes the find box");
+                    assert_eq!(keyboard.live(), Some((0, 0)), "{how}");
+                    keyboard.press(Key::Named(NamedKey::Escape));
+                }
+                assert_eq!(keyboard.live(), None, "{how}: the next press clears");
+            }
+        }
+    }
+
+    /// The same with nothing open: the press clears, and what goes up while the key is still held
+    /// stays up until the next press. No other key is held back by it.
+    #[test]
+    fn a_held_escape_clears_once() {
+        for style in [key_table::KeyStyle::SoftPresenter, key_table::KeyStyle::SoftProjector] {
+            let mut keyboard = listed_keyboard(|state| state.keys.set_style(style));
+            keyboard.press(Key::Named(NamedKey::Escape));
+            assert_eq!(keyboard.live(), None, "{style:?}");
+            keyboard.show.apply(Command::GoTo(sp_engine::SlideRef { presentation: 0, slide: 1 }));
+            keyboard.press_as(Key::Named(NamedKey::Escape), true);
+            keyboard.draw();
+            assert_eq!(keyboard.live(), Some((0, 1)), "{style:?}: still held");
+            keyboard.press_as(Key::Named(NamedKey::Space), true);
+            assert_eq!(keyboard.live(), Some((0, 2)), "{style:?}: a held Space goes on as ever");
+            keyboard.press(Key::Named(NamedKey::Escape));
+            assert_eq!(keyboard.live(), None, "{style:?}: the next press");
+        }
+    }
+
     /// Esc held down in the find box closes it, and its repeats don't go on to clear the screens,
     /// however soon they come; with the search left open after a drop too. A new press clears.
     #[test]
