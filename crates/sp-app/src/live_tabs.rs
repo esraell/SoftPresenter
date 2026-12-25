@@ -135,6 +135,9 @@ fn tab_key_places(ui: &egui::Ui, min: egui::Pos2, width: f32, names: &[&str]) ->
 /// lighter. A lamp in each key's top right corner is orange while something from that tab is
 /// on: a timer running, a message up (on the screens or the stage), a prop shown, audio
 /// playing, captions on screen. What a key chooses changes with a cut.
+///
+/// The tabs are part of the page `ui` scrolls in (`studio::right_column`): the keys stop at the top
+/// of `ui`'s clip when they reach it, and the open tab's page goes on under them.
 pub fn live_tabs(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeState, thumb: &mut Thumb) {
     let width = ui.available_width();
     let names = tab_names();
@@ -153,9 +156,16 @@ pub fn live_tabs(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeStat
         state.audio_playing.track.is_some(),
         captions,
     ];
-    let places = tab_key_places(ui, ui.cursor().min, width, names);
-    let foot = places.last().map_or(ui.cursor().min.y, |last| last.max.y) + 3.0;
-    let (block, _) = ui.allocate_exact_size(vec2(width, foot - ui.cursor().min.y), Sense::hover());
+    // The page of the tab chosen as this began: one whose key is clicked now is drawn from the next
+    // frame on, where the right column has its list ready (`studio::settle_page`).
+    let page = page_to_draw(ui, state.live_tab, count);
+    // The keys' own place, and how far under it they stand once that is over the top.
+    let own = ui.cursor().min;
+    let down = (ui.clip_rect().min.y - own.y).max(0.0);
+    let places = tab_key_places(ui, own + vec2(0.0, down), width, names);
+    let foot = places.last().map_or(own.y, |last| last.max.y - down) + 3.0;
+    let (block, _) = ui.allocate_exact_size(vec2(width, foot - own.y), Sense::hover());
+    let block = block.translate(vec2(0.0, down));
     for (index, (name, place)) in names.iter().zip(&places).enumerate() {
         let chosen = state.live_tab == index;
         let id = egui::Id::unique(("live tab key", index));
@@ -176,20 +186,18 @@ pub fn live_tabs(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeStat
         response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, chosen, *name));
         if response.clicked() {
             state.live_tab = index;
+            ui.ctx().request_repaint();
         }
     }
-    let page = page_to_draw(ui, state.live_tab, count);
     // While the tab's things are numbered, the keys are outlined in amber.
     if crate::keys::Numbers::showing(&state.numbers, crate::keys::NumbersOf::Tab) {
         let edge = egui::Stroke::new(1.5, crate::studio::CARE);
         ui.painter().rect_stroke(block.expand(3.0), 12.0, edge, egui::StrokeKind::Outside);
     }
-    // Testing aid: scroll the open tab this far down, to take a picture of its foot in a window
-    // too short to show all of it.
-    static SCROLLED: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
-    let scrolled = *SCROLLED.get_or_init(|| crate::testing_aids::var("SOFTPRESENTER_TAB_SCROLL")?.parse().ok());
     ui.spacing_mut().item_spacing.y = 0.0;
-    kit::page(ui, "live tab", scrolled, |ui| {
+    let clip = ui.clip_rect();
+    ui.set_clip_rect(clip.with_min_y((ui.cursor().min.y + down).clamp(clip.min.y, clip.max.y.max(clip.min.y))));
+    kit::page(ui, |ui| {
         // The same width whether the tab scrolls or not, so nothing moves when a list grows long
         // enough to scroll.
         ui.set_width(width);
@@ -2789,7 +2797,7 @@ fn audio_name_field(
     let edited = kit::edit_field(&mut child, rect, field, current, "");
     crate::studio::name_typed(&edited.response);
     if starting {
-        edited.response.scroll_to_me(None);
+        crate::studio::tool_into_sight(ui, edited.response.rect);
     }
     if edited.response.lost_focus() {
         ui.data_mut(|data| data.remove::<AudioRename>(renaming_id));
@@ -3456,8 +3464,8 @@ fn stage_heading(ui: &mut egui::Ui, id: &str, words: &str, hint: &str) -> bool {
 /// shows instead of pointing at pictures. Nothing here switches anything: there is no stage
 /// screen to switch.
 fn no_stage_screen(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeState, thumb: &mut Thumb) {
-    // The tab is drawn in a scroll area as tall as the column's room (`live_tabs`), whose foot
-    // has the room the tab ends with (the gap after its last row, and 4 points).
+    // The page has room to the column's foot as it stands unscrolled (`studio::right_column`), and
+    // there the room the tab ends with (the gap after its last row, and 4 points).
     let bottom = ui.max_rect().max.y - GAP - 4.0;
     if stage_heading(
         ui,

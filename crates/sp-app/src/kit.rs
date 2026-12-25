@@ -2213,59 +2213,56 @@ fn page_id() -> egui::Id {
     egui::Id::unique("kit page being drawn")
 }
 
-/// A tab's page: `contents`, scrolled when it is longer than its room, with no scroll bar.
-/// A [`heading`] it starts with stays put and the cards pass under it, fading over the 24 pt
+/// A tab's page: `contents`, where `ui` has got to, as tall as they are. It doesn't scroll itself:
+/// it is part of the page `ui` scrolls in, and shows from the top of `ui`'s clip, or from its own
+/// top once that is under it, to the clip's foot.
+/// A [`heading`] it starts with stays put there and the cards pass under it, fading over the 24 pt
 /// below it; a page that starts with anything else (a plate, a notice) scrolls whole, and fades
-/// over its top 26 pt instead. At the foot the last
-/// 26 pt fade. Each fade shows only while there is more that way. `scrolled` puts the page
-/// that far down (a testing aid's). Returns what `contents` did.
-pub fn page<R>(
-    ui: &mut egui::Ui,
-    salt: &'static str,
-    scrolled: Option<f32>,
-    contents: impl FnOnce(&mut egui::Ui) -> R,
-) -> R {
-    let view = ui.available_rect_before_wrap();
-    let begins = PageNow { view, begun: false, top: view.min.y, heading_ends: None };
-    let mut area = egui::ScrollArea::vertical()
-        .id_salt(salt)
-        .auto_shrink([false, false])
-        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
-    if let Some(down) = scrolled {
-        area = area.vertical_scroll_offset(down);
-    }
-    let shown = area.show(ui, |ui| {
-        let top = ui.cursor().min.y;
-        ui.data_mut(|data| data.insert_temp(page_id(), PageNow { top, ..begins }));
-        contents(ui)
-    });
+/// over its top 26 pt instead. At the foot the last 26 pt fade. Each fade shows only while there is
+/// more that way. Returns what `contents` did.
+pub fn page<R>(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let room = ui.available_rect_before_wrap();
+    let clip = ui.clip_rect();
+    let view = Rect::from_min_max(pos2(room.min.x, room.min.y.max(clip.min.y)), pos2(room.max.x, clip.max.y));
+    let begins = PageNow { view, begun: false, top: room.min.y, heading_ends: None };
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(room));
+    child.set_clip_rect(view.intersect(clip));
+    ui.data_mut(|data| data.insert_temp(page_id(), begins));
+    let did = contents(&mut child);
     let now: Option<PageNow> = ui.data(|data| data.get_temp(page_id()));
     ui.data_mut(|data| data.remove::<PageNow>(page_id()));
-    let view = shown.inner_rect;
-    let (above, below) = more_each_way(shown.state.clamped_offset().y, shown.content_size.y, view.height());
-    let fade = |ui: &egui::Ui, band: Rect, toward_foot: bool| {
-        let (solid, clear) = (PANEL, Color32::TRANSPARENT);
-        let (top, foot) = if toward_foot { (clear, solid) } else { (solid, clear) };
-        let mut mesh = egui::Mesh::default();
-        mesh.colored_vertex(band.left_top(), top);
-        mesh.colored_vertex(band.right_top(), top);
-        mesh.colored_vertex(band.left_bottom(), foot);
-        mesh.colored_vertex(band.right_bottom(), foot);
-        mesh.add_triangle(0, 1, 2);
-        mesh.add_triangle(1, 3, 2);
-        ui.painter().with_clip_rect(view).add(Shape::mesh(mesh));
-    };
+    let whole = child.min_rect();
+    ui.advance_cursor_after_rect(whole);
+    if !view.is_positive() {
+        return did;
+    }
+    let (above, below) = more_each_way(view.min.y - whole.min.y, whole.height(), view.height());
+    let painter = ui.painter().with_clip_rect(view.intersect(clip));
     if above {
         let (from, tall) = match now.and_then(|now| now.heading_ends) {
             Some(ends) => (ends, 24.0),
             None => (view.min.y, 26.0),
         };
-        fade(ui, Rect::from_min_max(pos2(view.min.x, from), pos2(view.max.x, from + tall)), false);
+        fade(&painter, Rect::from_min_max(pos2(view.min.x, from), pos2(view.max.x, from + tall)), false);
     }
     if below {
-        fade(ui, Rect::from_min_max(pos2(view.min.x, view.max.y - 26.0), view.max), true);
+        fade(&painter, view.with_min_y(view.max.y - 26.0), true);
     }
-    shown.inner
+    did
+}
+
+/// What lies under `band` goes over into the panel's colour, toward its foot or toward its top.
+pub fn fade(painter: &egui::Painter, band: Rect, toward_foot: bool) {
+    let (solid, clear) = (PANEL, Color32::TRANSPARENT);
+    let (top, foot) = if toward_foot { (clear, solid) } else { (solid, clear) };
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(band.left_top(), top);
+    mesh.colored_vertex(band.right_top(), top);
+    mesh.colored_vertex(band.left_bottom(), foot);
+    mesh.colored_vertex(band.right_bottom(), foot);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(1, 3, 2);
+    painter.add(Shape::mesh(mesh));
 }
 
 /// Whether a page scrolled `offset` down, `content` tall in a view `view` tall, has more above
@@ -3661,7 +3658,7 @@ mod tests {
         for step in 0..12 {
             frame(&ctx, f64::from(step) * 0.03, Vec::new(), &mut |ui| {
                 let before = ui.cursor().min.y;
-                page(ui, "kit sample", None, sample_page);
+                page(ui, sample_page);
                 heights.push(ui.min_rect().max.y - before);
             });
         }
@@ -3675,7 +3672,7 @@ mod tests {
         crate::studio::apply_style(&ctx);
         let mut drawn = Vec::new();
         frame(&ctx, 0.0, Vec::new(), &mut |ui| {
-            page(ui, "no heading", None, |ui| {
+            page(ui, |ui| {
                 no_heading(ui);
                 for at in 0..2 {
                     let id = egui::Id::unique(("slim card", at));
@@ -3706,8 +3703,11 @@ mod tests {
         let seen = std::cell::Cell::new((Rect::NOTHING, Rect::NOTHING, Rect::NOTHING, Rect::NOTHING));
         let draw = |scrolled: f32, after_a_notice: bool| {
             frame(&ctx, 0.0, Vec::new(), &mut |ui| {
+                // As the right column scrolls it: begun `scrolled` over the top of what shows.
                 let view = ui.available_rect_before_wrap();
-                page(ui, if after_a_notice { "notice first" } else { "heading first" }, Some(scrolled), |ui| {
+                let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(view.with_min_y(view.min.y - scrolled)));
+                ui.set_clip_rect(view);
+                page(&mut ui, |ui| {
                     let notice = if after_a_notice {
                         ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover()).0
                     } else {
