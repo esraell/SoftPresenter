@@ -2667,7 +2667,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   which stays, it only leaves the field. With the books listed
   under the field it closes the list and nothing else. Held down, there and everywhere in the
   app, Escape does one thing: closing a menu, Settings or the find box never goes on to clear the
-  screens until it is pressed again. In the Bible view a letter or number
+  screens until it is pressed again. Return held down answers no question and presses no key of the
+  window until it is pressed again; in a text it goes on making lines. In the Bible view a letter or number
   typed with no field taking the keyboard starts the next reference in the field (so "ps 23"
   typed after Return goes there); it never jumps the song on screen to a group, as letters do in
   the Service view. Command-2 or Command-B (Ctrl elsewhere), from anywhere, goes back to the field

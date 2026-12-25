@@ -2835,8 +2835,8 @@ fn held_down(press: KeyPress, repeat: bool) -> KeyPress {
 /// clear or hide the words (`ActionGroup::Clear`), "." only while nothing is being typed or
 /// renamed (`HomeState::typing_or_renaming`): Escape only when it has nothing to do in the editor
 /// (`HomeState::escape_edits`: no words being typed, no name being retyped, nothing picked on the
-/// canvas, no drag, nothing open over the window). (Held down, its repeats never come here:
-/// `held_escape`.) Space, the arrows, Page Down and Page Up, Home, End, the letters and
+/// canvas, no drag, nothing open over the window), and never as it repeats while held down
+/// (`held_escape`). Space, the arrows, Page Down and Page Up, Home, End, the letters and
 /// every key added stay the editor's, whatever they are set to. The home window holds more keys
 /// back of its own (`home_key_command`).
 fn show_key_command(
@@ -2847,7 +2847,7 @@ fn show_key_command(
     show: &Show,
     f_keys: bool,
 ) -> Option<KeyPress> {
-    if state.new_song_sheet.is_some() || state.question_open() {
+    if held_escape(&key.logical, repeat) || state.new_song_sheet.is_some() || state.question_open() {
         return None;
     }
     let press = held_down(show_key_press(key, &state.keys, show, f_keys)?, repeat);
@@ -2902,9 +2902,17 @@ fn escape_in_lookup(state: &home::HomeState, ctx: &egui::Context, key: &Pressed)
 /// front, leaves a field, lets go of a box, clears), and its repeats never go on to the next, least
 /// of all to clearing the screens. Nothing is kept from one key to the next: the system says which
 /// presses are repeats, so a new press works at once, also when the key was let go while another
-/// program had the keyboard.
+/// program had the keyboard. Asked where every key's way is decided: in the operator's window by
+/// `home_key_goes` before anything else, in a screen's by `show_key_command`.
 fn held_escape(key: &Key, repeat: bool) -> bool {
     repeat && matches!(key, Key::Named(NamedKey::Escape))
+}
+
+/// Whether `key` is Return still held down (`repeat`) where it could answer a question or press a
+/// control: that takes a new press, so the Return that opened a question (Delete… in a song's menu)
+/// can't go on to answer it. In a text it goes on making lines.
+fn held_return_presses(state: &home::HomeState, ctx: &egui::Context, key: &Pressed, repeat: bool) -> bool {
+    repeat && matches!(key.logical, Key::Named(NamedKey::Enter)) && (state.question_open() || !ctx.text_edit_focused())
 }
 
 /// Whether `key`, typed in a field (`KeyGoes::Typed`), only leaves the field: Escape, with nothing
@@ -3503,7 +3511,8 @@ enum KeyGoes {
     /// (`enter_key_is_free`).
     Enter,
     /// Nowhere: the next key of a name whose field went away (`name_key_ignored`), or a key held
-    /// with Alt off a Mac (`alt_key_ignored`), or refused as it went down (`refused_key_goes`).
+    /// with Alt off a Mac (`alt_key_ignored`), or refused as it went down (`refused_key_goes`), or
+    /// Escape or Return still held down (`held_escape`, `held_return_presses`).
     Ignored,
     /// The window's: passed to the interface, which acts on it as it next draws.
     Window,
@@ -3525,6 +3534,9 @@ fn home_key_goes(
     repeat: bool,
     f_keys: bool,
 ) -> KeyGoes {
+    if held_escape(&key.logical, repeat) || held_return_presses(state, ctx, key, repeat) {
+        return KeyGoes::Ignored;
+    }
     let (command, control, alt) = (key.held.super_key(), key.held.control_key(), key.held.alt_key());
     if opens_find(&key.logical) && find_key_is_free(state, ctx) && !command && !control && !alt {
         return KeyGoes::Find;
@@ -21767,13 +21779,6 @@ impl App {
             }
             _ => false,
         };
-        // Escape held down does no more in any window, the operator's or a screen's.
-        if let WindowEvent::KeyboardInput { event: key, .. } = &event
-            && key.state == ElementState::Pressed
-            && held_escape(&key.logical_key, key.repeat)
-        {
-            return;
-        }
         if matches!(event, WindowEvent::Focused(true)) {
             self.focused = Some(id);
             self.camera_window_front();
@@ -26184,11 +26189,10 @@ mod tests {
         assert_eq!(key(&state, named(NamedKey::F3), true), does(A::ClearMedia), "F3 still clears");
         egui::Popup::close_all(&ctx);
         assert_eq!(escape(&state), does(A::ClearAll), "nothing left for it to do");
-        // Held down, the F keys still clear there; Escape's repeats never come this far, in any
-        // view (`held_escape`).
+        // Held down, the F keys still clear there; Escape's repeats do nothing, in any view
+        // (`held_escape`).
         let held = |key: NamedKey| home_key_command(&state, &ctx, &us(&Key::Named(key)), true, &show, true);
-        assert!(held_escape(&Key::Named(NamedKey::Escape), true), "a held Escape");
-        assert!(!held_escape(&Key::Named(NamedKey::Escape), false) && !held_escape(&Key::Named(NamedKey::F2), true));
+        assert_eq!(held(NamedKey::Escape), None, "a held Escape");
         assert_eq!(held(NamedKey::F2), does(A::ClearSlide), "a held F2");
         // A text box with the keyboard (an inspector field, a name) keeps every key, F keys too.
         let frame = |focus: bool| {
@@ -26952,9 +26956,6 @@ mod tests {
         /// A key pressed at its place, typing what it types there, with what is held
         /// (`Pressed`), or a repeat of one held down (`repeat`), as the window gets it.
         fn press_key(&mut self, key: Pressed, repeat: bool) {
-            if held_escape(&key.logical, repeat) {
-                return;
-            }
             let asked = asked_of_the_next_drawing(&self.state, &self.ctx);
             if key_waits_for_drawing(&self.waiting, asked, &key, repeat, &self.state.keys, &self.show, self.f_keys) {
                 self.draw();
