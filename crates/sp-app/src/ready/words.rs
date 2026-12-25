@@ -553,6 +553,17 @@ impl Fault {
                 "AirPlay can't be used in this copy of SoftPresenter, so nobody's screen can be shown. Take it out of the playlist.",
             )
             .to_owned(),
+            // A Room box has no window with Settings.
+            Fault::AirPlayOff if crate::screens_only::on() => t(
+                "ready.airplay_off.room",
+                "AirPlay is switched off, so nobody can show a screen. The room's admin switches it on at the room's own computer, with “sp mirror on”.",
+            )
+            .to_owned(),
+            Fault::AirPlayTrouble if crate::screens_only::on() => t(
+                "ready.airplay_trouble.room",
+                "AirPlay is switched on but isn't running. At the room's own computer, “sp mirror” says why.",
+            )
+            .to_owned(),
             Fault::AirPlayOff => t(
                 "ready.airplay_off",
                 "AirPlay is switched off, so nobody can show a screen. Switch it on in Settings › AirPlay.",

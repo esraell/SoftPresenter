@@ -254,6 +254,14 @@ fn page(role: Role, via: Via, spec: &Spec, parsed: &Parsed) -> Result<(), Refusa
     Ok(())
 }
 
+/// What is asked before the role: at an ordinary computer a command only a Room box leaves to its
+/// pages (`Opens::only_at_a_box`) is refused to every page and device alike, as done at the
+/// computer, so that nobody is sent to sign in for it. (A main desk is refused every command.)
+pub fn only_a_room_boxs(role: Role, room_box: bool, args: &[String]) -> Option<Refusal> {
+    let parsed = resolve(args).filter(|parsed| parsed.spec.opens.only_at_a_box && !room_box && role != Role::Main)?;
+    Some(computers_alone(parsed.spec, &parsed.words))
+}
+
 /// A command that is the computer's own but at a Room box (`Opens::only_at_a_box`), sent to an
 /// ordinary computer by a page or a device, whatever its role.
 pub fn computers_alone(spec: &Spec, words: &[String]) -> Refusal {
@@ -651,8 +659,9 @@ mod tests {
             other => other.word(),
         };
         let page = |role: Role, via: Via, room_box: bool, args: &[String]| {
-            let no = refusal_by_coded(role, via, args)
-                .map(|(code, _)| code)
+            let no = only_a_room_boxs(role, room_box, args)
+                .map(|no| no.code)
+                .or_else(|| refusal_by_coded(role, via, args).map(|(code, _)| code))
                 .or_else(|| refused_by_room_box(role, via, room_box, args).map(|no| no.code));
             match no {
                 Some(code) => refused(code),
@@ -1008,21 +1017,24 @@ mod tests {
     fn airplay_is_switched_by_a_room_boxs_admin_alone() {
         let refused = |role: Role, via: Via, room_box: bool, line: &str| {
             let args = args(line);
-            decide(Principal::Page { role, via }, &args)
-                .err()
+            only_a_room_boxs(role, room_box, &args)
+                .or_else(|| decide(Principal::Page { role, via }, &args).err())
                 .or_else(|| refused_by_room_box(role, via, room_box, &args))
                 .map(|refused| refused.why)
         };
         for line in ["mirror", "mirror status", "mirror on", "mirror off"] {
             assert_eq!(refused(Role::Control, Via::Password, true, line), None, "{line}: the admin at a box");
-            assert_eq!(refused(Role::Control, Via::Password, false, line), Some(Why::Mirror), "{line}: elsewhere");
-            for room_box in [true, false] {
-                for via in [Via::Paired, Via::Deck] {
-                    let why = refused(Role::Control, via, room_box, line);
-                    assert!(matches!(why, Some(Why::RoomAdmin(_))), "{line}: {via:?}, {why:?}");
-                }
-                for role in [Role::Buttons, Role::Room, Role::Read, Role::Main] {
-                    assert!(refused(role, Via::Paired, room_box, line).is_some(), "{line}: {role:?}");
+            for via in [Via::Paired, Via::Deck] {
+                let why = refused(Role::Control, via, true, line);
+                assert!(matches!(why, Some(Why::RoomAdmin(_))), "{line}: {via:?}, {why:?}");
+            }
+            for role in [Role::Buttons, Role::Room, Role::Read, Role::Main] {
+                assert!(refused(role, Via::Paired, true, line).is_some(), "{line}: {role:?}");
+            }
+            // Elsewhere nobody is pointed to the password's page, which is refused it too.
+            for role in [Role::Control, Role::Buttons, Role::Room, Role::Read] {
+                for via in [Via::Password, Via::Paired, Via::Deck] {
+                    assert_eq!(refused(role, via, false, line), Some(Why::Mirror), "{line}: {role:?} {via:?}");
                 }
             }
             assert!(decide(Principal::Assistant, &args(line)).is_err(), "{line}: an assistant");

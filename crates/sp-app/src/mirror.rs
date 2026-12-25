@@ -2044,11 +2044,11 @@ impl crate::App {
             Some(match self.asked_by() {
                 Asked::Computer | Asked::Page => t(
                     "mirror.still_off.admin",
-                    "AirPlay is off for this room. Switch it on with the command \u{201c}mirror on\u{201d}.",
+                    "AirPlay is off for this room. It is switched on at the room\u{2019}s own computer, with \u{201c}sp mirror on\u{201d}.",
                 ),
                 Asked::Device | Asked::Assistant => t(
                     "mirror.still_off.room",
-                    "AirPlay is off for this room. Only the room\u{2019}s admin can switch it on: signed in with the password, or at the room\u{2019}s computer.",
+                    "AirPlay is off for this room. Only the room\u{2019}s admin can switch it on, at the room\u{2019}s own computer.",
                 ),
             })
         } else {

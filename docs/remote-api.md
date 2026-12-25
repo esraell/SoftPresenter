@@ -1074,7 +1074,7 @@ Refused before they reach the app, with words saying so (read as the app would r
 - **AirPlay**: `mirror …` (switching it on or off, its name, whether each device is asked about).
   At a Room box alone, a page signed in with the password may send `mirror on`, `mirror off` and
   `mirror` (which reads how it stands); a room phone, a paired program and a Stream Deck's key are
-  refused them (`refused_role`), and a tile added or deleted there switches nothing.
+  refused them there (`refused_role`), and a tile added or deleted there switches nothing.
   The answer to "may this device show its screen?" (`notices answer N mirror:allow|mirror:deny`)
   is open at a Room box only, to a page with Control and to a room phone; at any other computer
   it is decided there (`refused_here`). `inputs.airplay.let_in` says which;

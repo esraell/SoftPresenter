@@ -160,6 +160,19 @@ pub fn refusal_by_coded(role: Role, via: Via, args: &[String]) -> Option<(crate:
     admin_refusal(via, args).map(|why| (crate::commands::codes::Code::RefusedRole, why))
 }
 
+/// [`refusal_by_coded`], for what this computer is: what only a Room box leaves to its pages is
+/// refused first at any other (`commands::policy::only_a_room_boxs`).
+pub fn refusal_here(
+    role: Role,
+    via: Via,
+    room_box: bool,
+    args: &[String],
+) -> Option<(crate::commands::codes::Code, String)> {
+    crate::commands::policy::only_a_room_boxs(role, room_box, args)
+        .map(|refused| (refused.code, refused.words()))
+        .or_else(|| refusal_by_coded(role, via, args))
+}
+
 /// The one decision (`commands::policy::decide`), for a page in this role come in this way.
 fn decision(role: Role, via: Via, args: &[String]) -> Result<(), crate::commands::policy::Refusal> {
     crate::commands::policy::decide(crate::commands::policy::Principal::Page { role, via }, args).map(|_| ())

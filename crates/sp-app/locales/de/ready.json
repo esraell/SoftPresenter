@@ -185,7 +185,9 @@
   "ready.seen.part": "{seen}, davon nur {size}",
   "ready.airplay_missing": "AirPlay geht mit dieser Kopie von SoftPresenter nicht, deshalb lässt sich kein Bildschirm zeigen. Nimm es aus dem Ablauf.",
   "ready.airplay_off": "AirPlay ist ausgeschaltet, deshalb kann niemand seinen Bildschirm zeigen. Schalte es unter Einstellungen › AirPlay ein.",
+  "ready.airplay_off.room": "AirPlay ist ausgeschaltet, deshalb kann niemand seinen Bildschirm zeigen. Der Administrator des Raums schaltet es am eigenen Computer des Raums ein, mit „sp mirror on“.",
   "ready.airplay_trouble": "AirPlay ist eingeschaltet, läuft aber nicht. Warum, steht unter Einstellungen › AirPlay.",
+  "ready.airplay_trouble.room": "AirPlay ist eingeschaltet, läuft aber nicht. Am eigenen Computer des Raums sagt „sp mirror“, warum.",
   "ready.unchecked.airplay": "AirPlay: Noch zeigt niemand seinen Bildschirm. Lass das iPhone, iPad oder den Mac sich verbinden und prüfe dann noch einmal.",
   "ready.seen.airplay_open": "AirPlay lässt jedes Gerät in diesem Netzwerk herein, ohne dich zu fragen",
   "ready.seen.airplay": "AirPlay: Ein Gerät zeigt seinen Bildschirm"

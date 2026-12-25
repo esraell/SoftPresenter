@@ -33541,7 +33541,8 @@ fn airplay_at_a_rooms_box_is_switched_by_its_admin_alone() {
     };
     let add = ["media", "input", "add", "AirPlay"];
     let delete = || boxed.ok(&["media", "delete", "AirPlay", "--yes"]);
-    let (admins, others) = ("Switch it on with the command", "Only the room\u{2019}s admin can switch it on");
+    let (admins, others) =
+        ("It is switched on at the room\u{2019}s own computer", "Only the room\u{2019}s admin can switch it on");
     let stays_off = |socket: &mut remote::Socket, id: u64, args: &[&str], says: &str| {
         let reply = page.command(socket, id, args);
         assert_eq!(reply["ok"], true, "{args:?}: {reply}{}", run.context());
@@ -33632,7 +33633,7 @@ fn a_page_never_switches_airplay_on_past_an_ordinary_computers_choice() {
     }
     let switched = ["mirror", "on"];
     assert_eq!(page.command(&mut admin, 5, &switched)["code"], "refused_here");
-    assert_eq!(page.command(&mut phone, 5, &switched)["ok"], false);
+    assert_eq!(page.command(&mut phone, 5, &switched)["code"], "refused_here");
     assert!(!is_on(), "a page switched it on{}", run.context());
     copy.ok(&add);
     copy.ok(&["mirror", "off"]);
