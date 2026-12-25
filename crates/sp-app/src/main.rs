@@ -24167,7 +24167,7 @@ mod tests {
             visibility(state, home_visible, active) != CaptureVisibility::Hidden
         };
 
-        assert!(!visible(&state, true, false), "Program preview hasn't been painted");
+        assert!(!visible(&state, true, false), "the view has no Program preview");
         assert!(visible(&state, false, true), "audience output works with the operator window hidden");
         state.preview_in_view = true;
         assert!(visible(&state, true, false), "visible Program preview works with no active output");
@@ -24237,7 +24237,7 @@ mod tests {
         let network_only = [(ndi.clone(), false)];
         let all = [(camera, false), (ndi, false), (layout_camera, false)];
 
-        assert_eq!(wanted(&state, true, true, false), network_only, "no output or painted preview");
+        assert_eq!(wanted(&state, true, true, false), network_only, "no output and no preview");
         assert_eq!(wanted(&state, true, false, true), all, "a screen can show slides with Media hidden");
         state.screens[0].look.see_through = Some(screens::Alpha::Straight);
         assert_eq!(wanted(&state, true, false, true), all, "see-through screens still show slide boxes");

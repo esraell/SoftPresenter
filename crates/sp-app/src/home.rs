@@ -1014,11 +1014,11 @@ pub struct HomeState {
     pub name_gone: Option<(std::time::Instant, std::time::Instant)>,
     /// True when the Program preview shows what the stage screens show, not the audience's.
     pub preview_stage: bool,
-    /// True when the window's last drawing painted the Program preview's picture (not in the Edit
-    /// view, say, or scrolled out of sight): a new one is only worth drawing the window for then.
     /// True when the view drawn last has the Program preview, in sight or scrolled out of it: a camera
     /// it shows goes on (`capture_visibility` in `main.rs`).
     pub preview_in_view: bool,
+    /// True when the window's last drawing painted the Program preview's picture (not in the Edit
+    /// view, say, or scrolled out of sight): a new one is only worth drawing the window for then.
     pub preview_painted: bool,
     /// The same of what is under the picture: the readout, and the video's or the input's rows and
     /// box, with their times and meters.
@@ -3571,10 +3571,10 @@ impl Default for HomeState {
             name_gone: None,
             stage_rename_started: false,
             preview_stage: false,
+            preview_in_view: true,
             preview_painted: true,
             preview_words_painted: true,
             theme_waits: false,
-            preview_in_view: true,
             preview_screen: None,
             message_to_stage: false,
             message_draft: None,

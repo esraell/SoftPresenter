@@ -314,7 +314,7 @@ fn words_whole(ui: &egui::Ui, name: &str, font: &FontId, width: f32) -> bool {
 /// too long for a row it is one row, cut short with "…"; whatever is cut, the card says whole on
 /// hover (`Hint::full_name_and_hint`).
 fn card_name(ui: &egui::Ui, name: &str, font: FontId, width: f32, rows: usize) -> Arc<egui::Galley> {
-    let rows = if words_whole(ui, name, &font, width) { rows } else { 1 };
+    let rows = if rows == 1 || words_whole(ui, name, &font, width) { rows } else { 1 };
     fitted(ui, name, font, TEXT, width, rows)
 }
 
@@ -510,7 +510,7 @@ fn timers_tab(ui: &mut egui::Ui, state: &mut HomeState) {
     let form = state.clock.known().clone();
     let mut asked = None;
     let row = kit::Card::new(egui::Id::unique("timer cards")).lamp(None).head_width(ui.available_width());
-    let shape = timer_shape(ui, row, state.timers.iter().map(|timer| timer.name.as_str()));
+    let shape = timer_shape_kept(ui, row, &state.timers);
     for index in 0..state.timers.len() {
         let timer = &state.timers[index];
         let id = timer.id;
@@ -666,6 +666,40 @@ fn timer_shape<'a>(ui: &egui::Ui, row: f32, names: impl Iterator<Item = &'a str>
         .into_iter()
         .find(|shape| words.iter().all(|word| words_whole(ui, word, &semibold(shape.name), beside(*shape))))
         .unwrap_or(over)
+}
+
+/// The cards of the Timers tab as they were laid out last, and what for.
+struct TimersKept {
+    timers: Vec<(sp_model::Uuid, String)>,
+    row: f32,
+    scale: f32,
+    shape: TimerShape,
+}
+
+/// [`timer_shape`] for these timers, measured only when their names, the width or the scale have changed.
+/// Where the cards change their shape or a timer goes or comes, the keys of the others move: a press just
+/// then is kept from them (`studio::column_jumped`).
+fn timer_shape_kept(ui: &egui::Ui, row: f32, timers: &[Timer]) -> TimerShape {
+    let id = egui::Id::unique("timer cards kept");
+    let scale = ui.ctx().pixels_per_point();
+    let kept: Option<Arc<TimersKept>> = ui.data(|data| data.get_temp(id));
+    if let Some(kept) = &kept
+        && kept.row == row
+        && kept.scale == scale
+        && kept.timers.iter().map(|(id, name)| (id, name)).eq(timers.iter().map(|timer| (&timer.id, &timer.name)))
+    {
+        return kept.shape;
+    }
+    let shape = timer_shape(ui, row, timers.iter().map(|timer| timer.name.as_str()));
+    if let Some(kept) = kept {
+        let same = kept.timers.iter().map(|(id, _)| id).eq(timers.iter().map(|timer| &timer.id));
+        if !same || kept.shape != shape {
+            crate::studio::column_jumped(ui);
+        }
+    }
+    let timers = timers.iter().map(|timer| (timer.id, timer.name.clone())).collect();
+    ui.data_mut(|data| data.insert_temp(id, Arc::new(TimersKept { timers, row, scale, shape })));
+    shape
 }
 
 /// Where a timer's keys are in its row: Reset, Start and, at the end of the name's line, the

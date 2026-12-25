@@ -2458,10 +2458,14 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   sight: it stands at the column's foot while its own place is further down, and stops at the
   top, with the tab keys under it, once that is scrolled past; from there only the open tab's
   list goes on. Back up, the list goes to its top first, then the page. The page scrolls no
-  further than what is in it. Opening another tab leaves the page where it is, and each tab's
-  list is where it was left. A key that has just
-  come under a resting pointer, by scrolling, by a box opened or closed or a video that began or
-  ended, takes no press for a moment (0.4 seconds); one the pointer moved to does at once. What
+  further than what is in it. Opening another tab by its key leaves the page where it is, and
+  each tab's list is where it was left; opened from the keyboard, the View menu or the ready sheet, a tab
+  comes into sight with its first cards. While the page moves, a tap only stops it, whatever it lands on,
+  and a click reaches only what was under the pointer before; Clear All works at once wherever it
+  stands still. What has just come under a resting pointer, by scrolling, by a box opened or closed, a
+  video that began or ended or timer cards that changed their height, takes no press for a moment (0.4
+  seconds); what the pointer moved to does at once. A swipe that begins on VOLUME or on the video's place
+  bar and goes up or down does nothing: it neither scrolls nor moves the fader. What
   the keyboard goes to is scrolled into sight. In the Edit view (slides, themes, props and stage layouts) the right
   column is the inspector alone, from the top of the column to its foot, with no preview,
   layer keys or Clear All, so the inspector has their room as well; there the keyboard clears
