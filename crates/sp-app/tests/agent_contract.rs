@@ -2241,11 +2241,13 @@ fn a_media_changes_dry_run_names_what_the_real_call_then_names() {
         }
         tried.insert(dry.data()["id"].as_str().unwrap_or_default().to_owned());
     }
-    // A 24-second video, shown and playing: what the preview block's row asks of it.
+    // A four-minute video, shown and playing: what the preview block's row asks of it. It is
+    // still playing at the last row, however long this computer takes for each: told to go to
+    // the next item at its end, a short one would be gone by then.
     let video = run.root.join("Trim.mkv");
     let made = sp_video::ffmpeg_program().is_some_and(|ffmpeg| {
         Command::new(ffmpeg)
-            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=gray:s=64x36:r=30:d=24", "-c:v", "ffv1"])
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=gray:s=64x36:r=30:d=240", "-c:v", "ffv1"])
             .arg(&video)
             .stdin(Stdio::null())
             .status()
@@ -2268,7 +2270,7 @@ fn a_media_changes_dry_run_names_what_the_real_call_then_names() {
         let began = Instant::now();
         loop {
             let status = copy.sp(&["video", "status"]);
-            if status.data()["ends_at"].as_f64() == Some(24.0) && status.data()["playing"] == true {
+            if status.data()["ends_at"].as_f64() == Some(240.0) && status.data()["playing"] == true {
                 break;
             }
             assert!(began.elapsed() < Duration::from_secs(30), "the video never played{}", run.context());
