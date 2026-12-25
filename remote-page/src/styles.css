@@ -3795,6 +3795,15 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
 }
 @media (--phone) { body.ph2:not(:is([data-ph="slides"], [data-ph="media"])) .ph-back.ph-back-svc, body.ph2:not(.ph-three) .ph-back.ph-back-svc { display: none !important; } }
 
+/* Find a Song (24 December): a key under the playlist's name. The search it opens has ‹ Service beside it, for the way back. */
+.ph-findrow { display: none; }
+@media (--phone) {
+  body.ph2.ph-three[data-ph="playlist"] .ph-findrow { display: grid; margin: 0 0 6px; }
+  body.ph2.ph-editing .ph-findrow, body.ph2.ph-set .ph-findrow, body.ph2 .plbtn.open + .ph-findrow { display: none; }
+  body.ph2.ph-three[data-ph="playlist"]:not(.ph-set):is(:has(.find:focus), :has(.find:not(:placeholder-shown))) .ph-back.ph-back-svc { display: block !important; max-width: none; }
+  body.ph2.ph-three[data-ph="playlist"]:not(.ph-set):is(:has(.find:focus), :has(.find:not(:placeholder-shown))) .top-mid { padding-left: var(--ph-backw, 116px); }
+}
+
 /* PROPOSED, 15 December: importing songs on the phone (see main.js, phImportDraw). */
 .ph-import { display: none; }
 @media (--phone) {
@@ -3969,8 +3978,9 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
   body.ph2 .ph-b-v i { font: 700 13px/1.45 var(--mono, monospace); color: var(--dim); text-align: right; font-style: normal; }
   body.ph2 .ph-b-v span { font: 500 16px/1.4 var(--font); }
   body.ph2 .ph-b-v.live { background: rgba(255, 75, 20, .22); box-shadow: inset 0 0 0 2px var(--hot); } body.ph2 .ph-b-v.live i { color: var(--hot); }
+  body.ph2 .ph-b-v.cued { box-shadow: inset 0 0 0 2px var(--ink); } body.ph2 .ph-b-v.live.cued { box-shadow: inset 0 0 0 2px var(--hot), 0 0 0 2px var(--ink); }      /* tapped once, where a second tap shows it */
   body.ph2 .ph-b-range { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-  /* PROPOSED, 21 December: the Bible on the remote page (main.js, phBibleRemoteDraw). The verses are read, not keys: Show is. */
+  /* PROPOSED, 21 December: the Bible on the remote page (main.js, phBibleRemoteDraw). A verse is a key: a tap shows it (24 December). */
   body.ph2 .ph-b-v-read span.rm-content { display: grid; gap: 6px; }
   body.ph2 .ph-b-v-read .ph-b-line { font: 500 16px/1.4 var(--font); overflow-wrap: anywhere; }
   body.ph2 .ph-b-v-read .ph-b-line + .ph-b-line { color: var(--dim); }
@@ -4105,7 +4115,7 @@ body.role-buttons .ph-view .ph-edkey, body.role-buttons #left .sh-panel .sect-h 
 
 @media (--phone) {
   body.ph2.role-room[data-room="desk"] .ph-roomband { box-shadow: inset 0 0 0 1px #8a6a2a, 0 -10px 30px rgba(0,0,0,.6); }
-  body.ph2.role-room[data-room="desk"] .mobilebar .tbtn, body.ph2.role-room[data-room="desk"] .phr-next, body.ph2.role-room[data-room="desk"] #slides .slide, body.ph2.role-room[data-room="desk"] .ph-b-v, body.ph2.role-room[data-room="desk"] .ph-b-show { pointer-events: none; opacity: .4; }
+  body.ph2.role-room[data-room="desk"] .mobilebar .tbtn, body.ph2.role-room[data-room="desk"] .phr-next, body.ph2.role-room[data-room="desk"] #slides .slide, body.ph2.role-room[data-room="desk"] .ph-b-show { pointer-events: none; opacity: .4; }
   body.ph2.role-room[data-room="desk"] .ph-remote, body.ph2.role-room[data-room="desk"] .left, body.ph2.role-room[data-room="desk"] .center, body.ph2.role-room[data-room="desk"] .ph-bible { padding-bottom: 110px; }
 }
 

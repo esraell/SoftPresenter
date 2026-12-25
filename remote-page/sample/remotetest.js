@@ -18,6 +18,7 @@
   const aimText = (n, rev) => HARB().uid ? `--aim ${HARB().uid}` + (n != null ? ` ${n}` : '') : `--aim ${HARB().num}` + (n != null ? ` ${n}` : '') + ` --rev ${rev}`;
   // The page in another role: the sample page takes it from its address, the served one from the app
   const asRole = (role, f) => { const you = REMOTE.you, here = location.pathname + location.search + location.hash; REMOTE.you = { ...(you || {}), role }; history.replaceState(null, '', location.pathname + (location.search ? location.search + '&' : '?') + 'role=' + role + location.hash); try { return f(); } finally { REMOTE.you = you; history.replaceState(null, '', here); } };
+  const asRoleFor = async (role, f) => { let done; asRole(role, () => { done = [REMOTE.you, location.pathname + location.search + location.hash]; }); const you = REMOTE.you, here = location.pathname + location.search + location.hash; REMOTE.you = done[0]; history.replaceState(null, '', done[1]); try { return await f(); } finally { REMOTE.you = you; history.replaceState(null, '', here); } };      // the same, for checks that wait
   const run = async (name, fn) => { area = name; try { await fn(); } catch (e) { fails.push(`${name}: threw after ${n} checks: ${e.message}`); } };
 
   await run('Connecting', async () => {
@@ -52,6 +53,115 @@
     click('tab:Stage'); ok('a tab whose state isn’t sent yet says so, and shows nothing of the sample', /next step/.test(q('#tabbody').textContent) && !q('#tabbody [data-a^="stageLay:"]')); click('tab:Timers');
     ok('nothing half-drawn', seams(document.body).length === 0);
   });
+  // What is changed at the computer while something is read or pressed here. The app is stood in for: its songs, the playlist in front as it
+  // has it by now (order), and its answers about slides, which wait while `held` is a list.
+  let rev = 0;      // never one twice: what was read under it is kept
+  const atComputer = async f => {
+    const was = { ...REMOTE.parts }, sock = REMOTE.socket, id = (k, n) => `${k.charCodeAt(0).toString(16)}00000${n}-0000-4000-8000-000000000000`, uid = k => id(k, 1), sid = k => id(k, 2);
+    const take = parts => remoteTake({ type: 'change', version: REMOTE.version + 1, parts });
+    const app = { songs: {}, order: [], listed: ['X', 'Y'], held: null, uid, sid, take, deck: k => deckByKey('ru' + uid(k)), words: k => ((app.deck(k) || {}).slides || []).map(slideWords).join('|') };
+    for (const k of 'ABCDEXY') app.songs[k] = [1, 2, 3].map(n => ({ id: `${k}${n}`, group: `Verse ${n}`, words: `${k} ${n}` }));
+    const reply = (m, data) => remoteTake({ type: 'reply', id: m.id, reply: data ? { ok: true, text: '', data } : { ok: false, text: 'There is no such song.' } });
+    app.answer = m => { const a = m.args, k = a[1] === 'item' ? app.order[+a[2] - 1] : Object.keys(app.songs).find(x => sid(x) === a[1]); reply(m, k && app.songs[k].map((x, n) => ({ slide: n + 1, ...x }))); };
+    app.release = () => { const list = app.held || []; app.held = null; list.forEach(app.answer); };
+    sock.send = text => { const m = JSON.parse(text), a = m.args || [];
+      if (a[0] === 'slides') return app.held ? app.held.push(m) : setTimeout(() => app.answer(m), 0);
+      if (a[0] === 'songs') return setTimeout(() => reply(m, app.listed.map((k, n) => ({ id: sid(k), number: n + 1, title: k }))), 0);
+      if (a[0] === 'go') return setTimeout(() => reply(m, {}), 0);
+      return FixtureSocket.prototype.send.call(sock, text); };
+    app.put = (list, name = was.playlist.name) => { app.order = list; const now = `${9000 + ++rev}-1`; take({ playlists: was.playlists.map(p => p.front ? { ...p, name, rev: now, items: list.length } : p), playlist: { ...was.playlist, name, rev: now, live_item: null, items: list.map((k, n) => ({ item: n + 1, uid: uid(k), id: sid(k), number: n + 1, kind: 'song', title: k, missing: false })) } }); };
+    app.library = () => take({ library: { ...was.library, rev: `${9000 + ++rev}-1` } });      // some song was changed
+    app.read = async k => { const done = await until(() => app.deck(k) && app.deck(k).song.loaded && !REMOTE.waiting.size); await wait(60); return done; };
+    app.sends = async g => { const i = REMOTE.sent.length; await g(); await wait(20); return sentSince(i).filter(x => /^(go|next|audience|stage|message|prop|timer) /.test(x)).join('|'); };
+    app.enter = () => app.sends(() => runKeyAction('showSelected'));
+    app.tap = (k, n) => app.sends(() => click(`go:ru${uid(k)},${n}`));
+    try { REMOTE.library = null; REMOTE.libs = {}; take({ live: { ...was.live, live: null, live_item: null, next_item: null, last_item: null, audience_on: true } }); await f(app); }
+    finally { app.release(); delete sock.send; REMOTE.library = null; REMOTE.libs = {}; state.cue = null; state.picked = { deck: null, set: [] }; if (state.src.type !== 'pl') state.src = { type: 'pl', id: frontPl().id };
+      take(Object.fromEntries(['playlist', 'playlists', 'library', 'live', 'messages', 'props', 'timers'].filter(k => was[k] !== undefined).map(k => [k, was[k]]))); await until(() => !REMOTE.waiting.size); await wait(120); }
+  };
+  await run('An item’s slides are its own, whatever changes while they are read', () => atComputer(async app => {
+    app.held = []; app.put(['A', 'B']); await until(() => app.held.length === 2); app.order = ['C', 'A', 'B']; app.release(); await wait(20); app.put(['C', 'A', 'B']); await app.read('A'); await app.read('B');
+    ok(`an item put in, the answer before the change (${app.words('A')} · ${app.words('B')})`, app.words('A') === 'A 1|A 2|A 3' && app.words('B') === 'B 1|B 2|B 3');
+    let sent = await app.tap('B', 1); ok(`a tap shows the slide read there (${sent})`, sent === `go --aim ${app.uid('B')} 2`);
+    app.held = []; app.put(['D', 'E']); await until(() => app.held.length === 2); app.put(['C', 'D', 'E']); app.release(); await app.read('D'); await app.read('E');
+    ok(`and after it (${app.words('D')} · ${app.words('E')})`, app.words('D') === 'D 1|D 2|D 3' && app.words('E') === 'E 1|E 2|E 3');
+    // another playlist is opened while the first one's songs are still being read, and then the first again: nobody is at the computer
+    for (const back of ['before', 'after']) { app.library(); await app.read('D'); app.held = []; app.library(); app.put(['A', 'B', 'C']); await until(() => app.held.length === 2); app.put(['X', 'Y'], 'Evening'); const old = app.held; app.held = [];
+      if (back === 'before') { old.forEach(app.answer); app.release(); await app.read('X'); ok(`the one opened has its own (${app.words('X')})`, app.words('X') === 'X 1|X 2|X 3'); app.put(['A', 'B', 'C']); }
+      else { const answers = old.map(m => () => { app.order = ['X', 'Y']; app.answer(m); }); app.put(['A', 'B', 'C']); answers.forEach(f => f()); app.order = ['A', 'B', 'C']; app.release(); }
+      await app.read('A'); await app.read('B'); ok(`the first opened again ${back} the answers has its own (${app.words('A')} · ${app.words('B')})`, app.words('A') === 'A 1|A 2|A 3' && app.words('B') === 'B 1|B 2|B 3'); }
+    sent = await app.tap('A', 2); ok(`and a tap there shows the slide read (${sent})`, sent === `go --aim ${app.uid('A')} 3`);
+  }));
+  await run('The song open in All Songs stays the one Enter shows', () => atComputer(async app => {
+    app.put(['A', 'B']); await app.read('A'); click('src:lib,all'); await until(() => !!REMOTE.library && librarySongs().length === 2);
+    const open = () => (decks()[0] || {}).title || '', name = t => librarySongs().find(s => s.title === t), read = () => until(() => decks()[0] && decks()[0].song.loaded && !REMOTE.waiting.size);
+    click(`openSong:${name('Y').id}`); await read(); app.library(); ok(`when any song is changed at the computer (${open()})`, open() === 'Y'); await read(); await wait(40);
+    let sent = await app.enter(); ok(`Enter puts it up (${sent})`, sent === `go ${app.sid('Y')} 1`);
+    app.listed = ['X']; app.library(); await until(() => librarySongs().length === 1 && !REMOTE.waiting.size); await wait(40); sent = await app.enter(); ok(`deleted there, no other song goes up in its place (${open()} ${sent})`, !open() && !sent);
+    { let bad = ''; for (const does of ['showSelected', 'addToPlaylist', 'removeFromPlaylist', 'showAgain', 'hideWords', 'first', 'last', 'next', 'previous']) try { REMOTE.lastStep = 0; runKeyAction(does); await wait(40); } catch (e) { bad += `${does}: ${e.message} `; }
+      ok(`and every key of the show can be pressed (${bad})`, !bad); await stepped(); }
+    click(`openSong:${name('X').id}`); await read(); await wait(40); sent = await app.enter(); ok(`and one opened after that does (${sent})`, sent === `go ${app.sid('X')} 1`);
+  }));
+  await run('Enter never shows another slide than the one marked', () => atComputer(async app => {
+    const A = 'ru' + app.uid('A'), song = app.songs.A, more = [{ id: 'A0', group: 'Intro', words: 'A 0' }, ...song], put = async slides => { app.songs.A = slides; app.library(); await app.read('A'); }, marks = () => (state.cue ? 1 : 0) + state.picked.set.length, aim = `go --aim ${app.uid('A')} `;
+    app.put(['A', 'B']); await app.read('A'); state.openItem = A;
+    for (const [what, mark] of [['cued', s => { setCue(A, null, s); render(); }], ['picked', s => pickSlide(A, s)]]) {
+      const none = () => { state.cue = null; state.picked = { deck: null, set: [] }; render(); };
+      mark(1); await put(more); let sent = await app.enter(); ok(`a slide put in before the one ${what}: nothing goes up, and the mark goes (${sent})`, !sent && !marks()); none(); mark(2); sent = await app.enter(); ok(`marked again, it goes up (${sent})`, sent === aim + 3); none();
+      await put(song); mark(1); app.held = []; app.songs.A = more; app.library(); await wait(40); sent = await app.enter(); ok(`nothing by a number while the song is read again (${sent})`, !sent && marks() === 1); app.release(); await app.read('A'); none();
+      await put(song); mark(1); await put([song[0]]); sent = await app.enter(); ok(`the one ${what} deleted: nothing goes up (${sent})`, !sent && !marks()); none();
+      await put(song); mark(1); await put([song[0], { ...song[1], words: 'A 2 mended' }, song[2]]); sent = await app.enter(); ok(`another word in it, or a change elsewhere, and it goes up at once (${sent})`, sent === aim + 2); none(); await put(song); }
+    // the Enter key itself, with slides picked by Command-click
+    { const enter = () => app.sends(() => key('Enter')), pick = (k, n) => q(`[data-a="go:ru${app.uid(k)},${n}"]`).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true })), none = () => { state.picked = { deck: null, set: [] }; };
+      await app.read('B'); state.openItem = A; render(); let sent = await enter(); ok(`Enter with nothing picked: the open item from its first slide (${sent})`, sent === aim + 1);
+      pick('A', 2); sent = await enter(); ok(`one picked: that one (${sent})`, sent === aim + 3); none(); state.openItem = A; pick('B', 1); sent = await enter(); ok(`also in another item (${sent})`, sent === `go --aim ${app.uid('B')} 2`); none();
+      state.openItem = A; pick('A', 1); pick('A', 2); sent = await enter(); ok(`several: none, and not the first (${sent})`, !sent); none(); pick('A', 1); await put(more); sent = await enter(); ok(`another slide has its number by now: none (${sent})`, !sent); await put(song); none();
+      pick('A', 1); click(`openItem:ru${app.uid('B')}`); sent = await enter(); ok(`another item opened since: that one’s first (${sent})`, sent === `go --aim ${app.uid('B')} 1`); state.openItem = A; none(); render(); }
+    click('src:lib,all'); await until(() => !!REMOTE.library && librarySongs().length === 2); const y = librarySongs().find(s => s.title === 'Y'), read = () => until(() => decks()[0] && decks()[0].song.loaded && !REMOTE.waiting.size);
+    click(`openSong:${y.id}`); await read(); setCue('lib-' + y.id, 2); render(); app.library(); await read(); await wait(40); const sent = await app.enter(); ok(`one cued in All Songs is still the one after the library has changed (${sent})`, sent === `go ${app.sid('Y')} 3`);
+  }));
+  await run('A switch somebody else has just switched is left as it is', () => atComputer(async app => {
+    const L = () => REMOTE.parts.live, at = { bubbles: true, cancelable: true, button: 0, detail: 1 }, tab = state.tab;
+    app.take({ props: [{ name: 'Logo', clears_after: null, showing: false }] }); const M = REMOTE.parts.messages.find(m => !m.quick).name, T = REMOTE.parts.timers[0], P = 'Logo';
+    const each = [['Audience', '#outAudience', on => ({ live: { ...L(), audience_on: on } }), 'audience on', 'audience off'], ['Stage', '#outStage', on => ({ live: { ...L(), stage_on: on } }), 'stage on', 'stage off'],
+      ['a message', `#tabbody [data-a="message:${nameId('rm', M)}"]`, on => ({ live: { ...L(), message: on ? M : null } }), `message show ${M}`, 'message hide', 'Messages'],
+      ['a prop', `#tabbody [data-a="prop:${nameId('rp', P)}"]`, on => ({ live: { ...L(), props: on ? [P] : [] } }), `prop show ${P}`, `prop hide ${P}`, 'Props'],
+      ['a timer', `#tabbody [data-a="timer:run,${T.id}"]`, on => ({ timers: REMOTE.parts.timers.map(t => t.id === T.id ? { ...t, running: on, started_at: on ? serverNow() : null } : t) }), `timer start ${T.name}`, `timer stop ${T.name}`, 'Timers']];
+    for (const [what, sel, parts, onSays, offSays, inTab] of each) { if (inTab) click('tab:' + inTab);
+      // the click lands on the key that stands there as the finger lifts
+      const press = mid => app.sends(async () => { q(sel).dispatchEvent(new PointerEvent('pointerdown', at)); if (mid) { mid(); await wait(20); } q(sel).dispatchEvent(new PointerEvent('pointerup', at)); q(sel).dispatchEvent(new MouseEvent('click', at)); if (state.sheet && state.sheet.cls === 'ph-ask-off') { if (mid) closeSheet(); else click('sheetBtn:0'); } });      // (a phone asks before it switches Audience or Stage off)
+      for (const on of [true, false]) { app.take(parts(on)); let sent = await press(() => app.take(parts(!on))); ok(`${what}, ${on ? 'off' : 'on'} under the finger, isn’t switched back (${sent})`, !sent); sent = await press(); ok(`${what}: the next press does what the key says then (${sent})`, sent === (on ? onSays : offSays)); } }
+    { const parts = each[0][2], sel = '#outAudience'; app.take(parts(true)); q(sel).dispatchEvent(new PointerEvent('pointerdown', at)); app.take(parts(false)); await wait();      // a press dragged off its key, and the key used from the keyboard afterwards
+      const sent = await app.sends(() => q(sel).click()); ok(`a press that came to nothing isn’t held against the keyboard (${sent})`, sent === 'audience on');
+      app.take(parts(true)); q(sel).dispatchEvent(new PointerEvent('pointerdown', at)); document.body.dispatchEvent(new PointerEvent('pointerup', at)); app.take(parts(false)); await wait(); const told = await app.sends(() => { key('F13'); A.out(['audience']); }); ok(`nor against a key that switches with no click (${told})`, told === 'audience on'); q(sel).dispatchEvent(new PointerEvent('pointercancel', at)); }
+    click('tab:' + tab);
+  }));
+  await run('A tap shows what was pressed, or nothing', () => atComputer(async app => {
+    const at = { bubbles: true, cancelable: true, button: 0, detail: 1 }, tile = (k, n) => `[data-a="go:ru${app.uid(k)},${n}"]`, aim = (k, n) => `go --aim ${app.uid(k)} ${n + 1}`, ev = (sel, C, type, more) => q(sel).dispatchEvent(new C(type, { ...at, ...more }));
+    // the click lands on what stands there as the finger lifts: `on`
+    const tap = async (sel, mid, on = sel) => { const i = REMOTE.sent.length; ev(sel, PointerEvent, 'pointerdown'); if (mid) await mid(); ev(on, PointerEvent, 'pointerup'); ev(on, MouseEvent, 'click'); await wait(20); return sentSince(i).filter(x => /^(go|next|previous|clear|macro|media) ?/.test(x)).join('|'); };
+    app.put(['A', 'B']); await app.read('A'); await app.read('B');
+    let sent = await tap(tile('A', 1), async () => { app.put(['B', 'A']); await app.read('A'); await app.read('B'); }, tile('B', 1)); ok(`another slide has come under the finger: nothing goes up (${sent})`, !sent);
+    sent = await tap(tile('B', 1)); ok(`the next tap shows it (${sent})`, sent === aim('B', 1));
+    const other = async words => { app.songs.A = app.songs.A.map((s, n) => n === 1 ? { ...s, words } : s); app.library(); await app.read('A'); };
+    sent = await tap(tile('A', 1), () => other('A changed')); ok(`the same key with other words: nothing goes up (${sent})`, !sent); sent = await tap(tile('A', 1)); ok(`the next tap shows it (${sent})`, sent === aim('A', 1));
+    { const el = q(tile('A', 1)); sent = await tap(tile('A', 1), () => { const e = q(tile('A', 1)); e.replaceWith(e.cloneNode(true)); }); ok(`the same slide drawn anew goes up (${sent})`, sent === aim('A', 1) && q(tile('A', 1)) !== el); }
+    { const i = REMOTE.sent.length; ev('#slides', PointerEvent, 'pointerdown'); ev(tile('A', 0), PointerEvent, 'pointerup'); ev(tile('A', 0), MouseEvent, 'click'); await wait(20); ok('a slide that has come where nothing was pressed doesn’t go up', !sentSince(i).some(x => /^go /.test(x))); }
+    // Clear, Next and Previous go through, whatever they say by now
+    for (const [sel, says] of [...new Set(all('[data-a^="clear:"]').map(e => e.dataset.a))].map(a => [`[data-a="${a}"]`, `clear ${a.slice(6)}`]).concat([['[data-a="step:1"]', 'next'], ['[data-a="step:-1"]', 'previous']])) { REMOTE.lastStep = 0; await stepped(); let was, now;
+      sent = await tap(sel, () => { was = q(sel); now = was.cloneNode(true); now.append(' other words'); was.replaceWith(now); }); if (now.isConnected) now.replaceWith(was); ok(`${says} goes through with other words under the finger (${sent})`, sent.startsWith(says)); }
+    // also when the press began just beside them
+    for (const [sel, says] of [['[data-a="clear:all"]', 'clear all'], ['[data-a="clear:slide"]', 'clear slide'], ['[data-a="step:1"]', 'next'], ['[data-a="step:-1"]', 'previous']]) { REMOTE.lastStep = 0; await stepped(); const i = REMOTE.sent.length; ev('#layers', PointerEvent, 'pointerdown'); ev('#layers', PointerEvent, 'pointerup'); ev(sel, MouseEvent, 'click'); await wait(20); sent = sentSince(i).join('|'); ok(`${says} goes through from a tap beside it (${sent})`, sent.startsWith(says)); }
+    await stepped();
+    // with no press behind it: a screen reader, a press before the page was there, one cancelled or long over, and the keyboard
+    const bare = async (how, sel = tile('A', 2)) => { const i = REMOTE.sent.length; how(sel); await wait(20); return sentSince(i).filter(x => /^go /.test(x)).join('|'); }, lone = sel => ev(sel, MouseEvent, 'click');
+    pressed = null; sent = await bare(lone); ok(`a click with no press shows its slide (${sent})`, sent === aim('A', 2));
+    ev(tile('A', 0), PointerEvent, 'pointerdown'); ev(tile('A', 0), PointerEvent, 'pointercancel'); sent = await bare(lone); ok(`and after a press that was cancelled (${sent})`, sent === aim('A', 2));
+    ev(tile('A', 0), PointerEvent, 'pointerdown'); ev('#slides', PointerEvent, 'pointerup'); sent = await bare(sel => q(sel).click()); ok(`and by the keyboard after one dragged off its key (${sent})`, sent === aim('A', 2));
+    ev(tile('A', 0), PointerEvent, 'pointerdown'); ev('#slides', PointerEvent, 'pointerup'); await wait(1050); sent = await bare(lone); ok(`and later (${sent})`, sent === aim('A', 2));
+    // ordinary taps while the time and the stream redraw the page
+    { let got = 0; for (let n = 0; n < 100; n++) { const L = REMOTE.parts.live; sent = await tap(tile(n % 2 ? 'A' : 'B', n % 3), async () => { app.take({ live: { ...L, stream: n }, timers: REMOTE.parts.timers.map(t => ({ ...t })) }); render(); await wait(1); }); if (sent === aim(n % 2 ? 'A' : 'B', n % 3)) got++; } ok(`a hundred taps while the page is drawn anew: none lost (${got})`, got === 100); }
+  }));
   // A passage's slides change in number when the theme does, or when its split comes late: they are read again, and a tap says
   // what it was counted in, so the app never answers it with another verse.
   await run('A passage split another way', async () => {
@@ -396,12 +506,93 @@
     p.look = async t => { await p.type(t); click('#phBible [data-a="phBLook"]'); await wait(60); };
     p.show = () => q('#phBible [data-a="phBShow"]');
     p.live = async (on, more) => { remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { live: { ...live, live_item: null, next_item: null, next: null, ...more, live: on } } }); await wait(60); };
-    p.up = more => p.live({ ...live.live, id: null, item: null, number: null, kind: 'passage', song: 'John 3:1-36', slide: 16, slides: 36, words: B_VERSE(16).words }, more);
-    state.openItem = HK(); remoteOpen('opened');      // the song on screen is the open item, so nothing is lined up
+    p.up = (more, v = 16) => p.live({ ...live.live, id: null, item: null, number: null, kind: 'passage', song: 'John 3:1-36', slide: v, slides: 36, words: B_VERSE(v).words }, more);
+    p.clicks = async how => { const { slide_click, ...rest } = REMOTE.parts.app; remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { app: how ? { ...rest, slide_click: how } : rest } }); await wait(); };
+    // John 3 has 20 verses, and a verse of it asked for is that verse alone
+    p.chapter = args => { const m = /^John 3:(\d+)$/.exec(args[2]); return m ? B_FOUND(args[2], [B_VERSE(+m[1])]) : B_FOUND('John 3:1-20', Array.from({ length: 20 }, (_, n) => B_VERSE(n + 1))); };
+    p.key = v => q(`#phBible [data-a="phBTap:${v - 1}"]`);
+    // A finger's tap on a verse: `moved` slides it (px), `scrolls` moves the list under it, `swipe` is a list still running on when the finger comes down, `held` holds it (ms), `bare` is a click no finger made
+    p.tap = async (v, o = {}) => { const el = p.key(v), at = { bubbles: true, cancelable: true, button: 0, pointerType: 'touch', clientX: 200, clientY: 300 + (o.y || 0) }, list = $('phBible'), rolls = () => list.dispatchEvent(new Event('scroll'));
+      if (o.swipe) { el.dispatchEvent(new Event('touchmove', { bubbles: true })); rolls(); await wait(o.swipe); }
+      if (!o.bare) { el.dispatchEvent(new PointerEvent('pointerdown', at)); if (o.moved) el.dispatchEvent(new PointerEvent('pointermove', { ...at, clientY: 300 + o.moved })); if (o.scrolls) { await wait(20); el.dispatchEvent(new Event('touchmove', { bubbles: true })); rolls(); }
+        if (o.held) await wait(o.held); if (o.under) await o.under(); (el.isConnected ? el : document.body).dispatchEvent(new PointerEvent('pointerup', at)); }
+      const on = o.lands ? p.key(v) : el; if (on.isConnected) on.dispatchEvent(new MouseEvent('click', { ...at, detail: 1, clientY: 300 + (o.moved || 0) + (o.y || 0) })); await wait(o.after == null ? 80 : o.after); };      // lands: on the key that stands there as the finger lifts
+    p.ring = () => all('#phBible .ph-b-v.cued').map(e => e.querySelector('i').textContent).join();
+    p.onScreen = () => all('#phBible .ph-b-v.live').map(e => e.querySelector('i').textContent).join();
+    const app = REMOTE.parts.app; state.openItem = HK(); remoteOpen('opened');      // the song on screen is the open item, so nothing is lined up
     try { click('phTab:playlist'); await wait(); click('.ph-svc [data-a="phBible"]'); await wait(); if (state.phBR) state.phBR.found = null; await f(p); }
-    finally { window.remoteSend = orig; remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { live } }); click('phTab:remote'); await wait(); }
+    finally { window.remoteSend = orig; brNow.showed = null; remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { live, app } }); click('phTab:remote'); await wait(); }
   };
-  await run('The phone: the Bible looks up with bible text, and only Show puts it on screen', () => phoneBible(async p => {
+  const putUp = v => `bible text John 3:${v}|bible John 3:${v} --show --expect mark:John 3:${v}`, ups = i => sentSince(i).filter(x => /--show/.test(x));
+  await run('The phone’s Bible: a tap on a verse shows it, and nothing less does', () => phoneBible(async p => {
+    p.answer = p.chapter; p.shown = () => ({ ok: true, text: '' }); await p.clicks('one'); await p.look('John 3'); await p.live(null);
+    const list = $('phBible'), says = () => q('#phBNext').textContent, fresh = () => wait(560);
+    ok('every verse is a key of 44 px or more, and the page says what a tap does', all('#phBible button.ph-b-v').length === 20 && all('#phBible .ph-b-v').every(e => box(e).height >= 44) && /Tap a verse to show it\./.test(says()));
+    ok('with nothing of it on the screens Show is there for the whole of it', !!p.show() && /John 3:1-20/.test(p.show().textContent));
+    list.scrollTop = 300; await wait(200); const top = list.scrollTop;
+    for (const [name, o] of [['a finger that slides on it', { moved: 40 }], ['one that scrolls the list a little', { scrolls: true }], ['one that only stops the list as it runs on from a swipe', { swipe: 40 }], ['one held down', { held: 900 }], ['a click no finger made', { bare: true }]]) {
+      const i = REMOTE.sent.length; await p.tap(16, o); ok(`${name} shows nothing, and asks for nothing`, !sentSince(i).length); await wait(200); }
+    let i = REMOTE.sent.length; await p.tap(16, { swipe: 260 }); ok(`a tap once the list has come to rest shows the verse, by the mark of its own look-up (${sentSince(i).join('|')})`, sentSince(i).join('|') === putUp(16));
+    ok('the passage, its name and the place in the list stay', q('#phBRef').value === 'John 3:1-20' && all('#phBible .ph-b-v').length === 20 && !q('[data-a="phBAgain"]') && Math.abs(list.scrollTop - top) < 2);
+    ok('and it isn’t marked as on screen before the app says so', !p.onScreen());
+    await p.up({ next: { kind: 'slide', title: 'John 3:1-36', group: 'John 3:17', words: 'For' } }); ok('up, it is marked, Next goes on from it through the chapter, and Show has gone', p.onScreen() === '16' && /through the chapter: John 3:17/.test(says()) && !p.show());
+    await fresh(); REMOTE.lastStep = 0; i = REMOTE.sent.length; click('step:1'); await wait(20); ok('Next goes on in it, aimed at no song', sentSince(i).join('|') === 'next --going-on'); await stepped(); await p.up();
+    i = REMOTE.sent.length; await p.tap(18, { after: 20 }); await p.tap(18); ok('a double tap shows it once', ups(i).join('|') === putUp(18).split('|')[1]); await fresh();
+    i = REMOTE.sent.length; await p.tap(5, { after: 0 }); await p.tap(7, { y: 90 }); ok('of two verses tapped one after the other the last one goes up last', ups(i).pop() === putUp(7).split('|')[1]); await fresh();
+    ok('nothing typed or opened is lost: Looked up holds only what was looked up', !phBR().recent.some(x => /3:(5|7|16|18)$/.test(x.ref)));
+    // a change from the app while the finger is down doesn’t take the verse from under it
+    await p.live(null); i = REMOTE.sent.length; await p.tap(12, { under: () => p.up() }); ok('a change from the app under the finger doesn’t lose the tap', ups(i).join('|') === putUp(12).split('|')[1]); await fresh();
+    // the same passage looked up twice reads the same, and isn't drawn anew: its verses still answer
+    { await p.look('John 3'); await p.look('John 3'); await wait(360); i = REMOTE.sent.length; await p.tap(8); ok('looked up a second time, its verses still show at a tap', ups(i).join('|') === putUp(8).split('|')[1]); await fresh(); }
+    // another passage's answer comes while the finger is on a verse of the one still drawn
+    { let give; await p.live(null); await p.look('John 3'); await fresh(); p.answer = () => new Promise(f => { give = f; }); await p.look('Psalm 23'); const other = B_FOUND('Psalm 23:1-6', Array.from({ length: 6 }, (_, n) => B_VERSE(n + 1, `Psalm 23:${n + 1}`))); p.answer = args => B_FOUND(args[2], [B_VERSE(5, args[2])]);
+      i = REMOTE.sent.length; await p.tap(5, { under: async () => { give(other); await wait(60); } }); ok(`a passage that comes in under the finger isn’t shown in place of the verse read there (${sentSince(i).join('|')})`, !sentSince(i).length && phBR().found.passage === 'Psalm 23:1-6'); await wait(60); ok('and it is listed once the finger is up', all('#phBible .ph-b-v').length === 6); await fresh();
+      i = REMOTE.sent.length; await p.tap(5); ok('then a tap shows its verse', ups(i).join('|') === 'bible Psalm 23:5 --show --expect mark:Psalm 23:5'); await fresh(); p.answer = p.chapter; await p.look('John 3'); await wait(360); }
+    // the list drawn anew under the finger: the same verse, and another one in its place
+    { const anew = async () => { $('phBMid').said = ''; phBRedraw(); await wait(20); }; i = REMOTE.sent.length; await p.tap(12, { lands: true, under: anew }); ok(`the same verse drawn anew under the finger goes up (${sentSince(i).join('|')})`, ups(i).join('|') === putUp(12).split('|')[1]); await fresh();
+      i = REMOTE.sent.length; await p.tap(12, { lands: true, under: () => { const el = p.key(12), other = p.key(13).cloneNode(true); other.dataset.a = el.dataset.a; el.replaceWith(other); } }); ok(`another verse in its place shows nothing (${sentSince(i).join('|')})`, !sentSince(i).length);
+      i = REMOTE.sent.length; await p.tap(12, { lands: true, under: () => { p.key(12).querySelector('span').textContent = 'Other words'; } }); ok(`nor do other words in the same key (${sentSince(i).join('|')})`, !sentSince(i).length);
+      await anew(); await wait(360); i = REMOTE.sent.length; await p.tap(12); ok(`and the next tap shows the verse (${sentSince(i).join('|')})`, ups(i).join('|') === putUp(12).split('|')[1]); await fresh(); }
+    // a line over the verses goes away just before the finger lands
+    { phBSay(phBR(), 'Why it wasn’t shown.'); phBRedraw(); await wait(360); phBR().why = ''; phBRedraw(); i = REMOTE.sent.length; await p.tap(9); ok('a tap right after the verses have moved shows nothing', !sentSince(i).length); await wait(400); await p.tap(9); ok('and a moment later it does', ups(i).join('|') === putUp(9).split('|')[1]); await fresh(); }
+  }));
+  await run('The phone’s Bible: with Show a slide with set to A Double-Click', () => phoneBible(async p => {
+    p.answer = p.chapter; p.shown = () => ({ ok: true, text: '' }); await p.clicks('double'); await p.look('John 3'); await p.live(null); const fresh = () => wait(560);
+    ok('the page says that it takes two taps', /Tap a verse, then tap it again to show it\./.test(q('#phBNext').textContent));
+    await wait(360); let i = REMOTE.sent.length; await p.tap(16); const line = getComputedStyle(p.key(16)).boxShadow; ok('the first tap lights its border and sends nothing', !sentSince(i).length && p.ring() === '16' && line !== 'none' && line !== getComputedStyle(p.key(15)).boxShadow); await fresh();
+    await p.tap(17); ok('another verse tapped takes it over', !sentSince(i).length && p.ring() === '17');
+    await p.tap(17, { moved: 40 }); await p.tap(17, { scrolls: true }); await wait(200); ok('a finger that scrolls isn’t the second tap', !sentSince(i).length && p.ring() === '17');
+    await p.tap(17); ok('the second tap shows it, and the border goes', sentSince(i).join('|') === putUp(17) && !p.ring()); await p.tap(17); ok('a third right after does nothing', ups(i).length === 1 && !p.ring()); await fresh();
+    await p.up(); await p.tap(16); ok('the verse on the screens takes two taps as well', p.ring() === '16' && p.onScreen() === '16' && ups(i).length === 1);
+    await p.tap(20); await p.up({}, 20); ok('a verse come on the screens from anywhere has no border left', !p.ring() && p.onScreen() === '20');
+    await p.clicks(null); i = REMOTE.sent.length; await p.tap(15); ok('not told which it is, one tap only lights the border', !sentSince(i).length && p.ring() === '15');
+  }));
+  await run('The phone’s Bible: a verse tapped goes up only as it was read', () => phoneBible(async p => {
+    p.answer = p.chapter; await p.clicks('one'); await p.look('John 3'); await p.live(null); const list = $('phBible'), fresh = () => wait(560);
+    p.answer = args => args[2] === 'John 3' ? p.chapter(args) : B_FOUND(args[2], [{ ...B_VERSE(16), words: 'Other words / John 3:16' }]); let i = REMOTE.sent.length; list.scrollTop = 300; await wait(200); await p.tap(16);
+    ok('one that reads otherwise by now is not shown: the passage is looked up again, with why', !ups(i).length && sentSince(i).join('|') === 'bible text John 3:16|bible text John 3' && /has changed/.test(q('#phBHead').textContent) && list.scrollTop === 0); await wait(560); i = REMOTE.sent.length; await p.tap(16); ok('and for a second, while it is still to be read, a tap shows nothing', !sentSince(i).length); await wait(900);
+    p.answer = p.chapter; p.shown = () => ({ ok: false, code: 'changed', text: 'The Bible page at the computer has changed.' }); i = REMOTE.sent.length; await p.tap(16); await wait(60);
+    ok('nor when the app itself says it has changed', sentSince(i).join('|') === putUp(16) + '|bible text John 3' && !p.onScreen()); await wait(1000);
+    p.answer = args => args[2] === 'John 3' ? p.chapter(args) : { ok: false, text: 'Not now.' }; let r0 = refusals; i = REMOTE.sent.length; await p.tap(16); ok('a look-up refused says why, and shows nothing', refusals === r0 + 1 && !ups(i).length && all('#phBible .ph-b-v').length === 20); await fresh();
+    let give; p.answer = () => new Promise(f => { give = f; }); p.shown = () => ({ ok: true, text: '' }); i = REMOTE.sent.length; await p.tap(16); ok('while it is looked up the page stands still', !!p.show() && !q('[data-a="phBLook"]').disabled && !/Looking/.test(q('[data-a="phBLook"]').textContent));
+    A.clear(['all']); await wait(); give(p.chapter(['', '', 'John 3:16'])); await wait(80); ok('a Clear pressed meanwhile keeps it off', !ups(i).length); await fresh();
+    // whoever may not change the screens now reads the verses, and has no key that does nothing
+    const was = state.roomState; p.answer = p.chapter;
+    await asRoleFor('room', async () => { state.roomState = 'desk'; render(); await wait(60); ok('while the main desk has the room the verses are there to read, with no keys', !q('#phBible button.ph-b-v') && all('#phBible .ph-b-v').length === 20 && !p.show() && !/Tap a verse/.test(q('#phBNext').textContent) && +getComputedStyle(q('#phBible .ph-b-v')).opacity === 1);
+      state.roomState = ''; render(); await wait(60); ok('and the keys come back with the room', all('#phBible button.ph-b-v').length === 20 && !!p.show()); });
+    state.roomState = was; render(); await wait();
+    await asRoleFor('buttons', async () => { render(); await wait(60); i = REMOTE.sent.length; await p.tap(16); ok('a phone that runs the show shows a verse as well', ups(i).length === 1); }); render(); await wait();
+    for (const l of ['de', 'es', 'ru', 'uk']) { const said = []; for (const how of ['one', 'double']) { await p.clicks(how); await UI.set(l); await wait(60); said.push(q('#phBNext').textContent); } ok(`what a tap does is said in the page’s language (${l}: ${said.join(' / ')})`, said.every(t => t.length > 10 && !/verse|Next/.test(t)) && said[0] !== said[1]); }
+    await UI.set('en'); await wait(60);
+  }));
+  await run('A verse long enough for two slides is one key', () => phoneBible(async p => {
+    const two = [{ group: 'John 3:16', slide: 1, words: 'For God so loved the world, / Also hat Gott' }, { group: 'John 3:16', slide: 2, words: 'that he gave his only begotten Son / die Welt geliebt / John 3:16' }, B_VERSE(17)];
+    p.answer = args => B_FOUND(args[2], args[2] === 'John 3:16' ? two.slice(0, 2) : two); p.shown = () => ({ ok: true, text: '' }); await p.clicks('one'); await p.look('John 3:16-17'); await p.live(null);
+    ok('with its words read on, a translation’s after the other', all('#phBible .ph-b-v').length === 2 && [...p.key(16 - 15).querySelectorAll('.ph-b-line')].map(e => e.textContent).join('|') === 'For God so loved the world, that he gave his only begotten Son|Also hat Gott die Welt geliebt|John 3:16');
+    await wait(360); const i = REMOTE.sent.length; await p.tap(1); ok('and a tap shows it from its start', ups(i).join('|') === 'bible John 3:16 --show --expect mark:John 3:16');
+    await p.live({ ...REMOTE_FIXTURE.snapshot.parts.live.live, id: null, item: null, kind: 'passage', song: 'John 3:1-36', slide: 17, slides: 37, words: two[1].words }); ok('and it is marked while either is on the screens', p.onScreen() === '16');
+  }));
+  await run('The phone: the Bible looks up with bible text, and Show puts the passage on screen', () => phoneBible(async p => {
     const shows = i => sentSince(i).filter(x => /--show/.test(x)), i = REMOTE.sent.length;
     click('phTab:playlist'); await wait();
     ok('Service has a key with the word Bible', !!q('.ph-svc [data-a="phBible"]') && q('.ph-svc [data-a="phBible"]').offsetParent !== null && /Bible/.test(q('.ph-svc [data-a="phBible"]').textContent));
@@ -412,8 +603,8 @@
     click('#phBible [data-a="phBLook"]'); await wait(60);
     ok('Look Up sends bible text, and only that', sentSince(i).join('|') === 'bible text Johannes 3,16-17');
     ok('its verses are listed, in both translations', q('#phBible').querySelectorAll('.ph-b-v').length === 2 && /Also 16/.test(q('#phBible').textContent) && /For 16/.test(q('#phBible').textContent));
-    q('#phBible').scrollTop = 200; q('#phBible').dispatchEvent(new Event('scroll')); click('#phBible .ph-b-v'); await wait();
-    ok('scrolling and tapping a verse send no --show', shows(i).length === 0);
+    q('#phBible').scrollTop = 200; q('#phBible').dispatchEvent(new Event('scroll')); await wait();
+    ok('scrolling the verses sends no --show', shows(i).length === 0);
     const j = REMOTE.sent.length; click('#phBible [data-a="phBShow"]'); await wait();
     ok('Show sends the passage with --show and the mark it came with, once', sentSince(j).join('|') === 'bible Johannes 3,16-17 --show --expect mark:Johannes 3,16-17');
     // the app says the passage is on (as it would after Show): Next and Prev go on through it, aimed at no song of the playlist
@@ -452,7 +643,7 @@
     p.answer = () => ({ ok: false, text: 'There is no book like that.' }); await p.look('Jhn 99');
     ok('a look-up that fails says why and leaves the passage open', /There is no book like that/.test(q('#phBible').textContent) && all('#phBible .ph-b-v').length === 2 && !p.show() && !!q('[data-a="phBAgain"]'));
     p.answer = args => B_FOUND(args[2]); await p.look('John 3:16-17');
-    const show = p.show(), field = q('#phBRef'); remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { live: { ...REMOTE.parts.live, message: 'Parking' } } }); await wait(80); await p.up({ next: { kind: 'slide', title: 'John 3:1-36', group: 'John 3:17', words: 'For' } });
+    const show = p.show(), field = q('#phBRef'); remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { live: { ...REMOTE.parts.live, message: 'Parking' } } }); await wait(80); await p.up({ next: { kind: 'slide', title: 'John 3:1-36', group: 'John 3:31', words: 'For' } }, 30);
     ok('a change from the app, or in what Next brings, doesn’t replace Show or the field under a finger', !!show && p.show() === show && q('#phBRef') === field);
     const refs = all('#phBible .ph-b-up b, #phBible .ph-b-v i, #phBible .ph-b-show span'); ok('every reference is the app’s words, never put in another language here', refs.length >= 4 && refs.every(e => e.closest('.rm-content')));
     document.body.classList.add('rm-away'); const grey = getComputedStyle(q('#phBible')).filter; document.body.classList.remove('rm-away');
@@ -556,7 +747,9 @@
   }));
   await run('All slides leads to what is on the screens', () => phoneBible(async p => {
     const open = async () => { click('phTab:remote'); await wait(); const i = REMOTE.sent.length; click('#phRemote .phr-item'); await wait(80); return sentSince(i).filter(x => !/^slides /.test(x)).join('|'); };
-    await p.up();
+    const says = () => q('#phRemote .phr-item > span').textContent.trim(); ok('with a song on the screens the key says All slides', says() === 'All slides'); await p.up(); click('phTab:remote'); await wait(); ok('and with a passage from outside the service All verses', says() === 'All verses');
+    for (const l of ['de', 'es', 'ru', 'uk']) { await UI.set(l); await wait(60); ok(`in the page’s language too (${l})`, says().length > 4 && !/verses/.test(says())); } await UI.set('en'); await wait(60);
+    { p.answer = p.chapter; await p.up({}, 18); await open(); await wait(60); const on = q('#phBible .ph-b-v.live'), r = on && box(on), foot = box('#phBFoot'); ok('it opens at the verse on the screens', !!on && r.top >= box('#phBible').top - 1 && r.bottom <= foot.top + 1); p.answer = args => B_FOUND(args[2]); await p.up(); }
     ok('a passage that isn’t in the service opens on the Bible page, at its chapter, and nothing is shown', await open() === 'bible text John 3' && document.body.dataset.ph === 'bible' && all('#phBible .ph-b-v').length === 2);
     await p.up({}); await p.live({ ...REMOTE.parts.live.live, song: 'Johannes 3,36-4,2' });
     ok('one over two chapters opens the first, named as it is on the screens', await open() === 'bible text Johannes 3' && document.body.dataset.ph === 'bible');
@@ -602,7 +795,8 @@
     p.onScreen = () => all('#brBody .live').map(e => (e.querySelector('.v, .strip .n') || {}).textContent).join();
     p.on = () => all('#brBody .inrange').map(e => e.dataset.a.slice(8)).join();
     // A press and its click, as a hand makes them: `moved` drags, `held` holds it down so long, `bare` is a click no pointer made
-    p.verse = async (v, o = {}) => { const el = q(o.left ? `#left [data-a="brPick:${v - 1}"]` : `#brBody [data-a="brVerse:${v - 1}"]`), at = { bubbles: true, cancelable: true, button: 0, clientX: 300, clientY: 20 * v, ...o };
+    // (and once the list has stood for a moment, unless `soon`)
+    p.verse = async (v, o = {}) => { if (!o.soon && !o.left) await until(() => Date.now() - (brNow.relisted || 0) > 500); const el = q(o.left ? `#left [data-a="brPick:${v - 1}"]` : `#brBody [data-a="brVerse:${v - 1}"]`), at = { bubbles: true, cancelable: true, button: 0, clientX: 300, clientY: 20 * v, ...o };
       if (!o.bare) { el.dispatchEvent(new PointerEvent('pointerdown', at)); if (o.moved) el.dispatchEvent(new PointerEvent('pointermove', { ...at, clientX: 300 + o.moved })); if (o.held) await wait(o.held); (el.isConnected ? el : document.body).dispatchEvent(new PointerEvent('pointerup', at)); }
       if (el.isConnected) el.dispatchEvent(new MouseEvent('click', { ...at, detail: o.bare ? 0 : 1 })); await wait(o.after == null ? 80 : o.after); };
     p.fresh = () => wait(650);      // past a double-click, and past a Show's own moment
@@ -643,6 +837,25 @@
     ok('it isn’t marked as on screen before the app says so', !all('#brBody .live').length); await p.fresh();
     i = REMOTE.sent.length; await p.verse(18); ok('the verse open already goes up by the mark it has', sentSince(i).join('|') === putsUp(18)); await p.fresh();
     i = REMOTE.sent.length; await p.verse(19, { after: 0 }); await p.verse(19); ok('a double-click is one show', shown(i).join('|') === putsUp(19)); await p.fresh();
+    // the list drawn anew just before the press: the verse that has come under the pointer is picked, never shown
+    { const one = x => x[2] === 'Romans 8:1' ? B_FOUND(x[2], [B_VERSE(1, x[2])]) : p.text(x[2]); await p.look('John 3:16'); await p.fresh(); p.answer = one; await p.look('Romans 8'); i = REMOTE.sent.length; await p.verse(1, { soon: true });
+      ok(`a press just after other verses were drawn only picks (${sentSince(i).join('|')})`, !shown(i).length && phBR().found.ref === 'Romans 8:1' && p.ring() === '1'); i = REMOTE.sent.length; await p.verse(1); ok(`and the next shows it (${sentSince(i).join('|')})`, shown(i).join('|') === 'bible Romans 8:1 --show --expect mark:Romans 8:1'); p.answer = null; await p.fresh();
+      await p.look('John 3:16'); await p.look('John 3:2'); await p.fresh(); const t = brNow.relisted, top = $('slides').scrollTop; i = REMOTE.sent.length; for (const v of [2, 3, 4]) { await p.verse(v, { soon: true, after: 40 }); await p.up(v); }
+      ok(`verse after verse in view, each press shows its own at once (${shown(i).join('|')})`, shown(i).join('|') === [2, 3, 4].map(v => `bible John 3:${v} --show --expect mark:John 3:${v}`).join('|') && brNow.relisted === t && $('slides').scrollTop === top); await p.live(null); await p.fresh(); }
+    // the same verses, moved by the page: to the passage looked up in them
+    { await p.look('John 3:1'); await p.fresh(); const top = $('slides').scrollTop; await p.look('John 3:20'); const moved = $('slides').scrollTop - top; i = REMOTE.sent.length; await p.verse(15, { soon: true });
+      ok(`a press just after the page has scrolled to a passage only picks (${moved}, ${sentSince(i).join('|')})`, moved > 1 && !shown(i).length); i = REMOTE.sent.length; await p.verse(15); ok('and the next shows it', shown(i).join('|') === putsUp(15) || shown(i).join('|') === 'bible John 3:15 --show --expect mark:John 3:15'); await p.fresh(); }
+    // the same verses, drawn again where something else stood: found words, or another page
+    { await p.look('John 3:2'); await p.fresh(); p.hits = [{ verse: 'John 3:2', bible: 'kjv', words: 'For 2' }]; await p.look('for words'); i = REMOTE.sent.length; click('#brBody [data-a="phBHit:0"]'); await wait(80); await p.verse(1, { soon: true }); p.hits = [];
+      ok(`the second click on words found shows no verse of the chapter that has come there (${sentSince(i).join('|')})`, !shown(i).length); i = REMOTE.sent.length; await p.verse(1); ok('and the next click does', shown(i).join('|') === putsUp(1)); await p.fresh();
+      await p.look('John 3:1'); await p.fresh(); click('mode:show'); await wait(); click('mode:bible'); await wait(40); i = REMOTE.sent.length; await p.verse(2, { soon: true }); ok(`nor does a press as the Bible page opens (${sentSince(i).join('|')})`, !shown(i).length); i = REMOTE.sent.length; await p.verse(2); ok('and the next one does', shown(i).join('|') === putsUp(2)); await p.fresh(); }
+    { let give; await p.look('John 3:16'); p.answer = () => new Promise(f => { give = f; }); await p.type('Romans 8'); q('#bRef').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); await wait(); p.answer = x => x[2] === 'Romans 8:1' ? B_FOUND(x[2], [B_VERSE(1, x[2])]) : p.text(x[2]); const el = q('#brBody [data-a="brVerse:0"]'), at = { bubbles: true, cancelable: true, button: 0, clientX: 300, clientY: 20 };
+      i = REMOTE.sent.length; el.dispatchEvent(new PointerEvent('pointerdown', at)); give(p.text('Romans 8')); await wait(60); el.dispatchEvent(new PointerEvent('pointerup', at)); el.dispatchEvent(new MouseEvent('click', { ...at, detail: 1 })); await wait(80);
+      ok(`a passage that comes in under the pointer isn’t shown in place of the verse read there (${sentSince(i).join('|')})`, !sentSince(i).length && phBR().found.ref === 'Romans 8'); i = REMOTE.sent.length; await p.verse(1, { soon: true }); ok(`nor by the second click of a double-click (${sentSince(i).join('|')})`, !shown(i).length); await wait(60); ok('and it is listed once the pointer is up', all('#brBody [data-a^="brVerse:"]').length === 2); i = REMOTE.sent.length; await p.verse(1); ok(`the next click shows the verse listed now (${sentSince(i).join('|')})`, shown(i).join('|') === 'bible Romans 8:1 --show --expect mark:Romans 8:1'); p.answer = null; await p.fresh(); await p.look('John 3:16'); }
+    // on a tablet: a finger that only stops the page as it runs on from a swipe, then the same tap once it has come to rest
+    { const swipe = async rest => { q('#brBody .verse').dispatchEvent(new Event('touchmove', { bubbles: true })); $('slides').dispatchEvent(new Event('scroll')); await wait(rest); };
+      await p.fresh(); await swipe(40); i = REMOTE.sent.length; await p.verse(12, { pointerType: 'touch' }); ok('a finger that only stops the page as it scrolls shows nothing', !shown(i).length); await p.fresh();
+      await swipe(260); i = REMOTE.sent.length; await p.verse(12, { pointerType: 'touch' }); ok('once it has come to rest the same tap shows the verse', shown(i).join('|') === putsUp(12)); await p.fresh(); }
     await p.look('Johannes 3,16'); i = REMOTE.sent.length; await p.verse(17); ok('in the language and form it was typed in', sentSince(i).join('|') === 'bible text Johannes 3,17|bible Johannes 3,17 --show --expect mark:Johannes 3,17'); await p.fresh();
     click('bibleView:slides'); await wait(80); await p.look('John 3:16'); i = REMOTE.sent.length; await p.verse(20); ok('a slide clicked too', sentSince(i).join('|') === `${asked(20)}|${putsUp(20)}`);
   }));
@@ -714,6 +927,7 @@
     at = await place(14, 30); box.dispatchEvent(new WheelEvent('wheel', { deltaY: 2, bubbles: true })); box.scrollTop += 2; await wait(50); await p.up(14); await wait(80); ok('nor does one while the operator scrolls', Math.abs(box.scrollTop - at - 2) <= 1);
     await wait(700); await p.live({ ...REMOTE.parts.live.live, build: 1 }); await wait(80); ok('nor afterwards, when nothing else goes up', Math.abs(box.scrollTop - at - 2) <= 1);
     const under = v => Math.round(row(v).top - q('#slides .bn-top').getBoundingClientRect().bottom), high = async (v, by) => { await p.live(song); box.scrollTop += under(v) + by; await wait(700); return Math.abs(under(v) + by) <= 1 ? box.scrollTop : NaN; };      // the verse's head `by` px above what stays at the top
+    { const from = await place(14, 30); await p.up(14); await wait(80); const i = REMOTE.sent.length; await p.verse(12, { soon: true }); ok(`a press just after the page moved for the verse on screen only picks (${box.scrollTop - from}, ${sentSince(i).join('|')})`, box.scrollTop - from > 1 && !shown(i).length); await p.verse(12); ok('and the next shows it', shown(i).join('|') === 'bible John 3:12 --show --expect mark:John 3:12'); await p.fresh(); }
     for (const [says, v, by] of [['partly under the top', 8, 20], ['above the view, as after Previous', 6, 300]]) { at = await high(v, by); await p.up(v); await wait(80); ok(`one ${says} comes down clear of it, and no further (${under(v)}, from ${at} to ${box.scrollTop})`, at > 0 && under(v) >= 0 && under(v) <= 12); }
     at = await high(8, 20); box.dispatchEvent(new WheelEvent('wheel', { deltaY: 2, bubbles: true })); box.scrollTop += 2; await wait(50); await p.up(8); await wait(80); ok('but not while the operator scrolls', Math.abs(box.scrollTop - at - 2) <= 1); await wait(700);
     await place(14, 30); await p.verse(14, { after: 0 }); await p.up(14, { next: { kind: 'slide', title: 'John 3:1-20', group: 'John 3:15', words: 'For 15 / John 3:15' } }); await wait(80); ok(`one clicked there is whole too, with the line of what is next above it (${over(14)})`, !!q('#brSays .br-next') && over(14) <= 1);
@@ -931,6 +1145,30 @@
       ok('and a tag still follows a short one', tag.querySelector('.tt .sh-slot').textContent === 'changed' && tag.querySelector('.tt').dataset.full === 'Short');
       fitTitles(box); ok('fitted again it stays the same', two.title === long && tag.querySelectorAll('.sh-slot').length === 1);
     } finally { box.remove(); }
+  });
+  await run('Find a Song, on the phone’s Service page', async () => {
+    const find = q('#find'), left = $('left'), key = () => q('#left [data-a="phFind"]'), back = () => q('.ph-back-svc button'), seen = e => !!e && e.getClientRects().length > 0, front = DOC.playlists.find(p => p.front).id;
+    if (!phApp()) return ok('a wide page has the search box in its top row, with its words, and no second key', !seen(key()) && seen(find) && find.placeholder.length > 10);
+    const type = async t => { find.value = t; find.dispatchEvent(new Event('input', { bubbles: true })); await wait(); }, at = () => JSON.stringify([state.src, state.openItem, document.body.dataset.ph, left.scrollTop]);
+    try {
+      A.src(['pl', front]); click('phTab:playlist'); await wait();
+      const k = box(key()); ok('it is a key with words, right under the playlist’s name and over the list', seen(key()) && key().textContent.trim() === 'Find a Song' && k.height >= 44 && k.top >= box('#left .plbtn').bottom && k.bottom <= box('#left .item').top && box('.ph-svc [data-a="phTab:media"]').top > box('#left .item').bottom);
+      for (const l of ['de', 'es', 'ru', 'uk']) { await UI.set(l); await wait(60); ok(`in the page’s language, whole on its line (${l})`, !/Find/.test(key().textContent) && key().scrollWidth <= key().clientWidth && box(key()).height < 60);
+        click(key()); await wait(); const b = box(back()), f = box('.findwrap'); ok(`the way back and the box are beside each other (${l})`, seen(back()) && b.left >= 0 && b.right <= f.left && f.right <= innerWidth && f.width >= 160); click(back()); await wait(); } await UI.set('en'); await wait(60);
+      left.style.maxHeight = '300px'; left.scrollTop = 40; await wait(); const was = at(), i = REMOTE.sent.length; ok('(the list is scrolled)', left.scrollTop > 0);
+      click(key()); ok('it opens the search with the keyboard up, within the tap', document.activeElement === find); await wait();
+      ok('and the way back says Service', seen(back()) && back().textContent.trim() === 'Service' && box(back()).height >= 44);
+      { const e = new MouseEvent('mousedown', { bubbles: true, cancelable: true }); back().dispatchEvent(e); ok('pressed, it doesn’t go with the keyboard', e.defaultPrevented); }
+      click(back()); await wait(); ok('Back leaves the search where it was opened, and sends nothing', document.activeElement !== find && at() === was && !seen(back()) && !sentSince(i).length);
+      click(key()); await type('harbour'); ok('what is typed is looked for', !q('#found').hidden && !!q('#found [data-a^="findSong:"]')); find.blur(); await wait(60); back().dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); ok('with words in it and the keyboard put away the way back is there still', seen(back())); document.body.dispatchEvent(new PointerEvent('pointerup', { bubbles: true })); click(back()); await wait(); ok('and Back takes the words away', find.value === '' && q('#found').hidden && at() === was);
+      // a song that isn’t in the service opens in All Songs: Back is the service again
+      const id = '00000000-0000-4000-8000-000000000077'; click(key()); REMOTE.find = { songs: [{ id, num: 7, title: 'Moon over Water', at: 0 }] }; const up = REMOTE.parts.live; A.findLib([id, 0]); await wait(80);
+      ok('a song found opens on its slides, and shows nothing', document.body.dataset.ph === 'slides' && state.src.type === 'lib' && REMOTE.parts.live === up); click(back()); await wait(60);
+      ok('and Back from it is the service, at the same place', at() === was);
+      click(key()); A.findLib([id, 0]); await wait(80); A.src(['lib', 'all']); click('phTab:playlist'); await wait(); ok('a list chosen meanwhile stays', state.src.type === 'lib'); A.src(['pl', front]); await wait();
+      A.phEdit(); await wait(); ok('while items are reordered the key isn’t there', !state.phEdit || !seen(key())); if (state.phEdit) A.phEdit(); await wait();
+      state.srcMenu = true; render(); await wait(); ok('nor between the playlist’s name and the list of playlists', !seen(key())); state.srcMenu = false; render(); await wait(); ok('and it is back after', seen(key()));
+    } finally { left.style.maxHeight = ''; REMOTE.find = null; REMOTE.library = REMOTE.found = null; find.value = ''; renderFind(); find.blur(); state.cue = null; A.src(['pl', front]); state.openItem = HK(); remoteOpen('opened'); click('phTab:remote'); render(); await wait(); }
   });
   await run('The search box finds songs of the whole library', async () => {
     const find = q('#find'), orig = window.remoteSend, asked = [], was = { src: { ...state.src }, item: state.openItem, song: state.openSong, tab: document.body.dataset.ph }, onPhone = phApp();
@@ -1822,9 +2060,9 @@ r0 = refusals; s = await since(() => asRole('buttons', () => { const is = pageRo
         const asked = sends.filter(m => m.type === 'beat');
         ok('a connection that lives is asked once each time, with something that changes nothing, and kept', asked.length === 2 && asked.every(m => m.id > 0) && REMOTE.socket === ws && !made.length && REMOTE.status === 'on'); }
       for (const type of ['visibilitychange', 'online', 'pageshow']) { await until(() => !REMOTE.waiting.size); await wait(100); const ws = dead(); REMOTE.lastBeat = Date.now(); wake(type); const t = await took(() => back(ws), 2600);
-        ok(`a connection that died is noticed in a second and a half (${type})`, t > 1200 && t < 2300 && ws.readyState === 3 && one()); }
+        ok(`a connection that died is noticed in a second and a half (${type})`, t > 1200 && t < 2300 && ws.readyState === 3 && one()); await until(() => back(ws)); }      // one noticed late is red here, and not in what comes after
       { // the app stands still: the connection answers, a Next sent does not
-        const ws = REMOTE.socket; let said = null; ws.send = text => { if (JSON.parse(text).type === 'beat') Real.prototype.send.call(ws, text); };
+        await until(() => !REMOTE.waiting.size); await wait(100); const ws = REMOTE.socket; let said = null; ws.send = text => { if (JSON.parse(text).type === 'beat') Real.prototype.send.call(ws, text); };
         remoteSend(['next'], true).then(r => { said = r; }); wake(); await wait(3300);
         ok('an app that stands still keeps its phones, and a Next sent isn’t said to have failed', REMOTE.socket === ws && !made.some(x => x.shutOut) && said === null && REMOTE.status === 'on');
         delete ws.send; for (const [id, done] of REMOTE.waiting) { done({ ok: true, text: 'Done.' }); REMOTE.waiting.delete(id); } }
