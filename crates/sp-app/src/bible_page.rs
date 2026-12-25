@@ -892,7 +892,7 @@ fn history(ui: &mut egui::Ui, page: &mut BiblePage, live: Option<usize>) -> Opti
         page.history.clear();
         page.history_changed = true;
     }
-    page.read_soon(&to_read, ui.ctx());
+    page.read_soon(&to_read);
     let (passage, kept_in) = chosen?;
     // Kept as it was on screen, in its numbering; the field says it in the operator's language.
     page.found.clear();
@@ -1566,12 +1566,12 @@ mod tests {
         let wait = |page: &mut BiblePage| {
             let began = std::time::Instant::now();
             while page.read_ahead.is_some() && began.elapsed() < std::time::Duration::from_secs(30) {
-                page.keep_read_ahead(&ctx);
+                page.keep_read_ahead();
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
         };
         // The Bible in use is being read, as when the app starts.
-        page.read_ahead(&ctx);
+        page.read_ahead();
         let words = drawn(&mut page);
         assert!(words.contains(&"Romans 14:24".to_owned()), "{words:?}");
         assert_eq!(read(&page), Vec::<String>::new(), "none read by the drawing");
