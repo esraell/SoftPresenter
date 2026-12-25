@@ -11480,7 +11480,10 @@ fn new_presentations_words_slides_and_audio_tracks_are_made_in_one_step() {
     assert!(copy.ok(&["song", "text", "River"]).text.contains("Flow on"));
     copy.ok(&["undo"]);
     assert!(!copy.ok(&["song", "text", "River"]).text.contains("Flow on"));
-    copy.refused(&["song", "words", "River", &"la ".repeat(12 * 1024)], "32 KB at most");
+    // (Windows itself takes no command line this long.)
+    if cfg!(not(windows)) {
+        copy.refused(&["song", "words", "River", &"la ".repeat(12 * 1024)], "32 KB at most");
+    }
 
     // A slide with no words: empty, or showing a media bin item.
     copy.ok(&["media", "add", &picture.to_string_lossy()]);
