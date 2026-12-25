@@ -843,7 +843,8 @@ fn history(ui: &mut egui::Ui, page: &mut BiblePage, live: Option<usize>) -> Opti
             let name = match in_use.first() {
                 None => entry.passage.clone(),
                 Some(lead) => {
-                    let counted = kept_in.as_ref().map_or((*lead).into(), |kept_in| kept_in.among(&in_use));
+                    let counted =
+                        kept_in.as_ref().map_or((*lead).into(), |kept_in| kept_in.among(&entry.passage, &in_use));
                     crate::bible::named_in(&entry.passage, counted, &language, &in_use, true)
                 }
             };

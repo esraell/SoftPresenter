@@ -32,8 +32,8 @@ pub struct SavedPassage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub numbering: Option<String>,
     /// The Bible `lookup` is counted in, by its short name for files: one may have a few chapters
-    /// in another numbering (Segond's Exodus 22). None (a file from before, or when no Bible in use
-    /// was numbered so) for the first in use of that numbering.
+    /// in another numbering (Segond's Exodus 22). `-` for that numbering alone. None (a file from
+    /// before) for the Bible in use that names the book so (`bible::KeptIn`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub counted_by: Option<String>,
     pub rows: Vec<SavedRow>,

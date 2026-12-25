@@ -236,6 +236,14 @@ const ORIGINAL_AGAINST_ENGLISH: &[Pair] = &[
 /// there, and the rest in 22:42.
 const KINGS_22: Between = Between::Longer(43, 42);
 
+/// Chapters the Bibles of a numbering end otherwise than its table does: their last verses.
+const ENDS: &[(Numbering, &str, u16, u16)] = &[
+    (Numbering::English, "REV", 12, 17),
+    (Numbering::Synodal, "JOS", 24, 36),
+    (Numbering::Synodal, "PRO", 4, 29),
+    (Numbering::Synodal, "PRO", 13, 26),
+];
+
 /// What a verse is counted in: a Bible, or a way of numbering when no Bible of it is at hand.
 #[derive(Clone, Copy)]
 pub struct Counted<'a> {
@@ -244,9 +252,11 @@ pub struct Counted<'a> {
 }
 
 impl<'a> Counted<'a> {
-    /// A way of numbering, as the first of these Bibles that is numbered so has it.
+    /// A way of numbering, with the first of these Bibles that has every chapter in it, if one has:
+    /// a Bible with chapters in another way counts only what is counted in itself.
     pub fn among(numbering: Numbering, bibles: &[&'a Bible]) -> Counted<'a> {
-        Counted { numbering, bible: bibles.iter().copied().find(|bible| bible.info.numbering == numbering) }
+        let whole = |bible: &&Bible| bible.info.numbering == numbering && bible.apart.is_empty();
+        Counted { numbering, bible: bibles.iter().copied().find(whole) }
     }
 
     /// Its way of numbering, but for the chapters its Bible has in another.
@@ -296,7 +306,14 @@ impl<'a> Counted<'a> {
     /// it lacks the chapter.
     pub fn last_verse(self, book: usize, chapter: u16) -> u16 {
         match self.bible.map_or(0, |bible| bible.last_verse(book, chapter)) {
-            0 => self.numbering.last_verse(book, chapter),
+            0 => {
+                let here = |end: &&(Numbering, &str, u16, u16)| {
+                    end.0 == self.numbering
+                        && BOOKS.get(book).is_some_and(|book| book.code == end.1)
+                        && end.2 == chapter
+                };
+                ENDS.iter().find(here).map_or_else(|| self.numbering.last_verse(book, chapter), |end| end.3)
+            }
             last => last,
         }
     }

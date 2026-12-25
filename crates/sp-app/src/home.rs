@@ -1873,7 +1873,7 @@ impl BiblePage {
         let choices = self.choices_for(&rows)?;
         // Its numbers as they were counted when it was kept, as its first translation has them.
         let in_use: Vec<&sp_bible::Bible> = choices.iter().map(|choice| choice.bible.as_ref()).collect();
-        let counted = saved.kept_in().map_or(in_use[0].into(), |kept_in| kept_in.among(&in_use));
+        let counted = saved.kept_in().map_or(in_use[0].into(), |kept_in| kept_in.among(&saved.lookup, &in_use));
         let lookup = crate::bible::renumbered(&saved.lookup, counted, &in_use);
         let range = crate::bible::range_typed(&lookup, &choices)?;
         let mut asking = asking(&mut self.splits);
@@ -2340,20 +2340,18 @@ impl BiblePage {
         self.open_in(lookup, Some(language), live);
     }
 
-    /// The Bible in use whose numbers a reference typed this way is read in: the first of the
-    /// numbering of the language typed (see `bible::numbering_of`), else the first Bible.
-    pub fn counted_in(&mut self, typed: &str) -> Option<std::sync::Arc<sp_bible::Bible>> {
+    /// How many chapters the book of a reference typed this way has, and its first chapter how many
+    /// verses, by what the reference is read in (see `bible::numbering_of`).
+    pub fn typed_lengths(&mut self, typed: &str) -> Option<(u16, u16)> {
         let bibles = self.bibles_in_use();
-        let lead = bibles.first()?.clone();
         let in_use: Vec<&sp_bible::Bible> = bibles.iter().map(|bible| bible.as_ref()).collect();
-        let said = sp_bible::read_reference(typed, &lead.info.language).map(|r| r.languages).unwrap_or_default();
+        let lead = *in_use.first()?;
+        let reference = sp_bible::read_reference(typed, &lead.info.language).ok()?;
         let (_, languages) = self.in_use();
-        let Some(typed_in) = crate::bible_language::typed_bible(&said, &self.session_language(), &languages).1 else {
-            return Some(lead);
-        };
-        let counted = crate::bible::numbering_of(&typed_in, &in_use).bible();
-        let is_it = |bible: &sp_bible::Bible| counted.is_some_and(|counted| std::ptr::eq(counted, bible));
-        Some(bibles.iter().find(|bible| is_it(bible)).cloned().unwrap_or(lead))
+        let typed_in = crate::bible_language::typed_bible(&reference.languages, &self.session_language(), &languages).1;
+        let counted = typed_in.map_or(lead.into(), |language| crate::bible::numbering_of(&language, &in_use));
+        let start = reference.range.start;
+        Some((counted.chapter_count(start.book), counted.last_verse(start.book, start.chapter)))
     }
 
     /// The place of the passage shown's slides among the slides made for it: its verses among
@@ -2671,7 +2669,7 @@ impl BiblePage {
             let lookup = match (&typed_in, &keep) {
                 (Some(_), _) => crate::bible::renumbered(&self.lookup, from, &in_use),
                 (None, Keep::As(name, kept_in)) => {
-                    let counted = kept_in.as_ref().map_or(first, |kept_in| kept_in.among(&in_use));
+                    let counted = kept_in.as_ref().map_or(first, |kept_in| kept_in.among(name, &in_use));
                     crate::bible::renumbered(name, counted, &in_use)
                 }
                 _ => self.lookup.clone(),
