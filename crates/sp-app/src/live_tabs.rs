@@ -301,7 +301,21 @@ const GAP: f32 = 7.0;
 const CARD_GAP: f32 = 10.0;
 /// The face of a card's name.
 fn name_font() -> FontId {
-    semibold(13.0)
+    semibold(NAME_SIZE)
+}
+const NAME_SIZE: f32 = 13.0;
+
+/// Whether every word of `name` is whole in a row `width` wide.
+fn words_whole(ui: &egui::Ui, name: &str, font: &FontId, width: f32) -> bool {
+    name.split_whitespace().all(|word| spaced(ui, word, font.clone(), TEXT, 0.0).size().x + 0.5 <= width)
+}
+
+/// A card's name in `width`, in at most `rows` rows, which part between its words only. With a word
+/// too long for a row it is one row, cut short with "…"; whatever is cut, the card says whole on
+/// hover (`Hint::full_name_and_hint`).
+fn card_name(ui: &egui::Ui, name: &str, font: FontId, width: f32, rows: usize) -> Arc<egui::Galley> {
+    let rows = if words_whole(ui, name, &font, width) { rows } else { 1 };
+    fitted(ui, name, font, TEXT, width, rows)
 }
 
 /// How tall a card grows for a second line of words (a message's, a Translation screen's), and
@@ -340,7 +354,12 @@ const NAME_LINE_APART: f32 = 4.0;
 /// cards of a tab are alike. Its contents ask [`card_lines`] where the two lines are.
 fn name_line(ui: &egui::Ui, card: kit::Card, taken: f32) -> (kit::Card, bool) {
     let above = card.head_width(ui.available_width()) - taken < NAME_LEAST;
-    (if above { card.tall(kit::CARD_TALL + NAME_LINE + NAME_LINE_APART) } else { card }, above)
+    (name_over(card, above), above)
+}
+
+/// `card`, a line taller where its name stands over its keys (`above`).
+fn name_over(card: kit::Card, above: bool) -> kit::Card {
+    if above { card.tall(kit::CARD_TALL + NAME_LINE + NAME_LINE_APART) } else { card }
 }
 
 /// The two lines of a card's `row`: the name's, with the ⋯ key at its end, and the one its
@@ -490,41 +509,47 @@ fn timers_tab(ui: &mut egui::Ui, state: &mut HomeState) {
     let day = timers::seconds_into_day();
     let form = state.clock.known().clone();
     let mut asked = None;
-    // What a timer's row holds beside its name: the readout, the three keys and the gaps.
-    let taken = timer_readout_wide(ui) + 34.0 + 34.0 + 26.0 + 4.0 * TIMER_GAP;
+    let row = kit::Card::new(egui::Id::unique("timer cards")).lamp(None).head_width(ui.available_width());
+    let shape = timer_shape(ui, row, state.timers.iter().map(|timer| timer.name.as_str()));
     for index in 0..state.timers.len() {
         let timer = &state.timers[index];
         let id = timer.id;
         let card_id = egui::Id::unique(("timer card", id));
         let card = kit::Card::new(card_id).open(state.timer_open == Some(id)).lamp(timer.running().then_some(kit::OK));
-        let (card, above) = name_line(ui, card, taken);
+        let card = name_over(card, shape.above);
         let shown = card.show_with_underlay(
             ui,
             &mut (),
             |ui, row, ()| {
-                let [reset, _, _] = timer_keys(row, above);
+                let [reset, _, _] = timer_keys(row, shape);
                 carry_card(
                     ui,
-                    row.with_max_x(reset.min.x - TIMER_GAP),
+                    row.with_max_x(reset.min.x - shape.gap),
                     egui::Id::unique(("timer carried", id)),
                     crate::home::CardDrag::Timer(id),
                     &timer.name,
                 );
             },
-            |ui, row, ()| timer_head(ui, row, above, card_id, timer, now, day),
+            |ui, row, ()| timer_head(ui, row, shape, card_id, timer, now, day),
             |ui, ()| timer_settings(ui, timer, &form, pending == Some(id)),
         );
         // A click on the card alone folds its settings out or away (the later clicks of a
         // double-click change nothing: the kit sees to that).
         let toggled = shown.toggled();
-        let head = shown.head.on_hover_cursor(egui::CursorIcon::PointingHand).hint(t(
+        let (cut, action) = shown.inner;
+        let hint = t(
             "quickhelp.tools.timer.card",
             "Open this timer's settings under the card, or fold them away. Dragged onto a slide, the timer starts when that slide goes on screen.",
-        )).status(timer.describe(&form));
+        );
+        let head = shown
+            .head
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .full_name_and_hint(hint, cut.then_some(timer.name.as_str()))
+            .status(timer.describe(&form));
         if numbered_at(ui, &state.numbers, head.rect, index) {
             asked = Some((index, TimerAsk::Toggle));
         }
-        if let Some(action) = shown.inner {
+        if let Some(action) = action {
             asked = Some((index, action));
         }
         if toggled {
@@ -604,39 +629,81 @@ fn timers_tab(ui: &mut egui::Ui, state: &mut HomeState) {
 
 const TIMER_GAP: f32 = 8.0;
 
+/// How the cards of the Timers tab are laid out, all of them alike.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct TimerShape {
+    /// The name has a line of its own over the keys ([`card_lines`]).
+    above: bool,
+    /// The room between the parts of the row.
+    gap: f32,
+    /// The room round the readout's figures, both sides together.
+    round: f32,
+    /// The size of the name.
+    name: f32,
+}
+
+/// The shape for timers called `names`, whose rows are `row` wide: the first of these in which no
+/// word of any name is broken or cut, so that no card is taller than the names need. As the design
+/// has it; then with the parts of the row closer together, and the names a little smaller, down to
+/// 11 points; then with the names on a line of their own. A word too long even for that line decides
+/// nothing: its name is cut short. In a column too narrow for names beside the keys ([`NAME_LEAST`])
+/// they always have that line.
+fn timer_shape<'a>(ui: &egui::Ui, row: f32, names: impl Iterator<Item = &'a str>) -> TimerShape {
+    let design = TimerShape { above: false, gap: TIMER_GAP, round: 20.0, name: NAME_SIZE };
+    let over = TimerShape { above: true, ..design };
+    // What a row has for the name beside the readout and the three keys.
+    let beside = |shape: TimerShape| row - timer_readout_wide(ui, shape) - 34.0 - 34.0 - 26.0 - 4.0 * shape.gap;
+    if beside(design) < NAME_LEAST {
+        return over;
+    }
+    let own_line = row - 26.0 - over.gap;
+    let words: Vec<&str> = names
+        .flat_map(str::split_whitespace)
+        .filter(|word| words_whole(ui, word, &semibold(over.name), own_line))
+        .collect();
+    let close = TimerShape { gap: 5.0, round: 8.0, ..design };
+    [design, close, TimerShape { name: 12.0, ..close }, TimerShape { name: 11.0, ..close }]
+        .into_iter()
+        .find(|shape| words.iter().all(|word| words_whole(ui, word, &semibold(shape.name), beside(*shape))))
+        .unwrap_or(over)
+}
+
 /// Where a timer's keys are in its row: Reset, Start and, at the end of the name's line, the
-/// ⋯ key (`above`: the name has a line of its own, [`card_lines`]).
-fn timer_keys(row: Rect, above: bool) -> [Rect; 3] {
-    let (names, keys) = card_lines(row, above);
+/// ⋯ key.
+fn timer_keys(row: Rect, shape: TimerShape) -> [Rect; 3] {
+    let (names, keys) = card_lines(row, shape.above);
     let slot =
         |line: Rect, right, size| Rect::from_center_size(pos2(right - size / 2.0, line.center().y), vec2(size, size));
     let more = slot(names, names.max.x, 26.0);
-    let start = slot(keys, if above { keys.max.x } else { more.min.x - TIMER_GAP }, 34.0);
-    let reset = slot(keys, start.min.x - TIMER_GAP, 34.0);
+    let start = slot(keys, if shape.above { keys.max.x } else { more.min.x - shape.gap }, 34.0);
+    let reset = slot(keys, start.min.x - shape.gap, 34.0);
     [reset, start, more]
 }
 
 /// How wide a timer's readout is: always room for the minus sign of a timer running over, so
 /// turning Runs over on or off never changes the window's size.
-fn timer_readout_wide(ui: &egui::Ui) -> f32 {
-    spaced(ui, "-00:00:00", fixed(17.0), TEXT_DIM, 0.0).size().x + 20.0
+fn timer_readout_wide(ui: &egui::Ui, shape: TimerShape) -> f32 {
+    spaced(ui, "-00:00:00", fixed(17.0), TEXT_DIM, 0.0).size().x + shape.round
 }
 
+/// A timer's card: its name, its readout and its keys. Whether the name is cut short, and what was
+/// asked.
 fn timer_head(
     ui: &egui::Ui,
     row: Rect,
-    above: bool,
+    shape: TimerShape,
     card_id: egui::Id,
     timer: &Timer,
     now: Instant,
     day: u32,
-) -> Option<TimerAsk> {
-    let [reset, start, more] = timer_keys(row, above);
+) -> (bool, Option<TimerAsk>) {
+    let above = shape.above;
+    let [reset, start, more] = timer_keys(row, shape);
     let (names, keys) = card_lines(row, above);
     let y = keys.center().y;
     let time_font = fixed(17.0);
-    let wide = timer_readout_wide(ui);
-    let right = reset.min.x - TIMER_GAP;
+    let wide = timer_readout_wide(ui, shape);
+    let right = reset.min.x - shape.gap;
     // Under its name the readout starts where the name does, and gives up some of the room round
     // its figures where the row needs it.
     let readout = if above {
@@ -645,7 +712,8 @@ fn timer_head(
         Rect::from_min_size(pos2(right - wide, y - 15.0), vec2(wide, 30.0))
     };
     let (after, lines) = if above { (more.min.x, 1) } else { (readout.min.x, 2) };
-    let name = fitted(ui, &timer.name, name_font(), TEXT, after - TIMER_GAP - row.min.x, lines);
+    let name = card_name(ui, &timer.name, semibold(shape.name), after - shape.gap - row.min.x, lines);
+    let cut = name.elided;
     ui.painter().galley(pos2(row.min.x, names.center().y - name.size().y / 2.0), name, TEXT);
     kit::window(ui.painter(), readout, 6.0);
     let running = timer.running();
@@ -663,13 +731,14 @@ fn timer_head(
     let start = kit::mark_key(ui, start, egui::Id::unique(("timer start", id)), icon, 12.0, false).hint(hint);
     let more = more_key(ui, more, egui::Id::unique(("timer more", id)));
     let menu = kit::menu(&more, timer_menu).flatten();
-    if clicked_by_pointer(&start) {
+    let asked = if clicked_by_pointer(&start) {
         Some(TimerAsk::Toggle)
     } else if clicked_by_pointer(&reset) {
         Some(TimerAsk::Reset)
     } else {
         menu
-    }
+    };
+    (cut, asked)
 }
 
 /// A field of a timer's settings: the kit keeps its draft, and gives back what was typed once
@@ -1266,11 +1335,13 @@ fn messages_tab(ui: &mut egui::Ui, state: &mut HomeState) {
             |ui, message| message_settings(ui, message, focus_name),
         );
         let toggled = shown.toggled();
-        let head = shown.head.hint(t("dash.message.card.hint", "Open or close this saved message's settings."));
+        let (cut, action) = shown.inner;
+        let hint = t("dash.message.card.hint", "Open or close this saved message's settings.");
+        let head = shown.head.full_name_and_hint(hint, cut.then_some(message.name.as_str()));
         if numbered_at(ui, &state.numbers, head.rect, index) {
             asked = Some((index, MessageAsk::Show(!showing)));
         }
-        if let Some(action) = shown.inner {
+        if let Some(action) = action {
             asked = Some((index, action));
         }
         if toggled {
@@ -1320,6 +1391,8 @@ fn messages_tab(ui: &mut egui::Ui, state: &mut HomeState) {
     }
 }
 
+/// A saved message's card: its name, `sub` under it, and its keys. Whether the name is cut short, and
+/// what was asked.
 fn message_head(
     ui: &mut egui::Ui,
     row: Rect,
@@ -1328,14 +1401,15 @@ fn message_head(
     keys: &crate::key_table::KeyTable,
     sub: Arc<egui::Galley>,
     wide: f32,
-) -> Option<MessageAsk> {
+) -> (bool, Option<MessageAsk>) {
     let id = message.id;
     let (show, hide) = (t("tools.show", "Show"), t("tools.hide", "Hide"));
     let y = row.center().y;
     let more = Rect::from_center_size(pos2(row.max.x - 13.0, y), vec2(26.0, 26.0));
     let button = Rect::from_center_size(pos2(more.min.x - 8.0 - wide / 2.0, y), vec2(wide, kit::FIELD));
     let text_wide = button.min.x - 8.0 - row.min.x;
-    let name = fitted(ui, &message.name, name_font(), TEXT, text_wide, 1);
+    let name = card_name(ui, &message.name, name_font(), text_wide, 1);
+    let cut = name.elided;
     let top = y - (name.size().y + sub.size().y) / 2.0;
     let below_name = top + name.size().y;
     ui.painter().galley(pos2(row.min.x, top), name, TEXT);
@@ -1361,7 +1435,7 @@ fn message_head(
     .hint(hint);
     let more = more_key(ui, more, egui::Id::unique(("message more", id)));
     let menu = kit::menu(&more, message_menu).flatten();
-    if clicked_by_pointer(&toggle) { Some(MessageAsk::Show(!showing)) } else { menu }
+    (cut, if clicked_by_pointer(&toggle) { Some(MessageAsk::Show(!showing)) } else { menu })
 }
 
 /// The settings kept under a saved message's card. Returns true if any setting changed.
@@ -1631,14 +1705,14 @@ fn props_tab(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeState, t
             |ui, prop| prop_settings(ui, prop, show, select_name, &mut state.prop_pictures),
         );
         let toggled = shown.toggled();
-        let head = shown.head.hint(t(
-            "dash.prop.card.hint",
-            "Open or close this prop's settings. A double-click opens it in the editor.",
-        ));
+        let (cut, action) = shown.inner;
+        let hint =
+            t("dash.prop.card.hint", "Open or close this prop's settings. A double-click opens it in the editor.");
+        let head = shown.head.full_name_and_hint(hint, cut.then_some(prop.name.as_str()));
         if numbered_at(ui, &state.numbers, head.rect, index) {
             asked = Some((index, PropAsk::Show(!showing)));
         }
-        if let Some(action) = shown.inner {
+        if let Some(action) = action {
             asked = Some((index, action));
         }
         if toggled {
@@ -1693,7 +1767,7 @@ fn prop_key_wide(ui: &egui::Ui) -> f32 {
 
 /// A prop's card: its picture, its name with how long it stays under it, Show and the ⋯ key.
 /// With the name on a line of its own (`above`, [`card_lines`]) how long it stays is said between
-/// the picture and Show, in two rows.
+/// the picture and Show, in two rows. Whether the name is cut short, and what was asked.
 fn prop_head(
     ui: &mut egui::Ui,
     row: Rect,
@@ -1701,7 +1775,7 @@ fn prop_head(
     thumb: &mut Thumb,
     prop: &crate::props::Prop,
     showing: bool,
-) -> Option<PropAsk> {
+) -> (bool, Option<PropAsk>) {
     let id = prop.id;
     let (names, keys) = card_lines(row, above);
     let y = keys.center().y;
@@ -1722,14 +1796,15 @@ fn prop_head(
     );
     let sub = fitted(ui, &words, FontId::proportional(12.0), TEXT_FAINT, room, if above { 2 } else { 1 });
     let (name_at, sub_at, name) = if above {
-        let name = fitted(ui, &prop.name, name_font(), TEXT, more.min.x - 8.0 - row.min.x, 1);
+        let name = card_name(ui, &prop.name, name_font(), more.min.x - 8.0 - row.min.x, 1);
         let name_at = pos2(row.min.x, names.center().y - name.size().y / 2.0);
         (name_at, pos2(left, y - sub.size().y / 2.0), name)
     } else {
-        let name = fitted(ui, &prop.name, name_font(), TEXT, room, 1);
+        let name = card_name(ui, &prop.name, name_font(), room, 1);
         let top = y - (name.size().y + sub.size().y) / 2.0;
         (pos2(left, top), pos2(left, top + name.size().y), name)
     };
+    let cut = name.elided;
     ui.painter().galley(name_at, name, TEXT);
     ui.painter().galley(sub_at, sub, TEXT_FAINT);
 
@@ -1749,7 +1824,7 @@ fn prop_head(
     .hint(hint);
     let more = more_key(ui, more, egui::Id::unique(("prop more", id)));
     let menu = kit::menu(&more, prop_card_menu).flatten();
-    if clicked_by_pointer(&toggle) { Some(PropAsk::Show(!showing)) } else { menu }
+    (cut, if clicked_by_pointer(&toggle) { Some(PropAsk::Show(!showing)) } else { menu })
 }
 
 /// What a prop's fold did: whether a setting changed, whether the editor was asked for, and
@@ -2444,18 +2519,20 @@ fn macros_tab(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeState) 
         } else {
             steps.iter().map(|(words, _)| words.as_str()).collect::<Vec<_>>().join("\n")
         };
+        let (cut, action) = shown.inner;
+        let hint = t(
+            "dash.macro.card.hint",
+            "Open or close this macro's settings. Dragged onto a slide, it runs when that slide goes on screen.",
+        );
         let head = shown
             .head
             .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .hint(t(
-                "dash.macro.card.hint",
-                "Open or close this macro's settings. Dragged onto a slide, it runs when that slide goes on screen.",
-            ))
+            .full_name_and_hint(hint, cut.then_some(made.name.as_str()))
             .status(summary);
         if numbered_at(ui, &state.numbers, head.rect, index) {
             asked = Some((index, MacroAsk::Run));
         }
-        if let Some(action) = shown.inner {
+        if let Some(action) = action {
             asked = Some((index, action));
         }
         if let Some(action) = kit::context_menu(&head, |ui| macro_menu(ui, made)).flatten() {
@@ -2518,6 +2595,8 @@ fn macro_keys(row: Rect, run_width: f32) -> (Rect, Rect) {
     (run, more)
 }
 
+/// A macro's card: its name with the key that runs it, how many steps it has, and its keys. Whether
+/// the name is cut short, and what was asked.
 fn macro_head(
     ui: &mut egui::Ui,
     row: Rect,
@@ -2525,14 +2604,15 @@ fn macro_head(
     made: &crate::macros::Macro,
     run_word: &str,
     run_width: f32,
-) -> Option<MacroAsk> {
+) -> (bool, Option<MacroAsk>) {
     let (run, more) = macro_keys(row, run_width);
     let text_width = run.min.x - 8.0 - row.min.x;
     // The key that runs it (Settings › Keys), beside its name.
     let runs = KeyAction::RunMacro(made.id);
     let key = crate::keys::action_tag(state, runs);
     let key_wide = key.as_ref().map_or(0.0, |key| crate::keys::tag_width(ui.painter(), key) + KEY_TAG_GAP);
-    let name = fitted(ui, &made.name, name_font(), TEXT, text_width - key_wide, 1);
+    let name = card_name(ui, &made.name, name_font(), text_width - key_wide, 1);
+    let cut = name.elided;
     let steps = tn("tools.macro.steps", made.actions.len() as u64, "{n} step", "{n} steps", &[]);
     let said = if made.on_startup {
         tf("tools.macro.steps.at_start", "{steps} \u{b7} when SoftPresenter opens", &[("steps", &steps)])
@@ -2554,7 +2634,7 @@ fn macro_head(
         .hint(crate::keys::action_hint(&state.keys, t("tools.macro.run.hint", "Run this macro now"), runs));
     let more = more_key(ui, more, egui::Id::unique(("macro more", id)));
     let menu = kit::menu(&more, |ui| macro_menu(ui, made)).flatten();
-    if clicked_by_pointer(&run) { Some(MacroAsk::Run) } else { menu }
+    (cut, if clicked_by_pointer(&run) { Some(MacroAsk::Run) } else { menu })
 }
 
 fn macro_name_and_colour(
@@ -3721,7 +3801,8 @@ fn voxlive_tab(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeState)
             .filter(|about| !about.is_empty())
             .map(|about| fitted(ui, &about, FontId::proportional(12.0), TEXT_FAINT, text_wide, 1));
         let under = sub.as_ref().map_or(0.0, |sub| sub.size().y);
-        let (name, tall) = two_line_card(under, |rows| fitted(ui, &group.name, name_font(), TEXT, text_wide, rows));
+        let (name, tall) = two_line_card(under, |rows| card_name(ui, &group.name, name_font(), text_wide, rows));
+        let cut = name.elided;
         let shown = card.tall(tall).show(
             ui,
             state,
@@ -3756,7 +3837,7 @@ fn voxlive_tab(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeState)
         // Return and Space are for the show. A pointer click or the card's number puts its
         // captions on, and only the key takes them off.
         let clicked = clicked_by_pointer(&shown.head);
-        let head = shown.head.hint(show_hint);
+        let head = shown.head.full_name_and_hint(show_hint, cut.then_some(group.name.as_str()));
         let picked = numbered_at(ui, &state.numbers, head.rect, index);
         if !on {
             if clicked {
@@ -4387,6 +4468,147 @@ mod tests {
                     }
                 }
             });
+        }
+    }
+
+    /// The sizes and heights of the tab's cards called `names`, in a column `wide` across, each name
+    /// checked: its rows part between words, and it is whole unless it is `too_long`.
+    fn names_in_rows(
+        ctx: &egui::Context,
+        state: &mut HomeState,
+        wide: f32,
+        cards: &[(egui::Id, &str)],
+        too_long: Option<&str>,
+    ) -> (Vec<f32>, Vec<f32>) {
+        let texts = laid(ctx, &show(), state, wide);
+        let (mut sizes, mut talls) = (Vec::new(), Vec::new());
+        for (card, name) in cards {
+            let plate = ctx.read_response(card.with("card")).expect("drawn").rect;
+            let (said, at) = texts
+                .iter()
+                .find(|(said, at)| said.text() == *name && plate.contains(at.center()))
+                .unwrap_or_else(|| panic!("{name}, {wide} wide: on its card"));
+            let rows: Vec<String> = said.rows.iter().map(|row| row.text()).collect();
+            let what = format!("{name}, {wide} wide: {rows:?}");
+            for two in rows.windows(2) {
+                let (over, under) = (two[0].trim_end(), two[1].trim_start().trim_end_matches('\u{2026}'));
+                assert!(name.contains(&format!("{over} {under}")), "{what}: broken inside a word");
+            }
+            assert_eq!(said.elided, too_long == Some(*name), "{what}");
+            assert!(!said.elided || (rows.len() == 1 && rows[0].ends_with('\u{2026}')), "{what}: cut in one row");
+            assert!(plate.contains_rect(*at), "{what}: {at:?} in {plate:?}");
+            sizes.push(said.job.sections[0].format.font_id.size);
+            talls.push(plate.height());
+        }
+        assert!(talls.iter().all(|tall| *tall == talls[0]), "{wide} wide: equally tall: {talls:?}");
+        (sizes, talls)
+    }
+
+    /// No name breaks inside a word: a timer's cards are all laid out as their longest word needs,
+    /// equally tall and with their names in one size, not under 11 points. The usual names of a service
+    /// stand beside the time in the usual column, in the card's usual height; one with a longer word has
+    /// a line of its own; and a word longer than that line is cut short, and makes no card taller.
+    #[test]
+    fn a_timers_name_never_breaks_inside_a_word() {
+        let english = ["Announcements", "Communion", "Offering", "Kids check-in", "Second service"];
+        let german = ["Abendmahl", "Ank\u{fc}ndigungen", "Kollekte", "Zweiter Gottesdienst"];
+        let russian = ["Объявления", "Причастие", "Пожертвование", "Второе служение"];
+        let short = ["Offering", "Sermon", "Kids check-in"];
+        let endless = "Donaudampfschifffahrtselektrizit\u{e4}tenhauptbetriebswerkbauunterbeamter";
+        let one_line = kit::CARD_TALL;
+        let two_lines = kit::CARD_TALL + NAME_LINE + NAME_LINE_APART;
+        // Each list, how tall its cards are in the usual column, and the sizes its names may have.
+        for (names, tall, size) in [
+            (&short[..], one_line, Some(NAME_SIZE)),
+            (&["Communion", "Offering"][..], one_line, Some(NAME_SIZE)),
+            (&english[..], one_line, None),
+            (&german[..], one_line, None),
+            (&russian[..], one_line, None),
+            (&["Предупреждение", "Offering"][..], two_lines, Some(NAME_SIZE)),
+            (&[endless, "Offering"][..], one_line, Some(NAME_SIZE)),
+        ] {
+            let ctx = crate::studio::tests::styled();
+            let mut state = HomeState::default();
+            state.timers.extend(names.iter().map(|name| Timer::new((*name).to_owned())));
+            let cards: Vec<_> = state
+                .timers
+                .iter()
+                .zip(names)
+                .map(|(timer, name)| (egui::Id::unique(("timer card", timer.id)), *name))
+                .collect();
+            let too_long = names.contains(&endless).then_some(endless);
+            let usual = crate::studio::RIGHT_WIDTH - 2.0 * crate::small_window::RIGHT_INSET;
+            for wide in tab_widths(&ctx) {
+                let (sizes, talls) = names_in_rows(&ctx, &mut state, wide, &cards, too_long);
+                assert!(sizes.iter().all(|size| *size == sizes[0] && *size >= 11.0), "{names:?}: {sizes:?}");
+                if wide == usual {
+                    assert_eq!(talls[0], tall, "{names:?}");
+                    assert!(size.is_none_or(|size| size == sizes[0]), "{names:?}: {sizes:?}");
+                }
+            }
+        }
+    }
+
+    /// A Translation screen's name, which may take two rows, breaks between words only too.
+    #[test]
+    fn a_translation_screens_name_never_breaks_inside_a_word() {
+        let names = ["Gemeindeversammlungssaal\u{fc}bertragung im Untergeschoss", "Hall two"];
+        let screens: Vec<_> = names
+            .iter()
+            .enumerate()
+            .map(|(at, name)| crate::voxlive::Screen {
+                id: format!("abc234{at}"),
+                name: (*name).to_owned(),
+                url: format!("https://voxlive.app/listen/grace/screen/abc234{at}"),
+                ..Default::default()
+            })
+            .collect();
+        let show = sp_engine::Show::new(vec![Arc::new(crate::voxlive::item(&screens))]);
+        let ctx = crate::studio::tests::styled();
+        let mut state = HomeState { voxlive_slot: Some(0), live_tab: 6, ..HomeState::default() };
+        state.voxlive.screens = screens;
+        for wide in tab_widths(&ctx) {
+            let texts = laid(&ctx, &show, &mut state, wide);
+            for name in names {
+                let (said, _) = texts.iter().find(|(said, _)| said.text().contains(name)).expect("its name");
+                let rows: Vec<String> = said.rows.iter().map(|row| row.text()).collect();
+                for two in rows.windows(2) {
+                    let (over, under) = (two[0].trim_end(), two[1].trim_start().trim_end_matches('\u{2026}'));
+                    assert!(said.text().contains(&format!("{over} {under}")), "{wide} wide: {rows:?}");
+                }
+            }
+        }
+    }
+
+    /// The name of a timer, a message, a prop or a macro that is cut short on its card shows whole on
+    /// hover, with Quick Help off; a name that is whole shows nothing.
+    #[test]
+    fn a_cards_name_that_is_cut_short_shows_whole_on_hover() {
+        let long = "Countdown to the evening service in the small hall downstairs, with the choir";
+        let show = show();
+        for tab in 0..4 {
+            let ctx = crate::studio::tests::styled();
+            ctx.all_styles_mut(|style| style.interaction.tooltip_delay = 0.0);
+            let mut state = HomeState { live_tab: tab, ..HomeState::default() };
+            for name in [long, "Logo"] {
+                match tab {
+                    0 => state.timers.push(Timer::new(name.to_owned())),
+                    1 => state.messages.push(Message::new(name.to_owned())),
+                    2 => state.props.push(crate::props::Prop::new(name.to_owned())),
+                    _ => state.macros.push(crate::macros::Macro::new(name.to_owned())),
+                }
+            }
+            for (name, times) in [(long, 2), ("Logo", 1)] {
+                frame(&ctx, &show, &mut state, vec![], next(&ctx));
+                let texts = frame(&ctx, &show, &mut state, vec![], next(&ctx));
+                let at = texts.iter().find(|(said, _)| said == name).expect("on its card").1;
+                let on_it = pos2(at.min.x + 10.0, at.center().y);
+                point(&ctx, &show, &mut state, on_it, false);
+                // (A moment at rest, for the tip to come.)
+                let texts = (0..4).map(|_| frame(&ctx, &show, &mut state, vec![], next(&ctx))).last().expect("drawn");
+                let said = texts.iter().filter(|(said, _)| said == name).count();
+                assert_eq!(said, times, "tab {tab}: {name}: {texts:?}");
+            }
         }
     }
 

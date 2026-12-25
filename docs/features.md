@@ -1992,7 +1992,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   to clear a layer, show or hide a message or prop, run a macro, start or stop announcements,
   or use the live video controls. The show's own shortcuts still work.
 - **Timers** count down, count down to a time of day, or count up. Each card shows its name
-  and a window with its time. The lamp and the time turn green while the timer runs. The card
+  and a window with its time. A name never breaks inside a word: for a long word all the cards
+  set their names a little smaller, and for a longer one on a line over the keys. A name cut
+  short shows whole on hover, as on the cards of the other tabs. The lamp and the time turn green while the timer runs. The card
   has Reset and Start or Stop keys, and ⋯ offers Duplicate and Delete. A duplicate starts
   stopped at its beginning. Click the card to open its settings or fold them away. Opening
   another card closes the first. The + makes a timer at once and selects its name for typing.
