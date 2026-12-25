@@ -10186,12 +10186,22 @@ impl App {
         (next, made_with)
     }
 
+    /// How high a Bible slide's small letters must be for the last row ([`screens::letters_needed`]).
+    fn letters_needed(&self) -> Option<f32> {
+        let state = &self.running.as_ref()?.home_state;
+        let main = self.theme_for_bible.id;
+        let own = |id: Uuid| id != main && self.theme_arcs.iter().any(|theme| theme.id == id);
+        screens::letters_needed(&state.screens, &state.screen_shapes, own)
+    }
+
     /// Splits the Bible passages in their places again where that has come to be due
     /// ([`split_passages_again`]), and tells the screens (the slide after the one on screen may be
     /// another) and the pages.
     fn split_long_passages(&mut self) {
+        let letters = self.letters_needed();
         let Some(running) = self.running.as_mut() else { return };
         let state = &mut running.home_state;
+        state.bible.splits.letters_changed(letters, Instant::now());
         if let Some(at) = state.bible.splits.rested(Instant::now()) {
             repaints::wake_at(&mut running.next_repaint, at, repaints::Timer::Template);
         }
@@ -17391,6 +17401,7 @@ impl App {
                 Placed::Nothing(_) => None,
             })
             .collect();
+        home_state.screen_shapes.note(&list, &home_state.screen_sizes, &displays);
         // A screen switched off on NDI or a DeckLink output sends black: it isn't going out.
         for (screen, (doing, shown)) in list.iter().zip(home_state.screen_status.iter_mut()) {
             if screen.sends_while_off() && *shown {
@@ -21243,6 +21254,11 @@ impl App {
                     self.apply(vec![Command::SetOutputEnabled(false)]);
                 }
                 self.sync_screens(el);
+                // Known before the first passage is opened.
+                let letters = self.letters_needed();
+                if let Some(running) = self.running.as_mut() {
+                    running.home_state.bible.splits.set_letters(letters);
+                }
                 // macOS says when the displays change (a display plugged out, say): the screens'
                 // windows are dealt with before anyone sees them out of place.
                 #[cfg(target_os = "macos")]

@@ -1,13 +1,14 @@
 //! Splits a Bible passage into slides its words fit on, as they are drawn there.
 //!
 //! Whether words fit is said by [`sp_render::words_overflow`], the one rule, asked with the main
-//! theme's Bible template and with the words no smaller than [`READABLE`] of their size there.
+//! theme's Bible template and with the words no smaller than the last row can read them, or where
+//! no screen's room has been measured, than [`READABLE`] of their size there ([`SplitBy`]).
 //! Verses are kept whole while they fit; a verse that doesn't fit alone is cut at the end of a
 //! sentence, else at a comma or the like, else between two words, and into as many parts in every
 //! translation, so they stay side by side.
 //!
 //! Setting words takes too long for the window's thread, so a thread of its own measures, with
-//! fonts of its own, and what it found is kept until the template changes. Opening a passage
+//! fonts of its own, and what it found is kept until what they are split by changes. Opening a passage
 //! waits for it a moment ([`Splits::opening`]); a passage it is late for is made as if it all
 //! fitted, and split when the answer has come (`BiblePage::split_again`).
 
@@ -18,15 +19,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
-use sp_model::{Scaling, Slide, Theme};
+use sp_model::{BoxStyle, Scaling, Slide, Theme};
 use sp_render::Fonts;
 
 use crate::bible::Making;
 use crate::repaints::WakeLoop;
 
 /// The smallest a passage's words are made to fit their box before it is split, as a share of
-/// the size the template gives them: 0.0 splits only what would spill at the template's own
-/// smallest size.
+/// the size the template gives them, while nothing says how large the last row needs them.
 pub const READABLE: f32 = 0.7;
 
 /// The most slides one verse is cut into.
@@ -218,15 +218,43 @@ pub fn part_of<'a>(words: &'a str, cuts: &[usize], part: usize) -> &'a str {
     words.get(from..to).unwrap_or(words).trim()
 }
 
+/// What passages are split by.
+#[derive(Clone)]
+pub struct SplitBy {
+    /// The theme Bible slides are drawn with.
+    pub theme: Arc<Theme>,
+    /// How high small letters must be for the last row to read them, in slide units
+    /// (`screens::letters_needed`).
+    pub letters: Option<f32>,
+}
+
+impl SplitBy {
+    /// Whether passages are split alike by both: the Bible templates are the same, and the last
+    /// row's letters.
+    fn is_alike(&self, other: &SplitBy) -> bool {
+        self.letters == other.letters && splits_alike(&self.theme, &other.theme)
+    }
+
+    /// The theme a split measures with. A font whose small letters can't be measured is
+    /// kept to [`READABLE`].
+    fn measured(&self, fonts: &mut Fonts) -> Theme {
+        measured(&self.theme, &mut |style| {
+            let read = self.letters.and_then(|letters| Some(letters / sp_render::small_letter(fonts, style)?));
+            read.unwrap_or(style.size.max(1.0) * READABLE)
+        })
+    }
+}
+
 /// The theme as a split measures with it: words that shrink to fit are set once, at the smallest
 /// size they may come to, so `words_overflow` says whether they fit at that size or a larger one.
-/// Words that keep their size, or scroll, are as they are.
-fn measured(theme: &Theme, readable: f32) -> Theme {
+/// `least` says that size for a box, kept between the smallest and the full size the template
+/// gives it. Words that keep their size, or scroll, are as they are.
+fn measured(theme: &Theme, least: &mut dyn FnMut(&BoxStyle) -> f32) -> Theme {
     let mut theme = theme.clone();
     for style in theme.templates.iter_mut().flat_map(|template| &mut template.boxes) {
         if matches!(style.scaling, Scaling::TextDown | Scaling::TextUpOrDown) {
             let size = style.size.max(1.0);
-            let least = (size * readable).max(style.min_size).min(size);
+            let least = least(style).max(style.min_size).min(size);
             let share = least / size;
             style.size = least;
             style.min_size = least;
@@ -250,7 +278,7 @@ struct Job {
     key: Key,
     look: u64,
     making: Making,
-    theme: Arc<Theme>,
+    by: SplitBy,
 }
 
 struct Answer {
@@ -272,7 +300,7 @@ struct Measurer {
 }
 
 impl Measurer {
-    fn start(readable: f32, wake: WakeLoop) -> Option<Measurer> {
+    fn start(wake: WakeLoop) -> Option<Measurer> {
         let (jobs, asked) = channel::<Job>();
         let (answer, answers) = channel();
         let look = Arc::new(AtomicU64::new(0));
@@ -287,7 +315,7 @@ impl Measurer {
                 }
                 let began = Instant::now();
                 if theme.as_ref().is_none_or(|(look, _)| *look != job.look) {
-                    theme = Some((job.look, measured(&job.theme, readable)));
+                    theme = Some((job.look, job.by.measured(&mut fonts)));
                 }
                 let Some((_, ready)) = &theme else { continue };
                 let pieces = split_making(&job.making, ready, &mut fonts);
@@ -309,14 +337,14 @@ impl Measurer {
     }
 }
 
-/// The splits found for the Bible template of the moment, and the thread that finds them. With no
-/// theme given yet, nothing is split.
+/// The splits found for what passages are split by at the moment, and the thread that finds them.
+/// With no theme given yet, nothing is split.
 #[derive(Default)]
 pub struct Splits {
-    theme: Option<Arc<Theme>>,
-    /// The theme that is to take its place once it has rested, and when it last changed.
-    changing: Option<(Arc<Theme>, Instant)>,
-    /// Counts the changes of the template.
+    by: Option<SplitBy>,
+    /// What is to take its place once it has rested, and when it last changed.
+    changing: Option<(SplitBy, Instant)>,
+    /// Counts the changes of it.
     look: u64,
     /// Counts the answers that split a passage and came too late for whoever asked.
     late: u64,
@@ -372,22 +400,23 @@ impl<'a> Asking<'a> {
     /// Measures with these fonts, for a thread that has its own: not for the window's.
     #[cfg(test)]
     pub fn measuring(fonts: &'a mut Fonts, theme: &Theme) -> Asking<'a> {
-        let theme = Box::new(measured(theme, READABLE));
+        let by = SplitBy { theme: Arc::new(theme.clone()), letters: None };
+        let theme = Box::new(by.measured(fonts));
         Asking { from: Source::Here { fonts, theme, go_on: None }, missed: false }
     }
 
     /// Measures with these fonts, for a thread that has its own: not for the window's. `go_on` is
     /// asked before each slide is measured; once it says no, the rest is taken to fit, so that it
     /// ends at once, and what is made then isn't to be used.
-    pub fn measuring_while(fonts: &'a mut Fonts, theme: &Theme, go_on: &'a mut dyn FnMut() -> bool) -> Asking<'a> {
-        let theme = Box::new(measured(theme, READABLE));
+    pub fn measuring_while(fonts: &'a mut Fonts, by: &SplitBy, go_on: &'a mut dyn FnMut() -> bool) -> Asking<'a> {
+        let theme = Box::new(by.measured(fonts));
         Asking { from: Source::Here { fonts, theme, go_on: Some(go_on) }, missed: false }
     }
 
     pub fn pieces(&mut self, making: &Making) -> Option<Arc<Vec<Piece>>> {
         let found = match &mut self.from {
             Source::Nowhere => return None,
-            Source::Thread(splits, _) if splits.theme.is_none() => return None,
+            Source::Thread(splits, _) if splits.by.is_none() => return None,
             Source::Thread(splits, wait) => match splits.pieces(making, *wait) {
                 // With nobody to measure nothing is split, and there is nothing to wait for.
                 None if splits.measurer.is_none() => return None,
@@ -414,55 +443,88 @@ impl Splits {
     /// Bible slides are drawn with this theme now. Passages are split by it once it has rested
     /// ([`Self::rested`]).
     pub fn theme_changed(&mut self, theme: &Arc<Theme>, now: Instant) {
-        if self.theme.as_ref().is_some_and(|had| splits_alike(had, theme)) {
-            self.changing = None;
-        } else if !self.changing.as_ref().is_some_and(|(to, _)| splits_alike(to, theme)) {
-            self.changing = Some((theme.clone(), now));
+        let letters = self.latest().and_then(|by| by.letters);
+        self.change(SplitBy { theme: theme.clone(), letters }, now);
+    }
+
+    /// The last row needs small letters this high now ([`SplitBy::letters`]): as with a theme,
+    /// once that has rested.
+    pub fn letters_changed(&mut self, letters: Option<f32>, now: Instant) {
+        if let Some(theme) = self.latest().map(|by| by.theme.clone()) {
+            self.change(SplitBy { theme, letters }, now);
         }
     }
 
-    /// Splits by the theme changed to, if it has rested; else when that will be.
+    /// The same at once.
+    pub fn set_letters(&mut self, letters: Option<f32>) {
+        self.letters_changed(letters, Instant::now());
+        self.take_change();
+    }
+
+    /// What passages are split by, or are to be once it has rested.
+    fn latest(&self) -> Option<&SplitBy> {
+        self.changing.as_ref().map(|(to, _)| to).or(self.by.as_ref())
+    }
+
+    fn change(&mut self, by: SplitBy, now: Instant) {
+        if self.by.as_ref().is_some_and(|had| had.is_alike(&by)) {
+            self.changing = None;
+        } else if !self.changing.as_ref().is_some_and(|(to, _)| to.is_alike(&by)) {
+            self.changing = Some((by, now));
+        }
+    }
+
+    fn take_change(&mut self) {
+        if let Some((by, _)) = self.changing.take() {
+            self.set(by);
+        }
+    }
+
+    /// Splits by what was changed to, if it has rested; else when that will be.
     pub fn rested(&mut self, now: Instant) -> Option<Instant> {
         let due = self.changing.as_ref().map(|(_, since)| *since + REST)?;
         if due > now {
             return Some(due);
         }
-        if let Some((theme, _)) = self.changing.take() {
-            self.set_theme(&theme);
-        }
+        self.take_change();
         None
     }
 
-    /// The theme passages are split by from now on. Splits are found again only when what decides
-    /// them, its Bible template, has changed.
+    /// The theme passages are split by from now on.
     pub fn set_theme(&mut self, theme: &Arc<Theme>) {
-        if self.theme.as_ref().is_some_and(|had| splits_alike(had, theme)) {
+        let letters = self.latest().and_then(|by| by.letters);
+        self.set(SplitBy { theme: theme.clone(), letters });
+    }
+
+    /// Splits are found again only when what decides them has changed.
+    fn set(&mut self, by: SplitBy) {
+        if self.by.as_ref().is_some_and(|had| had.is_alike(&by)) {
             return;
         }
-        self.theme = Some(theme.clone());
+        self.by = Some(by);
         self.look += 1;
         self.known.clear();
         self.asked.clear();
         self.only_pictures.clear();
         if self.measurer.is_none() {
-            self.measurer = Measurer::start(READABLE, self.wake.clone());
+            self.measurer = Measurer::start(self.wake.clone());
         }
         if let Some(measurer) = &self.measurer {
             measurer.look.store(self.look, Ordering::Relaxed);
         }
     }
 
-    /// The theme a thread of its own is to split passages by, to make the slides they come to
-    /// here: the one changed to, if it hasn't rested yet. `None` when nothing is split.
-    pub fn splitting_by(&self) -> Option<Arc<Theme>> {
+    /// What a thread of its own is to split passages by, to make the slides they come to here:
+    /// what was changed to, if it hasn't rested yet. `None` when nothing is split.
+    pub fn splitting_by(&self) -> Option<SplitBy> {
         self.measurer.as_ref()?;
-        self.changing.as_ref().map(|(to, _)| to).or(self.theme.as_ref()).cloned()
+        self.latest().cloned()
     }
 
     /// The theme passages are split by, once there is one.
     #[cfg(test)]
     pub fn theme(&self) -> Option<Arc<Theme>> {
-        self.theme.clone()
+        self.by.as_ref().map(|by| by.theme.clone())
     }
 
     /// For opening a passage: its split is waited for a moment.
@@ -498,7 +560,7 @@ impl Splits {
         (self.look, self.late + self.pictured)
     }
 
-    /// The template of the moment, to know what was made with another.
+    /// Goes up when what passages are split by changes, to know what was made before.
     pub fn look(&self) -> u64 {
         self.look
     }
@@ -558,7 +620,7 @@ impl Splits {
     }
 
     fn pieces(&mut self, making: &Making, wait: Wait) -> Option<Arc<Vec<Piece>>> {
-        let theme = self.theme.clone()?;
+        let by = self.by.clone()?;
         let key = making.key();
         if let Some(known) = self.known.get(&key) {
             return Some(known.clone());
@@ -567,7 +629,7 @@ impl Splits {
         // Asked for before, by somebody who went on without it.
         let again = !self.asked.insert(key.clone());
         if !again {
-            let job = Job { key: key.clone(), look: self.look, making: making.clone(), theme };
+            let job = Job { key: key.clone(), look: self.look, making: making.clone(), by };
             if measurer.jobs.send(job).is_err() {
                 self.measurer_gone();
                 return None;
@@ -764,7 +826,8 @@ mod tests {
     /// Told to stop, it measures nothing more, and the passage is made without its split.
     #[test]
     fn measuring_ends_as_soon_as_it_is_told_to() {
-        let (theme, mut fonts, rows) = (Theme::builtin(), Fonts::bundled_only(), rows(&["kjv"]));
+        let by = SplitBy { theme: Arc::new(Theme::builtin()), letters: None };
+        let (mut fonts, rows) = (Fonts::bundled_only(), rows(&["kjv"]));
         let options = BibleOptions { break_on_new_verse: false, ..BibleOptions::default() };
         let mut slides = |goes_on: usize| {
             let mut asked = 0;
@@ -772,7 +835,7 @@ mod tests {
                 asked += 1;
                 asked <= goes_on
             };
-            let mut asking = Asking::measuring_while(&mut fonts, &theme, &mut go_on);
+            let mut asking = Asking::measuring_while(&mut fonts, &by, &mut go_on);
             let made = build_passage("Psalm 119:1-24", &rows, &options, Some(BIBLE_TEMPLATE), &mut asking).unwrap();
             made.slide_count()
         };
@@ -945,10 +1008,8 @@ mod tests {
         let rows = rows(&["kjv", "syn"]);
         let options = BibleOptions::default();
         let mut slides = |readable: f32| {
-            let mut asking = Asking {
-                from: Source::Here { fonts: &mut fonts, theme: Box::new(measured(&theme, readable)), go_on: None },
-                missed: false,
-            };
+            let theme = Box::new(measured(&theme, &mut |style| style.size * readable));
+            let mut asking = Asking { from: Source::Here { fonts: &mut fonts, theme, go_on: None }, missed: false };
             let deck = build_passage("Esther 8:7-10", &rows, &options, Some(BIBLE_TEMPLATE), &mut asking).unwrap();
             deck.slide_count()
         };
@@ -957,6 +1018,75 @@ mod tests {
         assert!(counts.is_sorted_by(|a, b| a >= b), "{counts:?}");
         assert!(counts[0] > counts[2], "{counts:?}");
         assert!(counts[2] >= 4, "a slide for each verse at least: {counts:?}");
+    }
+
+    /// The letters a 75-inch TV asks for with the last row so many metres away.
+    fn tv(distance: f32) -> Option<f32> {
+        let picture = sp_model::PictureSize::Diagonal(75.0 * 0.0254);
+        let whole = sp_model::Placing::Whole;
+        sp_model::LastRow { picture, distance }.letter_height((1920, 1080), whole)
+    }
+
+    fn by(letters: Option<f32>) -> SplitBy {
+        SplitBy { theme: Arc::new(Theme::builtin()), letters }
+    }
+
+    #[test]
+    fn with_no_last_row_words_shrink_to_the_share_they_always_did() {
+        let theme = Theme::builtin();
+        let now = by(None).measured(&mut Fonts::bundled_only());
+        let boxes = |theme: &Theme| -> Vec<BoxStyle> {
+            theme.templates.iter().flat_map(|template| template.boxes.clone()).collect()
+        };
+        for (was, now) in boxes(&theme).iter().zip(boxes(&now)) {
+            let size = was.size.max(1.0);
+            assert_eq!((now.size, now.min_size), ([(size * 0.7).max(was.min_size).min(size); 2]).into());
+        }
+    }
+
+    #[test]
+    fn words_shrink_no_further_than_the_last_row_can_read_them() {
+        let theme = Theme::builtin();
+        let at = theme.bible_template_index();
+        let full = &theme.templates[at].boxes;
+        let mut fonts = Fonts::bundled_only();
+        let mut sizes = |letters| -> Vec<f32> {
+            by(letters).measured(&mut fonts).templates[at].boxes.iter().map(|style| style.size).collect()
+        };
+        // The plan's hall, and the same TV in a smaller one: 70.1 and 42.1 by hand.
+        for (distance, hand) in [(10.0, 70.1_f32), (6.0, 42.1)] {
+            for (size, full) in sizes(tv(distance)).iter().zip(full) {
+                let expected = hand.max(full.min_size).min(full.size);
+                assert!((size - expected).abs() < 1.0, "{distance} m: {size}, not {expected}");
+            }
+        }
+        let bounds = |of: fn(&BoxStyle) -> f32| full.iter().map(of).collect::<Vec<_>>();
+        assert_eq!(sizes(tv(100.0)), bounds(|style| style.size), "never above the template's own");
+        assert_eq!(sizes(tv(0.5)), bounds(|style| style.min_size), "nor under its smallest");
+    }
+
+    #[test]
+    fn a_last_row_further_away_splits_again_round_the_slide_on_screen() {
+        let (mut show, mut state) = page();
+        let slot = open_split(&mut show, &mut state, "Esther 8:10");
+        show.apply(Command::GoTo(SlideRef { presentation: slot, slide: state.bible.passage_slides().start }));
+        let (before, count) = (live(&show), show.presentations()[slot].slide_count());
+        let now = Instant::now();
+        state.bible.splits.letters_changed(None, now);
+        assert_eq!(state.bible.splits.rested(now), None, "nothing set, nothing to do");
+        state.bible.splits.letters_changed(tv(100.0), now);
+        assert_eq!(state.bible.splits.rested(now), Some(now + REST), "as with a template");
+        // Asked every time round: that alone doesn't put it off.
+        state.bible.splits.letters_changed(tv(100.0), now + REST / 2);
+        assert_eq!(state.bible.splits.rested(now + REST), None);
+        assert!(arrive_now(&mut show, &mut state) || arrive(&mut show, &mut state));
+        assert!(show.presentations()[slot].slide_count() > count, "larger words take more slides");
+        assert_eq!(live(&show), before);
+        show.apply(Command::Next);
+        assert!(live(&show).0.ends_with("8:11"), "{}", live(&show).0);
+        // A theme changed meanwhile keeps the last row's letters.
+        state.bible.splits.theme_changed(&Arc::new(Theme::builtin_bible()), now);
+        assert_eq!(state.bible.splits.splitting_by().expect("split").letters, tv(100.0));
     }
 
     #[test]
