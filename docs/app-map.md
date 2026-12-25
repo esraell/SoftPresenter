@@ -477,6 +477,7 @@ of this one copies it to Documents, checks the copy, and keeps the old folder as
 | `room/` | On a main computer: `rooms.json`, the boxes attached to it, in a folder only the user may enter (`room/link.rs`) |
 | `.softpresenter-library` | Says the folder is SoftPresenter's library |
 | `Not saved/` | SoftPresenter's version of a song or theme whose file changed outside the app, kept on quitting before Reload or Keep mine was chosen |
+| `Deleted songs/` | The files of songs deleted in the app that the Trash wouldn't take, by title (`deleted_songs.rs`); nothing reads them as songs, and nothing takes them away |
 | `<name> (could not be read).json` | A settings file the start couldn't read (cut short, zeros, not text, from a newer version), kept as it was beside where it was, with ` 2`, ` 3`… for later ones; the notices said where (`whole_file.rs`) |
 | `<name> (changed elsewhere DATE TIME).json` | A settings file, the playlists, the libraries or the media bin as another computer or program saved it while the app ran, kept before the app's own went over it, the newest five of each, the others for 30 days, 50 at most; the notices said where (`whole_file.rs`) |
 | `Backup before song ids/` | Files as they were before songs were named by id (only where that was done in place) |

@@ -40,6 +40,7 @@ mod control;
 mod convert;
 mod deck;
 mod decklink_notices;
+mod deleted_songs;
 mod dialogs;
 mod displays;
 mod drives;
@@ -19273,24 +19274,23 @@ impl App {
         self.keep_removed();
         // A song made in the app goes to the Trash; one opened from elsewhere stays put. Its
         // file goes on the library writer's thread, after any save of it still on its way (which
-        // would otherwise make the file again); a file that won't go is said then.
-        let own = bible_store::data_dir().map(|dir| dir.join("Songs"));
-        for &index in &gone {
-            if let (Some(Some(path)), Some(own)) = (self.sources.get(index), &own)
-                && path.starts_with(own)
-            {
-                let path = path.clone();
-                self.stamps.delete(&self.writer, vec![path.clone()], move |_| {
-                    if !path.exists() {
-                        return Ok(());
+        // would otherwise make the file again); one the Trash won't take is dealt with, and said,
+        // then (`deleted_songs`).
+        if let Some(library) = bible_store::data_dir() {
+            let songs = library.join("Songs");
+            let going: Vec<_> = gone.iter().filter_map(|at| self.song_to_delete(*at, &songs)).collect();
+            if !going.is_empty() {
+                let files = going.iter().map(|song| song.file.clone()).collect();
+                let (stays, waker) = (self.free_songbooks.stays(), self.waker.clone());
+                self.stamps.delete(&self.writer, files, move |_| {
+                    let left = deleted_songs::put_away(going, &library, sweep::to_trash);
+                    if !left.is_empty() {
+                        let _ = stays.send(free_songbooks_cli::Stay::Deleted(left));
+                        if let Some(waker) = waker {
+                            let _ = waker.send_event(AppEvent::SongbookDone);
+                        }
                     }
-                    sweep::to_trash(&path).map_err(|e| {
-                        crate::i18n::tf(
-                            "notices.song.not_trashed",
-                            "Could not move the presentation to the Trash: {error}",
-                            &[("error", &e.to_string())],
-                        )
-                    })
+                    Ok(())
                 });
             }
         }
@@ -20678,8 +20678,9 @@ impl App {
             self.hand_over_typed();
             return;
         }
-        // Songs of an import just taken back whose files stay after all: their libraries, saved
-        // without them as the quit began, are saved again, and the writer is waited for once more.
+        // Songs just deleted, or of an import just taken back, whose files stay after all: their
+        // libraries, saved without them as the quit began, are saved again, and the writer is waited for
+        // once more.
         if self.take_in_stays() {
             self.hand_over_lists(true);
             return;

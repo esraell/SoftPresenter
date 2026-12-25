@@ -72,7 +72,13 @@ mod mac {
                 .ok_or_else(|| format!("{} can't be named to the system", path.display()))?;
             NSFileManager::defaultManager()
                 .trashItemAtURL_resultingItemURL_error(&url, None)
-                .map_err(|error| error.localizedDescription().to_string())
+                .map_err(|error| {
+                    // Its number is for the log: the words are the same for a file and for a Trash the
+                    // app may not use.
+                    let refused = format!("the Trash refused a file: {} {}", error.domain(), error.code());
+                    crate::applog::event("trash", &refused);
+                    error.localizedDescription().to_string()
+                })
         })
     }
 }

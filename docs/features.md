@@ -1950,7 +1950,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   restart the list is in its usual order; it shows Command-D on the menu of the one Command-D
   copies, the song open in a library or the playlist's item open), Theme (a
   theme of its own, or
-  the songs theme), Transition (its own, or Usual: the one under the slides, named), Edit Words, and Delete… (a song made in the app goes to the Trash). After Export…, **Show in Finder** (on Windows and Linux Show in Folder)
+  the songs theme), Transition (its own, or Usual: the one under the slides, named), Edit Words, and Delete… (a song made in the app goes to the Trash; one the Trash won't take stays deleted, its file kept in the library's "Deleted songs" folder under its title; one whose file can't be moved at all is in the library again; a notice names the song either way). After Export…, **Show in Finder** (on Windows and Linux Show in Folder)
   opens the folder of the song's file with the file picked out; changes not written yet are written first. A
   song that came from a text file and was never changed shows that file. The same row is in the right-click
   menu of a song in the find box's list, and in the menus of a picture, a video (greyed while its file is

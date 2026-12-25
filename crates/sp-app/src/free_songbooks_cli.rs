@@ -135,6 +135,8 @@ pub(crate) enum Stay {
     /// An import's, by their places: each file had changed (`None`) or couldn't be deleted (why).
     /// `whole`: the import, where it was one with a report.
     Import { songs: Vec<(usize, Option<String>)>, whole: Option<Box<crate::import_report::Whole>> },
+    /// Those deleted one by one, whose files the Trash wouldn't take.
+    Deleted(Vec<crate::deleted_songs::Untrashed>),
 }
 
 impl std::fmt::Debug for Installs {
@@ -291,6 +293,7 @@ impl crate::App {
             match stay {
                 Stay::Files(files) => files.iter().for_each(|file| self.bring_back_song(file)),
                 Stay::Import { songs, whole } => self.import_songs_stay(songs, whole),
+                Stay::Deleted(left) => self.deleted_songs_left(left),
             }
         }
         any
