@@ -161,8 +161,8 @@ impl Item {
     }
 
     /// Whether this is the same thing as another item: a song with the same key, or a passage of
-    /// the same verses (the same reference, in the same numbering when both say) in the same
-    /// translations, in the same order, however it is set out. The same verses in other
+    /// the same verses (the same reference, in the same numbering and counted in the same Bible
+    /// when both say) in the same translations, in the same order, however it is set out. The same verses in other
     /// translations are another item. A playlist may have the same thing more than once (a song
     /// sung again at the end): each is an item of its own, at its own place; this says only that
     /// it was there already ([`Services::place_of`]).
@@ -170,12 +170,13 @@ impl Item {
         match (self, other) {
             (Item::Song { key, .. }, Item::Song { key: other, .. }) => key == other,
             (Item::Passage(one), Item::Passage(other)) => {
-                let numbering = match (&one.numbering, &other.numbering) {
+                let agree = |one: &Option<String>, other: &Option<String>| match (one, other) {
                     (Some(one), Some(other)) => one == other,
                     _ => true,
                 };
                 one.lookup.trim().to_lowercase() == other.lookup.trim().to_lowercase()
-                    && numbering
+                    && agree(&one.numbering, &other.numbering)
+                    && agree(&one.counted_by, &other.counted_by)
                     && one.rows.iter().map(|row| &row.bible).eq(other.rows.iter().map(|row| &row.bible))
             }
             _ => false,
@@ -1976,7 +1977,11 @@ mod tests {
         assert_eq!(serde_json::from_value::<SavedPassage>(written.clone().into()).unwrap(), now);
         assert_eq!(written.remove("counted_by"), Some("kjv".into()));
         assert_eq!(written, fields(&read), "nothing else changed");
-        assert!(Item::Passage(now).same_as(&Item::Passage(read.clone())), "the same passage");
+        let other = KeptIn { numbering: English, bible: Some("web".to_owned()) };
+        let other = Item::Passage(read.clone().with_passage(read.lookup.clone(), Some(other)));
+        let now = Item::Passage(now);
+        assert!(now.same_as(&Item::Passage(read.clone())), "the same passage");
+        assert!(!now.same_as(&other), "counted in another Bible");
         written.insert("of_a_later_version".to_owned(), 1.into());
         assert_eq!(serde_json::from_value::<SavedPassage>(written.into()).unwrap(), read);
     }
