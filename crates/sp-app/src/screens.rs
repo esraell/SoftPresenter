@@ -546,8 +546,9 @@ pub fn room_screen(screens: &[Screen]) -> Option<&Screen> {
 
 /// Keeps how large the displays and windows of the screens with measures are ([`Seen`]), from the
 /// displays connected now and the `sizes` of the screens' own windows, and says whether any
-/// changed (to be saved). While `held`, a passage being on the screens, one seen first or with
-/// another size waits, as its slides would be cut anew; a screen sent somewhere else doesn't.
+/// changed (to be saved). While `held`, a passage being on the screens, another size waits, as its
+/// slides would be cut anew. A first one doesn't: the measures were just given, or the screen sent
+/// somewhere else.
 pub fn note_seen(screens: &mut [Screen], sizes: &[Option<(u32, u32)>], displays: &[DisplayInfo], held: bool) -> bool {
     let mut changed = false;
     for (at, screen) in screens.iter_mut().enumerate() {
@@ -565,7 +566,7 @@ pub fn note_seen(screens: &mut [Screen], sizes: &[Option<(u32, u32)>], displays:
         if !measured || elsewhere {
             screen.seen = None;
         }
-        if measured && now.is_some() && (elsewhere || !held) {
+        if measured && now.is_some() && (screen.seen.is_none() || !held) {
             screen.seen = now;
         }
         changed |= screen.seen != before;
@@ -1946,18 +1947,24 @@ mod tests {
         assert!(needed(&screens[0]) < window);
     }
 
-    /// Slides on the screens are never cut anew for a display that is switched on or changes.
+    /// Slides on the screens are cut for the display there is as the measures are given, and not
+    /// anew for one that changes.
     #[test]
-    fn a_shape_seen_while_a_passage_is_up_counts_once_it_has_gone() {
-        let mut screens = [tv("Hall", 10.0)];
-        let unseen = needed(&screens[0]);
-        for displays in [[display("Hall", (1024, 768))], [display("Hall", (1280, 1024))]] {
-            let before = needed(&screens[0]);
-            assert!(!note_seen(&mut screens, &[None], &displays, true));
-            assert_eq!(needed(&screens[0]), before);
-            assert!(note_seen(&mut screens, &[None], &displays, false));
-            assert!(needed(&screens[0]) > before, "{displays:?}");
-        }
+    fn another_shape_seen_while_a_passage_is_up_counts_once_it_has_gone() {
+        let measured = tv("Hall", 10.0);
+        let unseen = needed(&measured);
+        let mut screens = [Screen { last_row: None, ..measured.clone() }];
+        let hall = [display("Hall", (1024, 768))];
+        assert!(!note_seen(&mut screens, &[None], &hall, true));
+        screens[0].last_row = measured.last_row;
+        assert!(note_seen(&mut screens, &[None], &hall, true), "at once");
+        let first = needed(&screens[0]);
+        assert!(first > unseen * 1.05, "{first} {unseen}");
+        let another = [display("Hall", (1280, 1024))];
+        assert!(!note_seen(&mut screens, &[None], &another, true));
+        assert_eq!(needed(&screens[0]), first);
+        assert!(note_seen(&mut screens, &[None], &another, false));
+        assert!(needed(&screens[0]) > first);
         // Sent to another display by the operator, it is that one's at once.
         screens[0].output = Output::Display("Lobby".to_owned());
         assert!(note_seen(&mut screens, &[None], &[display("Lobby", (1920, 1080))], true));
