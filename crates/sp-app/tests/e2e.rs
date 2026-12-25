@@ -20844,6 +20844,47 @@ fn next_aimed_as_the_page_aims_it_goes_through_the_playlist_and_never_back() {
     assert_eq!((late.on_screen(), late.shown()), (3, "Gamma 1".to_owned()));
 }
 
+/// A song that is in the playlist twice, put on screen from the library, so from neither copy: a page
+/// goes on in the first one. That one moved behind the other just before a press used to make the
+/// other the first, and the song began again. A copy the song was put on screen from stays the one.
+#[test]
+fn a_pages_next_goes_on_in_a_song_the_playlist_has_twice_when_its_copy_is_moved() {
+    let Some(run) = Run::new("a_pages_next_goes_on_in_a_song_the_playlist_has_twice_when_its_copy_is_moved") else {
+        return;
+    };
+    let copy = run.start(&[]);
+    copy.ok(&["playlist", "new", "Evening"]);
+    for title in ["Alpha", "Beta"] {
+        copy.ok(&["song", "new", title, "--words", &format!("{title} one\n\n{title} two\n\n{title} three")]);
+    }
+    for title in ["Alpha", "Beta", "Alpha"] {
+        copy.ok(&["playlist", "add", title, "to", "Evening"]);
+    }
+    copy.ok(&["playlist", "open", "Evening"]);
+    let (page, _socket, _, token) = page_for_confirmation_test(&copy);
+    let mut phone = AimingPage::new(&page, &token);
+    let (first, second) = (phone.uid(1), phone.uid(3));
+    let live = || {
+        let live = copy.status()["live"].clone();
+        (live["song"].as_str().unwrap_or_default().to_owned(), live["slide"].as_u64().unwrap_or_default())
+    };
+    let alpha = |slide: u64| ("Alpha".to_owned(), slide);
+
+    copy.ok(&["go", "Alpha", "1"]);
+    // The page's own copy of the playlist is from before the move, and so is what it aims at.
+    copy.ok(&["playlist", "move", "1", "to", "3"]);
+    phone.send(&["next", "--aim", &first]);
+    assert_eq!(live(), alpha(2), "on in the song, not from its start{}", run.context());
+    phone.send(&["previous", "--aim", &first]);
+    assert_eq!(live(), alpha(1), "{}", run.context());
+
+    // Put on screen from one copy, the other one is another item: Next starts it.
+    phone.send(&["go", "--aim", &first, "2"]);
+    assert_eq!(live(), alpha(2), "{}", run.context());
+    phone.send(&["next", "--aim", &second]);
+    assert_eq!(live(), alpha(1), "the other copy, from its start{}", run.context());
+}
+
 /// `next --going-on` and `previous --going-on`, as a page's Bible sends them: with no slide on
 /// screen, whatever else is (a countdown, a message), they are refused and nothing starts, neither
 /// the item open here nor one aimed at; with one on they are Next and Previous; and right after a

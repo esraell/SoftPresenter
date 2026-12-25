@@ -5163,7 +5163,13 @@ impl HomeState {
     /// else the first. The keys, the line under the preview, the playlist's mark, the slides'
     /// orange and `sp status` all go by this.
     pub fn item_on_screen(&self, holds: &[usize]) -> Option<usize> {
-        [self.live_item, self.services.chosen]
+        self.item_on_screen_with(holds, self.services.chosen)
+    }
+
+    /// [`HomeState::item_on_screen`] for someone who has `open` open: a remote page keeps its own
+    /// open item, and aims its Next and Previous at it.
+    pub fn item_on_screen_with(&self, holds: &[usize], open: Option<usize>) -> Option<usize> {
+        [self.live_item, open]
             .into_iter()
             .flatten()
             .find(|item| holds.contains(item))
