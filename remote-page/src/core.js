@@ -671,7 +671,7 @@ const slideNow = (d, r, s) => { const near = is => d.slides.reduce((a, x, i) => 
 // second Enter puts nothing up: meant for that slide, it would show the open item's first.
 let enterFrom = 0, tabbed = false, tileOn = null;      // tabbed, tileOn: the slide the keyboard was moved to (keepTile, in show.js)
 const STEP_KEYS = '[data-a^="step:"], [data-a^="clear:"]';
-const chosen = byStep => { enterFrom = 0; tabbed = false; tileOn = null; const key = document.activeElement; if (!byStep && key && key.matches(STEP_KEYS)) key.blur(); };      // something is chosen for Enter in another way; byStep: by Previous itself, which keeps the keyboard, or the next Enter would put the slide up
+const chosen = byStep => { enterFrom = 0; tabbed = false; tileOn = null; const key = document.activeElement; if (key && key.matches(byStep ? '[data-a^="clear:"]' : STEP_KEYS)) key.blur(); };      // something is chosen for Enter in another way; byStep: by Previous itself, which keeps the keyboard if it has it, or the next Enter would put the slide up
 function followMarks() {
   if (!onApp()) return;
   const c = state.cue, p = state.picked, was = p.set.length, unread = d => d && (!d.song || !d.song.loaded);
