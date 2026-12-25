@@ -11611,8 +11611,7 @@ const samePress = (p, el) => { const name = el.dataset.a.split(':')[0]; if (!PRE
   if (PRESS_STEPS.has(name)) return !p.a || p.a === el.dataset.a;      // a tap just beside a key: a phone gives it to the nearest one
   return p.a === el.dataset.a && p.ref === el.dataset.ref && (p.text === el.textContent && (!p.pic || !pressPic(el) || p.pic === pressPic(el))); };
 const pressOf = e => { const el = e.target.closest && e.target.closest('[data-a]'); pressed = el ? { a: el.dataset.a, ref: el.dataset.ref, text: el.textContent, pic: pressPic(el), on: switchOn(el.dataset.a), up: 0 } : { a: '', up: 0 }; };
-document.addEventListener('pointerup', () => { if (pressed) pressed.up = Date.now(); }, true);
-document.addEventListener('keydown', () => { if (pressed && pressed.up) pressed = null; }, true);      // a press dragged off its key isn't held against the keyboard
+document.addEventListener('keydown', () => { if (pressed && pressed.up && !lifted) pressed = null; }, true);      // a press dragged off its key isn't held against the keyboard
 // The key pressed, once what waited for the press is drawn: the page may stand otherwise by now, and what a key does is said by the page of now. A slide is
 // found again by its id (tileNow) and a verse by its reference, wherever they stand, if they still have the words that were read; any other key is the one that does the same.
 function pressedNow(el) {
@@ -11623,8 +11622,10 @@ function pressedNow(el) {
   const now = tileNow(tile), there = now && tileRead(now.a); if (!there || there.s !== now.s || slideWords(now.read) !== slideWords(tile.read)) return null;
   pressed = null; return document.querySelector(`#slides [data-a="${now.a}"]`);
 }
-document.addEventListener('click', e => {
-  if (!e.detail || (pressed && pressed.up && Date.now() - pressed.up > 1000)) pressed = null;      // a press that came to nothing (dragged off its key) isn't this click's
+document.addEventListener('click', e => {      // one made with the keyboard is no press's, and leaves a finger's as it is
+  const finger = e.detail ? null : pressed; if (!e.detail) pressed = null; try { clicked(e); } finally { pressed = finger; } });
+function clicked(e) {
+  if (pressed && pressed.up && e.timeStamp - pressed.up > 1000) pressed = null;      // a press that came to nothing (dragged off its key) isn't this click's
   if (e.target.closest && e.target.closest('.renaming')) return;      // a click inside a name being retyped places the caret, nothing else
   let el = e.target.closest('[data-a]'); const inMenu = e.target.closest('#menu');
   if (el) lastAct = { rect: el.getBoundingClientRect(), at: Date.now() };      // where a refusal's cue goes
@@ -11635,21 +11636,21 @@ document.addEventListener('click', e => {
   el = pressedNow(el); if (!el || el.disabled || (pressed && !samePress(pressed, el))) { pressed = null; return; }
   act(el.dataset.a, el, e); pressed = null;
   flushRender();
-});
+}
 // A press lasts until its click: what waits for it (flushRender) would else take the key away in between. A mouse's click comes with its release; a finger's or a pen's is an
 // event of its own, a moment later, and none comes after a long press: then the press is over CLICK_COMES after it lifts. A scroll or a drag cancels it at once, and so do a
 // menu and leaving the page, which can keep the release to themselves. Only the main button presses: another gives no click.
 const CLICK_COMES = 400;
-let lifted = 0;      // the timer that runs from the release on
+let lifted = 0, pointerId = null;      // the timer that runs from the release on; and whose press it is: a second finger neither takes nor ends the first one's
 // The keyboard doesn't stay on what was pressed, or Enter would press that again and not show the slide chosen. A key reached with Tab keeps it; and Next, Previous and
 // the Clear keys once clicked, as pressing them again does no harm, until a slide is marked for Enter (chosen, in core.js).
 const pointerGone = clicked => { let key = pointerEl && pointerEl.closest && pointerEl.closest('button, summary, a, [role="button"]'); if (key && clicked === true && key.matches(STEP_KEYS)) key = null; clearTimeout(lifted); lifted = 0; pointerHeld = false; pointerEl = null;
   setTimeout(() => { if (key && document.activeElement === key) key.blur(); flushRender(); }, 0); };
-document.addEventListener('pointerdown', e => { if (dragging) dragOver(); if (e.button > 0) return; pressOf(e); clearTimeout(lifted); lifted = 0; pointerHeld = true; pointerEl = e.target; }, true);
-document.addEventListener('pointerup', e => { clearTimeout(lifted); lifted = setTimeout(pointerGone, e.pointerType === 'touch' || e.pointerType === 'pen' ? CLICK_COMES : 0); }, true);
-document.addEventListener('click', () => { if (lifted) pointerGone(true); }, true);      // before the click does anything: what it changes is drawn at once
+document.addEventListener('pointerdown', e => { if (dragging) dragOver(); if (e.button > 0 || (pointerHeld && !lifted && e.pointerId !== pointerId && !e.isPrimary)) return; pointerId = e.pointerId; pressOf(e); clearTimeout(lifted); lifted = 0; pointerHeld = true; pointerEl = e.target; }, true);
+document.addEventListener('pointerup', e => { if (e.pointerId !== pointerId) return; if (pressed) pressed.up = e.timeStamp; clearTimeout(lifted); lifted = setTimeout(pointerGone, e.pointerType === 'touch' || e.pointerType === 'pen' ? CLICK_COMES : 0); }, true);
+document.addEventListener('click', e => { if (lifted && e.detail) pointerGone(true); }, true);      // before the click does anything: what it changes is drawn at once
 const pressEnds = () => { pressed = null; pointerGone(); };
-document.addEventListener('pointercancel', pressEnds, true); document.addEventListener('contextmenu', pressEnds, true); document.addEventListener('visibilitychange', () => { if (document.hidden) pressEnds(); }); window.addEventListener('blur', pointerGone);
+document.addEventListener('pointercancel', e => { if (e.pointerId === pointerId) pressEnds(); }, true); document.addEventListener('contextmenu', pressEnds, true); document.addEventListener('visibilitychange', () => { if (document.hidden) pressEnds(); }); window.addEventListener('blur', pointerGone);
 document.addEventListener('contextmenu', e => {
   const el = e.target.closest('[data-m]'); if (!el) return;
   e.preventDefault();
