@@ -124,7 +124,8 @@
       const press = mid => app.sends(async () => { q(sel).dispatchEvent(new PointerEvent('pointerdown', at)); if (mid) { mid(); await wait(20); } q(sel).dispatchEvent(new PointerEvent('pointerup', at)); q(sel).dispatchEvent(new MouseEvent('click', at)); if (state.sheet && state.sheet.cls === 'ph-ask-off') { if (mid) closeSheet(); else click('sheetBtn:0'); } });      // (a phone asks before it switches Audience or Stage off)
       for (const on of [true, false]) { app.take(parts(on)); let sent = await press(() => app.take(parts(!on))); ok(`${what}, ${on ? 'off' : 'on'} under the finger, isn’t switched back (${sent})`, !sent); sent = await press(); ok(`${what}: the next press does what the key says then (${sent})`, sent === (on ? onSays : offSays)); } }
     { const parts = each[0][2], sel = '#outAudience'; app.take(parts(true)); q(sel).dispatchEvent(new PointerEvent('pointerdown', at)); app.take(parts(false)); await wait();      // a press dragged off its key, and the key used from the keyboard afterwards
-      const sent = await app.sends(() => q(sel).click()); ok(`a press that came to nothing isn’t held against the keyboard (${sent})`, sent === 'audience on'); q(sel).dispatchEvent(new PointerEvent('pointercancel', at)); }
+      const sent = await app.sends(() => q(sel).click()); ok(`a press that came to nothing isn’t held against the keyboard (${sent})`, sent === 'audience on');
+      app.take(parts(true)); q(sel).dispatchEvent(new PointerEvent('pointerdown', at)); document.body.dispatchEvent(new PointerEvent('pointerup', at)); app.take(parts(false)); await wait(); const told = await app.sends(() => { key('F13'); A.out(['audience']); }); ok(`nor against a key that switches with no click (${told})`, told === 'audience on'); q(sel).dispatchEvent(new PointerEvent('pointercancel', at)); }
     click('tab:' + tab);
   }));
   await run('A tap shows what was pressed, or nothing', () => atComputer(async app => {
@@ -141,6 +142,8 @@
     // Clear, Next and Previous go through, whatever they say by now
     for (const [sel, says] of [...new Set(all('[data-a^="clear:"]').map(e => e.dataset.a))].map(a => [`[data-a="${a}"]`, `clear ${a.slice(6)}`]).concat([['[data-a="step:1"]', 'next'], ['[data-a="step:-1"]', 'previous']])) { REMOTE.lastStep = 0; await stepped(); let was, now;
       sent = await tap(sel, () => { was = q(sel); now = was.cloneNode(true); now.append(' other words'); was.replaceWith(now); }); if (now.isConnected) now.replaceWith(was); ok(`${says} goes through with other words under the finger (${sent})`, sent.startsWith(says)); }
+    // also when the press began just beside them
+    for (const [sel, says] of [['[data-a="clear:all"]', 'clear all'], ['[data-a="clear:slide"]', 'clear slide'], ['[data-a="step:1"]', 'next'], ['[data-a="step:-1"]', 'previous']]) { REMOTE.lastStep = 0; await stepped(); const i = REMOTE.sent.length; ev('#layers', PointerEvent, 'pointerdown'); ev('#layers', PointerEvent, 'pointerup'); ev(sel, MouseEvent, 'click'); await wait(20); sent = sentSince(i).join('|'); ok(`${says} goes through from a tap beside it (${sent})`, sent.startsWith(says)); }
     await stepped();
     // with no press behind it: a screen reader, a press before the page was there, one cancelled or long over, and the keyboard
     const bare = async (how, sel = tile('A', 2)) => { const i = REMOTE.sent.length; how(sel); await wait(20); return sentSince(i).filter(x => /^go /.test(x)).join('|'); }, lone = sel => ev(sel, MouseEvent, 'click');

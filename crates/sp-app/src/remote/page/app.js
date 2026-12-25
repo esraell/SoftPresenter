@@ -11338,9 +11338,11 @@ const PRESS_STEPS = new Set(['clear', 'step']), PRESS_SHOWS = new Set(['go', 'go
   'identify', 'video', 'annVideo', 'audio', 'remoteAnswer', 'sheetBtn', 'menuPick']);
 const pressPic = el => { const i = el.querySelector('img'); return i ? i.getAttribute('src') : ''; };
 const samePress = (p, el) => { const name = el.dataset.a.split(':')[0]; if (!PRESS_STEPS.has(name) && !PRESS_SHOWS.has(name)) return true;
-  return p.a === el.dataset.a && (PRESS_STEPS.has(name) || (p.text === el.textContent && (!p.pic || !pressPic(el) || p.pic === pressPic(el)))); };
+  if (PRESS_STEPS.has(name)) return !p.a || p.a === el.dataset.a;      // a tap just beside a key: a phone gives it to the nearest one
+  return p.a === el.dataset.a && (p.text === el.textContent && (!p.pic || !pressPic(el) || p.pic === pressPic(el))); };
 document.addEventListener('pointerdown', e => { const el = e.target.closest && e.target.closest('[data-a]'); pressed = el ? { a: el.dataset.a, text: el.textContent, pic: pressPic(el), on: switchOn(el.dataset.a), up: 0 } : { a: '', up: 0 }; }, true);
 document.addEventListener('pointerup', () => { if (pressed) pressed.up = Date.now(); }, true); document.addEventListener('pointercancel', () => { pressed = null; }, true);
+document.addEventListener('keydown', () => { if (pressed && pressed.up) pressed = null; }, true);      // a press dragged off its key isn't held against the keyboard
 document.addEventListener('click', e => {
   if (!e.detail || (pressed && pressed.up && Date.now() - pressed.up > 1000)) pressed = null;      // a press that came to nothing (dragged off its key) isn't this click's
   if (e.target.closest && e.target.closest('.renaming')) return;      // a click inside a name being retyped places the caret, nothing else
