@@ -256,8 +256,9 @@ impl Report {
         let mut said = HashSet::new();
         for finding in &self.findings {
             let kind = std::mem::discriminant(&finding.fault);
-            let many = self.findings.iter().filter(|other| std::mem::discriminant(&other.fault) == kind).count();
-            let folded = (many > EACH_SAID).then(|| finding.fault.text_of_many(many as u64)).flatten();
+            let alike = self.findings.iter().map(|other| &other.fault);
+            let alike: Vec<&Fault> = alike.filter(|other| std::mem::discriminant(*other) == kind).collect();
+            let folded = (alike.len() > EACH_SAID).then(|| finding.fault.text_of_many(&alike)).flatten();
             let text = match folded {
                 Some(_) if !said.insert(finding.fault.code()) => continue,
                 Some(text) => text,
@@ -866,7 +867,7 @@ fn look_at_words(look: &mut Look, tools: &Tools, facts: &Facts) -> bool {
     let mut seen = HashSet::new();
     let mut slides_seen = HashSet::new();
     let mut fonts_said: HashSet<String> = HashSet::new();
-    let mut themes_said = HashSet::new();
+    let mut small_in_themes: Vec<(&Theme, TooSmall)> = Vec::new();
     let stages: Vec<(&String, &sp_model::ThemeTemplate, Theme)> =
         facts.stages.iter().map(|(screen, layout)| (screen, layout, crate::stage::theme_for(layout))).collect();
     let overlay = crate::output::Overlay::default();
@@ -955,14 +956,14 @@ fn look_at_words(look: &mut Look, tools: &Tools, facts: &Facts) -> bool {
             };
             look.found(fault, if passage { Goto::Theme(theme.id) } else { go(*first) });
         }
-        if let Some(first) = hard.slides.first() {
+        if let Some(lowest) = hard.slides.iter().min_by_key(|at| number(**at)) {
             let mut slides = numbered(&hard.slides);
             slides.sort_unstable();
-            look.found(Fault::HardToRead { name: name(), slides, cure: hard.cure() }, go(*first));
+            look.found(Fault::HardToRead { name: name(), slides, cure: hard.cure() }, go(*lowest));
         }
         for what in hard.in_theme {
-            if themes_said.insert((theme.id, what)) {
-                look.found(Fault::ThemeTooSmall { what }, Goto::Theme(theme.id));
+            if !small_in_themes.iter().any(|(said, of_it)| said.id == theme.id && *of_it == what) {
+                small_in_themes.push((theme, what));
             }
         }
         for ((screen, ..), long) in stages.iter().zip(&long_on_stage) {
@@ -976,6 +977,12 @@ fn look_at_words(look: &mut Look, tools: &Tools, facts: &Facts) -> bool {
                 }
             }
         }
+    }
+    // Named only where there is more than one to tell apart.
+    let several = small_in_themes.iter().any(|(theme, _)| theme.id != small_in_themes[0].0.id);
+    for (theme, what) in small_in_themes {
+        let theme_name = several.then(|| theme.name.clone());
+        look.found(Fault::ThemeTooSmall { what, theme: theme_name }, Goto::Theme(theme.id));
     }
     let measured = slides_seen.len() as u64;
     let words = if measured == 0 {

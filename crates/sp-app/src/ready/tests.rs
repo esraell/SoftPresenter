@@ -547,6 +547,21 @@ fn a_slide_is_named_by_the_number_on_its_tile() {
     assert!(matches!(report.findings[0].goto, Goto::Item(0, Some(at)) if at <= chorus && at >= 2), "that very slide");
 }
 
+/// Under an arrangement the key goes to the slide with the lowest number named, wherever the song
+/// has it written.
+#[test]
+fn the_key_opens_the_first_slide_named_as_it_is_sung() {
+    let mut song = (*of_lines("Hymn", &[8, 4, 8])).clone();
+    let order = [2, 1, 0].map(|at| song.groups[at].id).to_vec();
+    let arrangement = sp_model::Arrangement { id: Uuid::new_v4(), name: "Sung".to_owned(), groups: order, auto: false };
+    song.arrangement = Some(arrangement.id);
+    song.arrangements.push(arrangement);
+    let report = in_hall(vec![asked(&Arc::new(song), a_tv(10.0))]);
+    let [finding] = report.findings.as_slice() else { panic!("{:?}", report.findings) };
+    assert!(finding.fault.text().contains("slides 1 and 3 are"), "{}", finding.fault.text());
+    assert_eq!(finding.goto, Goto::Item(0, Some(2)), "the slide sung first is written last");
+}
+
 #[test]
 fn words_that_dont_fit_are_found_with_their_slide_and_a_song_twice_is_measured_once() {
     let long = song("Long", &too_long());
@@ -910,11 +925,26 @@ fn a_songs_slides_the_last_row_cant_read_are_named_in_one_line() {
     let said = report.findings[0].fault.text();
     assert!(said.contains("slides 4 and 5 are"), "{said}");
 
-    // Each song has a line of its own in the window too, however many there are.
-    let songs = ["One", "Two", "Three", "Four"].map(|title| asked(&of_lines(title, &[8, 4, 8]), a_tv(10.0)));
-    let lines = in_hall(songs.into()).lines();
-    assert_eq!(lines.len(), 4);
-    assert!(lines.iter().all(|line| line.text.contains("slides 1 and 3 are")), "{lines:?}");
+    // Two songs have a line each in the window; more have one, with all their names.
+    let songs = |titles: &[&str]| {
+        let song = |(at, title): (usize, &&str)| DeckUse {
+            goto: Goto::Item(at, None),
+            ..asked(&of_lines(title, &[4, 8, 8]), a_tv(10.0))
+        };
+        in_hall(titles.iter().enumerate().map(song).collect())
+    };
+    let lines = songs(&["One", "Two"]).lines();
+    assert!(lines.len() == 2 && lines.iter().all(|line| line.text.contains("slides 2 and 3 are")), "{lines:?}");
+    let report = songs(&["One", "Two", "Three", "Four"]);
+    let lines = report.lines();
+    let [line] = lines.as_slice() else { panic!("{lines:?}") };
+    let names = ["One", "Two", "Three", "Four"].map(crate::i18n::quoted);
+    let all = format!(
+        "4 items have slides that are hard to read from the last row: {}, {}, {} and {}.",
+        names[0], names[1], names[2], names[3]
+    );
+    assert_eq!((line.text.as_str(), line.goto), (all.as_str(), Goto::Item(0, Some(1))));
+    assert_eq!(report.reply(Reader::Computer).text.matches("slides 2 and 3 are").count(), 4, "`sp` has them all");
 
     let report = in_hall(vec![asked(&song, None)]);
     assert!(report.all_good(), "{:?}", report.findings);
@@ -946,6 +976,14 @@ fn words_the_theme_has_too_small_are_said_once_about_the_theme() {
     let Finding { fault, goto } = &report.findings[0];
     assert_eq!((fault.level(), *goto), (Level::Look, Goto::Theme(Theme::builtin().id)));
     assert_eq!(fault.text(), "The second language is too small for the last row. Make it larger in the theme.");
+    // Two themes are told apart by their names.
+    let other = Arc::new(Theme { id: Uuid::new_v4(), name: "Evening".to_owned(), ..Theme::builtin() });
+    let report = in_hall(vec![two("One"), DeckUse { theme: other.clone(), ..two("Two") }]);
+    let said: Vec<String> = report.findings.iter().map(|finding| finding.fault.text()).collect();
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(said[0].ends_with(&format!("in the theme {}.", crate::i18n::quoted(&Theme::builtin().name))), "{said:?}");
+    assert!(said[1].ends_with(&format!("in the theme {}.", crate::i18n::quoted("Evening"))), "{said:?}");
+    assert_eq!(report.findings[1].goto, Goto::Theme(other.id));
     // Both languages where the hall is longer still, each once.
     let far = |title| DeckUse { last_row: a_tv(15.0), ..two(title) };
     assert_eq!(codes(&in_hall(vec![far("One"), far("Two")])), ["theme_too_small"; 2]);

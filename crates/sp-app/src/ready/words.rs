@@ -200,6 +200,8 @@ pub enum Fault {
     /// Words of a theme that the last row can hardly read even where they are as large as it has them.
     ThemeTooSmall {
         what: TooSmall,
+        /// Its name, when other themes have it too.
+        theme: Option<String>,
     },
     FontMissing {
         name: String,
@@ -836,11 +838,10 @@ impl Fault {
                 let which = crate::deck::slides_named(slides);
                 format!("{} {}", tf(key, english, &[("name", &quoted(name)), ("slides", &which)]), cure.text())
             }
-            Fault::ThemeTooSmall { what } => match what {
-                TooSmall::Words => t(
-                    "ready.theme_too_small",
-                    "The words are too small for the last row. Make them larger in the theme.",
-                ),
+            Fault::ThemeTooSmall { what, theme: None } => match what {
+                TooSmall::Words => {
+                    t("ready.theme_too_small", "The words are too small for the last row. Make them larger in the theme.")
+                }
                 TooSmall::SecondLanguage => t(
                     "ready.theme_second_too_small",
                     "The second language is too small for the last row. Make it larger in the theme.",
@@ -851,6 +852,23 @@ impl Fault {
                 ),
             }
             .to_owned(),
+            Fault::ThemeTooSmall { what, theme: Some(theme) } => {
+                let (key, english) = match what {
+                    TooSmall::Words => tk(
+                        "ready.named_theme_too_small",
+                        "The words are too small for the last row. Make them larger in the theme {theme}.",
+                    ),
+                    TooSmall::SecondLanguage => tk(
+                        "ready.named_theme_second_too_small",
+                        "The second language is too small for the last row. Make it larger in the theme {theme}.",
+                    ),
+                    TooSmall::Bible => tk(
+                        "ready.named_theme_bible_too_small",
+                        "The Bible words are too small for the last row. Make them or their box larger in the Bible template of the theme {theme}.",
+                    ),
+                };
+                tf(key, english, &[("theme", &quoted(theme))])
+            }
             Fault::FontMissing { name, font } => tf(
                 "ready.font_missing",
                 "{name} uses the font {font}, which isn't on this computer, so it looks different. Install the font.",
@@ -909,9 +927,10 @@ impl Fault {
         }
     }
 
-    /// One line for `n` faults of this kind, this one the first; `None` for a kind whose faults
+    /// One line for `all` the faults of this kind, this one the first; `None` for a kind whose faults
     /// are each said alone.
-    pub fn text_of_many(&self, n: u64) -> Option<String> {
+    pub fn text_of_many(&self, all: &[&Fault]) -> Option<String> {
+        let n = all.len() as u64;
         match self {
             Fault::SongGone { name } | Fault::MediaGone { name } | Fault::ListGone { name } => Some(tn(
                 "ready.many.gone",
@@ -1032,6 +1051,20 @@ impl Fault {
                 "On the screens with a look of their own, the words of {n} passages don't fit, {name} first.",
                 &[("name", &quoted(name))],
             )),
+            // All by name: how many slides of each doesn't matter any more, but which songs does.
+            Fault::HardToRead { .. } => {
+                let names = all.iter().filter_map(|one| match one {
+                    Fault::HardToRead { name, .. } => Some(quoted(name)),
+                    _ => None,
+                });
+                Some(tn(
+                    "ready.many.hard_to_read",
+                    n,
+                    "{n} item has slides that are hard to read from the last row: {names}.",
+                    "{n} items have slides that are hard to read from the last row: {names}.",
+                    &[("names", &crate::deck::listed(&names.collect::<Vec<_>>()))],
+                ))
+            }
             Fault::ThemeGone { name } => Some(tn(
                 "ready.many.theme_gone",
                 n,

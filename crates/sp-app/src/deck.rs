@@ -583,17 +583,20 @@ pub fn slides_named(numbers: &[usize]) -> String {
     const NAMED: usize = 8;
     let named: Vec<String> = numbers.iter().take(NAMED).map(usize::to_string).collect();
     let more = numbers.len() - named.len();
-    match named.as_slice() {
+    if more == 0 {
+        return listed(&named);
+    }
+    tf("notices.deck.which_more", "{list} and {more} more", &[("list", &named.join(", ")), ("more", &more.to_string())])
+}
+
+/// All of them in a sentence: "one, two and three".
+pub fn listed(all: &[String]) -> String {
+    match all {
         [] => String::new(),
         [one] => one.clone(),
-        [list @ .., last] if more == 0 => {
+        [list @ .., last] => {
             tf("notices.deck.which_and", "{list} and {last}", &[("list", &list.join(", ")), ("last", last)])
         }
-        named => tf(
-            "notices.deck.which_more",
-            "{list} and {more} more",
-            &[("list", &named.join(", ")), ("more", &more.to_string())],
-        ),
     }
 }
 

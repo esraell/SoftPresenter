@@ -199,5 +199,9 @@
   "ready.hard_to_read.fewer": "Setze weniger Zeilen auf eine Folie.",
   "ready.hard_to_read.shorter": "Teile die langen Zeilen in zwei.",
   "ready.hard_to_read.larger": "Mach den Text größer.",
-  "ready.hard_to_read.any": "Setze weniger Zeilen auf eine Folie, teile lange Zeilen in zwei oder mach den Text größer."
+  "ready.hard_to_read.any": "Setze weniger Zeilen auf eine Folie, teile lange Zeilen in zwei oder mach den Text größer.",
+  "ready.many.hard_to_read": ["In {n} Eintrag sind Folien aus der letzten Reihe schwer zu lesen: {names}.", "In {n} Einträgen sind Folien aus der letzten Reihe schwer zu lesen: {names}."],
+  "ready.named_theme_too_small": "Der Text ist zu klein für die letzte Reihe. Mach ihn im Design {theme} größer.",
+  "ready.named_theme_second_too_small": "Die zweite Sprache ist zu klein für die letzte Reihe. Mach sie im Design {theme} größer.",
+  "ready.named_theme_bible_too_small": "Der Bibeltext ist zu klein für die letzte Reihe. Mach ihn oder sein Feld in der Vorlage für Bibelfolien im Design {theme} größer."
 }
