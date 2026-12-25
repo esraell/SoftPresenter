@@ -12224,25 +12224,28 @@ A.phView = ([v]) => phView(v);
 // On the phone the slide Next goes to is marked, so the key's result is seen before it is pressed: the slide after the one on screen, in the order shown.
 // Once for each slide that goes on screen the one after it is brought into view too, as far as the one on screen stays in view. A tap on a slide may be followed by the next at once, aimed
 // where the list stood: so the list waits until no press and no scroll has come for a while, and no finger is on it. Next and the computer don't touch the list, and it goes along with
-// them at once if so. Whoever scrolls the list meanwhile has chosen its place.
+// them at once if so, however far that is by then. Whoever scrolls the list meanwhile has chosen its place, until a slide goes up in what is in sight there, or right after it.
 // How long: twice the time between the last two presses, so that it never moves just before the next tap of a steady rhythm. Two presses further apart than FOLLOW_APART are no
 // rhythm, or one so slow that the list has moved long before the next.
 const FOLLOW_LEAST = 1500, FOLLOW_MOST = 5000, FOLLOW_APART = 4000, FOLLOW_NEW = 2500;
 const followRest = () => slidePress.gap > FOLLOW_APART ? FOLLOW_NEW : Math.max(FOLLOW_LEAST, Math.min(FOLLOW_MOST, 2 * slidePress.gap));
-const phTiles = () => { const all = [...document.querySelectorAll('#slides .slide[data-a^="go"]')], at = all.findIndex(e => e.classList.contains('live')); return { at, live: all[at], next: at >= 0 ? all[at + 1] : null }; };
-let followFrom = 0, followLater = 0;      // since when a slide on screen waits for it
+const phTiles = () => { const all = [...document.querySelectorAll('#slides .slide[data-a^="go"]')], at = all.findIndex(e => e.classList.contains('live')); return { at, live: all[at], next: at >= 0 ? all[at + 1] : null, before: all[at - 1] }; };
+// The slide that went up since which the list waits, and where it stood: elsewhere by now, the list was scrolled, by hand or as an item was opened. (What is drawn anew above it leaves it there: placeAfter.)
+let follow = null, followLater = 0;
+const tileTop = a => { const el = document.querySelector(`#slides [data-a="${a}"]`), box = $('slides'); return el && box.clientHeight ? el.getBoundingClientRect().top - box.getBoundingClientRect().top : NaN; };
+const followStays = () => { const now = follow && tileNow(follow.tile); return !!now && Math.abs(tileTop(now.a) - follow.top) < 3; };
 function phFollow() {
-  clearTimeout(followLater); if (!followFrom) return; if (brNow.scrolled > followFrom) { followFrom = 0; return; }
+  clearTimeout(followLater); if (!followStays()) { follow = null; return; }
   const rest = slidePress.on || slidePress.fingers.size ? FOLLOW_LEAST : Math.max(slidePress.at, brNow.scrolled) + followRest() - Date.now(); if (rest > 0) { followLater = setTimeout(phFollow, rest); return; }
-  followFrom = 0; const box = $('slides'), { live, next } = phTiles(); if (!live || !box.clientHeight || !matchMedia(PH_QUERY).matches) return;
+  follow = null; const box = $('slides'), { live, next } = phTiles(); if (!live || !box.clientHeight || !matchMedia(PH_QUERY).matches) return;
   const b = box.getBoundingClientRect(), by = Math.min((next || live).getBoundingClientRect().bottom - b.bottom + 12, live.getBoundingClientRect().top - b.top - 60), was = box.scrollTop;
-  if (by > 0 && by <= b.height) { box.scrollTop += by; if (Math.abs(box.scrollTop - was) > 1) slidePress.moved = Date.now(); }
+  if (by > 0) { box.scrollTop += by; if (Math.abs(box.scrollTop - was) > 1) slidePress.moved = Date.now(); }
 }
-{ let due = false, seen = ''; const mark = () => { due = false; if (!document.body.classList.contains('ph2')) return; const { at, live, next } = phTiles();
+{ let due = false, seen = ''; const mark = () => { due = false; if (!document.body.classList.contains('ph2')) return; const { at, live, next, before } = phTiles();
     try { phRemoteDraw(); } catch (e) { console.error(e); }
     for (const e of document.querySelectorAll('#slides .ph-next')) if (e !== next) e.classList.remove('ph-next'); if (next && !next.classList.contains('ph-next')) next.classList.add('ph-next');
     const d = state.on && state.live, up = d ? `${d.deck.startsWith('lib-') ? state.on.title : d.deck},${state.on.n}` : '', fresh = up !== seen; if (!up || (at >= 0 && $('slides').clientHeight)) seen = up;      // by what it is: its tile is another at each redraw
-    if (fresh && live) { const b = $('slides').getBoundingClientRect(), l = live.getBoundingClientRect(); if (l.top >= b.top && l.bottom <= b.bottom) followFrom = followFrom > brNow.scrolled ? followFrom : Date.now(); }      // by its own place, or it is waited for since one before it, with no scroll in between
+    if (fresh && live) { const b = $('slides').getBoundingClientRect(), sight = e => { const r = e && e.getBoundingClientRect(); return !!r && r.bottom > b.top && r.top < b.bottom; }; if ((sight(live) || sight(before)) && !followStays()) { const tile = tileRead(live.dataset.a); follow = tile && { tile, top: tileTop(tile.a) }; } }      // by its own place, or it is waited for since one before it, with no scroll in between
     if (fresh) phFollow(); };
   addEventListener('DOMContentLoaded', () => { new MutationObserver(() => { if (!due) { due = true; requestAnimationFrame(mark); } }).observe($('slides'), { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] }); mark(); }); if (document.readyState !== 'loading') dispatchEvent(new Event('DOMContentLoaded')); }
 // A tap on the phone's small picture of what is on screen makes it wide.
