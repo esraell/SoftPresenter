@@ -385,18 +385,25 @@ fn by_saving_on_windows(_path: &Path, _folder: &Path) -> Result<PathBuf, String>
     Err(t("notices.convert.windows_only", "it runs on Windows only").to_owned())
 }
 
-/// A path as other programs take it: on Windows without the `\\?\` that `canonicalize` puts in
-/// front (a program asked by automation may not read that form).
-fn plain(path: &Path) -> PathBuf {
-    if cfg!(windows) {
-        let text = path.to_string_lossy();
-        if let Some(rest) = text.strip_prefix(r"\\?\")
-            && !rest.starts_with(r"UNC\")
-        {
-            return PathBuf::from(rest);
-        }
-    }
-    path.to_path_buf()
+/// A path as people, windows and other programs write it: on Windows without the `\\?\` that
+/// `canonicalize` puts in front (see [`usual`]).
+pub fn plain(path: &Path) -> PathBuf {
+    let usual = if cfg!(windows) { path.to_str().and_then(usual) } else { None };
+    usual.map_or_else(|| path.to_path_buf(), PathBuf::from)
+}
+
+/// The usual way to write a Windows path given in the long form (`\\?\C:\a.png` is `C:\a.png`,
+/// `\\?\UNC\server\share` is `\\server\share`). `None` for one that isn't in that form, or that
+/// only that form can name: a very long one, or one with a name ending in a dot or a space.
+fn usual(path: &str) -> Option<String> {
+    let rest = path.strip_prefix(r"\\?\")?;
+    let short = match rest.strip_prefix(r"UNC\") {
+        Some(share) => format!(r"\\{share}"),
+        None if rest.as_bytes().get(1..3) == Some(br":\") => rest.to_owned(),
+        None => return None,
+    };
+    let named = !short.split('\\').any(|name| name.ends_with(['.', ' ']));
+    (named && short.encode_utf16().count() < 260).then_some(short)
 }
 
 /// The headless app, without a window.
@@ -483,6 +490,18 @@ fn run_for(mut command: Command, allowed: Duration) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_windows_path_in_the_long_form_is_written_the_usual_way_where_it_can_be() {
+        assert_eq!(usual(r"\\?\C:\Loops\Blue.png").as_deref(), Some(r"C:\Loops\Blue.png"));
+        assert_eq!(usual(r"\\?\UNC\server\share\a.mp4").as_deref(), Some(r"\\server\share\a.mp4"));
+        for as_it_is in [r"C:\Loops\Blue.png", r"\\server\share\a.mp4", "/m/a.png", r"\\?\Volume{1}\a.png"] {
+            assert_eq!(usual(as_it_is), None, "{as_it_is}");
+        }
+        // Only the long form can name these.
+        assert_eq!(usual(r"\\?\C:\Loops.\Blue.png"), None);
+        assert_eq!(usual(&format!(r"\\?\C:\{}.png", "a".repeat(260))), None);
+    }
 
     #[test]
     fn each_kind_of_file_has_its_programs_best_first() {
