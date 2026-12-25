@@ -267,10 +267,13 @@ function emptyDoc() {      // never through clear(): only reads go to the app un
 const TEST_PATTERNS = { ColorBars: 'bars', Grid: 'grid', White: 'white' };
 const wordsSlideFrom = (s, img) => ({ id: s.id || newId('rs'), group: s.group || '', label: s.label || '', notes: '', enabled: s.enabled !== false, hotkey: s.hot_key || '', advance: 0, transition: null, template: null, actions: [], media: null, img: img || s.thumb || null,
   objects: [obj('text', 'Words', { role: 'main', text: String(s.words || '').split(' / ').join('\n'), frame: { x: 120, y: 140, w: 1680, h: 800 }, style: { size: 80 } })] });
+// Read again after a change, a song keeps the slides it had until the new ones come (`same`: what it is, whatever its key is by now): with none the
+// list would close up, and stand at its top under the finger. They are named to the app by their ids, so a tap on one is safe (go).
+let slidesBefore = new Map();
 function songObject(key, title, more) {
   const cached = REMOTE.slides.get(key);
   return { id: key, title, info: { artist: '', author: '', publisher: '', year: '', ccli: '' }, notes: '', theme: null, transition: null, loop: false, arrangements: [], arrangement: null,
-    slides: cached ? cached.slides : [], loaded: !!cached, ...more };
+    slides: cached ? cached.slides : (more.same && slidesBefore.get(more.same)) || [], loaded: !!cached, ...more };
 }
 // The video inputs the app finds (parts.inputs, 16 December): its NDI sources, by name only (no picture of each comes to the
 // page), each with the app's page id for it, which is all a page sends back. The sample's sources and capture cards go; a tile's
@@ -337,7 +340,7 @@ function remoteApply(all, changed = []) {
 }
 // The playlists: the one in front with its items; the others by name (their items come when asked for).
 function remotePlaylists() {
-  const P = REMOTE.parts, front = P.playlist || { items: [] }, songs = new Map();
+  const P = REMOTE.parts, front = P.playlist || { items: [] }, songs = new Map(); slidesBefore = new Map(DOC.songs.filter(s => s.same && s.slides.length).map(s => [s.same, s.slides]));
   // Another playlist put in front: told by the name that comes with its items; the list of playlists comes up to a second later.
   const switched = REMOTE.frontName !== undefined && REMOTE.frontName !== front.name; REMOTE.frontName = front.name;
   const was = (() => { const pl = DOC.playlists.find(p => p.front), it = pl && pl.items.find(i => i.id === state.openItem); if (!it) return null;
@@ -352,7 +355,7 @@ function remotePlaylists() {
     // a song or a passage: its slides come with `slides item N`, kept under the item's number and the playlist's rev
     const lib = (P.library || {}).rev, split = i.kind === 'passage' ? `p${Number((P.passages || {}).split) || 0}` : '';      // read again when the library changes, and a passage when long ones come to be split another way
     const key = (uid ? `is${uid}r${okId(lib) ? lib : 'x'}` : `is${okId(front.rev) ? front.rev : 'x'}n${Number(i.item) | 0}`) + split;
-    songs.set(key, songObject(key, i.title, { appId: okId(i.id) ? i.id : null, num: i.number || null, item: i.item, uid, passage: i.kind === 'passage', notInLibrary: true }));
+    songs.set(key, songObject(key, i.title, { appId: okId(i.id) ? i.id : null, num: i.number || null, item: i.item, uid, passage: i.kind === 'passage', notInLibrary: true, same: uid ? uid + split : '' }));
     return { ...base, kind: 'song', song: key };
   };
   // An item's slides are asked for by its place in the playlist in front. With another put in front, or an item put in or moved, the answer may
@@ -582,7 +585,7 @@ function remoteFetchSongs() {
 const libKey = id => { const rev = (REMOTE.parts.library || {}).rev; return `sg${id}r${okId(rev) ? rev : 'x'}`; };
 function remoteLibrarySongs() {      // every song in a list open here, once each
   const seen = new Map();
-  for (const list of [REMOTE.library, ...Object.values(REMOTE.libs), REMOTE.found]) for (const x of (list && list.songs) || []) if (!seen.has(x.id)) seen.set(x.id, songObject(libKey(x.id), x.title, { appId: x.id, num: x.num }));
+  for (const list of [REMOTE.library, ...Object.values(REMOTE.libs), REMOTE.found]) for (const x of (list && list.songs) || []) if (!seen.has(x.id)) seen.set(x.id, songObject(libKey(x.id), x.title, { appId: x.id, num: x.num, same: x.id }));
   return [...seen.values()];
 }
 // The find box: the app looks through the whole library, titles and words, as this page has only the songs it has opened. It is asked once
@@ -670,7 +673,7 @@ remoteWrap('go', (orig, key, q, s, read, next) => {
   const aim = aimOf(key), none = (!d.song || d.song.loaded) && !d.slides.length;      // a presentation with no slides: no slide to name, and the app puts nothing on screen
   // The slide read here is named by its id: another may have its number at the computer by now, and the app shows this one or says it has gone
   const at = q >= 0 ? d.seq[q] : s, x = d.slides[at], id = slideId(d, x || read);
-  if (!none && !x && !id) return;      // its slides are being read again: nothing to name
+  if (!none && !id && (!x || (d.song && !d.song.loaded))) return;      // being read again, the number it had says nothing
   const n = none ? [] : [id ? '#' + id : at + 1], how = next ? 'change' : false;
   state.cue = null;
   // the tapped slide's item is open at once, so a Next pressed before the app answers is aimed at it (see remoteOpen)

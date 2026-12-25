@@ -459,13 +459,14 @@ document.addEventListener('keydown', e => { if (e.key === 'Tab') { tabbed = true
 function tileBefore() {      // on nothing: it waits for its song to be read again, or was on nothing before
   const el = document.activeElement; if (!el || el === document.body) return;
   const a = tabbed && el.matches(TILE) ? el.dataset.a : '', [how, rest] = a.split(':'), [key, n] = (rest || '').split(','), d = drawnDecks.get(key), s = d ? (how === 'goAt' ? d.seq[n] : +n) : -1;
-  tileOn = a && d && d.slides[s] ? { a, deck: key, s, read: d.slides[s] } : null;
+  tileOn = a && d && d.slides[s] ? { a, deck: key, s, read: d.slides[s], same: d.same } : null;
 }
 function keepTile(ds) {
-  drawnDecks = new Map(ds.filter(d => d.slides).map(d => [d.key, { seq: d.seq, slides: [...d.slides] }]));
-  const t = tileOn; if (!t || beingRead(t.deck)) return;
-  const d = deckByKey(t.deck), s = d && d.slides ? slideNow(d, t.read, t.s) : -1; if (s < 0) { tileOn = null; enterFrom = Date.now() + 1000; return; }
-  tileOn = { a: s === t.s ? t.a : `go:${t.deck},${s}`, deck: t.deck, s, read: d.slides[s] };
+  drawnDecks = new Map(ds.filter(d => d.slides).map(d => [d.key, { seq: d.seq, slides: [...d.slides], same: d.song && d.song.same }]));
+  const t = tileOn; if (!t) return;
+  const d = deckByKey(t.deck) || (t.same && ds.find(x => x.song && x.song.same === t.same)); if (d && beingRead(d.key) && !d.slides.length) return;      // same: a library's song has another key once the library changes
+  const s = d && d.slides ? slideNow(d, t.read, t.s) : -1; if (s < 0) { tileOn = null; enterFrom = Date.now() + 1000; return; }
+  tileOn = { ...t, a: s === t.s && d.key === t.deck ? t.a : `go:${d.key},${s}`, deck: d.key, s, read: d.slides[s] };
   const el = document.querySelector(`#slides [data-a="${tileOn.a}"]`); if (el && !state.sheet && !state.menu) el.focus({ preventScroll: true });
 }
 function slideTile(d, sl, s, at) {      // `at`, when the song has an arrangement: where this tile stands in the order sung
@@ -555,7 +556,7 @@ function renderShowCentre() {
   $('slides').className = 'slides';
   document.documentElement.style.setProperty('--tile', st.size + 'px');
   const ds = decks(); tileBefore();
-  put('slides', ds.length ? [ds.map(deckHTML), html`<i class="sh-tail" aria-hidden="true"></i>`] : state.src.type === 'pl'
+  put('slides', ds.length ? [ds.map(deckHTML), html`<i class="sh-tail" aria-hidden="true" style="height:${tailRoom}px"></i>`] : state.src.type === 'pl'
     ? html`<div class="sh-empty"><b>${playlist().name} is empty</b><span>A playlist is the running order of a service: songs, Bible passages, pictures and videos, in the order they come.</span>
         ${!hasMenu('addItem') ? '' : html`<div><button class="btn primary" data-a="emptyAdd:song">${I.plus} Add a song</button>${onApp() ? '' : html`<button class="btn" data-a="emptyAdd:passage">Add a Bible passage</button>`}<button class="btn" data-a="emptyAdd:header">Add a header</button>${onApp() ? '' : html`<button class="btn" data-a="importSheet">Import…</button>`}</div>`}</div>`
     : html`<div class="sh-empty"><b>No song is open</b><span>${librarySongs().length ? 'Pick a song on the left to see its slides.' : 'This library has no songs yet.'}</span><div>${canMake() ? html`<button class="btn primary" data-a="newSong">${I.plus} New song</button>` : ''}${onApp() ? '' : html`<button class="btn" data-a="importSheet">Import…</button>`}</div></div>`);

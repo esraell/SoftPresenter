@@ -1108,7 +1108,7 @@ const slideNow = (d, r, s) => { const at = d.slides.flatMap((x, i) => x.id === r
   return at.length ? at.reduce((a, b) => Math.abs(b - s) < Math.abs(a - s) ? b : a) : !slideId(d, r) && x && x.group === r.group && slideWords(x) === slideWords(r) ? s : -1; };
 // The slides cued and picked stay the same slides when their song changes at the computer. Of one that has gone the mark goes, and for a
 // second Enter puts nothing up: meant for that slide, it would show the open item's first.
-let enterFrom = 0, tabbed = false, tileOn = null;      // tabbed, tileOn: the slide the keyboard was moved to (keepTile, in show.js)
+let enterFrom = 0, tailRoom = 0, tabbed = false, tileOn = null;      // tabbed, tileOn: the slide the keyboard was moved to (keepTile, in show.js)
 const chosen = () => { enterFrom = 0; tabbed = false; tileOn = null; };      // something is chosen for Enter in another way
 function followMarks() {
   if (!onApp()) return;
@@ -1121,7 +1121,7 @@ function followMarks() {
   }
   if (gone) enterFrom = Date.now() + 1000;
 }
-const enterWaits = () => { followMarks(); return Date.now() < enterFrom || (!!tileOn && beingRead(tileOn.deck)); };
+const enterWaits = () => { followMarks(); return Date.now() < enterFrom || (!!tileOn && beingRead(tileOn.deck) && !deckByKey(tileOn.deck).slides.length); };
 const beingRead = key => { const d = deckByKey(key); return onApp() && !!d && !!d.song && !d.song.loaded; };      // a mark there waits as well
 // Until the app has said it is up, and for a second after it says no, Enter waits too
 function goMarked(key, q, s) {
@@ -1349,7 +1349,7 @@ const stageHTML = layoutId => { const l = byId(DOC.stageLayouts, layoutId) || DO
 // Room under the last item so it can sit at the top of the slides, like any other (the owner, 26 November): as tall as the
 // list's window less the last item. A faint line across its top says the list ends there.
 function sizeTail() { const box = $('slides'), tail = box && box.querySelector('.sh-tail'); if (!tail) return; const marks = box.querySelectorAll('.sh-at'), last = marks[marks.length - 1]; if (!last) return;
-  tail.style.height = '0px'; const used = tail.getBoundingClientRect().top - last.getBoundingClientRect().top; tail.style.height = Math.max(0, Math.floor(box.clientHeight - used - parseFloat(getComputedStyle(box).paddingBottom || 0))) + 'px'; }
+  const used = tail.getBoundingClientRect().top - last.getBoundingClientRect().top; tailRoom = Math.max(0, Math.floor(box.clientHeight - used - parseFloat(getComputedStyle(box).paddingBottom || 0))); tail.style.height = tailRoom + 'px'; }
 function dropFlash(id) { state.dropped = id; clearTimeout(dropFlash.t); dropFlash.t = setTimeout(() => { state.dropped = null; const r = document.querySelector('#left .item.dropped'); if (r) r.classList.remove('dropped'); }, 1300);
   setTimeout(() => { const r = document.querySelector('#left .item.dropped'); if (r) r.scrollIntoView({ block: 'nearest' }); }, 0); }
 function scrollToDeck(id, smooth) {
@@ -1928,13 +1928,14 @@ document.addEventListener('keydown', e => { if (e.key === 'Tab') { tabbed = true
 function tileBefore() {      // on nothing: it waits for its song to be read again, or was on nothing before
   const el = document.activeElement; if (!el || el === document.body) return;
   const a = tabbed && el.matches(TILE) ? el.dataset.a : '', [how, rest] = a.split(':'), [key, n] = (rest || '').split(','), d = drawnDecks.get(key), s = d ? (how === 'goAt' ? d.seq[n] : +n) : -1;
-  tileOn = a && d && d.slides[s] ? { a, deck: key, s, read: d.slides[s] } : null;
+  tileOn = a && d && d.slides[s] ? { a, deck: key, s, read: d.slides[s], same: d.same } : null;
 }
 function keepTile(ds) {
-  drawnDecks = new Map(ds.filter(d => d.slides).map(d => [d.key, { seq: d.seq, slides: [...d.slides] }]));
-  const t = tileOn; if (!t || beingRead(t.deck)) return;
-  const d = deckByKey(t.deck), s = d && d.slides ? slideNow(d, t.read, t.s) : -1; if (s < 0) { tileOn = null; enterFrom = Date.now() + 1000; return; }
-  tileOn = { a: s === t.s ? t.a : `go:${t.deck},${s}`, deck: t.deck, s, read: d.slides[s] };
+  drawnDecks = new Map(ds.filter(d => d.slides).map(d => [d.key, { seq: d.seq, slides: [...d.slides], same: d.song && d.song.same }]));
+  const t = tileOn; if (!t) return;
+  const d = deckByKey(t.deck) || (t.same && ds.find(x => x.song && x.song.same === t.same)); if (d && beingRead(d.key) && !d.slides.length) return;      // same: a library's song has another key once the library changes
+  const s = d && d.slides ? slideNow(d, t.read, t.s) : -1; if (s < 0) { tileOn = null; enterFrom = Date.now() + 1000; return; }
+  tileOn = { ...t, a: s === t.s && d.key === t.deck ? t.a : `go:${d.key},${s}`, deck: d.key, s, read: d.slides[s] };
   const el = document.querySelector(`#slides [data-a="${tileOn.a}"]`); if (el && !state.sheet && !state.menu) el.focus({ preventScroll: true });
 }
 function slideTile(d, sl, s, at) {      // `at`, when the song has an arrangement: where this tile stands in the order sung
@@ -2024,7 +2025,7 @@ function renderShowCentre() {
   $('slides').className = 'slides';
   document.documentElement.style.setProperty('--tile', st.size + 'px');
   const ds = decks(); tileBefore();
-  put('slides', ds.length ? [ds.map(deckHTML), html`<i class="sh-tail" aria-hidden="true"></i>`] : state.src.type === 'pl'
+  put('slides', ds.length ? [ds.map(deckHTML), html`<i class="sh-tail" aria-hidden="true" style="height:${tailRoom}px"></i>`] : state.src.type === 'pl'
     ? html`<div class="sh-empty"><b>${playlist().name} is empty</b><span>A playlist is the running order of a service: songs, Bible passages, pictures and videos, in the order they come.</span>
         ${!hasMenu('addItem') ? '' : html`<div><button class="btn primary" data-a="emptyAdd:song">${I.plus} Add a song</button>${onApp() ? '' : html`<button class="btn" data-a="emptyAdd:passage">Add a Bible passage</button>`}<button class="btn" data-a="emptyAdd:header">Add a header</button>${onApp() ? '' : html`<button class="btn" data-a="importSheet">Import…</button>`}</div>`}</div>`
     : html`<div class="sh-empty"><b>No song is open</b><span>${librarySongs().length ? 'Pick a song on the left to see its slides.' : 'This library has no songs yet.'}</span><div>${canMake() ? html`<button class="btn primary" data-a="newSong">${I.plus} New song</button>` : ''}${onApp() ? '' : html`<button class="btn" data-a="importSheet">Import…</button>`}</div></div>`);
@@ -10512,10 +10513,13 @@ function emptyDoc() {      // never through clear(): only reads go to the app un
 const TEST_PATTERNS = { ColorBars: 'bars', Grid: 'grid', White: 'white' };
 const wordsSlideFrom = (s, img) => ({ id: s.id || newId('rs'), group: s.group || '', label: s.label || '', notes: '', enabled: s.enabled !== false, hotkey: s.hot_key || '', advance: 0, transition: null, template: null, actions: [], media: null, img: img || s.thumb || null,
   objects: [obj('text', 'Words', { role: 'main', text: String(s.words || '').split(' / ').join('\n'), frame: { x: 120, y: 140, w: 1680, h: 800 }, style: { size: 80 } })] });
+// Read again after a change, a song keeps the slides it had until the new ones come (`same`: what it is, whatever its key is by now): with none the
+// list would close up, and stand at its top under the finger. They are named to the app by their ids, so a tap on one is safe (go).
+let slidesBefore = new Map();
 function songObject(key, title, more) {
   const cached = REMOTE.slides.get(key);
   return { id: key, title, info: { artist: '', author: '', publisher: '', year: '', ccli: '' }, notes: '', theme: null, transition: null, loop: false, arrangements: [], arrangement: null,
-    slides: cached ? cached.slides : [], loaded: !!cached, ...more };
+    slides: cached ? cached.slides : (more.same && slidesBefore.get(more.same)) || [], loaded: !!cached, ...more };
 }
 // The video inputs the app finds (parts.inputs, 16 December): its NDI sources, by name only (no picture of each comes to the
 // page), each with the app's page id for it, which is all a page sends back. The sample's sources and capture cards go; a tile's
@@ -10582,7 +10586,7 @@ function remoteApply(all, changed = []) {
 }
 // The playlists: the one in front with its items; the others by name (their items come when asked for).
 function remotePlaylists() {
-  const P = REMOTE.parts, front = P.playlist || { items: [] }, songs = new Map();
+  const P = REMOTE.parts, front = P.playlist || { items: [] }, songs = new Map(); slidesBefore = new Map(DOC.songs.filter(s => s.same && s.slides.length).map(s => [s.same, s.slides]));
   // Another playlist put in front: told by the name that comes with its items; the list of playlists comes up to a second later.
   const switched = REMOTE.frontName !== undefined && REMOTE.frontName !== front.name; REMOTE.frontName = front.name;
   const was = (() => { const pl = DOC.playlists.find(p => p.front), it = pl && pl.items.find(i => i.id === state.openItem); if (!it) return null;
@@ -10597,7 +10601,7 @@ function remotePlaylists() {
     // a song or a passage: its slides come with `slides item N`, kept under the item's number and the playlist's rev
     const lib = (P.library || {}).rev, split = i.kind === 'passage' ? `p${Number((P.passages || {}).split) || 0}` : '';      // read again when the library changes, and a passage when long ones come to be split another way
     const key = (uid ? `is${uid}r${okId(lib) ? lib : 'x'}` : `is${okId(front.rev) ? front.rev : 'x'}n${Number(i.item) | 0}`) + split;
-    songs.set(key, songObject(key, i.title, { appId: okId(i.id) ? i.id : null, num: i.number || null, item: i.item, uid, passage: i.kind === 'passage', notInLibrary: true }));
+    songs.set(key, songObject(key, i.title, { appId: okId(i.id) ? i.id : null, num: i.number || null, item: i.item, uid, passage: i.kind === 'passage', notInLibrary: true, same: uid ? uid + split : '' }));
     return { ...base, kind: 'song', song: key };
   };
   // An item's slides are asked for by its place in the playlist in front. With another put in front, or an item put in or moved, the answer may
@@ -10827,7 +10831,7 @@ function remoteFetchSongs() {
 const libKey = id => { const rev = (REMOTE.parts.library || {}).rev; return `sg${id}r${okId(rev) ? rev : 'x'}`; };
 function remoteLibrarySongs() {      // every song in a list open here, once each
   const seen = new Map();
-  for (const list of [REMOTE.library, ...Object.values(REMOTE.libs), REMOTE.found]) for (const x of (list && list.songs) || []) if (!seen.has(x.id)) seen.set(x.id, songObject(libKey(x.id), x.title, { appId: x.id, num: x.num }));
+  for (const list of [REMOTE.library, ...Object.values(REMOTE.libs), REMOTE.found]) for (const x of (list && list.songs) || []) if (!seen.has(x.id)) seen.set(x.id, songObject(libKey(x.id), x.title, { appId: x.id, num: x.num, same: x.id }));
   return [...seen.values()];
 }
 // The find box: the app looks through the whole library, titles and words, as this page has only the songs it has opened. It is asked once
@@ -10915,7 +10919,7 @@ remoteWrap('go', (orig, key, q, s, read, next) => {
   const aim = aimOf(key), none = (!d.song || d.song.loaded) && !d.slides.length;      // a presentation with no slides: no slide to name, and the app puts nothing on screen
   // The slide read here is named by its id: another may have its number at the computer by now, and the app shows this one or says it has gone
   const at = q >= 0 ? d.seq[q] : s, x = d.slides[at], id = slideId(d, x || read);
-  if (!none && !x && !id) return;      // its slides are being read again: nothing to name
+  if (!none && !id && (!x || (d.song && !d.song.loaded))) return;      // being read again, the number it had says nothing
   const n = none ? [] : [id ? '#' + id : at + 1], how = next ? 'change' : false;
   state.cue = null;
   // the tapped slide's item is open at once, so a Next pressed before the app answers is aimed at it (see remoteOpen)

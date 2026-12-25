@@ -4948,7 +4948,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   slide by its id, so the slide tapped goes up even when another has taken its number at the
   computer, or nothing does once it is deleted. A slide picked or waiting for Enter keeps its mark
   when its song changes; of one deleted the mark goes, and for a second Enter does nothing. A slide reached with Tab keeps the keyboard in
-  the same way. The
+  the same way. While a song is read again its slides stay as they were, so the list doesn't move. The
   window's open item, picks and chosen song stay as they are. The page's open item follows the
   item on screen, whoever put it there (this page, another, the window, `sp`, or Next going on
   into the next song with Continuous on), also when the page connects or connects again, so its
