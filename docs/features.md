@@ -143,7 +143,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   action: under what was clicked, or under the preview's readout when it was a key. It never
   goes in the list (the log keeps it).
 - Songs shown as a grid of slides, a words-only view or a table (number, group, words, notes),
-  in three sizes (View › Size, in the row over the media: Small, Medium and Large). Click a slide, or use the [keys](../README.md#keys), to put it on the
+  in three sizes (View › Size, in the row over the media: Small, Medium and Large). Click a slide, or use the [keys](keys.md), to put it on the
   audience screen. Set to A Double-Click (Settings › Keys' Show a slide with), a click on a slide
   of the song, passage or presentation on screen still puts it on, but a click on a slide of
   anything else only picks it for Enter, and a double-click (both clicks on that slide) puts it
