@@ -28260,6 +28260,42 @@ fn a_picture_from_a_stick_is_copied_into_the_library_and_shows_without_it() {
     copy.quit().assert_clean(&run);
 }
 
+/// A slide made from a stick's picture shows the library's own copy, which stays when the item leaves the
+/// media bin, also with the stick gone and after a restart.
+#[test]
+fn a_slide_keeps_a_sticks_picture_deleted_from_the_bin() {
+    let name = "a_slide_keeps_a_sticks_picture_deleted_from_the_bin";
+    let Some(run) = Run::new(name) else { return };
+    let stick = run.file("Stick");
+    std::fs::create_dir_all(&stick).expect("the stick");
+    let red = stick.join("Red.png");
+    write_png(&red, [220, 20, 20]);
+    let drive = stick.to_string_lossy().into_owned();
+    let copy = run.start(&[("SOFTPRESENTER_OTHER_DRIVE", &drive)]);
+    copy.ok(&["media", "add", &red.to_string_lossy()]);
+    wait_for(&run, "the picture copied into the library", &|| bin_item(&copy, 0)["in_library"] == true);
+    copy.ok(&["song", "new", "Words", "--words", "One"]);
+    copy.ok(&["slide", "add", "Words", "--media", "Red.png"]);
+    assert!(!run.data.join("Images").join("Red.png").exists(), "the slide has no copy of its own");
+    std::fs::remove_dir_all(&stick).expect("the stick taken out");
+    copy.ok(&["media", "delete", "Red.png", "--yes"]);
+    copy.quit().assert_clean(&run);
+    assert!(run.data.join("Media").join("Red.png").is_file(), "the slide's picture stays");
+
+    let on_screen = run.file("on-screen.png");
+    let copy = run.start(&[
+        ("SOFTPRESENTER_CAPTURE_OUTPUT", &on_screen.to_string_lossy()),
+        ("SOFTPRESENTER_CAPTURE_OUTPUT_AFTER", "10"),
+    ]);
+    assert!(!copy.ok(&["media"]).text.contains("Red.png"), "it left the bin");
+    copy.ok(&["go", "Words", "2"]);
+    if let Some(screen) = picture_of_the_screen(&run, name, &on_screen) {
+        let middle = screen.get_pixel(screen.width() / 2, screen.height() / 2).0;
+        assert!(middle[0] > 180 && middle[1] < 70 && middle[2] < 70, "{middle:?}{}", run.context());
+    }
+    copy.quit().assert_clean(&run);
+}
+
 /// The same file added again from the stick is in the bin already, by its copy, also after a restart; one of
 /// its name that has changed comes in as another.
 #[test]
