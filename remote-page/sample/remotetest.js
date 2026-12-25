@@ -154,6 +154,80 @@
     // ordinary taps while the time and the stream redraw the page
     { let got = 0; for (let n = 0; n < 100; n++) { const L = REMOTE.parts.live; sent = await tap(tile(n % 2 ? 'A' : 'B', n % 3), async () => { app.take({ live: { ...L, stream: n }, timers: REMOTE.parts.timers.map(t => ({ ...t })) }); render(); await wait(1); }); if (sent === aim(n % 2 ? 'A' : 'B', n % 3)) got++; } ok(`a hundred taps while the page is drawn anew: none lost (${got})`, got === 100); }
   }));
+  // A verse that goes up raises the library's revision, and with it the page read every item again: its list stood empty meanwhile and came back at its top.
+  await run('The list stays where it is when a verse goes up', () => atComputer(async app => {
+    const at = { bubbles: true, cancelable: true, button: 0, detail: 1 }, box = $('slides'), tab = state.phTab, L = () => REMOTE.parts.live, titles = { P: 'John 3:1-20', Q: 'Esther 8:9-10' };
+    const verses = (k, n) => Array.from({ length: n }, (_, i) => ({ id: `${k}${i + 1}`, group: `Verse ${i + 1}`, words: `${k} ${i + 1}` }));
+    app.songs.P = verses('P', 20); app.songs.Q = verses('Q', 2); app.songs.A = verses('A', 12);
+    let split = 5; const items = list => list.map((k, n) => titles[k] ? { item: n + 1, uid: app.uid(k), kind: 'passage', title: titles[k], text: titles[k], bibles: ['kjv'], missing: false } : { item: n + 1, uid: app.uid(k), id: app.sid(k), number: n + 1, kind: 'song', title: k, missing: false });
+    const put = (list, more) => { app.order = list; app.take({ playlist: { ...REMOTE.parts.playlist, rev: `${9000 + ++rev}-1`, live_item: null, items: items(list) }, ...more }); };
+    const tile = (k, n) => q(`#slides [data-a="go:ru${app.uid(k)},${n}"]`), frames = async () => { await wait(60); await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))); await wait(20); };
+    const show = async e => { e.scrollIntoView({ block: 'center' }); await frames(); return box.scrollTop; }, asked = i => sentSince(i).filter(x => x.startsWith('slides ')), gone = i => sentSince(i).filter(x => /^go /.test(x)).join('|');
+    // a finger: the click goes to what stands at that place as it lifts
+    const finger = async (e, mid) => { const i = REMOTE.sent.length, r = e.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2, here = () => document.elementFromPoint(x, y) || document.body;
+      here().dispatchEvent(new PointerEvent('pointerdown', at)); if (mid) await mid(); here().dispatchEvent(new PointerEvent('pointerup', at)); here().dispatchEvent(new MouseEvent('click', at)); await wait(20); return gone(i); };
+    const up = async (k, n) => { app.take({ live: { ...L(), live: { song: titles[k] || k, slide: n + 1, slides: app.songs[k].length, words: `${k} ${n + 1}`, kind: titles[k] ? 'passage' : 'song', id: titles[k] ? null : app.sid(k) }, live_item: app.order.indexOf(k) + 1 } }); await frames(); };
+    phGo('slides');
+    try {
+      put(['A', 'P', 'B', 'Q'], { passages: { split } }); for (const k of 'APBQ') await app.read(k);
+      let top = await show(tile('P', 10)), i = REMOTE.sent.length; ok(`the list is long enough to scroll (${top})`, top > 200);
+      // a verse goes up, and the library's new revision comes; the app takes its time
+      await up('P', 10); top = box.scrollTop; app.held = []; app.library(); const place = box.scrollTop, words = app.words('P'); await wait(100);
+      ok(`a passage is not asked for again (${asked(i).join('|')})`, !asked(i).includes('slides item 2')); ok('its verses stand there all the while', words === app.songs.P.map(s => s.words).join('|')); ok(`the list keeps its place (${top}, ${place}, ${box.scrollTop})`, place === top && box.scrollTop === top);
+      let sent = tile('P', 11) ? await finger(tile('P', 11)) : 'no such verse there'; ok(`and a tap just after shows the verse pressed (${sent})`, sent === `go --aim ${app.uid('P')} 12`);
+      app.release(); await app.read('A'); await app.read('P'); await frames(); ok(`also once the songs are read (${top}, ${box.scrollTop})`, box.scrollTop === top);
+      await show(tile('P', 12)); sent = await finger(tile('P', 12), async () => { app.held = []; app.library(); await wait(60); }); ok(`with the finger down as it comes, the verse pressed goes up (${sent})`, sent === `go --aim ${app.uid('P')} 13`); app.release(); await app.read('A'); await app.read('P');
+      // a song is read again: it shows what it had, and a tap sends nothing until it is read
+      top = await show(tile('A', 7)); app.held = []; app.library(); await wait(60); ok(`a song keeps its slides while it is read again (${app.words('A').split('|').length})`, app.words('A') === app.songs.A.map(s => s.words).join('|')); ok(`and the list its place (${top}, ${box.scrollTop})`, box.scrollTop === top);
+      const aim = [state.openItem, REMOTE.lined]; state.openItem = 'ru' + app.uid('B'); sent = tile('A', 7) ? await finger(tile('A', 7)) : ''; ok(`a tap on it sends nothing yet (${sent})`, !sent); ok('and Next is still for the item that was open', state.openItem === 'ru' + app.uid('B')); [state.openItem, REMOTE.lined] = aim;
+      { const had = state.openItem; state.openItem = 'ru' + app.uid('A'); render(); sent = await app.enter(); ok(`nor does Enter (${sent})`, !sent); state.openItem = had; render(); }
+      { const node = tile('A', 7); app.release(); await app.read('A'); ok('read, and the same as before: nothing is drawn anew', !!node && tile('A', 7) === node); await frames(); } ok(`the place is kept (${top}, ${box.scrollTop})`, box.scrollTop === top); sent = await finger(tile('A', 7)); ok(`and a tap shows the slide (${sent})`, sent === `go --aim ${app.uid('A')} 8`);
+      // a slide put in before the one on screen: its words are the app's, not those of the slide that had its number
+      await up('A', 3); const old = app.songs.A; app.held = []; app.songs.A = [{ id: 'A0', group: 'Intro', words: 'A 0' }, ...old]; app.take({ live: { ...L(), live: { ...L().live, slide: 5, slides: 13, words: 'A 4' } } }); app.library(); await wait(60);
+      ok(`what is on screen is not read from the slides it had (${state.on && slideWords(state.on.slide)})`, !!state.on && slideWords(state.on.slide) === 'A 4'); app.release(); await app.read('A'); ok(`then the new slides are there (${app.words('A').slice(0, 9)})`, app.words('A').startsWith('A 0|A 1')); ok(`and the one on screen is marked (${state.live && state.live.q})`, !!state.live && state.live.q === 4); app.songs.A = old; app.library(); await app.read('A');
+      app.take({ live: { ...L(), live: null, live_item: null } }); await frames();
+      // the end of the list
+      box.scrollTop = box.scrollHeight; await frames(); top = box.scrollTop; app.take({ timers: REMOTE.parts.timers.map(t => ({ ...t })) }); render(); await frames(); ok(`the list’s end stays there as it is drawn anew (${top}, ${box.scrollTop})`, top > 200 && box.scrollTop === top);
+      // the slide on screen at the foot of the view, the next below it: a drawing anew doesn't pull the list to it again
+      await show(tile('P', 5)); await up('P', 5); box.scrollTop += tile('P', 5).getBoundingClientRect().bottom - box.getBoundingClientRect().bottom + 1; await frames(); top = box.scrollTop; app.take({ timers: REMOTE.parts.timers.map(t => ({ ...t })) }); render(); await frames(); ok(`nor to the slide on screen (${top}, ${box.scrollTop})`, box.scrollTop === top);
+      app.take({ live: { ...L(), live: null, live_item: null } });
+      // what must be read again: another split, another passage in its place, and by the revision with an app that sends no `passages`
+      i = REMOTE.sent.length; app.held = []; app.songs.P = verses('S', 4); app.take({ passages: { split: ++split } }); await wait(60); ok('split another way, its old verses go at once', !tile('P', 1)); app.release(); await app.read('P'); ok(`and it is read again (${app.words('P')})`, app.words('P') === 'S 1|S 2|S 3|S 4' && asked(i).includes('slides item 2'));
+      titles.P = 'Psalms 23:1-4'; app.songs.P = verses('Z', 4); app.held = []; put(['A', 'P', 'B', 'Q']); await wait(60); i = REMOTE.sent.length; if (tile('P', 1)) await finger(tile('P', 1)); ok(`another passage under the same item: a tap on the old verses sends nothing (${gone(i)})`, !gone(i)); app.release(); await app.read('P'); await wait(60); ok(`and the new one’s are shown (${app.words('P')})`, app.words('P') === 'Z 1|Z 2|Z 3|Z 4');
+      app.take({ passages: null }); await app.read('P'); i = REMOTE.sent.length; app.songs.P = verses('Y', 4); app.library(); await app.read('P'); await wait(60); ok(`an app that sends no word of its passages: read again by the revision (${app.words('P')})`, app.words('P') === 'Y 1|Y 2|Y 3|Y 4');
+      // All Songs: the song open there
+      app.songs.X = verses('X', 30); click('src:lib,all'); await until(() => !!REMOTE.library && librarySongs().length === 2); const open = () => (decks()[0] || {}).key, x = n => q(`#slides [data-a="go:${open()},${n}"]`), read = () => until(() => decks()[0] && decks()[0].song.loaded && !REMOTE.waiting.size);
+      click(`openSong:${librarySongs().find(s => s.title === 'X').id}`); await read(); phGo('slides'); top = await show(x(20)); ok(`a song in All Songs is long enough to scroll (${top})`, top > 200); app.held = []; app.library(); await wait(60); ok(`it keeps its slides while the library is read again (${decks()[0].slides.length})`, decks()[0].slides.length === 30 && box.scrollTop === top);
+      sent = x(20) ? await finger(x(20)) : ''; ok(`a tap sends nothing yet (${sent})`, !sent); app.release(); await read(); await frames(); ok(`the place is kept (${top}, ${box.scrollTop})`, box.scrollTop === top); sent = await finger(x(20)); ok(`and a tap shows the slide (${sent})`, sent === `go ${app.sid('X')} 21`);
+    } finally { app.release(); app.take({ passages: null }); box.scrollTop = 0; if (tab) phGo(tab); }
+  }));
+  await run('While a song is read again its old slides are only looked at', () => atComputer(async app => {
+    const tab = state.phTab, box = $('slides'), A = 'ru' + app.uid('A'), at = (k, n) => q(`#slides [data-a="go:ru${app.uid(k)},${n}"]`), frames = async () => { await wait(60); await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))); await wait(20); };
+    const verses = (k, n) => Array.from({ length: n }, (_, i) => ({ id: `${k}${i + 1}`, group: `Verse ${i + 1}`, words: `${k} ${i + 1}` })), show = async (k, n, block = 'center') => { at(k, n).scrollIntoView({ block }); await frames(); return box.scrollTop; };
+    const up = async (k, n) => { app.take({ live: { ...REMOTE.parts.live, live: { id: app.sid(k), kind: 'song', number: 1, song: k, slide: n + 1, slides: app.songs[k].length, words: app.songs[k][n].words }, live_item: app.order.indexOf(k) + 1 } }); await frames(); };
+    const again = async () => { app.held = []; app.library(); await wait(60); const during = box.scrollTop; app.release(); for (const k of app.order) await app.read(k); await frames(); return during; };
+    app.songs.A = verses('A', 20); app.songs.B = verses('B', 24); app.put(['A', 'B']); await app.read('A'); await app.read('B'); phGo('slides');
+    const sock = REMOTE.socket, send = sock.send; sock.send = text => { const m = JSON.parse(text); if (['next', 'previous', 'clear'].includes((m.args || [])[0])) setTimeout(() => remoteTake({ type: 'reply', id: m.id, reply: { ok: true, text: '' } }), 0); else send(text); };
+    try {
+      // every way to a slide's number, with a slide put in before them; and what works without one
+      state.openItem = A; render(); pickSlide(A, 2); app.held = []; app.songs.A = [{ id: 'A0', group: 'Intro', words: 'A 0' }, ...app.songs.A]; app.library(); await wait(60); const i = REMOTE.sent.length, goes = () => sentSince(i).filter(x => /^go /.test(x)).join('|');
+      runKeyAction('showSelected'); await wait(); ok(`a slide picked before stays picked, and Enter shows none (${goes()})`, !goes() && state.picked.set.join() === '2'); state.picked = { deck: null, set: [] };
+      for (const f of [() => runKeyAction('showSelected'), () => runKeyAction('first'), () => runKeyAction('last'), () => A.goAt([A, 2]), () => go(A, null, 2)]) { f(); await wait(); } setCue(A, null, 2); ok('nothing is cued on the old slides', !state.cue); ok(`Enter, First, Last, a tap: none sends a number (${goes()})`, !goes());
+      for (const [says, f] of [['next', () => step(1)], ['previous', () => step(-1)], ['clear slide', () => click('clear:slide')]]) { REMOTE.lastStep = 0; await stepped(); const n = REMOTE.sent.length; f(); await wait(20); ok(`${says} works as ever (${sentSince(n).join('|')})`, sentSince(n).some(x => x.startsWith(says))); } await stepped();
+      app.release(); await app.read('A'); await app.read('B'); await wait(300); ok(`and nothing goes up later by itself (${goes()})`, !goes()); const sent = await app.tap('A', 2); ok(`read again, a tap has the number of now (${sent})`, sent === `go --aim ${app.uid('A')} 3`);
+      app.take({ live: { ...REMOTE.parts.live, live: null, live_item: null } }); await frames();
+      // scrolled by hand between two verses: the next verse and the library's change leave the list there
+      await show('A', 3); await up('A', 3); let top = await show('B', 5), during = await again(); ok(`scrolled away from the verse on screen, the list stays (${top}, ${during}, ${box.scrollTop})`, top > 200 && during === top && box.scrollTop === top); await up('A', 4); during = await again(); ok(`also as the next verse goes up (${top}, ${during}, ${box.scrollTop})`, during === top && box.scrollTop === top);
+      // the last item, at its last verses
+      await up('B', 22); top = await show('B', 23, 'end'); during = await again(); ok(`the last item’s last verse stays in its place (${top}, ${during}, ${box.scrollTop})`, during === top && box.scrollTop === top); box.scrollTop = box.scrollHeight; await frames(); top = box.scrollTop; during = await again(); ok(`and the list its end (${top}, ${during}, ${box.scrollTop})`, during === top && box.scrollTop === top);
+      // on a phone a slide put on screen still brings the next one into view, once
+      if (matchMedia(PH_QUERY).matches) { const foot = async n => { at('B', n).scrollIntoView({ block: 'end' }); box.scrollTop += 4; await frames(); return box.scrollTop; }; let from = await foot(10); await up('B', 10); ok(`a slide put on screen brings the next one into view (${from}, ${box.scrollTop})`, box.scrollTop > from + 2);
+        from = await foot(10); await again(); ok(`scrolled back, the list stays there (${from}, ${box.scrollTop})`, box.scrollTop === from); from = await foot(11); await up('B', 11); ok(`and the next one put on screen does it again (${from}, ${box.scrollTop})`, box.scrollTop > from + 2); }
+      // the count beside a song in All Songs is of slides that were read
+      click('src:lib,all'); await until(() => !!REMOTE.library && librarySongs().length === 2); const y = () => librarySongs().find(s => s.title === 'Y'), row = () => { const e = q(`#left [data-a="openSong:${y().id}"] .meta`); return e && e.textContent; }, read = () => until(() => y().loaded && !REMOTE.waiting.size);
+      click(`openSong:${y().id}`); await read(); await wait(40); const had = row(); app.held = []; app.library(); await wait(60); const then = row(); app.release(); await read(); await wait(60); ok(`a song’s count is not said while it is read again (${had}, ${then}, ${row()})`, had === '3' && then === '' && row() === '3');
+    } finally { sock.send = send; app.release(); box.scrollTop = 0; if (tab) phGo(tab); }
+  }));
   // A passage's slides change in number when the theme does, or when its split comes late: they are read again, and a tap says
   // what it was counted in, so the app never answers it with another verse.
   await run('A passage split another way', async () => {
@@ -1440,8 +1514,9 @@ r0 = refusals; s = await since(() => asRole('buttons', () => { const is = pageRo
     // 5. the app started again: its slides are read again, not kept
     await until(() => REMOTE.slides.size > 0); const kept = REMOTE.slides.size, snap = window.REMOTE_FIXTURE.snapshot;
     remoteTake({ ...snap, epoch: snap.epoch, version: REMOTE.version + 1 }); const same = REMOTE.slides.size;
-    remoteTake({ ...snap, epoch: 'startedAgain01', version: 1 }); const after = REMOTE.slides.size;
+    remoteTake({ ...snap, epoch: 'startedAgain01', version: 1 }); const after = REMOTE.slides.size, bare = DOC.songs.length > 0 && DOC.songs.every(s => !s.slides.length);
     ok('a new start of the app drops the slides read before; the same one keeps them', kept > 0 && same === kept && after === 0);
+    ok('nor do they stand there meanwhile', bare);
     ok('and they are read again', await until(() => REMOTE.slides.size > 0 && decks().some(d => d.song && d.song.loaded)));
     // 6. without the app
     REMOTE.hold = true; REMOTE.socket.close(1006); await wait(60);

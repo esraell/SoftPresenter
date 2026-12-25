@@ -50,10 +50,10 @@ function renderShowLeft() {
     add = hasMenu('addItem') ? html`<button class="btn sh-add" data-a="menu:addItem">${I.plus} Add to playlist</button>` : '';
   } else if (state.src.type === 'lib') {
     const order = state.songOrder || 'listed', listed = librarySongs().filter(s => hit(s.title) || s.slides.some(sl => hit(allWords(sl))));
-    if (order === 'az') listed.sort((a, b) => a.title.localeCompare(b.title, undefined, { numeric: true, sensitivity: 'base' })); if (order === 'slides') listed.sort((a, b) => b.slides.length - a.slides.length);
+    if (order === 'az') listed.sort((a, b) => a.title.localeCompare(b.title, undefined, { numeric: true, sensitivity: 'base' })); const count = s => s.loaded === false ? 0 : s.slides.length; if (order === 'slides') listed.sort((a, b) => count(b) - count(a));
     const inLib = id => (DOC.libraries.find(l => l.songs.includes(id)) || {}).name;
     rows = listed.length ? listed.map(s =>
-      html`<div class="item ${state.live && state.live.deck === 'lib-' + s.id && state.on ? 'live' : ''}"><button class="rowbtn ${state.openSong === s.id ? 'on' : ''} ${state.songPick.includes(s.id) ? 'pickd' : ''}" data-a="openSong:${s.id}" data-m="song:${s.id}" draggable="true" data-drag="song:${s.id}"><span class="ico">${I.song}</span><span class="t"><span class="tt">${s.title}</span>${state.changedOutside === s.id ? html`<i class="sh-slot sh-chg">changed</i>` : ''}${state.src.id === 'all' && inLib(s.id) ? html`<i class="sh-slot">${inLib(s.id)}</i>` : ''}</span><span class="meta mono">${s.slides.length || ''}</span>${hasMenu('song') ? html`<span class="sh-rowmore" data-a="menu:song,${s.id}" title="More">${I.more}</span>` : ''}</button></div>`)
+      html`<div class="item ${state.live && state.live.deck === 'lib-' + s.id && state.on ? 'live' : ''}"><button class="rowbtn ${state.openSong === s.id ? 'on' : ''} ${state.songPick.includes(s.id) ? 'pickd' : ''}" data-a="openSong:${s.id}" data-m="song:${s.id}" draggable="true" data-drag="song:${s.id}"><span class="ico">${I.song}</span><span class="t"><span class="tt">${s.title}</span>${state.changedOutside === s.id ? html`<i class="sh-slot sh-chg">changed</i>` : ''}${state.src.id === 'all' && inLib(s.id) ? html`<i class="sh-slot">${inLib(s.id)}</i>` : ''}</span><span class="meta mono">${count(s) || ''}</span>${hasMenu('song') ? html`<span class="sh-rowmore" data-a="menu:song,${s.id}" title="More">${I.more}</span>` : ''}</button></div>`)
       : html`<div class="sh-none">${f ? 'No songs match' : 'No songs here yet. Make one, import some, or drag songs onto this library’s name.'}</div>`;
     add = html`<div class="sh-order"><span class="cap">Order</span>${seg([['listed', 'As listed'], ['az', 'A–Z'], ['slides', 'Longest']], order, 'songOrder')}</div>${canMake() ? html`<button class="btn sh-add" data-a="newSong" title="New Presentation: from words, blank slides or files">${I.plus} New</button>` : ''}`;
   } else if (state.src.type === 'cat') ({ rows, add } = catLeft(hit));
@@ -388,8 +388,8 @@ function pickSlide(key, s, run) {
   p.read = (deckByKey(key).slides || [])[p.set[0]]; state.picked = p; render();
 }
 const targets = (key, s) => state.picked.deck === key && state.picked.set.includes(s) ? [...state.picked.set].sort((a, b) => a - b) : [s];
-A.goAt = ([key, q]) => { state.picked = { deck: null, set: [] }; state.cue = null; go(key, +q); };
-A.go = ([key, s], el, ev) => { if (ev && (ev.metaKey || ev.ctrlKey || ev.shiftKey)) return pickSlide(key, +s, ev.shiftKey); state.picked = { deck: null, set: [] }; state.cue = null; go(key, null, +s); };      // a click puts that slide on and drops the cue
+A.goAt = ([key, q]) => { if (beingRead(key)) return; state.picked = { deck: null, set: [] }; state.cue = null; go(key, +q); };
+A.go = ([key, s], el, ev) => { if (ev && (ev.metaKey || ev.ctrlKey || ev.shiftKey)) return pickSlide(key, +s, ev.shiftKey); if (beingRead(key)) return; state.picked = { deck: null, set: [] }; state.cue = null; go(key, null, +s); };      // a click puts that slide on and drops the cue
 A.editSlide = ([key, s]) => { if (!key.startsWith('cat-')) return enterEdit(key, +s);      // a catalog song edited joins the library first
   let j; mutate(() => { j = catJoin(key.slice(8)); }); toast(`“${j.title}” is in your library now, to change as you like`); enterEdit(null, +s, j.id); };
 function slideOp(key, s, what) {
@@ -524,7 +524,7 @@ function renderShowCentre() {
   $('slides').className = 'slides';
   document.documentElement.style.setProperty('--tile', st.size + 'px');
   const ds = decks();
-  put('slides', ds.length ? [ds.map(deckHTML), html`<i class="sh-tail" aria-hidden="true"></i>`] : state.src.type === 'pl'
+  put('slides', ds.length ? [ds.map(deckHTML), html`<i class="sh-tail" aria-hidden="true" style="height:${tailRoom}px"></i>`] : state.src.type === 'pl'
     ? html`<div class="sh-empty"><b>${playlist().name} is empty</b><span>A playlist is the running order of a service: songs, Bible passages, pictures and videos, in the order they come.</span>
         ${!hasMenu('addItem') ? '' : html`<div><button class="btn primary" data-a="emptyAdd:song">${I.plus} Add a song</button>${onApp() ? '' : html`<button class="btn" data-a="emptyAdd:passage">Add a Bible passage</button>`}<button class="btn" data-a="emptyAdd:header">Add a header</button>${onApp() ? '' : html`<button class="btn" data-a="importSheet">Import…</button>`}</div>`}</div>`
     : html`<div class="sh-empty"><b>No song is open</b><span>${librarySongs().length ? 'Pick a song on the left to see its slides.' : 'This library has no songs yet.'}</span><div>${canMake() ? html`<button class="btn primary" data-a="newSong">${I.plus} New song</button>` : ''}${onApp() ? '' : html`<button class="btn" data-a="importSheet">Import…</button>`}</div></div>`);

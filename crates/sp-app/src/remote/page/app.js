@@ -1087,7 +1087,7 @@ function aimed(dir = 1) {
 // The cue: a slide or verse picked by the keyboard (a search, or Up and Down), ready to go on screen. It is never orange:
 // nothing is on screen until Enter, Space or Right puts it there. Before then the arrows move it; afterwards they move what is live.
 function setCue(key, q, s) {
-  const d = deckByKey(key); if (!d || !d.slides || !d.seq.length) { state.cue = null; return; }
+  const d = deckByKey(key); if (!d || !d.slides || !d.seq.length || beingRead(key)) { state.cue = null; return; }
   if (q == null || q < 0) q = d.seq.indexOf(s); if (q < 0) q = 0; state.cue = { deck: key, q, s: d.seq[q], read: d.slides[d.seq[q]] };
 }
 const cueIsLive = () => !!state.cue && !!state.live && !!state.on && state.live.deck === state.cue.deck && state.live.q === state.cue.q;
@@ -1099,9 +1099,11 @@ function moveCue(dir) {
   const q = c.q + dir; if (q < 0 || q >= d.seq.length) return;      // at either end nothing moves and nothing is said (the owner: those notices are not needed)
   state.cue = { deck: c.deck, q, s: d.seq[q], read: d.slides[d.seq[q]] }; render(); followLive('.cued');
 }
+// Its slides are being read again, and those that stand there are from before
+const beingRead = key => { const d = deckByKey(key); return onApp() && !!d && !!d.song && !d.song.loaded && d.slides.length > 0; };
 // A slide is cued or picked by its number, and a song changed at the computer may have another there by now. The key then puts nothing up: the
 // mark goes, and is made anew on what is read. While the song's slides are read again it does nothing either.
-const stillThere = (m, s) => { const d = deckByKey(m.deck), x = d && d.slides && d.slides[s], r = m.read; if (!onApp() || !r || !d || !d.song || (x && (x.id === r.id || (x.group === r.group && slideWords(x) === slideWords(r))))) return true;
+const stillThere = (m, s) => { const d = deckByKey(m.deck), x = d && d.slides && d.slides[s], r = m.read; if (beingRead(m.deck)) return false; if (!onApp() || !r || !d || !d.song || (x && (x.id === r.id || (x.group === r.group && slideWords(x) === slideWords(r))))) return true;
   if (d.song.loaded) { state.cue = null; state.picked = { deck: null, set: [] }; render(); } return false; };
 function goCue() { const c = state.cue; if (!stillThere(c, c.s)) return; state.cue = null; go(c.deck, c.q, c.s); }
 // Enter with a slide picked shows that one. With several it shows none, and never the open item's first. False: none is picked here.
@@ -1281,8 +1283,10 @@ const stageHTML = layoutId => { const l = byId(DOC.stageLayouts, layoutId) || DO
 // into view in the list; the slides stay on what was open.
 // Room under the last item so it can sit at the top of the slides, like any other (the owner, 26 November): as tall as the
 // list's window less the last item. A faint line across its top says the list ends there.
+let tailRoom = 0;
 function sizeTail() { const box = $('slides'), tail = box && box.querySelector('.sh-tail'); if (!tail) return; const marks = box.querySelectorAll('.sh-at'), last = marks[marks.length - 1]; if (!last) return;
-  tail.style.height = '0px'; const used = tail.getBoundingClientRect().top - last.getBoundingClientRect().top; tail.style.height = Math.max(0, Math.floor(box.clientHeight - used - parseFloat(getComputedStyle(box).paddingBottom || 0))) + 'px'; }
+  // never taken away to measure it: a list at its end would be pulled up
+  const used = tail.getBoundingClientRect().top - last.getBoundingClientRect().top; tailRoom = Math.max(0, Math.floor(box.clientHeight - used - parseFloat(getComputedStyle(box).paddingBottom || 0))); tail.style.height = tailRoom + 'px'; }
 function dropFlash(id) { state.dropped = id; clearTimeout(dropFlash.t); dropFlash.t = setTimeout(() => { state.dropped = null; const r = document.querySelector('#left .item.dropped'); if (r) r.classList.remove('dropped'); }, 1300);
   setTimeout(() => { const r = document.querySelector('#left .item.dropped'); if (r) r.scrollIntoView({ block: 'nearest' }); }, 0); }
 function scrollToDeck(id, smooth) {
@@ -1451,10 +1455,10 @@ function renderShowLeft() {
     add = hasMenu('addItem') ? html`<button class="btn sh-add" data-a="menu:addItem">${I.plus} Add to playlist</button>` : '';
   } else if (state.src.type === 'lib') {
     const order = state.songOrder || 'listed', listed = librarySongs().filter(s => hit(s.title) || s.slides.some(sl => hit(allWords(sl))));
-    if (order === 'az') listed.sort((a, b) => a.title.localeCompare(b.title, undefined, { numeric: true, sensitivity: 'base' })); if (order === 'slides') listed.sort((a, b) => b.slides.length - a.slides.length);
+    if (order === 'az') listed.sort((a, b) => a.title.localeCompare(b.title, undefined, { numeric: true, sensitivity: 'base' })); const count = s => s.loaded === false ? 0 : s.slides.length; if (order === 'slides') listed.sort((a, b) => count(b) - count(a));
     const inLib = id => (DOC.libraries.find(l => l.songs.includes(id)) || {}).name;
     rows = listed.length ? listed.map(s =>
-      html`<div class="item ${state.live && state.live.deck === 'lib-' + s.id && state.on ? 'live' : ''}"><button class="rowbtn ${state.openSong === s.id ? 'on' : ''} ${state.songPick.includes(s.id) ? 'pickd' : ''}" data-a="openSong:${s.id}" data-m="song:${s.id}" draggable="true" data-drag="song:${s.id}"><span class="ico">${I.song}</span><span class="t"><span class="tt">${s.title}</span>${state.changedOutside === s.id ? html`<i class="sh-slot sh-chg">changed</i>` : ''}${state.src.id === 'all' && inLib(s.id) ? html`<i class="sh-slot">${inLib(s.id)}</i>` : ''}</span><span class="meta mono">${s.slides.length || ''}</span>${hasMenu('song') ? html`<span class="sh-rowmore" data-a="menu:song,${s.id}" title="More">${I.more}</span>` : ''}</button></div>`)
+      html`<div class="item ${state.live && state.live.deck === 'lib-' + s.id && state.on ? 'live' : ''}"><button class="rowbtn ${state.openSong === s.id ? 'on' : ''} ${state.songPick.includes(s.id) ? 'pickd' : ''}" data-a="openSong:${s.id}" data-m="song:${s.id}" draggable="true" data-drag="song:${s.id}"><span class="ico">${I.song}</span><span class="t"><span class="tt">${s.title}</span>${state.changedOutside === s.id ? html`<i class="sh-slot sh-chg">changed</i>` : ''}${state.src.id === 'all' && inLib(s.id) ? html`<i class="sh-slot">${inLib(s.id)}</i>` : ''}</span><span class="meta mono">${count(s) || ''}</span>${hasMenu('song') ? html`<span class="sh-rowmore" data-a="menu:song,${s.id}" title="More">${I.more}</span>` : ''}</button></div>`)
       : html`<div class="sh-none">${f ? 'No songs match' : 'No songs here yet. Make one, import some, or drag songs onto this library’s name.'}</div>`;
     add = html`<div class="sh-order"><span class="cap">Order</span>${seg([['listed', 'As listed'], ['az', 'A–Z'], ['slides', 'Longest']], order, 'songOrder')}</div>${canMake() ? html`<button class="btn sh-add" data-a="newSong" title="New Presentation: from words, blank slides or files">${I.plus} New</button>` : ''}`;
   } else if (state.src.type === 'cat') ({ rows, add } = catLeft(hit));
@@ -1789,8 +1793,8 @@ function pickSlide(key, s, run) {
   p.read = (deckByKey(key).slides || [])[p.set[0]]; state.picked = p; render();
 }
 const targets = (key, s) => state.picked.deck === key && state.picked.set.includes(s) ? [...state.picked.set].sort((a, b) => a - b) : [s];
-A.goAt = ([key, q]) => { state.picked = { deck: null, set: [] }; state.cue = null; go(key, +q); };
-A.go = ([key, s], el, ev) => { if (ev && (ev.metaKey || ev.ctrlKey || ev.shiftKey)) return pickSlide(key, +s, ev.shiftKey); state.picked = { deck: null, set: [] }; state.cue = null; go(key, null, +s); };      // a click puts that slide on and drops the cue
+A.goAt = ([key, q]) => { if (beingRead(key)) return; state.picked = { deck: null, set: [] }; state.cue = null; go(key, +q); };
+A.go = ([key, s], el, ev) => { if (ev && (ev.metaKey || ev.ctrlKey || ev.shiftKey)) return pickSlide(key, +s, ev.shiftKey); if (beingRead(key)) return; state.picked = { deck: null, set: [] }; state.cue = null; go(key, null, +s); };      // a click puts that slide on and drops the cue
 A.editSlide = ([key, s]) => { if (!key.startsWith('cat-')) return enterEdit(key, +s);      // a catalog song edited joins the library first
   let j; mutate(() => { j = catJoin(key.slice(8)); }); toast(`“${j.title}” is in your library now, to change as you like`); enterEdit(null, +s, j.id); };
 function slideOp(key, s, what) {
@@ -1925,7 +1929,7 @@ function renderShowCentre() {
   $('slides').className = 'slides';
   document.documentElement.style.setProperty('--tile', st.size + 'px');
   const ds = decks();
-  put('slides', ds.length ? [ds.map(deckHTML), html`<i class="sh-tail" aria-hidden="true"></i>`] : state.src.type === 'pl'
+  put('slides', ds.length ? [ds.map(deckHTML), html`<i class="sh-tail" aria-hidden="true" style="height:${tailRoom}px"></i>`] : state.src.type === 'pl'
     ? html`<div class="sh-empty"><b>${playlist().name} is empty</b><span>A playlist is the running order of a service: songs, Bible passages, pictures and videos, in the order they come.</span>
         ${!hasMenu('addItem') ? '' : html`<div><button class="btn primary" data-a="emptyAdd:song">${I.plus} Add a song</button>${onApp() ? '' : html`<button class="btn" data-a="emptyAdd:passage">Add a Bible passage</button>`}<button class="btn" data-a="emptyAdd:header">Add a header</button>${onApp() ? '' : html`<button class="btn" data-a="importSheet">Import…</button>`}</div>`}</div>`
     : html`<div class="sh-empty"><b>No song is open</b><span>${librarySongs().length ? 'Pick a song on the left to see its slides.' : 'This library has no songs yet.'}</span><div>${canMake() ? html`<button class="btn primary" data-a="newSong">${I.plus} New song</button>` : ''}${onApp() ? '' : html`<button class="btn" data-a="importSheet">Import…</button>`}</div></div>`);
@@ -10252,7 +10256,7 @@ function remoteClock(now) {
 }
 // The app started again: what was read from the one before is dropped and read again. Its slides' pictures have new addresses,
 // so a slide kept from before would show a picture that is no longer there (the app's test, 14 December).
-function remoteForget() { REMOTE.slides.clear(); REMOTE.queue.length = 0; REMOTE.loading.clear(); REMOTE.libs = {}; REMOTE.library = null; REMOTE.lists = {}; REMOTE.tracks = null; REMOTE.tracksAsked = false; }
+function remoteForget() { REMOTE.slides.clear(); for (const s of DOC.songs) s.same = ''; REMOTE.queue.length = 0; REMOTE.loading.clear(); REMOTE.libs = {}; REMOTE.library = null; REMOTE.lists = {}; REMOTE.tracks = null; REMOTE.tracksAsked = false; }
 // The live preview: the first byte says what the picture is (1: what the audience sees), a JPEG after it.
 function remotePicture(blob) {
   blob.slice(0, 1).arrayBuffer().then(head => {
@@ -10333,10 +10337,15 @@ function emptyDoc() {      // never through clear(): only reads go to the app un
 const TEST_PATTERNS = { ColorBars: 'bars', Grid: 'grid', White: 'white' };
 const wordsSlideFrom = (s, img) => ({ id: s.id || newId('rs'), group: s.group || '', label: s.label || '', notes: '', enabled: s.enabled !== false, hotkey: s.hot_key || '', advance: 0, transition: null, template: null, actions: [], media: null, img: img || s.thumb || null,
   objects: [obj('text', 'Words', { role: 'main', text: String(s.words || '').split(' / ').join('\n'), frame: { x: 120, y: 140, w: 1680, h: 800 }, style: { size: 80 } })] });
+// Read again after a change, a song or passage keeps the slides it had until the new ones come (`same`: what it is, whatever its key is by now): with none
+// the list would close up and stand at its top under the finger. A passage split another way loses its own at once. They are only looked at: until `loaded`, nothing on the page sends one's number (beingRead).
+let slidesBefore = new Map();
+// The same slides to look at and to count: an id can be made anew at each reading, and a song's is in its picture's address
+const sameSlides = (a, b) => a.length > 0 && a.length === b.length && a.every((x, i) => ['group', 'label', 'enabled', 'hotkey', 'img'].every(k => x[k] === b[i][k]) && slideWords(x) === slideWords(b[i]));
 function songObject(key, title, more) {
   const cached = REMOTE.slides.get(key);
   return { id: key, title, info: { artist: '', author: '', publisher: '', year: '', ccli: '' }, notes: '', theme: null, transition: null, loop: false, arrangements: [], arrangement: null,
-    slides: cached ? cached.slides : [], loaded: !!cached, ...more };
+    slides: cached ? cached.slides : (more.same && slidesBefore.get(more.same)) || [], loaded: !!cached, ...more };
 }
 // The video inputs the app finds (parts.inputs, 16 December): its NDI sources, by name only (no picture of each comes to the
 // page), each with the app's page id for it, which is all a page sends back. The sample's sources and capture cards go; a tile's
@@ -10402,11 +10411,17 @@ function remoteApply(all, changed = []) {
 }
 // The playlists: the one in front with its items; the others by name (their items come when asked for).
 function remotePlaylists() {
-  const P = REMOTE.parts, front = P.playlist || { items: [] }, songs = new Map();
+  const P = REMOTE.parts, front = P.playlist || { items: [] }, songs = new Map(); slidesBefore = new Map(DOC.songs.filter(s => s.same && s.slides.length).map(s => [s.same, s.slides]));
   // Another playlist put in front: told by the name that comes with its items; the list of playlists comes up to a second later.
   const switched = REMOTE.frontName !== undefined && REMOTE.frontName !== front.name; REMOTE.frontName = front.name;
   const was = (() => { const pl = DOC.playlists.find(p => p.front), it = pl && pl.items.find(i => i.id === state.openItem); if (!it) return null;
     const so = it.song && byId(DOC.songs, it.song); return { kind: it.kind, appId: so && so.appId, title: so ? so.title : it.name || '', rev: pl.rev, uid: it.uid }; })();
+  // An item changed in place at the computer keeps its own id, so its slides are kept under what it holds as well: the song's id, or a passage's name and Bibles
+  const holds = i => nameId('t', i.id || [i.title, ...(i.bibles || [])].join('\n'));
+  // A song is read again when the library changes; a passage when `passages` says that it may be other slides (each passage put up changes the
+  // library's rev), or with the library too, by an app that doesn't say
+  const revOf = i => i.kind === 'passage' && P.passages ? '' : okId((P.library || {}).rev) ? P.library.rev : 'x', splitOf = i => i.kind === 'passage' ? `p${Number((P.passages || {}).split) || 0}` : '';
+  const keyOf = i => (okId(i.uid) ? `is${i.uid}r${revOf(i)}` : `is${okId(front.rev) ? front.rev : 'x'}n${Number(i.item) | 0}`) + splitOf(i) + holds(i);
   const item = i => {
     const uid = okId(i.uid) ? i.uid : null, id = uid ? 'ru' + uid : 'ri' + (Number(i.item) | 0), base = { id, num: Number(i.item) | 0, uid };      // an item's own id, kept across moves
     if (i.kind === 'header') return { ...base, kind: 'header', name: i.title };
@@ -10415,16 +10430,15 @@ function remotePlaylists() {
     if (i.kind === 'media_playlist') { const mp = DOC.mediaPlaylists.find(x => x.name === i.title); return { ...base, kind: 'mediaPlaylist', mp: mp ? mp.id : 'gone' }; }
     if (i.missing) return { ...base, kind: 'song', song: 'gone', title: i.title };
     // a song or a passage: its slides come with `slides item N`, kept under the item's number and the playlist's rev
-    const lib = (P.library || {}).rev, split = i.kind === 'passage' ? `p${Number((P.passages || {}).split) || 0}` : '';      // read again when the library changes, and a passage when long ones come to be split another way
-    const key = (uid ? `is${uid}r${okId(lib) ? lib : 'x'}` : `is${okId(front.rev) ? front.rev : 'x'}n${Number(i.item) | 0}`) + split;
-    songs.set(key, songObject(key, i.title, { appId: okId(i.id) ? i.id : null, num: i.number || null, item: i.item, uid, passage: i.kind === 'passage', notInLibrary: true }));
+    const key = keyOf(i);
+    songs.set(key, songObject(key, i.title, { appId: okId(i.id) ? i.id : null, num: i.number || null, item: i.item, uid, passage: i.kind === 'passage', notInLibrary: true, same: uid ? uid + splitOf(i) + holds(i) : '' }));
     return { ...base, kind: 'song', song: key };
   };
   // An item's slides are asked for by its place in the playlist in front. With another put in front, or an item put in or moved, the answer may
   // be of the item that has the place now: one the list has changed under is asked for again (remotePump), and one that came just before the change isn't kept.
-  const list = [front.name, ...(front.items || []).map(i => i.uid || i.title)].join('\n');
+  const list = [front.name, ...(front.items || []).map(i => (i.uid || '') + holds(i))].join('\n');
   if (list !== REMOTE.list) { REMOTE.list = list; REMOTE.listed = (REMOTE.listed || 0) + 1;
-    for (const [key, x] of REMOTE.slides) if (x.item && Date.now() - x.at < 3000 && !(front.items || []).some(i => okId(i.uid) && Number(i.item) === x.item && key.startsWith(`is${i.uid}r`))) REMOTE.slides.delete(key); }
+    for (const [key, x] of REMOTE.slides) if (x.item && Date.now() - x.at < 3000 && !(front.items || []).some(i => Number(i.item) === x.item && keyOf(i) === key)) REMOTE.slides.delete(key); }
   const frontItems = (front.items || []).map(item);
   // A built-in playlist shows its label in the app's language ("Culto") while its stored name ("Service") keeps its id the
   // same through a language switch; commands name it by its number (the app refuses the stored name while it shows another)
@@ -10523,8 +10537,9 @@ function remoteLive() {
   else {
     const all = decks();
     const deck = (Number.isInteger(L.live_item) && all.find(d => d.item && d.item.num === L.live_item)) || (on.id && all.find(d => d.song && d.song.appId === on.id)) || null;
-    const s = (on.slide || 1) - 1, song = deck && deck.song, sl = song && song.slides[s];
-    state.live = deck ? { deck: deck.key, q: deck.seq ? deck.seq.indexOf(s) : s, s } : null;
+    const s = (on.slide || 1) - 1, song = deck && deck.song, there = song && song.slides[s];
+    const old = !!there && !song.loaded && slideWords(there) !== slideWords(wordsSlideFrom({ words: on.words })), sl = old ? null : there;      // slides from before: the one with this number may be another by now
+    state.live = deck ? { deck: deck.key, q: old ? -1 : deck.seq ? deck.seq.indexOf(s) : s, s: old ? -1 : s } : null;
     const was = state.on;
     state.on = { slide: sl ? clone(sl) : wordsSlideFrom({ words: on.words, group: '' }, L.thumb), songId: song ? song.id : null, kind: on.kind === 'passage' ? 'bible' : 'songs', raw: true, bg: '#000000',
       title: on.song || '', group: sl ? sl.group : '', n: on.slide, total: on.slides, hidden: !!L.words_hidden, tr: DOC.settings.transition, stamp: was && was.title === on.song && was.n === on.slide ? was.stamp : Date.now() };
@@ -10644,7 +10659,7 @@ function remoteFetchSongs() {
 const libKey = id => { const rev = (REMOTE.parts.library || {}).rev; return `sg${id}r${okId(rev) ? rev : 'x'}`; };
 function remoteLibrarySongs() {      // every song in a list open here, once each
   const seen = new Map();
-  for (const list of [REMOTE.library, ...Object.values(REMOTE.libs)]) for (const x of (list && list.songs) || []) if (!seen.has(x.id)) seen.set(x.id, songObject(libKey(x.id), x.title, { appId: x.id, num: x.num }));
+  for (const list of [REMOTE.library, ...Object.values(REMOTE.libs)]) for (const x of (list && list.songs) || []) if (!seen.has(x.id)) seen.set(x.id, songObject(libKey(x.id), x.title, { appId: x.id, num: x.num, same: x.id }));
   return [...seen.values()];
 }
 // A library of its own: its songs, each with its id (a song that can't be found has none, and isn't listed)
@@ -10673,9 +10688,10 @@ function remotePump() {
       REMOTE.loading.delete(job.id);
       if (r.ok && Array.isArray(r.data)) {
         if (place && listed !== REMOTE.listed) { REMOTE.queue.push(job); return remotePump(); }      // one no longer in the playlist is let go there
-        const slides = r.data.map(x => wordsSlideFrom(x)); REMOTE.slides.set(job.id, { slides, item: place, at: Date.now() });
-        const now = byId(DOC.songs, job.id); if (now) { now.slides = slides; now.loaded = true; }
-        remoteLive(); render();
+        const now = byId(DOC.songs, job.id), read = r.data.map(x => wordsSlideFrom(x)), as = !!now && sameSlides(now.slides, read), slides = as ? now.slides : read; REMOTE.slides.set(job.id, { slides, item: place, at: Date.now() });
+        if (now) { now.slides = slides; now.loaded = true; }
+        const was = JSON.stringify(state.live); deckCache = null; remoteLive();
+        if (!as || JSON.stringify(state.live) !== was) render(); else if (state.mode === 'show' && state.src.type === 'lib') renderShowLeft();      // the slides that stand there already: nothing is drawn anew
       } else if (job.tries < 3 && REMOTE.on) setTimeout(() => { REMOTE.queue.push({ ...job, tries: job.tries + 1 }); remotePump(); }, 800 * (job.tries + 1));
       remotePump();
     });
@@ -10691,7 +10707,7 @@ const frontPl = () => DOC.playlists.find(p => p.front) || DOC.playlists[0];
 const aimOf = key => { const it = ((frontPl() || {}).items || []).find(i => i.id === key); if (!it) return null;
   return it.uid ? ['--aim', it.uid] : it.num ? ['--aim', it.num, '--rev', REMOTE.parts.playlist ? REMOTE.parts.playlist.rev : ''] : null; };
 remoteWrap('go', (orig, key, q, s) => {
-  const d = deckByKey(key); if (!d || !d.slides) return;
+  const d = deckByKey(key); if (!d || !d.slides || beingRead(key)) return;      // being read again: a number from the slides of before may be another's
   if (q == null) q = d.seq.indexOf(s);
   const aim = aimOf(key), none = (!d.song || d.song.loaded) && !d.slides.length;      // a presentation with no slides: no slide number to send, and the app puts nothing on screen
   const n = none ? [] : [(q >= 0 ? d.seq[q] : s) + 1];
@@ -11804,10 +11820,11 @@ const phView = v => { document.body.classList.toggle('ph-grid', v === 'grid'); t
   { const b = document.createElement('button'); b.textContent = 'Edit'; b.dataset.a = 'phWords'; b.className = 'ph-edkey' + (state.phWords ? ' on' : ''); b.setAttribute('aria-pressed', String(!!state.phWords)); box.append(b); } };
 A.phView = ([v]) => phView(v);
 // On the phone the slide Next goes to is marked, so the key's result is seen before it is pressed: the slide after the one on screen, in the order shown.
-{ let due = false, seen = null; const mark = () => { due = false; if (!document.body.classList.contains('ph2')) return; const all = [...document.querySelectorAll('#slides .slide[data-a^="go"]')], at = all.findIndex(e => e.classList.contains('live')), next = at >= 0 ? all[at + 1] : null;
+{ let due = false, seen = ''; const mark = () => { due = false; if (!document.body.classList.contains('ph2')) return; const all = [...document.querySelectorAll('#slides .slide[data-a^="go"]')], at = all.findIndex(e => e.classList.contains('live')), next = at >= 0 ? all[at + 1] : null;
     try { phRemoteDraw(); } catch (e) { console.error(e); }
     for (const e of document.querySelectorAll('#slides .ph-next')) if (e !== next) e.classList.remove('ph-next'); if (next && !next.classList.contains('ph-next')) next.classList.add('ph-next');
-    if (next && matchMedia(PH_QUERY).matches && at >= 0 && all[at] !== seen) { seen = all[at];      // once for each slide that goes on screen: bring the one after it into view too, as far as the one on screen stays in view
+    const d = state.on && state.live, up = d ? `${d.deck.startsWith('lib-') ? state.on.title : d.deck},${state.on.n}` : '', fresh = up !== seen; if (!up || (at >= 0 && $('slides').clientHeight)) seen = up;      // by what it is: its tile is another at each redraw
+    if (fresh && next && matchMedia(PH_QUERY).matches && at >= 0) {      // once for each slide that goes on screen: bring the one after it into view too, as far as the one on screen stays in view
       const box = $('slides'), b = box.getBoundingClientRect(), n = next.getBoundingClientRect(), l = all[at].getBoundingClientRect(), by = Math.min(n.bottom - b.bottom + 12, l.top - b.top - 60);
       if (l.top >= b.top && l.bottom <= b.bottom && by > 0) box.scrollTop += by; } };
   addEventListener('DOMContentLoaded', () => { new MutationObserver(() => { if (!due) { due = true; requestAnimationFrame(mark); } }).observe($('slides'), { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] }); mark(); }); if (document.readyState !== 'loading') dispatchEvent(new Event('DOMContentLoaded')); }

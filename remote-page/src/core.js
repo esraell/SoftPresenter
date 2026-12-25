@@ -646,7 +646,7 @@ function aimed(dir = 1) {
 // The cue: a slide or verse picked by the keyboard (a search, or Up and Down), ready to go on screen. It is never orange:
 // nothing is on screen until Enter, Space or Right puts it there. Before then the arrows move it; afterwards they move what is live.
 function setCue(key, q, s) {
-  const d = deckByKey(key); if (!d || !d.slides || !d.seq.length) { state.cue = null; return; }
+  const d = deckByKey(key); if (!d || !d.slides || !d.seq.length || beingRead(key)) { state.cue = null; return; }
   if (q == null || q < 0) q = d.seq.indexOf(s); if (q < 0) q = 0; state.cue = { deck: key, q, s: d.seq[q], read: d.slides[d.seq[q]] };
 }
 const cueIsLive = () => !!state.cue && !!state.live && !!state.on && state.live.deck === state.cue.deck && state.live.q === state.cue.q;
@@ -658,9 +658,11 @@ function moveCue(dir) {
   const q = c.q + dir; if (q < 0 || q >= d.seq.length) return;      // at either end nothing moves and nothing is said (the owner: those notices are not needed)
   state.cue = { deck: c.deck, q, s: d.seq[q], read: d.slides[d.seq[q]] }; render(); followLive('.cued');
 }
+// Its slides are being read again, and those that stand there are from before
+const beingRead = key => { const d = deckByKey(key); return onApp() && !!d && !!d.song && !d.song.loaded && d.slides.length > 0; };
 // A slide is cued or picked by its number, and a song changed at the computer may have another there by now. The key then puts nothing up: the
 // mark goes, and is made anew on what is read. While the song's slides are read again it does nothing either.
-const stillThere = (m, s) => { const d = deckByKey(m.deck), x = d && d.slides && d.slides[s], r = m.read; if (!onApp() || !r || !d || !d.song || (x && (x.id === r.id || (x.group === r.group && slideWords(x) === slideWords(r))))) return true;
+const stillThere = (m, s) => { const d = deckByKey(m.deck), x = d && d.slides && d.slides[s], r = m.read; if (beingRead(m.deck)) return false; if (!onApp() || !r || !d || !d.song || (x && (x.id === r.id || (x.group === r.group && slideWords(x) === slideWords(r))))) return true;
   if (d.song.loaded) { state.cue = null; state.picked = { deck: null, set: [] }; render(); } return false; };
 function goCue() { const c = state.cue; if (!stillThere(c, c.s)) return; state.cue = null; go(c.deck, c.q, c.s); }
 // Enter with a slide picked shows that one. With several it shows none, and never the open item's first. False: none is picked here.
@@ -840,8 +842,10 @@ const stageHTML = layoutId => { const l = byId(DOC.stageLayouts, layoutId) || DO
 // into view in the list; the slides stay on what was open.
 // Room under the last item so it can sit at the top of the slides, like any other (the owner, 26 November): as tall as the
 // list's window less the last item. A faint line across its top says the list ends there.
+let tailRoom = 0;
 function sizeTail() { const box = $('slides'), tail = box && box.querySelector('.sh-tail'); if (!tail) return; const marks = box.querySelectorAll('.sh-at'), last = marks[marks.length - 1]; if (!last) return;
-  tail.style.height = '0px'; const used = tail.getBoundingClientRect().top - last.getBoundingClientRect().top; tail.style.height = Math.max(0, Math.floor(box.clientHeight - used - parseFloat(getComputedStyle(box).paddingBottom || 0))) + 'px'; }
+  // never taken away to measure it: a list at its end would be pulled up
+  const used = tail.getBoundingClientRect().top - last.getBoundingClientRect().top; tailRoom = Math.max(0, Math.floor(box.clientHeight - used - parseFloat(getComputedStyle(box).paddingBottom || 0))); tail.style.height = tailRoom + 'px'; }
 function dropFlash(id) { state.dropped = id; clearTimeout(dropFlash.t); dropFlash.t = setTimeout(() => { state.dropped = null; const r = document.querySelector('#left .item.dropped'); if (r) r.classList.remove('dropped'); }, 1300);
   setTimeout(() => { const r = document.querySelector('#left .item.dropped'); if (r) r.scrollIntoView({ block: 'nearest' }); }, 0); }
 function scrollToDeck(id, smooth) {
