@@ -12,7 +12,9 @@
 //! it behind the picture's work, and the surface's queue shows the picture once it is signalled.
 //! No thread waits. Each picture has a higher number than the one before, and a wait ends at its
 //! number or any higher: should a signal be lost with work the graphics gave up, the next picture's
-//! frees both. Everywhere else a picture is shown as in the published crate.
+//! frees both, and with no next one the system ends the wait itself (after 5 s on a Mac mini of
+//! 2014), while the drawing's queue works on. Everywhere else a picture is shown as in the
+//! published crate.
 
 use objc2::{rc::Retained, runtime::ProtocolObject};
 use objc2_metal::{MTLCommandBuffer, MTLCommandQueue, MTLDevice as _, MTLEvent};

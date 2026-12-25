@@ -164,6 +164,15 @@ the changes add none.
   drawn and not shown, 0 of 52; only cleared and shown, 12 of 30; shown through a queue of its
   own, 0 of 51 (this one by a test build's first form of the change, for that window alone).
 
+  As it is here, on the same iMac on 25 December 2026, for every window: no late slide, and of a film
+  of 60 pictures a second 41 of 46,121 were not shown, against 1,363 of 46,082 without it (45 plays
+  each, by turns). It takes 4 to 10 hundredths more of one processor core while a film plays in most
+  arrangements. A dissolve over a film then draws up to 113 pictures a second on a 60 Hz display,
+  where the standing queue had held it to 62; with no film it draws about 150 with the change or
+  without.
+
+  The tests in `shown_through.rs` are not run with the workspace's, as this crate is not in it.
+
 ## A testing aid: the device removed (DirectX 12)
 
 - `src/dx12/mod.rs`: `remove_device_at_next_submit` has the next submission ask the system to
