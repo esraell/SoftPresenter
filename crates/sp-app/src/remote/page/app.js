@@ -10593,8 +10593,10 @@ function remotePlaylists() {
     const so = it.song && byId(DOC.songs, it.song); return { kind: it.kind, appId: so && so.appId, title: so ? so.title : it.name || '', rev: pl.rev, uid: it.uid }; })();
   // An item changed in place at the computer keeps its own id, so its slides are kept under what it holds as well: the song's id, or a passage's words and Bibles
   const holds = i => nameId('t', i.id || [i.title, ...(i.bibles || [])].join('\n'));
-  // Read again when the library changes, and a passage when long ones come to be split another way
-  const splitOf = i => i.kind === 'passage' ? `p${Number((P.passages || {}).split) || 0}` : '', keyOf = i => (okId(i.uid) ? `is${i.uid}r${okId((P.library || {}).rev) ? P.library.rev : 'x'}` : `is${okId(front.rev) ? front.rev : 'x'}n${Number(i.item) | 0}`) + splitOf(i) + holds(i);
+  // A song is read again when the library changes; a passage when `passages` says that it may be other slides (any passage put up anywhere changes
+  // the library's rev, and a tap on a verse being read again is lost), or with the library too, by an app that doesn't say
+  const revOf = i => i.kind === 'passage' && P.passages ? '' : okId((P.library || {}).rev) ? P.library.rev : 'x';
+  const splitOf = i => i.kind === 'passage' ? `p${Number((P.passages || {}).split) || 0}` : '', keyOf = i => (okId(i.uid) ? `is${i.uid}r${revOf(i)}` : `is${okId(front.rev) ? front.rev : 'x'}n${Number(i.item) | 0}`) + splitOf(i) + holds(i);
   const item = i => {
     const uid = okId(i.uid) ? i.uid : null, id = uid ? 'ru' + uid : 'ri' + (Number(i.item) | 0), base = { id, num: Number(i.item) | 0, uid };      // an item's own id, kept across moves
     if (i.kind === 'header') return { ...base, kind: 'header', name: i.title };
