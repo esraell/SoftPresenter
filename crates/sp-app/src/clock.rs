@@ -413,8 +413,8 @@ pub struct SystemClock {
     reading: Arc<AtomicBool>,
     asked: Option<Instant>,
     in_front: bool,
-    /// The window the clock is drawn in, once it has been: drawn again when a reading is done.
-    window: Arc<OnceLock<egui::Context>>,
+    /// Has the window the clock is drawn in drawn again when a reading is done, once it has been.
+    wake: Arc<OnceLock<crate::repaints::WakeLoop>>,
 }
 
 /// A 12-hour clock until the computer's setting is known.
@@ -430,7 +430,7 @@ impl Default for SystemClock {
             reading: Arc::default(),
             asked: None,
             in_front: false,
-            window: Arc::default(),
+            wake: Arc::default(),
         }
     }
 }
@@ -452,7 +452,7 @@ impl SystemClock {
     /// what was read shows at once. Told before [`SystemClock::form`] is asked, which takes in a
     /// reading that ended before.
     pub fn drawn_in(&self, window: &egui::Context) {
-        self.window.get_or_init(|| window.clone());
+        self.wake.get_or_init(|| crate::repaints::waker(window));
     }
 
     /// The way to write the time now. Called as the window is drawn (`in_front` says whether it
@@ -469,15 +469,15 @@ impl SystemClock {
         // Tests draw the window too; they read nothing of the computer they run on.
         if due && !cfg!(test) && !self.reading.swap(true, Ordering::SeqCst) {
             self.asked = Some(Instant::now());
-            let (read, reading, window) = (self.read.clone(), self.reading.clone(), self.window.clone());
+            let (read, reading, wake) = (self.read.clone(), self.reading.clone(), self.wake.clone());
             let spawned = std::thread::Builder::new().name("clock setting".to_owned()).spawn(move || {
                 let found = read_system();
                 if let (Some(found), Ok(mut read)) = (found, read.lock()) {
                     *read = Some(found);
                 }
                 reading.store(false, Ordering::SeqCst);
-                if let Some(window) = window.get() {
-                    window.request_repaint();
+                if let Some(wake) = wake.get() {
+                    wake.wake();
                 }
             });
             if spawned.is_err() {

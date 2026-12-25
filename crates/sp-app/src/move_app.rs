@@ -467,14 +467,14 @@ fn carry_out(
 /// Starts the move on its own thread; the window is drawn again when it is done.
 fn begin(offer: &mut Offer, ctx: &egui::Context) {
     offer.state = State::Moving;
-    let (from, folder, outcome, ctx) =
-        (offer.bundle.clone(), offer.to.folder.clone(), offer.outcome.clone(), ctx.clone());
+    let (from, folder, outcome, wake) =
+        (offer.bundle.clone(), offer.to.folder.clone(), offer.outcome.clone(), crate::repaints::waker(ctx));
     let started = std::thread::Builder::new().name("move to applications".to_owned()).spawn(move || {
         let done = carry_out(&from, &folder, SIGNED_BY_US, crate::sweep::to_trash);
         if let Ok(mut slot) = outcome.lock() {
             *slot = Some(done);
         }
-        ctx.request_repaint();
+        wake.wake();
     });
     if let Err(e) = started {
         offer.state = State::Failed(e.to_string());

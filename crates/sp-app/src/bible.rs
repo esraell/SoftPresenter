@@ -2427,8 +2427,9 @@ pub fn offered_in_order(yours: &[&str]) -> Vec<(bool, &'static Offered)> {
     out
 }
 
-/// Puts downloads that have just ended on the shelf, or says what went wrong. Done every
-/// frame, so a Bible finished while its window is closed is ready all the same.
+/// Puts downloads that have just ended on the shelf, or says what went wrong. Done as
+/// each drawing begins (`HomeState::take_answers`), so a Bible finished while its window is closed,
+/// or where no window is drawn at all, is ready all the same.
 pub fn collect_downloads(options: &mut BibleOptions, shelf: &mut Shelf, downloads: &mut crate::bible_store::Downloads) {
     for (_, result) in downloads.finished() {
         match result {
@@ -2577,8 +2578,8 @@ pub fn manage_bibles(
                         Right::Note("")
                     };
                     if bible_row(ui, ("offered", bible.id), bible.name, bible.short, Some(terms_shown(bible.terms)), right) {
-                        let ctx = ui.ctx().clone();
-                        downloads.start(bible.id, bible.checksum, move || ctx.request_repaint());
+                        let wake = crate::repaints::waker(ui.ctx());
+                        downloads.start(bible.id, bible.checksum, move || wake.wake());
                     }
                 }
                 if shown.is_empty() && can_download {

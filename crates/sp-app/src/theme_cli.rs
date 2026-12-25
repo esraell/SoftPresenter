@@ -406,19 +406,11 @@ impl crate::App {
     /// Fetches a Bible offered, in the background, and says so: a job, so `--wait` and `job N`
     /// cover it as they cover song packs.
     pub(crate) fn fetch_bible(&mut self, bible: &'static crate::bible::Offered) -> Reply {
-        let waker = self.waker.clone();
         let Some(running) = self.running.as_mut() else { return Reply::failed("The app isn't ready.") };
-        let ctx = running.egui_ctx.clone();
         // Its end wakes the app's loop, as a songbook's does: the window's next drawing takes the
-        // download in and the job ends then (`--wait`, `job N`). (The toolkit asks the loop only
-        // for the first drawing wanted since the window was last laid out, and a screens-only copy
-        // never lays it out: so the event is sent too.)
-        running.home_state.bible.downloads.start(bible.id, bible.checksum, move || {
-            ctx.request_repaint();
-            if let Some(waker) = waker {
-                let _ = waker.send_event(crate::AppEvent::BibleDownloaded);
-            }
-        });
+        // download in and `finish_bible_jobs`, after it, ends the job (`--wait`, `job N`).
+        let wake = crate::repaints::waker(&running.egui_ctx);
+        running.home_state.bible.downloads.start(bible.id, bible.checksum, move || wake.wake());
         let job = self.start_job();
         self.bible_jobs.push((job, bible.id.to_owned(), bible.name.to_owned()));
         Reply::done(format!("Downloading the {}; bibles lists it once it is installed.", bible.name))

@@ -308,18 +308,44 @@ pub fn watch(ctx: &egui::Context) {
     }
 }
 
-/// Has the toolkit wake the app's loop (`wake`) for a drawing asked of it on another thread: a
-/// download that ended, an answer found. (Nothing else would: the loop looks at what the toolkit
-/// was asked only as it draws the window.) What the window's own thread asks, as it lays the
-/// window out, is taken from that drawing (`draw_home`) and wakes nothing here. Called on the
-/// window's thread. `wake` is called with the toolkit's context locked: it only sends.
-pub fn wake_from_other_threads(ctx: &egui::Context, wake: impl Fn() + Send + Sync + 'static) {
-    let own = std::thread::current().id();
-    ctx.set_request_repaint_callback(move |_| {
-        if std::thread::current().id() != own {
+/// Wakes the app's loop, and has the window drawn if there is one, from any thread: an answer has
+/// been found, a download has ended. Every thread that works for the window is handed one
+/// ([`waker`]).
+///
+/// Not the toolkit's own `request_repaint`, which is for the window's thread as it lays the window
+/// out: from another thread it wakes no one while a drawing asked for before is still to be made,
+/// and only laying the window out ends that. A screens-only copy never does, nor a window that is
+/// minimised or covered.
+#[derive(Clone, Default)]
+pub struct WakeLoop(Option<Arc<dyn Fn() + Send + Sync>>);
+
+impl WakeLoop {
+    pub fn new(wake: impl Fn() + Send + Sync + 'static) -> WakeLoop {
+        WakeLoop(Some(Arc::new(wake)))
+    }
+
+    /// Nothing for the default one, as in a test: there is no loop.
+    pub fn wake(&self) {
+        if let Some(wake) = &self.0 {
             wake();
         }
-    });
+    }
+}
+
+impl std::fmt::Debug for WakeLoop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("WakeLoop").field(&self.0.is_some()).finish()
+    }
+}
+
+/// Keeps what wakes the app's loop with the toolkit's context, which all that draws has at hand.
+pub fn set_waker(ctx: &egui::Context, wake: WakeLoop) {
+    ctx.data_mut(|data| data.insert_temp(egui::Id::NULL, wake));
+}
+
+/// What wakes the app's loop, for a thread to be handed.
+pub fn waker(ctx: &egui::Context) -> WakeLoop {
+    ctx.data(|data| data.get_temp(egui::Id::NULL)).unwrap_or_default()
 }
 
 /// Sets the time the window is next drawn at, `due`, unless one already set is sooner, noting
@@ -726,26 +752,27 @@ mod tests {
         asker.join().unwrap();
     }
 
-    /// A drawing asked for on another thread wakes the loop, also with another asked for later
-    /// already; one the window asks for as it is laid out doesn't.
+    /// Each of two answers wakes the loop, with nothing drawn between them and a drawing asked for
+    /// already; what the window asks for as it is laid out doesn't.
     #[test]
-    fn a_drawing_asked_from_another_thread_wakes_the_loop() {
+    fn every_answer_from_another_thread_wakes_the_loop_with_nothing_drawn_between() {
         let ctx = egui::Context::default();
+        waker(&ctx).wake();
         let (woken, wakes) = std::sync::mpsc::channel();
-        let woken = Mutex::new(woken);
-        wake_from_other_threads(&ctx, move || {
-            let _ = woken.lock().unwrap().send(());
-        });
-        for _ in 0..3 {
-            ctx.run_ui(egui::RawInput::default(), |ui| {
-                ui.ctx().request_repaint_after(Duration::from_secs(60));
-            })
-            .drop_without_applying_deltas();
-        }
+        set_waker(
+            &ctx,
+            WakeLoop::new(move || {
+                let _ = woken.send(());
+            }),
+        );
+        ctx.run_ui(egui::RawInput::default(), |ui| ui.ctx().request_repaint()).drop_without_applying_deltas();
+        ctx.request_repaint();
         assert!(wakes.try_recv().is_err(), "the window's own asking wakes nothing");
-        let asker = ctx.clone();
-        std::thread::spawn(move || asker.request_repaint()).join().unwrap();
-        assert!(wakes.try_recv().is_ok(), "the other thread's does");
+        for answer in 1..=2 {
+            let wake = waker(&ctx);
+            std::thread::spawn(move || wake.wake()).join().unwrap();
+            assert!(wakes.try_recv().is_ok(), "answer {answer}");
+        }
     }
 
     #[test]

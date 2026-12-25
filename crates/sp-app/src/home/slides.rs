@@ -5200,6 +5200,38 @@ mod tests {
         assert_eq!(ids(&third), ids(&again));
     }
 
+    /// The thread that splits a passage wakes the loop once, and the one drawing that follows (the
+    /// answers taken in, then the window laid out, as `App::draw_home` does) has its slides.
+    #[test]
+    fn a_long_passage_of_a_playlist_is_split_in_the_first_drawing_after_its_answer() {
+        let (mut show, mut state) = playlist(&[("Alpha", 1)]);
+        let slots = [show.add_presentation(song("", 0)), show.add_presentation(song("", 0))];
+        (state.bible.slots, state.bible.template) = (Some(slots), Some(sp_model::BIBLE_TEMPLATE));
+        // Woken by nothing but the passages' thread.
+        let (woken, wakes) = std::sync::mpsc::channel();
+        let passages = egui::Context::default();
+        let wake = crate::repaints::WakeLoop::new(move || {
+            let _ = woken.send(());
+        });
+        crate::repaints::set_waker(&passages, wake);
+        state.bible.splits = crate::passage_split::Splits::starting(&Arc::new(Theme::builtin()), &passages);
+        let saved = SavedPassage { lookup: "Esther 8:9".to_owned(), ..state.bible.settings() };
+        state.services.add(Item::Passage(saved));
+        state.services.chosen = Some(0);
+        let slides = |state: &HomeState| -> Vec<usize> {
+            state.passages.made.iter().map(|made| made.deck.as_ref().expect("made").slide_count()).collect()
+        };
+        let (ctx, mut time) = (egui::Context::default(), 0.0);
+        state.take_answers();
+        run(&ctx, &show, &mut state, Vec::new(), &mut time);
+        assert_eq!(slides(&state), [1], "whole until its split is known");
+        wakes.recv_timeout(std::time::Duration::from_secs(60)).expect("the thread wakes the loop");
+        state.take_answers();
+        run(&ctx, &show, &mut state, Vec::new(), &mut time);
+        let split = slides(&state);
+        assert!(split.len() == 1 && split[0] > 1, "{split:?}");
+    }
+
     #[test]
     fn songs_carried_out_of_the_list_can_be_dropped_on_a_playlist_in_the_chooser() {
         let songs = ["Alpha", "Beta", "Gamma"].map(|title| song(title, 1));

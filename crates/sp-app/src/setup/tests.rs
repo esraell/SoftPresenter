@@ -1639,6 +1639,35 @@ fn to_download(state: &HomeState) -> &'static crate::bible::Offered {
         .expect("a Bible is offered that isn't here")
 }
 
+/// As a screens-only copy takes a download in: `App::finish_bible_jobs` ends its job once the Bible
+/// is on the shelf, or once nothing downloads it any more, with why.
+#[test]
+fn a_downloaded_bible_goes_on_the_shelf_with_no_window_drawn() {
+    let mut state = home("bible-no-window");
+    let offered = to_download(&state);
+    let info = sp_bible::Info {
+        id: offered.id.to_owned(),
+        name: offered.name.to_owned(),
+        short: offered.short.to_owned(),
+        language: "en".to_owned(),
+        terms: "Public domain".to_owned(),
+        credit: String::new(),
+        source: "made for a test".to_owned(),
+        numbering: sp_bible::Numbering::English,
+        loose: false,
+    };
+    state.bible.downloads.end(offered.id, Err("no network".to_owned()));
+    assert!(state.bible.downloads.is_busy(offered.id));
+    state.take_answers();
+    assert!(!state.bible.downloads.is_busy(offered.id) && state.bible.shelf.position(offered.id).is_none());
+    assert_eq!(state.bible.options.problem.as_deref(), Some("no network"));
+    // Asked for again, and here.
+    state.bible.downloads.end(offered.id, Ok((std::path::PathBuf::from("made-for-a-test.spbible"), info)));
+    state.take_answers();
+    assert!(!state.bible.downloads.is_busy(offered.id) && state.bible.shelf.position(offered.id).is_some());
+    assert_eq!(state.bible.options.problem, None);
+}
+
 #[test]
 fn a_bible_that_fails_to_download_leaves_the_bible_page_as_it_was_and_says_so() {
     with_language(Language::English, || {

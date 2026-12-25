@@ -1565,14 +1565,10 @@ enum AppEvent {
     CatalogDone,
     /// A free songbook's download finished on its thread (see `free_songbooks_cli`).
     SongbookDone,
-    /// An offered Bible's download, asked for by `sp` or an assistant (`bible install NAME`),
-    /// ended on its thread: the window's next drawing takes it in, and `finish_bible_jobs`, after
-    /// it, ends its job.
-    BibleDownloaded,
     /// The check behind "Ready for the service?" is done (see `ready`).
     ReadyChecked,
-    /// A thread asked the toolkit to draw the window again: what it was doing is done, and the
-    /// window's next drawing takes it in (`repaints::wake_from_other_threads`).
+    /// What a thread was doing for the window is done, and the window's next drawing takes it in
+    /// (`repaints::WakeLoop`).
     DrawAgain,
     /// A search for songs on the computer found something, or its import read some songs (see
     /// `find_songs_cli`).
@@ -1643,7 +1639,6 @@ impl AppEvent {
             AppEvent::VoxLive => "VoxLive",
             AppEvent::CatalogDone => "CatalogDone",
             AppEvent::SongbookDone => "SongbookDone",
-            AppEvent::BibleDownloaded => "BibleDownloaded",
             AppEvent::ReadyChecked => "ReadyChecked",
             AppEvent::DrawAgain => "DrawAgain",
             AppEvent::FindSongs => "FindSongs",
@@ -5933,11 +5928,12 @@ impl App {
         studio::apply_style(&egui_ctx);
         repaints::watch(&egui_ctx);
         if let Some(waker) = self.waker.clone().map(std::sync::Mutex::new) {
-            repaints::wake_from_other_threads(&egui_ctx, move || {
+            let wake = repaints::WakeLoop::new(move || {
                 if let Ok(waker) = waker.lock() {
                     let _ = waker.send_event(AppEvent::DrawAgain);
                 }
             });
+            repaints::set_waker(&egui_ctx, wake);
         }
         // The window's surface, set up, and what the interface toolkit keeps of the window (its
         // input, its clipboard): none for a screens-only copy.
@@ -10162,8 +10158,7 @@ impl App {
     /// next.
     fn work_out_page_next(&mut self, aim: Option<usize>) -> (running::PageNext, Option<String>) {
         let Some((decided, stops, _)) = self.next_decided(aim) else { return (running::PageNext::Unknown, None) };
-        let Some((state, ctx)) = self.running.as_mut().map(|running| (&mut running.home_state, &running.egui_ctx))
-        else {
+        let Some(state) = self.running.as_mut().map(|running| &mut running.home_state) else {
             return (running::PageNext::Unknown, None);
         };
         let mut made_with = None;
@@ -10173,7 +10168,7 @@ impl App {
             };
             made_with = Some(state.bible.passages_made_with());
             // As going into it makes it; not known while a Bible it takes hasn't been read.
-            let passage = state.bible.passage_if_read(&saved, ctx);
+            let passage = state.bible.passage_if_read(&saved);
             passage.map_or(running::PageNext::Unknown, |passage| running::PageNext::slide(&passage, 0))
         });
         (next, made_with)
@@ -10301,15 +10296,12 @@ impl App {
     fn passage_ahead(&mut self, item: usize) -> (Option<output::Ahead>, Option<String>) {
         let theme = self.theme_for_bible.clone();
         let song = self.bible_slots[0];
-        let Some((state, ctx)) = self.running.as_mut().map(|running| (&mut running.home_state, &running.egui_ctx))
-        else {
-            return (None, None);
-        };
+        let Some(state) = self.running.as_mut().map(|running| &mut running.home_state) else { return (None, None) };
         let Some(service::Item::Passage(saved)) = state.services.front().items.get(item).cloned() else {
             return (None, None);
         };
         let made_with = Some(state.bible.passages_made_with());
-        let Some(passage) = state.bible.passage_if_read(&saved, ctx) else { return (None, made_with) };
+        let Some(passage) = state.bible.passage_if_read(&saved) else { return (None, made_with) };
         let after =
             Show::new(vec![Arc::new(passage)]).after(Command::GoTo(sp_engine::SlideRef { presentation: 0, slide: 0 }));
         let version = state.version_once_shown(versions::Showing { song, item: Some(item) });
@@ -15696,7 +15688,7 @@ impl App {
     /// is added when it is done (see [`App::handle_decks`]).
     fn start_deck(&mut self, source: deck::Source, theme: Option<Uuid>) {
         applog::event("slides", &format!("making slides from {}", source.name()));
-        let Some(running) = self.running.as_ref() else {
+        if self.running.is_none() {
             // No window to wake: make it now.
             let named = self.decks_named.remove(&source.key());
             let job = self.decks_jobs.remove(&source.key());
@@ -15716,16 +15708,12 @@ impl App {
             applog::event("slides", text);
             self.finish_job(job, said);
             return;
-        };
-        // The event loop is woken directly: a repaint request alone doesn't reach a window that is
-        // hidden or behind others, and the deck would wait for the next time it is drawn.
-        let ctx = running.egui_ctx.clone();
+        }
         let waker = self.waker.clone();
-        self.decks.start(source, theme, move || match &waker {
-            Some(waker) => {
+        self.decks.start(source, theme, move || {
+            if let Some(waker) = &waker {
                 let _ = waker.send_event(AppEvent::DeckDone);
             }
-            None => ctx.request_repaint(),
         });
     }
 
@@ -15748,13 +15736,10 @@ impl App {
         if !self.decks_resumed && self.running.is_some() {
             self.decks_resumed = true;
             let waker = self.waker.clone();
-            let ctx = self.running.as_ref().map(|running| running.egui_ctx.clone());
-            let waiting = self.decks.resume(move || match (&waker, &ctx) {
-                (Some(waker), _) => {
+            let waiting = self.decks.resume(move || {
+                if let Some(waker) = &waker {
                     let _ = waker.send_event(AppEvent::DeckDone);
                 }
-                (None, Some(ctx)) => ctx.request_repaint(),
-                (None, None) => {}
             });
             if let Some(running) = self.running.as_mut() {
                 running.home_state.pages_waiting.extend(waiting);
@@ -16581,11 +16566,8 @@ impl App {
         // Install's Clear All, done in this same pass, the installer opens now if the screens
         // are clear; if it can't, the notices say so: the screens were cleared for it.)
         running.home_state.ndi_download.set_on_screen(up);
-        let wake = {
-            let ctx = running.egui_ctx.clone();
-            move || ctx.request_repaint()
-        };
-        if let Some(words) = running.home_state.ndi_download.after_clear(wake) {
+        let wake = repaints::waker(&running.egui_ctx);
+        if let Some(words) = running.home_state.ndi_download.after_clear(move || wake.wake()) {
             running.home_state.notices.trouble(words);
         }
         running.home_state.ndi_download.poll();
@@ -17750,6 +17732,9 @@ impl App {
     /// went is put in `steps`, for the anonymous reports to say of a slow one.
     fn draw_home(&mut self, steps: &mut reports::drawing::Steps) -> Vec<Command> {
         let _stall = stall::inside(stall::Doing::Drawing);
+        if let Some(running) = self.running.as_mut() {
+            running.home_state.take_answers();
+        }
         self.refresh_playlist_song_titles();
         let settling = self.follow_interface_size();
         // Undo and Redo are drawn greyed when the history has nothing to take back.
@@ -17930,7 +17915,7 @@ impl App {
         });
         thumbs.begin_frame();
         thumbs.set_timers(&running.home_state.timers);
-        running.home_state.bible.keep_read_ahead(egui_ctx);
+        running.home_state.bible.keep_read_ahead();
         let mut commands = take_off_commands(&mut running.home_state, running.output.as_ref());
         // How far the preview's fade has got: the same time and easing as the output's.
         let seconds = running.home_state.dissolve_seconds();
@@ -20979,7 +20964,8 @@ impl App {
                 // The language a session of the Bible view starts in, read once on a thread.
                 running.home_state.bible.system_language.start(&running.egui_ctx);
                 // The Bibles in use, read on a thread of their own, not as the Bible view opens.
-                running.home_state.bible.read_ahead(&running.egui_ctx);
+                running.home_state.bible.wake_loop = repaints::waker(&running.egui_ctx);
+                running.home_state.bible.read_ahead();
                 self.bible_page_saved = running.home_state.bible.choices();
                 let (prefs, unread) = service::load_prefs();
                 self.unread.extend(unread);
@@ -21450,7 +21436,7 @@ impl App {
             }
             // Handed over by the loop (`tick_ready`), which comes round now.
             AppEvent::ReadyChecked => return,
-            AppEvent::BibleDownloaded | AppEvent::DrawAgain => {
+            AppEvent::DrawAgain => {
                 if let Some(running) = &self.running {
                     running.home_window.request_redraw();
                 }
@@ -22209,7 +22195,7 @@ impl App {
                 running.home_state.output_has_stopped();
             }
             // Nor do Bibles being read, which what Next puts up may wait for.
-            if running.home_state.bible.keep_read_ahead(&running.egui_ctx) {
+            if running.home_state.bible.keep_read_ahead() {
                 self.remote.stir();
             }
             let commands = take_off_commands(&mut running.home_state, running.output.as_ref());

@@ -190,12 +190,12 @@ impl SystemLanguage {
             let _ = self.read.set(tags.first().copied().unwrap_or_default().to_owned());
             return;
         }
-        let (read, window) = (self.read.clone(), window.clone());
+        let (read, wake) = (self.read.clone(), crate::repaints::waker(window));
         let _ = std::thread::Builder::new().name("system language".to_owned()).spawn(move || {
             let tags = read_system();
             crate::i18n::set_computer(&tags);
             let _ = read.set(tags.into_iter().next().unwrap_or_default());
-            window.request_repaint();
+            wake.wake();
         });
     }
 

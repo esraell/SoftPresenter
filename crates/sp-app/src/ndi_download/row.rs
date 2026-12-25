@@ -560,10 +560,8 @@ fn remove_question() -> (&'static str, &'static str, &'static str) {
 /// for.
 pub fn rows(ui: &mut egui::Ui, download: &mut NdiDownload, found: bool) -> bool {
     download.poll();
-    let wake = {
-        let ctx = ui.ctx().clone();
-        move || ctx.request_repaint()
-    };
+    let wake = crate::repaints::waker(ui.ctx());
+    let wake = move || wake.wake();
     download.ask_version(found, wake.clone());
     download.check_if_due(found, wake.clone());
     let now = row(download, found);
