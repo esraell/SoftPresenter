@@ -2924,10 +2924,11 @@ mod tests {
                 assert_eq!(renumbered("1 Samuel 24:1", counted, &bibles), label(at(24, 2)));
             }
             // Kept before that was noted: with the Ukrainian Bible first, what was on the screens
-            // then, its own 24:1; it is numbered as the English are.
-            let shown = if std::ptr::eq(bibles[0], &ukrainian) { at(24, 1) } else { at(24, 2) };
+            // then, its own 24:1, by the name it was kept by; it is numbered as the English are.
+            let own = std::ptr::eq(bibles[0], &ukrainian);
+            let shown = if own { "1 Samuel 24:1".to_owned() } else { label(at(24, 2)) };
             let counted = old.among("1 Samuel 24:1", None, &bibles);
-            assert_eq!(renumbered("1 Samuel 24:1", counted, &bibles), label(shown));
+            assert_eq!(renumbered("1 Samuel 24:1", counted, &bibles), shown);
             assert!(matches!(hold_reference(read("1 Samuel 23:29"), typed), HeldReference::Valid(_)));
             let whole = renumber(read("1 Samuel 23"), typed, bibles[0]);
             assert_eq!((whole.start, whole.end), (at(23, 1), at(24, 1)));
