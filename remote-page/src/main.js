@@ -602,7 +602,10 @@ const phTiles = () => { const all = [...document.querySelectorAll('#slides .slid
 // The slide that went up since which the list waits, and where it stood: elsewhere by now, the list was scrolled, by hand or as an item was opened. (What is drawn anew above it leaves it there: placeAfter.)
 let follow = null, followLater = 0;
 const tileTop = a => { const el = document.querySelector(`#slides [data-a="${a}"]`), box = $('slides'); return el && box.clientHeight ? el.getBoundingClientRect().top - box.getBoundingClientRect().top : NaN; };
-const followStays = () => { const now = follow && tileNow(follow.tile); return !!now && Math.abs(tileTop(now.a) - follow.top) < 3; };
+const tileStays = p => { const now = p && tileNow(p.tile); return !!now && Math.abs(tileTop(now.a) - p.top) < 3; }, followStays = () => tileStays(follow);
+const inSight = e => { const b = $('slides').getBoundingClientRect(), r = e && e.getBoundingClientRect(); return !!r && r.bottom > b.top && r.top < b.bottom; };
+const tileAt = el => { const tile = tileRead(el.dataset.a); return tile && { tile, top: tileTop(tile.a) }; };
+const phStands = () => { const { live } = phTiles(); return followStays() ? follow : inSight(live) ? tileAt(live) : null; };      // the slide on screen, or the one the list waits by
 function phFollow() {
   clearTimeout(followLater); if (!followStays()) { follow = null; return; }
   const rest = slidePress.on || slidePress.fingers.size ? FOLLOW_LEAST : Math.max(slidePress.at, brNow.scrolled) + followRest() - Date.now(); if (rest > 0) { followLater = setTimeout(phFollow, rest); return; }
@@ -610,20 +613,21 @@ function phFollow() {
 }
 function phBring(up) {      // `up`: also when it is above
   const box = $('slides'), { live, next } = phTiles(); if (!live || !box.clientHeight || !matchMedia(PH_QUERY).matches) return;
-  const b = box.getBoundingClientRect(), top = live.getBoundingClientRect().top - b.top - 60, by = up && top < 0 ? top : Math.min((next || live).getBoundingClientRect().bottom - b.bottom + 12, top), was = box.scrollTop;
-  if (by > 0 || up) { box.scrollTop += by; if (Math.abs(box.scrollTop - was) > 1) slidePress.moved = Date.now(); }
+  const b = box.getBoundingClientRect(), top = live.getBoundingClientRect().top - b.top - 60, by = up && top < 0 ? top : Math.min((next || live).getBoundingClientRect().bottom - b.bottom + 12, top), was = box.scrollTop, stood = tileStays(REMOTE.gone.slide);
+  if (by > 0 || up) { box.scrollTop += by; if (stood) REMOTE.gone.slide = phStands();      // moved by the page itself, nobody left it
+    if (Math.abs(box.scrollTop - was) > 1) slidePress.moved = Date.now(); }
 }
 // A slide that goes up elsewhere while the list waits, put up at the computer, is no reason to leave where a finger is about to tap: the list waits on only for one in sight, or next in order
 // (or a few on: several Nexts can come between two drawings). A phone that was locked or without the network, though, comes back to a slide that went out of its sight meanwhile: with what it
-// missed the list goes to it, at once, and not if the person has touched the list since it went.
+// missed the list goes to it, at once, if the slide that was on screen as the phone went still stands where it stood in sight: who had left it before, or since, stays there, and so does who touches the list.
 let followWas = null;
 const FOLLOW_NEXTS = 3;
-const phReturned = () => { const g = REMOTE.gone; return Date.now() < g.until && !slidePress.on && !slidePress.fingers.size && Math.max(slidePress.began, brNow.turned, brNow.scrolled) <= g.from; };
+const phReturned = () => { const g = REMOTE.gone; return Date.now() < g.until && !slidePress.on && !slidePress.fingers.size && slidePress.began <= g.from && tileStays(g.slide); };
 function phWentUp({ all, at, live, before }) {
-  const b = $('slides').getBoundingClientRect(), sight = e => { const r = e && e.getBoundingClientRect(); return !!r && r.bottom > b.top && r.top < b.bottom; }, tile = tileRead(live.dataset.a);
+  const tile = tileRead(live.dataset.a);
   const last = followWas && tileNow(followWas), was = last ? all.findIndex(e => e.dataset.a === last.a) : -1, onward = was >= 0 && at > was && at <= was + FOLLOW_NEXTS; followWas = tile;
-  if (followStays() && (sight(live) || onward)) return;      // waited for since one before it, with no scroll in between
-  follow = tile && (sight(live) || sight(before)) ? { tile, top: tileTop(tile.a) } : null; if (!follow && phReturned()) phBring(true);
+  if (followStays() && (inSight(live) || onward)) return;      // waited for since one before it, with no scroll in between
+  follow = inSight(live) || inSight(before) ? tileAt(live) : null; if (!follow && phReturned()) phBring(true);
 }
 { let due = false, seen = ''; const mark = () => { due = false; if (!document.body.classList.contains('ph2')) return; const tiles = phTiles(), { at, live, next } = tiles;
     try { phRemoteDraw(); } catch (e) { console.error(e); }
