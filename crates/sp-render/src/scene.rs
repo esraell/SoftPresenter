@@ -2716,28 +2716,39 @@ pub fn words_overflow(fonts: &mut Fonts, slide: &Slide, theme: &Theme) -> bool {
     })
 }
 
-/// How high the small letters of a box's font are (its x), as a share of the size: measured on
-/// one drawn, in the font found here for the box's words, as what a font says of itself can be
-/// wrong. `None` when none can be drawn. Reads the font's file: not for the screens' thread.
+/// How high the small letters of a box's font are (its x, or its X where the box draws capitals
+/// only), as a share of the size: measured on one drawn, in the font found here for the box's
+/// words, as what a font says of itself can be wrong. `None` when none can be drawn. Reads the
+/// font's file: not for the screens' thread.
 pub fn small_letter(fonts: &mut Fonts, style: &BoxStyle) -> Option<f32> {
+    if let Some(height) = fonts.letter_height(style) {
+        return height;
+    }
+    let height = draw_small_letter(fonts, style);
+    fonts.remember_letter(style, height);
+    height
+}
+
+fn draw_small_letter(fonts: &mut Fonts, style: &BoxStyle) -> Option<f32> {
     // The picture ends at the letter's baseline, with room on both sides.
     const SIZE: u32 = 200;
     let size = SIZE as f32;
-    let layout = lay_out_within(fonts, "x", &[], style, size, None);
+    let letter = if style.caps == sp_model::Caps::AllCaps { "X" } else { "x" };
+    let layout = lay_out_within(fonts, letter, &[], style, size, None);
     let line = layout.lines().next()?;
     let run = line.items().find_map(|item| match item {
         PositionedLayoutItem::GlyphRun(run) => Some(run),
         _ => None,
     })?;
     let coords: Vec<i16> = run.run().normalized_coords().iter().map(|c| c.to_bits()).collect();
-    let letter = run.positioned_glyphs().next().map(|g| Glyph { id: g.id, x: size / 2.0, y: size })?;
+    let drawn = run.positioned_glyphs().next().map(|g| Glyph { id: g.id, x: size / 2.0, y: size })?;
     let mut scene = Scene::new();
     scene
         .draw_glyphs(run.run().font())
         .font_size(size)
         .normalized_coords(&coords)
         .brush(Color::WHITE)
-        .draw(Fill::NonZero, std::iter::once(letter));
+        .draw(Fill::NonZero, std::iter::once(drawn));
     let mut painter = crate::ProcessorPainter::new();
     let pixels = painter.paint(&scene, SIZE * 2, SIZE, false, &[]).ok()?;
     // Its topmost row is covered in part.
@@ -3034,6 +3045,19 @@ mod tests {
                     assert!((height - 0.432).abs() < 0.004, "{weight} {italic} {size}: {height}");
                 }
             }
+        }
+    }
+
+    /// A box that draws capitals only has no letter smaller than those.
+    #[test]
+    fn the_small_letters_of_a_box_in_capitals_are_its_capitals() {
+        let mut fonts = Fonts::bundled_only();
+        let style = Theme::builtin().templates[0].boxes[0].clone();
+        let mut height = |caps| small_letter(&mut fonts, &BoxStyle { caps, ..style.clone() }).expect("drawn");
+        let small = height(sp_model::Caps::None);
+        assert!(height(sp_model::Caps::AllCaps) > small * 1.3);
+        for with_small in [sp_model::Caps::Lowercase, sp_model::Caps::TitleCase, sp_model::Caps::StartCase] {
+            assert_eq!(height(with_small), small, "{with_small:?}");
         }
     }
 

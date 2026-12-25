@@ -90,6 +90,8 @@ pub struct Fonts {
     /// newest last, so a slide drawn again and again (behind a playing video) is worked out
     /// once.
     mark_rooms: Vec<MarkRoom>,
+    /// How high the small letters of the fonts asked about are ([`crate::small_letter`]).
+    letters: Vec<(LetterOf, Option<f32>)>,
     /// Whether this has the computer's fonts: one made on the screens' thread before they were
     /// found has none, until they are.
     found: bool,
@@ -97,6 +99,14 @@ pub struct Fonts {
     seen: u64,
     /// This thread's [`REFUSED`] count when this last forgot what it was refused.
     refused: u64,
+}
+
+/// What the height of a font's small letters goes by: its family, weight, whether it is italic,
+/// and whether only capitals are drawn.
+type LetterOf = (String, u16, bool, bool);
+
+fn letter_of(style: &sp_model::BoxStyle) -> LetterOf {
+    (style.font_family.clone(), style.weight, style.italic, style.caps == sp_model::Caps::AllCaps)
 }
 
 /// A size text was fitted to a box at: the same text, style and box always fit the same way.
@@ -466,6 +476,7 @@ impl Fonts {
             fitted: Vec::new(),
             trying: false,
             mark_rooms: Vec::new(),
+            letters: Vec::new(),
             found,
             seen: READ_SO_FAR.load(Ordering::Acquire),
             refused: REFUSED.get(),
@@ -482,6 +493,7 @@ impl Fonts {
                 self.found = true;
                 self.fitted.clear();
                 self.mark_rooms.clear();
+                self.letters.clear();
             } else if let Some(loaded) = elsewhere()
                 && !ASKED_TO_FIND.replace(true)
                 && !send(Job::Find(loaded))
@@ -497,6 +509,7 @@ impl Fonts {
                 self.refused = refused;
                 self.fitted.clear();
                 self.mark_rooms.clear();
+                self.letters.clear();
                 // Forgets only the files remembered as failed, so they are asked for again.
                 self.font_cx.source_cache.prune(u64::MAX, true);
             }
@@ -545,6 +558,18 @@ impl Fonts {
             self.fitted.remove(0);
         }
         self.fitted.push(Fitted { text: text.to_owned(), spans: spans.to_vec(), style: style.clone(), box_size, size });
+    }
+
+    /// How high the small letters of this style's font were found to be before.
+    pub(crate) fn letter_height(&mut self, style: &sp_model::BoxStyle) -> Option<Option<f32>> {
+        self.catch_up();
+        let of = letter_of(style);
+        self.letters.iter().find(|(known, _)| *known == of).map(|(_, height)| *height)
+    }
+
+    /// Remembers it.
+    pub(crate) fn remember_letter(&mut self, style: &sp_model::BoxStyle, height: Option<f32>) {
+        self.letters.push((letter_of(style), height));
     }
 }
 
