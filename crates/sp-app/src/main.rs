@@ -16565,8 +16565,8 @@ impl App {
         // what is on screen being the one answer the updaters have too. After Clear and
         // Install's Clear All, done in this same pass, the installer opens now if the screens
         // are clear; if it can't, the notices say so: the screens were cleared for it.)
-        running.home_state.ndi_download.poll(up);
         let wake = repaints::waker(&running.egui_ctx);
+        running.home_state.ndi_download.poll(up, &wake);
         if let Some(words) = running.home_state.ndi_download.after_clear(move || wake.wake()) {
             running.home_state.notices.trouble(words);
         }
@@ -17733,7 +17733,7 @@ impl App {
         let _stall = stall::inside(stall::Doing::Drawing);
         let up = self.on_screen();
         if let Some(running) = self.running.as_mut() {
-            running.home_state.take_answers(up);
+            running.home_state.take_answers(up, &repaints::waker(&running.egui_ctx));
         }
         self.refresh_playlist_song_titles();
         let settling = self.follow_interface_size();

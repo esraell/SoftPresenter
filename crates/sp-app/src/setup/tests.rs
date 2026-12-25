@@ -1658,12 +1658,12 @@ fn a_downloaded_bible_goes_on_the_shelf_with_no_window_drawn() {
     };
     state.bible.downloads.end(offered.id, Err("no network".to_owned()));
     assert!(state.bible.downloads.is_busy(offered.id));
-    state.take_answers(crate::on_screen::OnScreen::NOTHING);
+    state.take_answers(crate::on_screen::OnScreen::NOTHING, &crate::repaints::WakeLoop::default());
     assert!(!state.bible.downloads.is_busy(offered.id) && state.bible.shelf.position(offered.id).is_none());
     assert_eq!(state.bible.options.problem.as_deref(), Some("no network"));
     // Asked for again, and here.
     state.bible.downloads.end(offered.id, Ok((std::path::PathBuf::from("made-for-a-test.spbible"), info)));
-    state.take_answers(crate::on_screen::OnScreen::NOTHING);
+    state.take_answers(crate::on_screen::OnScreen::NOTHING, &crate::repaints::WakeLoop::default());
     assert!(!state.bible.downloads.is_busy(offered.id) && state.bible.shelf.position(offered.id).is_some());
     assert_eq!(state.bible.options.problem, None);
 }

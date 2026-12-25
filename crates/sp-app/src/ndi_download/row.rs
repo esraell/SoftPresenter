@@ -674,6 +674,7 @@ mod tests {
     use super::super::check::{Checked, Marks};
     use super::super::{Installed, Step};
     use super::*;
+    use crate::repaints::WakeLoop;
 
     /// A card on a computer with nothing of the app's on disk, in a folder of the test's own.
     fn fresh(name: &str) -> NdiDownload {
@@ -1185,7 +1186,7 @@ mod tests {
             // Something comes on screen while it downloads, and is gone again before it ends.
             download.set_on_screen(picture());
             download.set_on_screen(crate::on_screen::OnScreen::NOTHING);
-            download.fetched(ready());
+            download.fetched(ready(), &WakeLoop::default());
             assert!(matches!(download.stage, Stage::Held(_)), "NDI's installer is not opened");
             // Nothing on screen: Install is live, and says what it does.
             let now = row(&mut download, true);
@@ -1203,7 +1204,7 @@ mod tests {
             assert!(matches!(download.stage, Stage::Held(_)), "asked all the same, nothing opens");
             // The screens clear, between two songs perhaps: nothing opens by itself, however long.
             for _ in 0..5 {
-                download.poll(crate::on_screen::OnScreen::NOTHING);
+                download.poll(crate::on_screen::OnScreen::NOTHING, &WakeLoop::default());
             }
             assert!(matches!(download.stage, Stage::Held(_)), "it waits for the operator");
             // The operator presses Install: only now is NDI's installer opened.
@@ -1221,12 +1222,12 @@ mod tests {
         download.installed = installed("6.1.1");
         download.update = true;
         download.stage = Stage::Fetching;
-        download.poll(crate::on_screen::OnScreen::NOTHING);
+        download.poll(crate::on_screen::OnScreen::NOTHING, &WakeLoop::default());
         download.tx.send(super::super::Finished::Fetched(Ok(ready()))).unwrap();
-        download.poll(picture());
+        download.poll(picture(), &WakeLoop::default());
         assert!(matches!(download.stage, Stage::Held(_)), "NDI's installer isn't opened");
         // Once the screens are empty it is offered, and never opens by itself.
-        download.poll(crate::on_screen::OnScreen::NOTHING);
+        download.poll(crate::on_screen::OnScreen::NOTHING, &WakeLoop::default());
         assert!(matches!(download.stage, Stage::Held(_)) && !download.held());
         assert_eq!(row(&mut download, true).act, Some(Act::Install));
     }
@@ -1238,13 +1239,17 @@ mod tests {
         download.installed = installed("6.1.1");
         download.update = true;
         download.stage = Stage::Fetching;
-        download.set_on_screen(crate::on_screen::OnScreen::NOTHING);
-        download.fetched(super::super::Ready {
-            download: std::path::PathBuf::from("/nonexistent/NDI 6 Runtime.exe"),
-            taken: super::super::Taken::Installer,
-            marks: Marks::default(),
+        let (woken, wakes) = std::sync::mpsc::channel();
+        let wake = WakeLoop::new(move || {
+            let _ = woken.send(());
         });
+        download.tx.send(super::super::Finished::Fetched(Ok(ready()))).unwrap();
+        download.poll(crate::on_screen::OnScreen::NOTHING, &wake);
         assert!(matches!(download.stage, Stage::Installing), "the operator has only just pressed Install Update");
+        // Its end (here at once: there is no such file) has the app look at how it went.
+        wakes.recv_timeout(Duration::from_secs(60)).expect("the install's end wakes the loop");
+        download.poll(crate::on_screen::OnScreen::NOTHING, &wake);
+        assert!(!matches!(download.stage, Stage::Installing));
     }
 
     #[test]
