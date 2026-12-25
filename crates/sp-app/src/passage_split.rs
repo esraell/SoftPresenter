@@ -281,13 +281,14 @@ impl SplitBy {
     fn floors(&self, fonts: &mut Fonts) -> Vec<Theme> {
         let usual = |style: &BoxStyle| within(style, style.size.max(1.0) * READABLE);
         let Some(letters) = self.letters else { return vec![measured(&self.theme, &mut |_, style| usual(style))] };
-        let bible = self.theme.bible_template_index();
+        // With none marked for Bible slides, each is drawn with the one that suits what is on it.
+        let bible = self.theme.templates.iter().position(|template| template.bible);
         let mut floors: Vec<Theme> = (0..=STEPS)
             .map(|step| {
                 let down = f32::from(step) / f32::from(STEPS);
                 measured(&self.theme, &mut |template, style| {
                     let usual = usual(style);
-                    if template != bible {
+                    if bible.is_some_and(|bible| bible != template) {
                         return usual;
                     }
                     let needed = within(style, letters / small_letter(fonts, style));
@@ -1232,6 +1233,29 @@ mod tests {
         let bounds = |of: fn(&BoxStyle) -> f32| full.iter().map(of).collect::<Vec<_>>();
         assert_eq!(sizes(tv(100.0)), bounds(|style| style.size), "never above the template's own");
         assert_eq!(sizes(tv(0.5)), bounds(|style| style.min_size), "nor under its smallest");
+    }
+
+    /// With no template marked for Bible slides, a passage in one language and one in two are drawn
+    /// with different ones.
+    #[test]
+    fn a_theme_without_a_bible_template_is_measured_whichever_a_passage_is_drawn_with() {
+        let mut fonts = Fonts::bundled_only();
+        let mut theme = Theme::builtin();
+        for template in &mut theme.templates {
+            template.bible = false;
+        }
+        let theme = Arc::new(theme);
+        let (rows, options) = (rows(&["kjv"]), BibleOptions::default());
+        let mut slides = |letters| {
+            let by = SplitBy { theme: theme.clone(), letters };
+            let mut go_on = || true;
+            let mut asking = Asking::measuring_while(&mut fonts, &by, &mut go_on);
+            build_passage("Esther 8:7-10", &rows, &options, Some(BIBLE_TEMPLATE), &mut asking).unwrap()
+        };
+        let (usual, far) = (slides(None), slides(tv(15.0)));
+        let drawn = far.slides().next().and_then(|(_, slide)| theme.template_for(slide)).expect("a template");
+        assert_ne!(drawn.id, theme.templates[theme.bible_template_index()].id, "not the one for two languages");
+        assert!(far.slide_count() > usual.slide_count(), "{} {}", far.slide_count(), usual.slide_count());
     }
 
     #[test]
