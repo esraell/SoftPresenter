@@ -1085,6 +1085,7 @@
       await iphone(k, { during: () => { k.dataset.a = `phShowMedia:${keys[says === 'Then' ? 3 : 1]}`; }, late: 60 }); await wait(60); const up = sentSince(i).filter(x => /^(go|media|media-playlist) /.test(x)).join('|');
       ok(`${says}: a Show key that is for something else once the finger lifts puts nothing up (${was} · ${up || 'nothing'})`, /^phShowMedia:/.test(was) && !up); if (k.isConnected) k.dataset.a = was; const j = REMOTE.sent.length;
       await wait(400); await iphone(el(), {}); await wait(60); const now = sentSince(j).filter(x => /^(media|media-playlist) /.test(x)).join('|'); ok(`${says}: and the next press shows what it says (${now})`, /^media(-playlist play| show) /.test(now)); }
+    await wait(500);      // the last press is over: until then nothing is drawn, and the next check would find the page as it was
   }));
   await run('The four-place view: the Bible box, More’s words and a film’s tile', async () => {
     if (!phNew()) return;
