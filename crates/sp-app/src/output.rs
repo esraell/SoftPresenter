@@ -4528,6 +4528,23 @@ impl Inbox {
         kept.iter().any(|msg| matches!(msg, OutputMsg::DeviceLost(_) | OutputMsg::NewDevice(_)))
     }
 
+    /// The newest size this screen's window has said since, still to be read: what was said before it
+    /// needs no set-up of its own. A size of zero, a minimised window's, is none, and one said of
+    /// another window of the screen isn't this one's. All that has come is kept to be read, in its order.
+    fn later_size(&self, id: Uuid) -> Option<(u32, u32)> {
+        let mut kept = self.kept.borrow_mut();
+        kept.extend(self.rx.try_iter());
+        let this_window = kept.iter().take_while(|msg| {
+            !matches!(msg, OutputMsg::RemoveSurface(gone) if *gone == id)
+                && !matches!(msg, OutputMsg::AddSurface { id: new, .. } if *new == id)
+        });
+        let sizes = this_window.filter_map(|msg| match msg {
+            OutputMsg::Resized(of, w, h) if *of == id && *w > 0 && *h > 0 => Some((*w, *h)),
+            _ => None,
+        });
+        sizes.last()
+    }
+
     /// Has these read next, before anything else that is kept.
     fn first(&self, mut msgs: std::collections::VecDeque<OutputMsg>) {
         let mut kept = self.kept.borrow_mut();
@@ -6038,7 +6055,10 @@ fn one_pass(output: &mut Output, rx: &Inbox, mut woken: Option<Woken>) -> Result
                 OutputMsg::AddSurface { id, name, adapter, surface, window, on, format, w, h } => {
                     let setting_up = Instant::now();
                     output.adapter = Some(adapter);
-                    output.add_surface(id, name, surface, (window, on), format, (w, h));
+                    // A window that opens says several sizes one after another, and each set-up holds
+                    // every screen: it is set up once, at the newest.
+                    let size = rx.later_size(id).unwrap_or((w, h));
+                    output.add_surface(id, name, surface, (window, on), format, size);
                     output.held.since(Part::Setup, For::Window(id), setting_up);
                 }
                 #[cfg(target_os = "linux")]
@@ -6054,7 +6074,9 @@ fn one_pass(output: &mut Output, rx: &Inbox, mut woken: Option<Woken>) -> Result
                 }
                 OutputMsg::Resized(id, w, h) => {
                     let setting_up = Instant::now();
-                    output.resize(id, w, h);
+                    if rx.later_size(id).is_none() {
+                        output.resize(id, w, h);
+                    }
                     output.held.since(Part::Setup, For::Window(id), setting_up);
                 }
                 OutputMsg::Redraw => {}
@@ -16319,6 +16341,35 @@ mod tests {
         // As when the last source goes.
         output.draw(false);
         assert!(!output.ndi_debt.owes() && output.ndi_debt.told().is_none());
+    }
+
+    /// Of the sizes a window says while the screens' thread is busy, only the newest is set up, and
+    /// never one said of a window that has gone since.
+    #[test]
+    fn a_windows_newest_size_is_found_among_what_is_still_to_be_read() {
+        let (one, other) = (Uuid::new_v4(), Uuid::new_v4());
+        let (tx, rx) = channel();
+        let inbox = Inbox::new(rx);
+        assert_eq!(inbox.later_size(one), None);
+        let sent = [
+            OutputMsg::Resized(one, 1424, 714),
+            OutputMsg::Resized(other, 1, 1),
+            OutputMsg::Resized(one, 960, 540),
+            OutputMsg::Resized(one, 0, 0),
+            OutputMsg::RemoveSurface(one),
+            OutputMsg::Resized(one, 7, 7),
+        ];
+        sent.into_iter().for_each(|msg| tx.send(msg).expect("read below"));
+        assert_eq!(inbox.later_size(one), Some((960, 540)), "not the minimised size, nor the next window's");
+        assert_eq!(inbox.later_size(other), Some((1, 1)));
+        // Nothing was taken out, and the order stands.
+        assert!(matches!(inbox.try_recv(), Ok(OutputMsg::Resized(_, 1424, 714))));
+        assert!(matches!(inbox.try_recv(), Ok(OutputMsg::Resized(_, 1, 1))));
+        assert!(matches!(inbox.try_recv(), Ok(OutputMsg::Resized(_, 960, 540))));
+        assert_eq!(inbox.later_size(one), None, "nothing newer: this one is set up");
+        assert!(matches!(inbox.try_recv(), Ok(OutputMsg::Resized(_, 0, 0))));
+        assert!(matches!(inbox.try_recv(), Ok(OutputMsg::RemoveSurface(_))));
+        assert_eq!(inbox.later_size(one), Some((7, 7)));
     }
 
     /// A thousand slides and changed values sent while the graphics are away: the newest of each is
