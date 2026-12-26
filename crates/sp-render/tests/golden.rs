@@ -2207,7 +2207,17 @@ impl Easel {
     fn paint(&mut self, scene: &sp_render::vello::Scene, w: u32, h: u32) -> Result<Vec<u8>, String> {
         let texture = target_texture(&self.device, w, h);
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        self.painter.paint(&self.device, &self.queue, scene, &view, w, h)?;
+        // A computer that draws in software may be too slow for one try: asked again, as the app asks.
+        let mut tries = 0;
+        loop {
+            match self.painter.paint(&self.device, &self.queue, scene, &view, w, h) {
+                Err(sp_render::PaintError::NotNow(why)) if tries < 40 => {
+                    tries += 1;
+                    eprintln!("asked again ({tries}): {why}");
+                }
+                painted => break painted?,
+            }
+        }
         read_pixels(&self.device, &self.queue, &texture)
     }
 

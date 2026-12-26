@@ -6602,7 +6602,10 @@ fn an_upright_video_that_takes_over_from_a_wide_one_on_the_layer_is_whole() {
     let name = "an_upright_video_that_takes_over_from_a_wide_one_on_the_layer_is_whole";
     let Some(run) = Run::new(name) else { return };
     let Some(wide) = video_of_shape(&run, name, "A wide.mp4", "null", "0") else { return };
-    let Some(tall) = video_of_shape(&run, name, "B tall.mp4", "scale=180:320,setsar=1", "0") else { return };
+    // (A minute long: at the end of a pass the playlist goes on to the first one, which is only known to
+    // be gone once the folder is looked at again.)
+    let minute = "scale=180:320,setsar=1,tpad=stop_mode=clone:stop_duration=56";
+    let Some(tall) = video_of_shape(&run, name, "B tall.mp4", minute, "0") else { return };
     let folder = run.file("Lobby");
     std::fs::create_dir_all(&folder).expect("the followed folder");
     let first = folder.join("A wide.mp4");
@@ -6875,6 +6878,11 @@ fn a_library_of_100_videos_is_checked_quietly_and_told_of_in_one_notice() {
             serde_json::json!({ "path": path })
         })
         .collect();
+    // Windows also says when a file was made, which a program can't set back: the last is old enough
+    // after ten seconds.
+    if cfg!(windows) {
+        std::thread::sleep(Duration::from_secs(11));
+    }
     let list = serde_json::json!({ "entries": entries, "playlists": [] });
     std::fs::write(run.data.join("media.json"), list.to_string()).expect("the media bin's file");
     let began = Instant::now();
@@ -21270,8 +21278,16 @@ fn remote_pictures_sent_from_a_page_are_added_and_deleted_with_their_files() {
     let listed = || copy.ok(&["media-playlist", "items", "Walk-in"]).data.to_string();
     let added = page.post_bytes("/api/media/upload", &headers, &bytes);
     assert_eq!(added.status, 200, "{}", added.body);
-    copy.ok(&["media", "add", &mine.to_string_lossy()]);
-    assert!(listed().contains("Mine.png"), "the playlist is the one open in the window: {}", listed());
+    // (The window opens the playlist a few of its pictures after the start, which a slow computer may
+    // not have drawn yet: another copy of the file each time, until one joins.)
+    let mut copies = 0;
+    wait_until(&run, "a picture joining the open playlist", Duration::from_secs(60), || {
+        copies += 1;
+        let another = run.file(&format!("Mine {copies}.png"));
+        std::fs::copy(&mine, &another).expect("another copy of the picture");
+        copy.ok(&["media", "add", &another.to_string_lossy()]);
+        listed().contains(&format!("Mine {copies}.png"))
+    });
     assert!(!listed().contains("Sent.png"), "a file sent from a page joined it: {}", listed());
 }
 
