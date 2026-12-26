@@ -306,6 +306,36 @@
     ok('a running timer is stopped by name', sentSince(i).includes('timer stop Countdown'));
     ok('nothing here changed the page’s copy: the app’s answer does that', state.audience === true && state.message === DOC.messages[0].id && DOC.messages[0].name === 'Parking');
   });
+  // A browser gives no click for a press that began on something no longer on the page, so the keys that run the show, and every part of them a
+  // press can take hold of, stay the same through a draw; the show, the tab and what is lit change meanwhile.
+  await run('Next, Previous and the Clear keys are the same keys after the page is drawn again', async () => {
+    const had = { on: state.on, message: state.message, propsOn: state.propsOn, stageMsg: state.stageMsg, phSec: state.phSec, tab: state.tab }, playing = state.audio.playing, tab = state.phTab, phone = document.body.classList.contains('ph2') && matchMedia(PH_QUERY).matches;
+    const draw = () => { render(); phRemoteDraw(); }, set = lit => { Object.assign(state, { on: lit ? { ...had.on, slide: clone(REMOTE.slides.get(HARB().song).slides[0]), group: 'Other', title: 'Other' } : null, message: lit ? 'one' : null, propsOn: lit ? ['one'] : [], stageMsg: '', phSec: null }); state.audio.playing = lit; draw(); };
+    try {
+      set(true); const keys = all('[data-a="step:1"], [data-a="step:-1"], [data-a^="clear:"]:not(.vk)'), lost = () => keys.flatMap(k => held.get(k)).filter(e => !e.isConnected).map(e => (e.closest('[data-a]') || e).dataset.a || e.tagName).join(' ');
+      const held = new Map(keys.map(k => [k, [k, ...[...k.querySelectorAll('*')].filter(e => getComputedStyle(e).pointerEvents !== 'none')]]));
+      ok(`there are Next and Previous at both widths, and a Clear key a layer (${keys.length})`, keys.filter(k => k.dataset.a === 'step:1').length === 2 + !!q('.phr-next') && new Set(keys.map(k => k.dataset.a)).size === 9);
+      draw(); ok(`drawn again as it was (${lost()})`, !lost()); set(false); ok(`with everything off the screen (${lost()})`, !lost());
+      if (phone) { click('phTab:live'); draw(); ok('a layer with nothing on it has no Clear key in the list then', q('#phRow-props').getClientRects().length > 0 && ['messages', 'props', 'audio'].every(k => !q('#phClr-' + k).getClientRects().length));
+        ok('the tab opened is the one marked', all('.ph-nav [aria-selected="true"]').map(e => e.dataset.a).join() === 'phTab:live' && all('.ph-nav .on').length === 1);
+        set(true); ok('and with something on it, it has', ['messages', 'props', 'audio'].every(k => q('#phClr-' + k).getClientRects().length > 0));
+        A.phSec(['Props']); draw(); ok('a part opened from the list has the page, with the way back', !q('#phLiveRest').getClientRects().length && !!q('#phLive [data-a="phBack"]')); click('phBack'); ok('which gives the list back', q('#phLiveRest .ph-layers').getClientRects().length > 0 && !q('#phLive [data-a="phBack"]')); }
+      ok(`and after all of it (${lost()})`, !lost());
+    } finally { Object.assign(state, had); state.audio.playing = playing; if (phone) click('phTab:' + (tab || PH_HOME)); draw(); await wait(60); }
+  });
+  // Held for a second while the playlist changes and pictures come five times a second. A browser gives the click to the key only if what was pressed is still on the page.
+  await run('Next, Previous and Clear held while the page changes', () => atComputer(async app => {
+    const tab = state.phTab, phone = document.body.classList.contains('ph2') && matchMedia(PH_QUERY).matches, up = n => app.take({ live: { ...REMOTE.parts.live, live_item: 1, live: { id: app.sid('A'), kind: 'song', number: 1, song: 'A', slide: n, slides: 3, words: `A ${n}`, item: null, playlist: null } } });
+    app.put(['A', 'B']); await app.read('A'); await app.read('B'); let n = 0; const news = () => { n++; app.put(n % 2 ? ['A', 'B', 'C'] : ['A', 'B']); up(1 + n % 3); REMOTE.socket.picture(); };
+    const hold = async (sel, touch, off) => { const key = all(sel).find(e => e.getClientRects().length); if (!key) return 'no key'; const r = key.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2, on = document.elementFromPoint(x, y), i = REMOTE.sent.length, e = { bubbles: true, cancelable: true, button: 0, detail: 1, pointerId: 41, isPrimary: true, pointerType: touch ? 'touch' : 'mouse', clientX: x, clientY: y };
+      on.dispatchEvent(new PointerEvent('pointerdown', e)); const t = setInterval(news, 200); await wait(1000); const to = off ? document.body : on.isConnected ? on : document.elementFromPoint(x, y);
+      to.dispatchEvent(new PointerEvent('pointerup', e)); if (touch) await wait(60); if (off) document.body.dispatchEvent(new MouseEvent('click', e)); else if (on.isConnected) on.dispatchEvent(new MouseEvent('click', e)); await wait(150); clearInterval(t); await stepped(); REMOTE.lastStep = 0; return sentSince(i).filter(x => /^(next|previous|clear|go)\b/.test(x)).join('|'); };
+    const keys = phone ? [['remote', '.phr-next', /^next[^|]*$/], ['slides', '#mobilebar [data-a="step:1"]', /^next[^|]*$/], ['slides', '#mobilebar [data-a="step:-1"]', /^previous[^|]*$/], ['live', '.ph-clearall', /^clear all$/], ['live', '#phClr-slide', /^clear slide$/]]
+      : [[0, '#transport [data-a="step:1"]', /^next[^|]*$/], [0, '#transport [data-a="step:-1"]', /^previous[^|]*$/], [0, '#layers .clearall', /^clear all$/], [0, '#layers [data-a="clear:slide"]', /^clear slide$/]];
+    if (!phone) q('#transport').style.display = 'grid';      // on a touch screen they are there at this width too; these browsers have a mouse
+    try { for (const [at, sel, wants] of keys) { if (at) click('phTab:' + at); up(2); await wait(80); for (const touch of [true, false]) { const sent = await hold(sel, touch); ok(`${sel} held with ${touch ? 'a finger' : 'a mouse'} acts once (${sent})`, wants.test(sent)); } const sent = await hold(sel, true, true); ok(`${sel} left with the finger does nothing (${sent})`, !sent); }
+    } finally { q('#transport').style.display = ''; if (phone) click('phTab:' + (tab || PH_HOME)); }
+  }));
   await run('The phone: Clear All waits on the Screen tab, away from Prev and Next', async () => {
     if (!(document.body.classList.contains('ph2') && matchMedia(PH_QUERY).matches)) return;      // the phone view only
     const seen = e => !!e && e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
@@ -1763,7 +1793,7 @@ r0 = refusals; s = await since(() => asRole('buttons', () => { const is = pageRo
     { const had = [state.message, state.propsOn, state.audio.playing]; state.message = state.message || 'one'; state.propsOn = ['one']; state.audio.playing = true; phLiveDraw();
       const said = spoken(all('#phLive .ph-clr')); [state.message, state.propsOn, state.audio.playing] = had; phLiveDraw();
       ok('and so are the Clear keys of Messages, Props and Audio while they are on', said === 'Clear Messages,Clear Props,Clear Audio'); }
-    rows = shown(); ok('drawn again, the three rows are there', rows.length === 3 && rows.every(r => r.isConnected));      // a draw makes new rows: the old ones are off the page, with no size, colour or tap
+    rows = shown(); ok('drawn again, the three rows are there', rows.length === 3 && rows.every(r => r.isConnected));
     const off = rows.filter(r => !r.classList.contains('on')), lit = rows.find(r => r.classList.contains('on'));
     ok('one with nothing on screen is dimmed, and can still be tapped', off.length > 0 && off.every(r => { const k = r.querySelector('.ph-act'); return !k.disabled && !!k.dataset.a && +getComputedStyle(k).opacity < 1; }));
     const light = c => { const [r, g, b] = (c.match(/[\d.]+/g) || []).map(Number); return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255; };      // rough, enough to tell bright from grey

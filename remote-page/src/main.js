@@ -439,9 +439,15 @@ function phRemoteDraw() {
   const sig = JSON.stringify([a, nx, other, also, openName, typeof REMOTE === 'object' && REMOTE.on]);
   if (box.dataset.sig === sig) return; box.dataset.sig = sig;
   const end = nx && nx.end, far = nx && !nx.end && a && nx.title && nx.title !== a.title;
-  put('phRemote', html`<button class="phr-item" data-a="phTab:slides"><b class="rm-content">${(a && a.title) || (nx && nx.title) || openName || 'Service'}</b><span>All slides ${I.next}</span></button>
-    <div class="phr-now ${a || other ? 'on' : ''}"><span class="cap">${a ? html`On screen${a.lbl ? html` · <span class="rm-content">${a.lbl}</span>` : ''}${a.hidden ? html` · <span>words hidden</span>` : ''}` : other ? 'On screen' : also.length ? 'No slide on screen' : 'Nothing on screen'}</span><div class="phr-words rm-content">${a ? a.words : other}</div>${also.length ? html`<span class="phr-also"><span>Also on screen:</span> ${also.map((w, i) => html`${i ? ' · ' : ''}<span>${w}</span>`)}</span>` : ''}</div>
-    <button class="phr-next" data-a="step:1" ${{ disabled: !!end }}><span class="cap">${nx && !end ? html`<span>Next</span>${nx.build ? html` · <span>more of this slide</span>` : html` · <span class="rm-content">${far ? nx.title + ' · ' : ''}${nx.group}</span>`}` : 'Next'}</span><span class="phr-words rm-content">${end ? (nx.item ? 'The end of this item' : 'The end of the service') : nx ? nx.words : ''}</span><span class="phr-go">Next ${I.next}</span></button>`);
+  // The three are drawn once and only what they say changes (as #layers): a Next replaced while it is held gets no click
+  if (!box.firstElementChild) put(box, html`<button class="phr-item" data-a="phTab:slides"></button><div class="phr-now"></div><button class="phr-next" data-a="step:1"><span class="cap"></span><span class="phr-words rm-content"></span><span class="phr-go">Next ${I.next}</span></button>`);
+  const [item, now, next] = box.children;
+  put(item, html`<b class="rm-content">${(a && a.title) || (nx && nx.title) || openName || 'Service'}</b><span>All slides ${I.next}</span>`);
+  now.classList.toggle('on', !!(a || other));
+  put(now, html`<span class="cap">${a ? html`On screen${a.lbl ? html` · <span class="rm-content">${a.lbl}</span>` : ''}${a.hidden ? html` · <span>words hidden</span>` : ''}` : other ? 'On screen' : also.length ? 'No slide on screen' : 'Nothing on screen'}</span><div class="phr-words rm-content">${a ? a.words : other}</div>${also.length ? html`<span class="phr-also"><span>Also on screen:</span> ${also.map((w, i) => html`${i ? ' · ' : ''}<span>${w}</span>`)}</span>` : ''}`);
+  next.disabled = !!end;
+  put(next.children[0], nx && !end ? html`<span>Next</span>${nx.build ? html` · <span>more of this slide</span>` : html` · <span class="rm-content">${far ? nx.title + ' · ' : ''}${nx.group}</span>`}` : 'Next');
+  put(next.children[1], end ? (nx.item ? 'The end of this item' : 'The end of the service') : nx ? nx.words : '');
 }
 // PROPOSED, 15 December: the phone's Live page as one list. Each thing that can be on screen is a row once, with a lamp and,
 // while it is on, a Clear key; a row with an arrow opens its part (timers, messages…) with the whole page, and Live goes back.
@@ -455,22 +461,23 @@ if (typeof TAB === 'object') for (const [tab, list, words] of [['Props', () => D
 function phLiveDraw() {
   if (!document.body.classList.contains('ph-list')) return;
   let box = $('phLive'); if (!box) { box = document.createElement('div'); box.id = 'phLive'; box.className = 'ph-live'; $('layers').before(box); }
-  // Clear All comes first, and is drawn once and then only switched, so the key under a finger is never replaced; the rest goes in the box after it
-  if (!$('phLiveRest')) { const all = document.createElement('button'); all.className = 'clearall ph-clearall'; all.dataset.a = 'clear:all'; all.textContent = 'Clear All';
-    const rest = document.createElement('div'); rest.id = 'phLiveRest'; rest.className = 'ph-live-rest'; box.replaceChildren(all, rest); }
-  { const all = box.firstElementChild; all.classList.toggle('idle', !(anythingOn() || state.stageMsg)); all.hidden = !!state.phSec; }
-  document.body.classList.toggle('ph-sec', !!state.phSec);
-  if (state.phSec) return put('phLiveRest', html`<div class="ph-back"><button data-a="phBack" aria-label="Back to Screen">${I.prev}<b>${tabName(state.phSec)}</b></button></div>`);
-  const lit = { Messages: !!state.message || !!state.stageMsg, VoxLive: !!state.vox };      // a row lights for what is on a screen and can be cleared; a running timer is neither
-  // two kinds of thing, two looks: what only comes off the screen is a row each with a Clear key (lit while it is on; only
+  // Clear All comes first. It and the rows with a Clear key are drawn once and then only switched, so the key under a finger is never replaced.
+  // Two kinds of thing, two looks: what only comes off the screen is a row each with a Clear key (lit while it is on; only
   // the key clears, as the rows under them open on a tap; dimmed while nothing is on, but still a key, as a phone a moment behind may not know yet), and what opens is a
   // list of rows with an arrow
-  put('phLiveRest', html`<div class="cap ph-cap">Clear from the screen</div><div class="ph-layers">${PH_ROWS.filter(r => !r[2]).map(([k, nm]) => html`<div class="layer ${layerOn(k) ? 'on' : ''}"><i class="led"></i><span class="nm" id="phNm-${k}">${nm}</span><button class="ph-act" id="phClr-${k}" aria-labelledby="phClr-${k} phNm-${k}" data-a="clear:${k}">Clear</button></div>`)}</div><div class="cap ph-cap">Open</div>`,
-    PH_ROWS.filter(([, , tab]) => tab && (tab !== 'VoxLive' || voxReady()) && !(PH_APP_LATER.includes(tab) && typeof REMOTE === 'object' && REMOTE.on)).map(([k, nm, tab]) => { const on = k ? layerOn(k) || !!lit[tab] : !!lit[tab], clr = k && (layerOn(k) || (k === 'messages' && state.stageMsg));
-    return html`<div class="ph-row ${on ? 'on' : ''}"><button class="ph-open" data-a="phSec:${tab}"><i class="led"></i><span class="nm" id="phNm-${k || tab}">${nm}</span></button>${clr ? html`<button class="ph-clr" id="phClr-${k}" aria-labelledby="phClr-${k} phNm-${k}" data-a="clear:${k}">Clear</button>` : ''}<button class="ph-go" data-a="phSec:${tab}" aria-label="${nm}">${I.next}</button></div>`; }),
+  const clears = PH_ROWS.filter(r => r[0]), opens = (k, nm, tab) => html`<div class="ph-row" id="phRow-${k || tab}"><button class="ph-open" data-a="phSec:${tab}"><i class="led"></i><span class="nm" id="phNm-${k || tab}">${nm}</span></button>${k ? html`<button class="ph-clr" id="phClr-${k}" aria-labelledby="phClr-${k} phNm-${k}" data-a="clear:${k}">Clear</button>` : ''}<button class="ph-go" data-a="phSec:${tab}" aria-label="${nm}">${I.next}</button></div>`;
+  if (!box.firstElementChild) put(box, html`<button class="clearall ph-clearall" data-a="clear:all">Clear All</button><div class="ph-live-rest" id="phLiveBack"></div>
+    <div class="ph-live-rest" id="phLiveRest"><div class="cap ph-cap">Clear from the screen</div><div class="ph-layers">${clears.filter(r => !r[2]).map(([k, nm]) => html`<div class="layer" id="phRow-${k}"><i class="led"></i><span class="nm" id="phNm-${k}">${nm}</span><button class="ph-act" id="phClr-${k}" aria-labelledby="phClr-${k} phNm-${k}" data-a="clear:${k}">Clear</button></div>`)}</div><div class="cap ph-cap">Open</div>
+      ${clears.filter(r => r[2]).map(r => opens(...r))}<div class="ph-live-rest" id="phLiveMore"></div></div>`);
+  { const all = box.firstElementChild; all.classList.toggle('idle', !(anythingOn() || state.stageMsg)); all.hidden = !!state.phSec; }
+  document.body.classList.toggle('ph-sec', !!state.phSec); $('phLiveRest').hidden = !!state.phSec;
+  put('phLiveBack', state.phSec ? html`<div class="ph-back"><button data-a="phBack" aria-label="Back to Screen">${I.prev}<b>${tabName(state.phSec)}</b></button></div>` : '');
+  for (const [k, , tab] of clears) { const lit = layerOn(k) || (k === 'messages' && !!state.stageMsg); $('phRow-' + k).classList.toggle('on', lit); if (tab) $('phClr-' + k).hidden = !lit; }      // a row lights for what is on a screen and can be cleared; a running timer is neither
+  put('phLiveMore', PH_ROWS.filter(([k, , tab]) => !k && (tab !== 'VoxLive' || voxReady()) && !(PH_APP_LATER.includes(tab) && typeof REMOTE === 'object' && REMOTE.on)).map(r => opens(...r)),
     isRoom() ? html`<button class="ph-row-key ph-device ph-roomrow" data-a="phRoom"><span class="rm-content">${roomName()}</span><i>Room</i>${I.next}</button>`
     : [html`<button class="ph-row-key ph-device" data-a="phSettings"><span>Settings</span>${I.next}</button>`,
     typeof REMOTE !== 'undefined' && REMOTE.on ? html`<button class="ph-row-key" data-a="menu:link"><span>This Device…</span></button>` : '']);
+  if (state.vox && $('phRow-VoxLive')) $('phRow-VoxLive').classList.add('on');
 }
 A.phSec = ([t]) => { state.phSec = t; state.tab = t; renderRight(); const r = document.querySelector('.right'); if (r) r.scrollTop = 0; };
 A.phBack = () => { state.phSec = null; renderRight(); };

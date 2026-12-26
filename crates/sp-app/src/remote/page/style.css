@@ -3757,6 +3757,7 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
 
 /* PROPOSED, 15 December: the phone as three places, Remote first (see main.js, PH3 and phRemoteDraw). */
 .ph-remote, .ph-svc, .ph-back-svc { display: none; }
+.phr-next > * { pointer-events: none; }      /* a press takes hold of the key, never of its words, which are drawn anew */
 @media (max-width: 720px), (pointer: coarse) and (orientation: landscape) and (max-height: 500px) and (min-width: 501px) and (max-device-width: 500px), (pointer: coarse) and (orientation: landscape) and (max-height: 500px) and (max-device-height: 500px) {
   body.ph2.ph-three[data-ph="remote"] .left, body.ph2.ph-three[data-ph="remote"] .center { display: none !important; }
   body.ph2.ph-three[data-ph="remote"]:not(:has(#pgFoot > .vd-handle.open)) .right { display: block !important; height: 0; min-height: 0; max-height: none; padding: 0; margin: 0; border: 0; background: none; box-shadow: none; overflow: visible; }
