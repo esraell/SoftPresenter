@@ -333,6 +333,7 @@
   "notices.outputs.not_here": "Esta biblioteca tiene configuradas salidas hacia otros programas, pero nadie las ha activado en este ordenador, así que aquí están en pausa y no envían nada. Para usar una también aquí: sp output resume ID",
   "notices.macro.in": " de la macro {macro}",
   "notices.macro.song_gone": "No se reproduce nada en la capa de anuncios: la presentación que reproduce un paso{holder} ya no está en la biblioteca. Abre la macro en la pestaña Macros y elige qué reproduce.",
+  "notices.macro.starts_gone": "La macro {name} inicia algo que se ha eliminado. Ábrela en la pestaña Macros y elige de nuevo.",
   "notices.media_playlist.empty": "Esa lista multimedia no tiene nada que reproducir.",
   "notices.media_playlist.none_played": "Ninguno de los vídeos de “{playlist}” se ha podido reproducir, así que la lista ha dejado de repetirse.",
   "notices.voxlive.saved": "Guardado en VoxLive.",

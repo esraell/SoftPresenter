@@ -973,6 +973,45 @@ fn ask_of_video(
     (before != live.settings).then_some(live.settings)
 }
 
+/// What the operator is told when an action shows a picture or video, or goes to a presentation, that is
+/// gone, which does nothing on the screens: the slide or the macro to choose again in. With it, what the
+/// log says, which names no song. `None` when the thing is there, or nothing kept has the action.
+fn starts_gone(show: &Show, state: &home::HomeState, action: &sp_model::ShowAction) -> Option<(String, &'static str)> {
+    use sp_model::ShowAction;
+    let gone = match action {
+        ShowAction::Media { id } => !show.media().iter().any(|item| item.id == *id),
+        ShowAction::Song { .. } => macros::step_song(show, state, action).is_none(),
+        _ => false,
+    };
+    if !gone {
+        return None;
+    }
+    let of_slide = |title: &str| {
+        let said = i18n::tf(
+            "ready.starts_gone",
+            "A slide of {name} starts something that was deleted. Open the slide and choose again.",
+            &[("name", &i18n::quoted(title))],
+        );
+        (said, "a slide starts a picture, video or presentation that is gone")
+    };
+    if let Some((song, slide)) = show.live_slide()
+        && slide.actions.contains(action)
+    {
+        return Some(of_slide(&song.title));
+    }
+    if let Some(made) = state.macros.iter().find(|made| made.actions.contains(action)) {
+        let said = i18n::tf(
+            "notices.macro.starts_gone",
+            "The macro {name} starts something that was deleted. Open it in the Macros tab and choose again.",
+            &[("name", &i18n::quoted(&made.name))],
+        );
+        return Some((said, "a macro starts a picture, video or presentation that is gone"));
+    }
+    // (An action of the slide before this one may have gone on to another song.)
+    let holds = |song: &&Arc<sp_model::Presentation>| song.slides().any(|(_, slide)| slide.actions.contains(action));
+    show.presentations().iter().find(holds).map(|song| of_slide(&song.title))
+}
+
 /// Does an action that changes the window's own state: shows or hides a message or a prop,
 /// starts, stops or resets a timer.
 fn do_state_action(state: &mut home::HomeState, action: &sp_model::ShowAction, now: Instant) {
@@ -9825,6 +9864,11 @@ impl App {
         for home::ToRun { action, by_command } in actions {
             self.commanding = by_command;
             let Some(running) = self.running.as_mut() else { break };
+            if let Some((said, logged)) = starts_gone(&self.show, &running.home_state, &action)
+                && !running.home_state.notices.lists_trouble(&said)
+            {
+                running.home_state.notices.trouble_logged_as(said, logged);
+            }
             match action_commands(&self.show, &running.home_state, &action) {
                 // Started in the window, it chooses the song it goes to there.
                 Some(commands) if !by_command => self.apply(commands),
@@ -25275,6 +25319,40 @@ mod tests {
         assert!(!state.stage_message_live);
         assert_eq!(state.stage_message, "Two minutes", "the words are kept, to show again");
         assert!(!clear_overlays(&mut state, &Command::ClearAll), "nothing left to clear");
+    }
+
+    /// A step whose picture or presentation is gone names the slide on screen that has it, else the macro, else
+    /// the song it is in; the log names none of them. One that finds its thing says nothing.
+    #[test]
+    fn a_step_whose_thing_is_gone_names_the_slide_or_the_macro() {
+        use sp_model::ShowAction;
+        let gone = ShowAction::Media { id: Uuid::new_v4() };
+        let nowhere = ShowAction::Song { key: "nowhere".to_owned() };
+        let mut song = sp_model::parse_song_text("Evening Lantern", "One\n\nTwo\n");
+        song.groups[0].slides[0].actions = vec![gone.clone()];
+        let mut show = Show::new(vec![Arc::new(song)]);
+        let mut state = home::HomeState::default();
+        let said = |show: &Show, state: &home::HomeState, action| starts_gone(show, state, action);
+        let slide = "A slide of \u{201c}Evening Lantern\u{201d} starts something that was deleted. Open the slide and choose again.";
+        let of_slide = said(&show, &state, &gone).expect("the song's");
+        assert_eq!(of_slide.0, slide);
+        assert!(!of_slide.1.contains("Evening"), "{}", of_slide.1);
+        assert_eq!(said(&show, &state, &nowhere), None, "nothing kept has it");
+
+        let mut opening = macros::Macro::new("Opening".to_owned());
+        opening.actions = vec![gone.clone(), nowhere.clone()];
+        state.macros = vec![opening];
+        let by_macro = said(&show, &state, &gone).expect("the macro's");
+        assert!(by_macro.0.starts_with("The macro \u{201c}Opening\u{201d} starts something"), "{}", by_macro.0);
+        assert_eq!(said(&show, &state, &nowhere), Some(by_macro));
+        show.apply(Command::GoTo(sp_engine::SlideRef { presentation: 0, slide: 0 }));
+        assert_eq!(said(&show, &state, &gone).expect("the slide on screen's").0, slide);
+
+        let picture = sp_model::MediaItem::new("Sky".to_owned(), "/sky.png".into());
+        let there = ShowAction::Media { id: picture.id };
+        show.add_media(picture);
+        state.macros[0].actions = vec![there.clone()];
+        assert_eq!(said(&show, &state, &there), None);
     }
 
     #[test]

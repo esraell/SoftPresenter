@@ -333,6 +333,7 @@
   "notices.outputs.not_here": "Zu dieser Bibliothek sind Ausgaben an andere Programme eingerichtet, aber an diesem Computer hat sie noch niemand eingeschaltet. Deshalb sind sie hier pausiert und senden nichts. Um eine auch hier laufen zu lassen: sp output resume ID",
   "notices.macro.in": " im Makro {macro}",
   "notices.macro.song_gone": "Auf der Ankündigungsebene läuft nichts: Die Präsentation, die ein Schritt{holder} abspielt, ist nicht mehr in der Bibliothek. Öffne das Makro im Tab „Makros“ und wähle, was es abspielen soll.",
+  "notices.macro.starts_gone": "Das Makro {name} startet etwas, das gelöscht wurde. Öffne es im Tab „Makros“ und wähle neu.",
   "notices.media_playlist.empty": "Diese Medienliste enthält nichts zum Abspielen.",
   "notices.media_playlist.none_played": "Keines der Videos in der Medienliste „{playlist}“ ließ sich abspielen, deshalb läuft sie nicht mehr in Schleife.",
   "notices.voxlive.saved": "In VoxLive gespeichert.",

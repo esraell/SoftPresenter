@@ -29102,6 +29102,53 @@ fn a_picture_from_a_stick_is_copied_into_the_library_and_shows_without_it() {
     copy.quit().assert_clean(&run);
 }
 
+/// A slide, and a macro, whose picture was deleted from the media bin says so in the window, once while that is in
+/// the list, and names where to choose again. The slide goes on screen as it is; the log names no song.
+#[test]
+fn a_slide_or_macro_whose_picture_was_deleted_says_so_once() {
+    let Some(run) = Run::new("a_slide_or_macro_whose_picture_was_deleted_says_so_once") else { return };
+    write_png(&run.file("Sky.png"), [20, 60, 220]);
+    let copy = run.start(&[]);
+    copy.ok(&["media", "add", &run.file("Sky.png").to_string_lossy()]);
+    let words = song_text(&[("Verse 1", "First lines"), ("Verse 2", "Second lines")]);
+    copy.ok(&["song", "new", "Evening Lantern", "--words", &words]);
+    copy.ok(&["slide", "media", "Evening Lantern", "2", "Sky.png"]);
+    copy.ok(&["macro", "new", "Opening"]);
+    copy.ok(&["macro", "add", "Opening", "media", "Sky.png"]);
+    let of = |start: &str| notices_said(&copy).iter().filter(|text| text.starts_with(start)).count();
+    let (slide, its_macro) =
+        ("A slide of \u{201c}Evening Lantern\u{201d} starts", "The macro \u{201c}Opening\u{201d} starts");
+    let on_slide = |number: &str, words: &str| {
+        copy.ok(&["go", "Evening Lantern", number]);
+        copy.wait_for("the slide", Duration::from_secs(10), |status| {
+            status["live"]["words"].to_string().contains(words)
+        });
+    };
+    on_slide("2", "Second lines");
+    copy.wait_for("its picture", Duration::from_secs(10), |status| status["media"] == "Sky.png");
+    assert_eq!((of(slide), of(its_macro)), (0, 0), "the picture is there");
+    copy.ok(&["clear"]);
+    copy.ok(&["media", "delete", "Sky.png", "--yes"]);
+
+    for _ in 0..2 {
+        on_slide("1", "First lines");
+        on_slide("2", "Second lines");
+        wait_for(&run, "the slide's notice", &|| of(slide) == 1);
+    }
+    assert_eq!(of(its_macro), 0, "the slide has it itself");
+    copy.ok(&["clear"]);
+    for _ in 0..2 {
+        let ran = copy.ok(&["macro", "run", "Opening"]);
+        assert_eq!(ran.data["did_nothing"][0]["step"], 1, "{}", ran.text);
+        wait_for(&run, "the macro's notice", &|| of(its_macro) == 1);
+    }
+    let quitted = copy.quit();
+    quitted.assert_clean(&run);
+    for line in ["a slide starts a picture", "a macro starts a picture"] {
+        assert_eq!(quitted.log.matches(line).count(), 1, "{line}: {}", quitted.log);
+    }
+}
+
 /// A stick's picture put on a slide is the library's own copy, which stays when the item leaves the media bin,
 /// also with the stick gone and after a restart. Before that, what uses it is said.
 #[test]
