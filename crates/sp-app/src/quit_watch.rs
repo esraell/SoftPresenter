@@ -180,7 +180,7 @@ pub fn begin(what: &'static str, after: After) {
     if !WATCH.begin(what, after) {
         return;
     }
-    let software = IN_SOFTWARE.load(Ordering::Relaxed);
+    let software = IN_SOFTWARE.load(Ordering::Relaxed) || late_by().is_some();
     // Without a thread nothing is watched, and the app ends as it always did.
     let _ = std::thread::Builder::new().name("quit watch".to_owned()).spawn(move || {
         let within = letting_go_within(software, hangs().is_some());
@@ -283,6 +283,20 @@ pub fn stand_still_if_asked(at: &str) {
             std::thread::park();
         }
     }
+}
+
+/// Testing aid: SOFTPRESENTER_LETTING_GO_LATE=<seconds> has the letting go take that much longer, as
+/// where the graphics draw in software, with the time it has there.
+pub fn late_if_asked() {
+    if let Some(late) = late_by() {
+        applog::event("quit", &format!("Testing aid: letting go takes {} s longer", late.as_secs()));
+        std::thread::sleep(late);
+    }
+}
+
+fn late_by() -> Option<Duration> {
+    let asked = crate::testing_aids::var("SOFTPRESENTER_LETTING_GO_LATE")?;
+    asked.trim().parse().ok().map(Duration::from_secs)
 }
 
 fn hangs() -> Option<String> {

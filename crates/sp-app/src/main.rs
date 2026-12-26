@@ -23979,6 +23979,7 @@ fn main() -> ExitCode {
     // `App::leaving`, and what comes after is done there too should a driver stand still here.
     quit_watch::now("the graphics and the sound");
     quit_watch::stand_still_if_asked("graphics");
+    quit_watch::late_if_asked();
     drop(app);
     quit_watch::finish();
     quit_watch::ending(failed);

@@ -2638,9 +2638,7 @@ fn a_failed_save_of_the_videos_scaling_is_told_as_its_own_and_tried_again() {
 const TURNED_AWAY: &str = "SoftPresenter is already open with this data folder";
 /// What the copy running says in its log when a start turned away asks for it.
 const ASKED_FORWARD: &str = "[start] another start of SoftPresenter";
-/// What a start turned away by a copy that never answered adds to that copy's log (only the test
-/// on a Mac and Linux, where it can hold the folder itself, reads it).
-#[cfg(unix)]
+/// What the log of the copy running says of a start turned away that got no answer.
 const NO_ANSWER: &str = "[start] a start of SoftPresenter turned away by this copy got no answer";
 /// How long a start turned away may take to end: it asks the copy running to come to the front,
 /// for ten seconds at most if that one doesn't answer; the rest is for a slow, busy computer.
@@ -4115,36 +4113,33 @@ fn a_start_held_off_by_a_copy_that_never_answers_ends_and_says_so() {
     drop(hold);
 }
 
-/// A start made while the copy before is closing, which its note says, waits for it past the ten seconds
-/// it asks a running copy for, brings nothing to the front, and opens once that one has gone.
-#[cfg(unix)]
+/// A start made while the copy before is closing waits for it past the ten seconds it asks a running copy
+/// for, brings nothing to the front, and opens with what that one saved once it has gone. (Testing aid:
+/// SOFTPRESENTER_LETTING_GO_LATE.)
 #[test]
 fn a_start_made_while_the_copy_before_is_closing_waits_and_opens() {
     let Some(run) = Run::new("a_start_made_while_the_copy_before_is_closing_waits_and_opens") else { return };
-    // The test holds the folder as a closing copy would.
-    std::fs::create_dir_all(&run.data).expect("the data folder");
-    let hold = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(run.data.join("one-copy.lock"))
-        .expect("the lock file");
-    hold.try_lock().expect("the folder held");
-    let note = "SoftPresenter 1.1.0\nstarted 2026-12-26T10:00:00+01:00\nstarting\nopened\nclosing 58\n";
-    std::fs::write(run.data.join("running"), note).expect("that copy's note");
-    let mut start = run.launch(&[]);
-    std::thread::sleep(Duration::from_secs(13));
-    assert!(start.ended().is_none(), "it was turned away: {}{}", start.stderr(), run.context());
-    std::fs::remove_file(run.data.join("running")).expect("the note goes as that copy ends");
-    drop(hold);
-    wait_until(&run, "it opens", START_WITHIN, || {
-        assert!(start.ended().is_none(), "it ended: {}{}", start.stderr(), run.context());
+    let mut copy = run.start(&[("SOFTPRESENTER_LETTING_GO_LATE", "14")]);
+    copy.ok(&["song", "new", "Kept at the end", "--words", "One\n\nTwo"]);
+    assert!(run.sp(&["menu", "Quit"]).ok, "menu Quit{}", run.context());
+    wait_until(&run, "it is closing", QUIT_WITHIN, || run.log().contains("Testing aid: letting go takes 14 s longer"));
+    let mut next = run.launch(&[]);
+    let since = Instant::now();
+    let status = copy.wait_exit(QUIT_WITHIN).unwrap_or_else(|| panic!("it never ended{}", run.context()));
+    assert!(status.success(), "it ended by itself: {status}{}", run.context());
+    // (Else the ten seconds alone would have done.)
+    assert!(since.elapsed() > Duration::from_secs(11), "it had gone after {:?}{}", since.elapsed(), run.context());
+    wait_until(&run, "the next start opens", START_WITHIN, || {
+        assert!(next.ended().is_none(), "it was turned away: {}{}", next.stderr(), run.context());
         run.sp(&["status"]).ok
     });
+    assert!(run.sp(&["song", "text", "Kept at the end"]).text.contains("Two"), "saved{}", run.context());
+    let log = run.log();
+    assert!(!log.contains(ASKED_FORWARD) && !log.contains(NO_ANSWER), "nothing was asked{}", run.context());
+    assert_eq!(starts_logged(&log), 2, "both starts opened the log{}", run.context());
     assert!(run.sp(&["menu", "Quit"]).ok, "menu Quit{}", run.context());
-    let status = start.ended_within(QUIT_WITHIN).unwrap_or_else(|| panic!("it didn't quit{}", run.context()));
-    Quitted { status, log: run.log(), stderr: start.stderr() }.assert_clean(&run);
+    let status = next.ended_within(QUIT_WITHIN).unwrap_or_else(|| panic!("it didn't quit{}", run.context()));
+    Quitted { status, log: run.log(), stderr: next.stderr() }.assert_clean(&run);
 }
 
 /// The system lets the hold go when the copy holding it ends without quitting (killed, as Task
