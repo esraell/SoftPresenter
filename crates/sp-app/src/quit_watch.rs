@@ -22,7 +22,8 @@
 //! pictures already handed over, each up to a second's work for the processor. With no limit, every
 //! quit measured on Windows in software (DirectX 12, December 2026) ended by itself, right after a
 //! change in 4 to 20 s and after five panics made on purpose in up to 32 s. So there it has
-//! [`WITHIN_IN_SOFTWARE`].
+//! [`WITHIN_IN_SOFTWARE`]. The run's note says that this copy is closing, and for how long at most, so a
+//! start made meanwhile waits for it (`one_copy`).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
@@ -30,17 +31,11 @@ use std::time::{Duration, Instant};
 
 use crate::{applog, move_app, one_copy, safety_copy};
 
-/// How long the letting go, and then the program's own end, may each take. Of 1,492 quits in the
-/// test machines' logs (up to 24 December 2026) all but three took less than 0.6 s, and the longest,
-/// on a computer kept busy, 4.5 s. Less than a start waits for a copy that is closing
-/// (`one_copy::ASK_WITHIN`), so one made just after the quit still opens.
-pub const WITHIN: Duration = Duration::from_secs(8);
-/// How long the letting go may take where the graphics draw in software. A start made meanwhile may
-/// be turned away, and is told that SoftPresenter is still closing.
-const WITHIN_IN_SOFTWARE: Duration = Duration::from_secs(45);
-/// How long Windows' taskkill may take to end the program ([`end_now`]).
+mod limits;
+
 #[cfg(windows)]
-const TASKKILL_WITHIN: Duration = Duration::from_secs(5);
+use limits::TASKKILL_WITHIN;
+use limits::{WITHIN, WITHIN_IN_SOFTWARE};
 
 static IN_SOFTWARE: AtomicBool = AtomicBool::new(false);
 
@@ -52,7 +47,7 @@ pub fn drawn_in_software(software: bool) {
 /// How long the letting go may take here. (One that a test has stand still for ever is never
 /// waited for longer than a graphics card's.)
 fn letting_go_within(software: bool, stands_still: bool) -> Duration {
-    if software && !stands_still { WITHIN_IN_SOFTWARE } else { WITHIN }
+    limits::letting_go(software && !stands_still)
 }
 
 /// What is done once everything is let go.
@@ -185,12 +180,14 @@ pub fn begin(what: &'static str, after: After) {
     if !WATCH.begin(what, after) {
         return;
     }
+    let software = IN_SOFTWARE.load(Ordering::Relaxed);
     // Without a thread nothing is watched, and the app ends as it always did.
-    let _ = std::thread::Builder::new().name("quit watch".to_owned()).spawn(|| {
-        let within = letting_go_within(IN_SOFTWARE.load(Ordering::Relaxed), hangs().is_some());
+    let _ = std::thread::Builder::new().name("quit watch".to_owned()).spawn(move || {
+        let within = letting_go_within(software, hangs().is_some());
         let late = WATCH.late(within, WITHIN);
         end_now(code_of(|| do_the_rest(late, within)));
     });
+    applog::last_run::closing(limits::at_most(software));
 }
 
 /// Says what stands still and does what was to come after it. Gives the program's exit code.

@@ -34,6 +34,8 @@ use crate::applog::last_run::Starting;
 /// How long a start turned away goes on asking the copy running to come to the front: that copy
 /// may still be starting, its control socket not up yet.
 pub const ASK_WITHIN: Duration = Duration::from_secs(10);
+/// A copy that is closing is waited for this long before a small window says so.
+const SAY_CLOSING_AFTER: Duration = Duration::from_secs(2);
 /// The wait between two tries.
 const PAUSE: Duration = Duration::from_millis(200);
 /// A start still going after this long is taken for one that hangs. The longest a start is let take
@@ -127,7 +129,22 @@ pub fn at_start(capturing: bool, files: bool) -> Start {
     } else {
         ""
     };
-    match settle(take, ask, ASK_WITHIN, PAUSE) {
+    // A copy that is closing has nothing to bring to the front: it is waited for, and this start opens.
+    let quiet = std::env::var_os("SOFTPRESENTER_QUIET").is_some();
+    let mut said = false;
+    let closing = |waited: Duration| {
+        let within = crate::applog::last_run::closes_within()?;
+        if waited >= SAY_CLOSING_AFTER && !quiet && !said {
+            said = true;
+            crate::starting::says_closing();
+        }
+        Some(within)
+    };
+    let settled = settle(take, ask, closing, ASK_WITHIN, PAUSE);
+    if !matches!(settled, Settled::Go(..)) {
+        crate::starting::down();
+    }
+    match settled {
         Settled::Go(held, why) => Start::Go(held, why.map(unsure)),
         Settled::Handed => {
             eprintln!("{ALREADY_OPEN}; it was asked to bring its window to the front.{not_opened}");
@@ -147,7 +164,6 @@ pub fn at_start(capturing: bool, files: bool) -> Start {
                     ASK_WITHIN.as_secs()
                 ),
             );
-            let quiet = std::env::var_os("SOFTPRESENTER_QUIET").is_some();
             learn_language();
             if let Some(words) = message_box_words(&Settled::NotAnswered, starting, std::env::consts::OS, quiet) {
                 show_message(words);
@@ -203,14 +219,18 @@ enum Settled {
 
 /// Takes the hold, and while another copy has it asks that one (`ask`, given how long it may
 /// wait for the answer) to come to the front, every `pause`, for at most `within`. The time is
-/// what bounds it: an answer is waited for only as long as is left.
+/// what bounds it: an answer is waited for only as long as is left. One that is `closing` (given how
+/// long this start has waited, it says how long that takes at most) isn't asked but waited for, that
+/// long from when it was first seen to be.
 fn settle(
     mut take: impl FnMut() -> Hold,
     mut ask: impl FnMut(Duration) -> bool,
-    within: Duration,
+    mut closing: impl FnMut(Duration) -> Option<Duration>,
+    mut within: Duration,
     pause: Duration,
 ) -> Settled {
     let began = Instant::now();
+    let mut seen_closing = false;
     loop {
         match take() {
             Hold::Held(held) => return Settled::Go(Some(held), None),
@@ -221,7 +241,15 @@ fn settle(
         if left.is_zero() {
             return Settled::NotAnswered;
         }
-        if ask(left) {
+        let waited = began.elapsed();
+        let closes = closing(waited);
+        if let Some(closes) = closes
+            && !seen_closing
+        {
+            seen_closing = true;
+            within = within.max(waited + closes);
+        }
+        if closes.is_none() && ask(left) {
             return Settled::Handed;
         }
         std::thread::sleep(pause.min(within.saturating_sub(began.elapsed())));
@@ -394,7 +422,7 @@ mod tests {
         // A child process started by another test can briefly inherit the lock's file descriptor.
         assert!(
             matches!(
-                settle(|| take_for(&folder), |_| false, Duration::from_secs(2), Duration::from_millis(10)),
+                settle(|| take_for(&folder), |_| false, |_| None, Duration::from_secs(2), Duration::from_millis(10)),
                 Settled::Go(Some(_), None)
             ),
             "the next takes it within two seconds of the first letting it go"
@@ -452,6 +480,7 @@ mod tests {
                 asked.push(within);
                 asked.len() == 3
             },
+            |_| None,
             Duration::from_secs(30),
             Duration::from_millis(1),
         );
@@ -476,6 +505,7 @@ mod tests {
                 asked += 1;
                 false
             },
+            |_| None,
             Duration::from_millis(300),
             Duration::from_millis(20),
         );
@@ -501,10 +531,41 @@ mod tests {
                 first.take();
                 false
             },
+            |_| None,
             Duration::from_secs(30),
             Duration::from_millis(1),
         );
         assert!(matches!(settled, Settled::Go(Some(_), None)), "held after all");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A copy that is closing is waited for past the time a start asks for, and never asked to come to
+    /// the front; one that never goes is given up once its own time is over.
+    #[test]
+    fn a_start_waits_for_a_copy_that_is_closing_and_then_opens() {
+        let folder = folder("closing");
+        let mut first = Some(take_for(&folder));
+        let closes = Duration::from_millis(400);
+        let settle_while = |first: &mut Option<Hold>, goes_after: Duration| {
+            settle(
+                || take_for(&folder),
+                |_| panic!("asked to come to the front"),
+                |waited| {
+                    if waited >= goes_after {
+                        first.take();
+                    }
+                    Some(closes)
+                },
+                Duration::from_millis(50),
+                Duration::from_millis(5),
+            )
+        };
+        let began = Instant::now();
+        assert!(matches!(settle_while(&mut first, Duration::from_secs(60)), Settled::NotAnswered), "it never went");
+        assert!(began.elapsed() >= closes, "{:?}", began.elapsed());
+        let settled = settle_while(&mut first, Duration::from_millis(150));
+        assert!(matches!(settled, Settled::Go(Some(_), None)), "it opens");
+        drop(settled);
         let _ = std::fs::remove_dir_all(&folder);
     }
 
@@ -517,6 +578,7 @@ mod tests {
                 asked = true;
                 true
             },
+            |_| None,
             Duration::from_secs(30),
             Duration::from_millis(1),
         );

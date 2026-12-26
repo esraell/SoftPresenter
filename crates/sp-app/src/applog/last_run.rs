@@ -174,6 +174,20 @@ fn finished_with(folder: &Path, drawn: DrawnWith) {
     };
 }
 
+/// Everything is saved and the app lets go of the rest, which takes so long `at_most`: noted for a start
+/// made meanwhile, which waits for it ([`closes_within`]).
+pub fn closing(at_most: Duration) {
+    if let Some((file, _)) = HELD.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+        add(file, &format!("closing {}", at_most.as_secs()));
+    }
+}
+
+/// Whether the copy running with this data folder is closing, and how long that takes at most.
+pub fn closes_within() -> Option<Duration> {
+    let left = std::fs::read_to_string(super::folder()?.join(NAME)).ok()?;
+    Left::read(&left)?.closing.map(Duration::from_secs)
+}
+
 /// The start failed and says so in a message of its own, open from now on: a start turned away
 /// meanwhile leads to it (`one_copy`).
 pub fn says_why_it_failed() {
@@ -486,6 +500,8 @@ struct Left {
     /// It says when its window is up, which it did if `opened`.
     starting: bool,
     opened: bool,
+    /// It had saved everything and was letting go of the rest, for so many seconds at most.
+    closing: Option<u64>,
     quiet: bool,
     /// It tried software graphics.
     software: bool,
@@ -521,6 +537,9 @@ impl Left {
                 }
             } else if let Some(name) = line.strip_prefix("saved ") {
                 read.lost.retain(|lost| lost != name);
+            } else if let Some(said) = line.strip_prefix("closing ") {
+                // (Never longer than any limit there is, whatever a damaged file says.)
+                read.closing = said.trim().parse().ok().map(|seconds: u64| seconds.min(120));
             } else if let Some(said) = line.strip_prefix("unfinished ") {
                 read.unfinished = said.trim().parse().unwrap_or(0);
             } else {
@@ -611,6 +630,16 @@ impl Left {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_copy_that_is_closing_says_for_how_long_at_most() {
+        let closing = |left: &str| Left::read(left).unwrap().closing;
+        let runs = "SoftPresenter 1.2.0\nstarting\nopened\n";
+        assert_eq!(closing(runs), None);
+        assert_eq!(closing(&format!("{runs}closing 58\n")), Some(58));
+        assert_eq!(closing(&format!("{runs}closing 99999\n")), Some(120));
+        assert_eq!(closing(&format!("{runs}closing soon\n")), None);
+    }
 
     fn folder(name: &str) -> PathBuf {
         let folder = crate::test_folder::folder().join(format!("softpresenter-last-run-{}-{name}", std::process::id()));

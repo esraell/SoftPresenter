@@ -69,6 +69,7 @@
   "dialogs.live_menu.none": "Bringe eine Folie auf die Bildschirme, um ihr Menü zu öffnen.",
   "dialogs.media.follows_folder": "Die Medienliste {name} folgt einem Ordner: Nimm die Datei aus dem Ordner heraus.",
   "dialogs.already_running": "SoftPresenter läuft schon oder wird gerade beendet: Warte einen Moment, und wenn du sein Fenster dann immer noch nicht siehst, beende es im Task-Manager.",
+  "dialogs.still_closing": "SoftPresenter wird noch beendet und öffnet sich dann …",
   "dialogs.still_starting": "SoftPresenter startet noch. Sein Fenster öffnet sich von selbst, sobald es bereit ist; auf manchen Computern kann das ein paar Minuten dauern. Wenn es eine Meldung zeigt, beantworte zuerst diese.",
   "dialogs.start_hangs": "SoftPresenter startet seit mehr als zehn Minuten und hat sein Fenster nicht geöffnet. Beende es im Task-Manager und öffne es dann noch einmal.",
   "dialogs.start_failed_already": "SoftPresenter konnte nicht starten und zeigt eine Meldung mit dem Grund. Schließe zuerst diese Meldung (sie kann hinter einem anderen Fenster liegen) und öffne SoftPresenter dann noch einmal.",

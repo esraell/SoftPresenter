@@ -33,14 +33,22 @@ static APP: LazyLock<String> = LazyLock::new(|| {
         .unwrap_or_else(|| env!("CARGO_BIN_EXE_softpresenter").to_owned())
 });
 
+/// The app's own limits on a quit.
+#[path = "../src/quit_watch/limits.rs"]
+mod quit_limits;
+
 /// One copy at a time (AGENTS.md: run one instance at a time), and honest timings.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 /// How long a copy may take to answer its first command: generous, for a cold start on a
 /// computer that draws in software (CI's Linux and Windows machines).
 const START_WITHIN: Duration = Duration::from_secs(120);
-/// How long a copy may take to close after `menu Quit` before it is killed.
-const QUIT_WITHIN: Duration = Duration::from_secs(30);
+/// How long a copy may take to close after `menu Quit` before it is killed: saving, and then as long as
+/// the app gives itself. Longer where it may draw in software, which it never does on a Mac.
+const QUIT_WITHIN: Duration =
+    Duration::from_secs(quit_limits::at_most(!cfg!(target_os = "macos")).as_secs() + SAVING_WITHIN.as_secs());
+/// What of that is for saving.
+const SAVING_WITHIN: Duration = Duration::from_secs(10);
 /// How long one `sp` command may take (the app answers within 15 seconds, or says it didn't).
 const COMMAND_WITHIN: Duration = Duration::from_secs(45);
 /// The longest a socket's path may be: the app refuses a longer one (`control::listen_at`).
@@ -4107,6 +4115,38 @@ fn a_start_held_off_by_a_copy_that_never_answers_ends_and_says_so() {
     drop(hold);
 }
 
+/// A start made while the copy before is closing, which its note says, waits for it past the ten seconds
+/// it asks a running copy for, brings nothing to the front, and opens once that one has gone.
+#[cfg(unix)]
+#[test]
+fn a_start_made_while_the_copy_before_is_closing_waits_and_opens() {
+    let Some(run) = Run::new("a_start_made_while_the_copy_before_is_closing_waits_and_opens") else { return };
+    // The test holds the folder as a closing copy would.
+    std::fs::create_dir_all(&run.data).expect("the data folder");
+    let hold = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(run.data.join("one-copy.lock"))
+        .expect("the lock file");
+    hold.try_lock().expect("the folder held");
+    let note = "SoftPresenter 1.1.0\nstarted 2026-12-26T10:00:00+01:00\nstarting\nopened\nclosing 58\n";
+    std::fs::write(run.data.join("running"), note).expect("that copy's note");
+    let mut start = run.launch(&[]);
+    std::thread::sleep(Duration::from_secs(13));
+    assert!(start.ended().is_none(), "it was turned away: {}{}", start.stderr(), run.context());
+    std::fs::remove_file(run.data.join("running")).expect("the note goes as that copy ends");
+    drop(hold);
+    wait_until(&run, "it opens", START_WITHIN, || {
+        assert!(start.ended().is_none(), "it ended: {}{}", start.stderr(), run.context());
+        run.sp(&["status"]).ok
+    });
+    assert!(run.sp(&["menu", "Quit"]).ok, "menu Quit{}", run.context());
+    let status = start.ended_within(QUIT_WITHIN).unwrap_or_else(|| panic!("it didn't quit{}", run.context()));
+    Quitted { status, log: run.log(), stderr: start.stderr() }.assert_clean(&run);
+}
+
 /// The system lets the hold go when the copy holding it ends without quitting (killed, as Task
 /// Manager or a crash ends it), so the next start opens the app.
 #[test]
@@ -4932,9 +4972,7 @@ fn next_reaches_the_audience_at_once_while_the_window_cannot_draw() {
 /// two seconds after the start a picture asked for comes eight seconds late
 /// (SOFTPRESENTER_WINDOW_PICTURE_LATE), and the copy is told to quit a second into that wait. On
 /// a Mac the picture is on its way on a thread of the window's own then, which nothing may wait
-/// for: the copy must be gone long before the picture would have come. (Where Windows draws in
-/// software, the driver may come to stand still with pictures asked for briefly, which is why that
-/// isn't done there unasked: the copy then ends by its limit, `let_go`, and this is red.)
+/// for: the copy must be gone long before the picture would have come.
 #[test]
 fn quitting_does_not_wait_for_the_windows_picture_on_its_way() {
     let name = "quitting_does_not_wait_for_the_windows_picture_on_its_way";

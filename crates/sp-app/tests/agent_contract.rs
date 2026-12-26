@@ -44,14 +44,22 @@ static APP: LazyLock<String> = LazyLock::new(|| {
         .unwrap_or_else(|| env!("CARGO_BIN_EXE_softpresenter").to_owned())
 });
 
+/// The app's own limits on a quit.
+#[path = "../src/quit_watch/limits.rs"]
+mod quit_limits;
+
 /// One copy at a time (AGENTS.md: run one instance at a time).
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 /// How long a copy may take to answer its first command: generous, for a cold start on a
 /// computer that draws in software.
 const START_WITHIN: Duration = Duration::from_secs(120);
-/// How long a copy may take to close after `menu Quit` before it is killed.
-const QUIT_WITHIN: Duration = Duration::from_secs(30);
+/// How long a copy may take to close after `menu Quit` before it is killed: saving, and then as long as
+/// the app gives itself. Longer where it may draw in software, which it never does on a Mac.
+const QUIT_WITHIN: Duration =
+    Duration::from_secs(quit_limits::at_most(!cfg!(target_os = "macos")).as_secs() + SAVING_WITHIN.as_secs());
+/// What of that is for saving.
+const SAVING_WITHIN: Duration = Duration::from_secs(10);
 /// How long one command may take (the app answers within 15 seconds, or says it didn't).
 const COMMAND_WITHIN: Duration = Duration::from_secs(45);
 /// The longest a socket's path may be: the app refuses a longer one (`control::listen_at`).

@@ -69,6 +69,7 @@
   "dialogs.live_menu.none": "Pon una diapositiva en pantalla para abrir su menú.",
   "dialogs.media.follows_folder": "{name} sigue una carpeta: saca el archivo de la carpeta.",
   "dialogs.already_running": "SoftPresenter ya está abierto o todavía se está cerrando: espera un momento y, si sigues sin ver su ventana, finalízalo en el Administrador de tareas.",
+  "dialogs.still_closing": "SoftPresenter todavía se está cerrando. Después se abrirá…",
   "dialogs.still_starting": "SoftPresenter todavía se está abriendo. Su ventana aparece sola cuando está lista, y en algunos ordenadores puede tardar unos minutos. Si está mostrando un mensaje, respóndelo primero.",
   "dialogs.start_hangs": "SoftPresenter lleva más de diez minutos abriéndose y su ventana no ha aparecido. Finalízalo en el Administrador de tareas y vuelve a abrirlo.",
   "dialogs.start_failed_already": "SoftPresenter no pudo abrirse y está mostrando un mensaje que dice por qué. Cierra primero ese mensaje (puede estar detrás de otra ventana) y vuelve a abrir SoftPresenter.",

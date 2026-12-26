@@ -23220,6 +23220,9 @@ fn main() -> ExitCode {
     if !options.list_displays && unfinished_starts == 0 {
         let quiet = options.capture_home.is_some() || std::env::var_os("SOFTPRESENTER_QUIET").is_some();
         starting::up(quiet || options.screens_only);
+    } else {
+        // (It may say that the copy before was still closing: `one_copy`.)
+        starting::down();
     }
     start_steps::mark("log opened");
     if hold.is_some() {

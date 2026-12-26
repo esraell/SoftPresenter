@@ -93,6 +93,18 @@ fn starting_words() -> String {
     crate::i18n::t("dialogs.starting", "SoftPresenter is starting…").to_owned()
 }
 
+/// The copy before is still closing, and this start waits for it: said in the same window, which says
+/// that SoftPresenter is starting once that one has gone.
+pub fn says_closing() {
+    #[cfg(windows)]
+    put_up(closing_words, std::time::Instant::now());
+}
+
+#[cfg(any(windows, test))]
+fn closing_words() -> String {
+    crate::i18n::t("dialogs.still_closing", "SoftPresenter is still closing. Then it opens again…").to_owned()
+}
+
 /// What a start that copies the songs and settings first says, on every system.
 pub fn copying_words() -> String {
     crate::i18n::t("safety.doing.copying", "Copying your songs and settings first\u{2026}").to_owned()
@@ -228,6 +240,7 @@ mod tests {
         assert_eq!((large.words.as_str(), large.letters), ("SoftPresenter запускается…", 30));
         assert_eq!(large.words_at, [0, 320, 960, 368]);
         assert_eq!(face(96, copying_words()).words, "Copying your songs and settings first…");
+        assert_eq!(face(96, closing_words()).words, "SoftPresenter is still closing. Then it opens again…");
     }
 
     /// As the app itself settles it: the Language setting, else the computer's first language, else
