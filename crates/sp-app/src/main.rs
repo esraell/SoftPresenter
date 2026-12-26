@@ -22161,7 +22161,11 @@ impl App {
                 // While macOS runs its resize loop it waits for the picture at the new size and
                 // stretches the old one until it has it, so the frame is drawn here, within the
                 // event, rather than at the next redraw. (Only when the drag is taken on live.)
-                if !running.home_resize_held_back && size.width > 0 && size.height > 0 {
+                // Not on Linux, where nothing waits for it: with X11 the window library takes every
+                // window event there is before it takes anything else, so while a drawing took longer
+                // than the next size to come, commands and the screens' news waited for the drag's end.
+                if cfg!(not(target_os = "linux")) && !running.home_resize_held_back && size.width > 0 && size.height > 0
+                {
                     running.home_paced.at_once();
                     self.window_event(el, id, WindowEvent::RedrawRequested);
                 }
