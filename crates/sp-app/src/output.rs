@@ -13055,6 +13055,10 @@ mod tests {
         frame
     }
 
+    /// Held by the tests that paint a video's pictures, and alone by the one whose device is lost:
+    /// that lets go of every video picture there is, theirs too, and they were painted black.
+    static VIDEO_PICTURES: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
     /// The video's next picture, all of one grey.
     fn put_grey(video: &sp_video::LiveFrames, grey: u8) {
         let colours = sp_video::Colours { matrix: sp_video::Matrix::Bt709, full_range: false };
@@ -13247,6 +13251,7 @@ mod tests {
     /// another, which starts from the slide it was going to.
     #[test]
     fn the_slide_a_dissolve_leaves_keeps_its_box_videos_picture() {
+        let _kept = VIDEO_PICTURES.read().unwrap_or_else(std::sync::PoisonError::into_inner);
         let test = "the_slide_a_dissolve_leaves_keeps_its_box_videos_picture";
         let Some((mut output, device)) = with_no_screens(test) else { return };
         if output.painter.paints_on_processor() {
@@ -13294,6 +13299,7 @@ mod tests {
     /// played, no new picture pushing them out.
     #[test]
     fn a_dissolve_makes_one_texture_for_a_box_videos_pictures() {
+        let _kept = VIDEO_PICTURES.read().unwrap_or_else(std::sync::PoisonError::into_inner);
         let test = "a_dissolve_makes_one_texture_for_a_box_videos_pictures";
         let Some((mut output, device)) = with_no_screens(test) else { return };
         if output.painter.paints_on_processor() {
@@ -13720,6 +13726,7 @@ mod tests {
     /// and after it is read then, in its order.
     #[test]
     fn the_screens_go_on_with_a_device_that_waited_for_them() {
+        let _gone = VIDEO_PICTURES.write().unwrap_or_else(std::sync::PoisonError::into_inner);
         let test = "the_screens_go_on_with_a_device_that_waited_for_them";
         let Some((output, device)) = with_no_screens(test) else { return };
         let queue = output.queue.clone();
