@@ -29183,9 +29183,11 @@ fn a_file_added_again_after_its_copy_is_gone_gives_the_picture_back() {
     std::fs::create_dir_all(&stick).expect("the stick");
     let red = stick.join("Red.png");
     write_png(&red, [220, 20, 20]);
-    // (By its real name, as `sp` sends it.)
-    let real = std::fs::canonicalize(&red).expect("its name");
-    let (file, drive) = (real.to_string_lossy().into_owned(), stick.to_string_lossy().into_owned());
+    // (By its real name written the usual way, as `sp` sends it and as Windows opens a file: without the
+    // `\\?\` that `canonicalize` puts in front there.)
+    let real = std::fs::canonicalize(&red).expect("its name").to_string_lossy().into_owned();
+    let file = real.strip_prefix(r"\\?\").unwrap_or(&real).to_owned();
+    let drive = stick.to_string_lossy().into_owned();
     let kept = run.data.join("Media").join("Red.png");
     let bin = |copy: &Copy<'_>| copy.ok(&["media", "--ids"]).data["media"].as_array().cloned().unwrap_or_default();
     let env = [("SOFTPRESENTER_OTHER_DRIVE", drive.as_str())];
