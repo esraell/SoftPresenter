@@ -33861,7 +33861,12 @@ fn wait_for_mirror(copy: &Copy<'_>, what: &str, ready: impl Fn(&Value) -> bool) 
 #[test]
 #[cfg(unix)]
 fn a_phones_screen_is_a_video_input_that_only_a_person_shows() {
-    let Some(run) = Run::new("a_phones_screen_is_a_video_input_that_only_a_person_shows") else { return };
+    let name = "a_phones_screen_is_a_video_input_that_only_a_person_shows";
+    // Without FFmpeg AirPlay doesn't listen, and says so.
+    if sp_video::ffmpeg_program().is_none() {
+        return say_skipped(name, "FFmpeg isn't on this computer");
+    }
+    let Some(run) = Run::new(name) else { return };
     let mirror = StandInMirror::new(&run);
     let copy = run.start_with(&["--screens-only"], &[("SOFTPRESENTER_MIRROR_HELPER", &mirror.program())]);
     // Off until somebody adds it, and offered among the inputs.
@@ -34248,7 +34253,12 @@ fn a_new_phone_may_take_the_room_once_the_main_lets_go_or_quits() {
 #[test]
 #[cfg(unix)]
 fn a_room_phone_lets_a_screen_in_at_the_rooms_own_box_only() {
-    let Some(run) = Run::new("a_room_phone_lets_a_screen_in_at_the_rooms_own_box_only") else { return };
+    let name = "a_room_phone_lets_a_screen_in_at_the_rooms_own_box_only";
+    // Without FFmpeg AirPlay doesn't listen, and says so.
+    if sp_video::ffmpeg_program().is_none() {
+        return say_skipped(name, "FFmpeg isn't on this computer");
+    }
+    let Some(run) = Run::new(name) else { return };
     let mirror = StandInMirror::new(&run);
     let program = mirror.program();
     let boxed = run.start_with(&["--screens-only"], &[("SOFTPRESENTER_MIRROR_HELPER", &program)]);
@@ -34527,7 +34537,12 @@ fn joined_room_phone(run: &Run, copy: &Copy<'_>) -> (remote::Page, remote::Socke
 #[test]
 #[cfg(unix)]
 fn a_devices_sound_is_heard_while_its_screen_is_shown() {
-    let Some(run) = Run::new("a_devices_sound_is_heard_while_its_screen_is_shown") else { return };
+    let name = "a_devices_sound_is_heard_while_its_screen_is_shown";
+    // Without FFmpeg AirPlay doesn't listen, and says so.
+    if sp_video::ffmpeg_program().is_none() {
+        return say_skipped(name, "FFmpeg isn't on this computer");
+    }
+    let Some(run) = Run::new(name) else { return };
     let mirror = StandInMirror::new(&run);
     let copy = run.start_with(&["--screens-only"], &[("SOFTPRESENTER_MIRROR_HELPER", &mirror.program())]);
     copy.ok(&["media", "input", "add", "AirPlay"]);
