@@ -582,6 +582,9 @@ struct Flags {
 struct Job {
     path: PathBuf,
     library: bool,
+    /// It was in the library as the app started, and is told of with the library's others. It stays so when
+    /// its file may still be being copied, and it is looked at like one just added from then on.
+    at_start: bool,
     /// Someone waits for the answer ([`Ask::Now`]): at this look or the next, or for as long as the file
     /// may still be being copied.
     asked: bool,
@@ -692,7 +695,16 @@ impl Worker {
 
     fn take(&mut self, ask: Ask) {
         let job = |library| {
-            move |path| Job { path, library, asked: false, answered: false, unsure: false, tries: 0, copied: None }
+            move |path| Job {
+                path,
+                library,
+                at_start: library,
+                asked: false,
+                answered: false,
+                unsure: false,
+                tries: 0,
+                copied: None,
+            }
         };
         match ask {
             Ask::New(paths) => {
@@ -843,7 +855,7 @@ impl Worker {
         // while, and settled one after the other. One that is changing is being copied, which can take
         // minutes: that isn't waited for.
         let seems_damaged = |job: &Job| job.copied.is_some_and(|copied| copied.damaged.is_some());
-        let settling = self.later.iter().any(|(_, job)| job.library == library && seems_damaged(job));
+        let settling = self.later.iter().any(|(_, job)| job.at_start == library && seems_damaged(job));
         let of = &mut self.untold[usize::from(library)];
         if waiting || settling || of.is_empty() {
             return;
@@ -897,7 +909,7 @@ impl Worker {
             if kept.cant.is_none() {
                 self.no_picture.remove(&job.path);
             }
-            self.found_of(&kept, job.library);
+            self.found_of(&kept, job.at_start);
             self.watch(&kept, job);
             return;
         }
@@ -1019,7 +1031,7 @@ impl Worker {
             used: true,
             not_whole,
         };
-        self.found_of(&kept, job.library);
+        self.found_of(&kept, job.at_start);
         if same {
             self.watch(&kept, job);
         } else {
@@ -1066,6 +1078,7 @@ impl Worker {
             self.look_again(Job {
                 path,
                 library: false,
+                at_start: job.at_start,
                 asked: false,
                 answered: true,
                 unsure: false,
@@ -1101,7 +1114,7 @@ impl Worker {
             used: true,
             not_whole: false,
         };
-        self.found_of(&kept, job.library);
+        self.found_of(&kept, job.at_start);
         self.watch(&kept, job);
     }
 
@@ -2237,6 +2250,29 @@ mod tests {
             assert_eq!(notices, [2], "library: {library}: {found:?}");
             run.end();
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// One of the library's own whose file was just copied in is looked at again like one just added: it is
+    /// told of with the library's others all the same, which wait for it.
+    #[test]
+    fn a_librarys_bad_video_just_copied_in_is_told_of_with_the_others() {
+        let dir = folder("with-the-others");
+        let files: Vec<PathBuf> = ["just copied.mp4", "other.mp4"].iter().map(|name| old_file(&dir, name)).collect();
+        // The other is sure at once, whatever its file's age.
+        let check = |path: &Path, _: &AtomicBool| {
+            cant(if name_of(path) == "other.mp4" { no_decoder() } else { Why::Unreadable })
+        };
+        std::fs::write(&files[0], "copied in just now").expect("a file");
+        let run = Run::new(tools(check, 9.0), None);
+        run.asks.send(Ask::Library(files)).expect("asked");
+        let found = run.all(FRESH + QUIET);
+        let notices: Vec<usize> = found
+            .iter()
+            .filter_map(|found| if let Found::Tell(told) = found { Some(told.len()) } else { None })
+            .collect();
+        assert_eq!(notices, [2], "{found:?}");
+        run.end();
         let _ = std::fs::remove_dir_all(dir);
     }
 
