@@ -5,6 +5,7 @@
 //! rate is not exact: decoded, the tone's loudest is between 0.37 and 0.45.)
 
 use std::net::UdpSocket;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use aws_lc_rs::cipher::{AES_128, EncryptingKey, EncryptionContext, UnboundCipherKey};
 use aws_lc_rs::iv::FixedLength;
@@ -72,7 +73,9 @@ impl SoundOut {
     pub fn setup(sender: &mut Sender, key: &[u8; 16], (compression, samples): (u64, u32), coded: &[u8]) -> SoundOut {
         let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let control = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        control.set_read_timeout(Some(Duration::from_millis(1))).unwrap();
+        // Never read with a time limit: on Windows a packet that comes just as a read's time is up
+        // can be lost, and with it the receiver's one request.
+        control.set_nonblocking(true).unwrap();
         let number = |value: u64| Value::Integer(value.into());
         let body = plist_bytes(&dict(vec![(
             "streams",
@@ -161,20 +164,40 @@ impl SoundOut {
 
     /// The packets the receiver asked for again since the last look: the first, and how many.
     fn asked(&self) -> Vec<(u32, u16)> {
-        let mut out = Vec::new();
-        let mut request = [0_u8; 64];
-        while let Ok((len, _)) = self.control.recv_from(&mut request) {
-            assert_eq!((len, &request[..2]), (8, &[0x80, 0xd5][..]));
-            let first = u16::from_be_bytes([request[4], request[5]]).wrapping_sub(FIRST_SEQ);
-            out.push((first.into(), u16::from_be_bytes([request[6], request[7]])));
-        }
-        out
+        std::iter::from_fn(|| request(&self.control)).collect()
     }
 
-    fn send_again(&self, number: u32) {
-        let packet = [&[0x80, 0xd6, 0, 1][..], &self.packet(number)].concat();
-        self.control.send_to(&packet, (Ipv4Addr::LOCALHOST, self.control_port)).unwrap();
+    /// Plays this many, all but the packet `again`, which is sent when it is asked for: at once,
+    /// as a phone does, not between two packets.
+    fn play_sending_again(&mut self, count: u32, again: u32) {
+        let answer = [&[0x80, 0xd6, 0, 1][..], &self.packet(again)].concat();
+        let (control, to) = (self.control.try_clone().unwrap(), (Ipv4Addr::LOCALHOST, self.control_port));
+        let (played, began) = (AtomicBool::new(false), Instant::now());
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                // (Bounded, or a panic while it plays would be waited for without end.)
+                while !played.load(Ordering::Relaxed) && began.elapsed() < Duration::from_secs(10) {
+                    if let Some((first, _)) = request(&control) {
+                        assert_eq!(first, again);
+                        control.send_to(&answer, to).unwrap();
+                    } else {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                }
+            });
+            self.play(count, |number| number == again);
+            played.store(true, Ordering::Relaxed);
+        });
     }
+}
+
+/// The next request for lost packets, if one has come: the first, and how many.
+fn request(control: &UdpSocket) -> Option<(u32, u16)> {
+    let mut request = [0_u8; 64];
+    let (len, _) = control.recv_from(&mut request).ok()?;
+    assert_eq!((len, &request[..2]), (8, &[0x80, 0xd5][..]));
+    let first = u16::from_be_bytes([request[4], request[5]]).wrapping_sub(FIRST_SEQ);
+    Some((first.into(), u16::from_be_bytes([request[6], request[7]])))
 }
 
 /// A sender let in without being asked about.
@@ -274,13 +297,7 @@ fn lost_packets_are_asked_for_again_or_are_silence_of_their_own_length() {
     assert!(asked.iter().any(|(first, count)| (*first, *count) == (before + 20, 2)), "{asked:?}");
     assert!(asked.len() <= 3, "asked for without end: {asked:?}");
     // One that comes when it is asked for.
-    for _ in 0..25 {
-        sound.play(1, |number| number == again);
-        for (first, _) in sound.asked() {
-            assert_eq!(first, again);
-            sound.send_again(first);
-        }
-    }
+    sound.play_sending_again(25, again);
     let pieces = heard(&helper);
     assert_joined(&pieces, sound.time(before));
     let total: usize = pieces.iter().map(|piece| piece.samples.len() / 2).sum();
