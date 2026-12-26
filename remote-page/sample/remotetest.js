@@ -1079,6 +1079,12 @@
     song('E', 3, end); await wait(200); ok('at the service’s end there is none', !shown());
     media({ showing: { ...film, id: film.id } }); await wait(200); ok(`a film put up at the computer counts too: Then is the song after it (${act()})`, act() === `phShowItem:${keys[2]}`);
     media({}); await wait(200); ok(`and after Clear All it stays that song (${act()})`, act() === `phShowItem:${keys[2]}`);
+    // The Show keys all read alike: only what they are for tells one from another, and that can change under a finger (Then's key is one and the same key all along)
+    for (const [says, el] of [['Then', () => q('#phThen')], ['a row', () => rowShow(3)]]) {
+      song('A', 3, end); await wait(200); const k = el(), was = k && k.dataset.a, i = REMOTE.sent.length; if (!k || !k.getClientRects().length) { ok(`${says}: there is a Show key for a film or a media playlist`, false); continue; }
+      await iphone(k, { during: () => { k.dataset.a = `phShowMedia:${keys[says === 'Then' ? 3 : 1]}`; }, late: 60 }); await wait(60); const up = sentSince(i).filter(x => /^(go|media|media-playlist) /.test(x)).join('|');
+      ok(`${says}: a Show key that is for something else once the finger lifts puts nothing up (${was} · ${up || 'nothing'})`, /^phShowMedia:/.test(was) && !up); if (k.isConnected) k.dataset.a = was; const j = REMOTE.sent.length;
+      await wait(400); await iphone(el(), {}); await wait(60); const now = sentSince(j).filter(x => /^(media|media-playlist) /.test(x)).join('|'); ok(`${says}: and the next press shows what it says (${now})`, /^media(-playlist play| show) /.test(now)); }
   }));
   await run('The four-place view: the Bible box, More’s words and a film’s tile', async () => {
     if (!phNew()) return;
