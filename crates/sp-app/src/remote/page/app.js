@@ -13249,7 +13249,7 @@ function phTopPlace() {
   const mon = $('monThumb') && $('monThumb').parentElement, here = phLinesHere(); if (!mon) return null;
   let top = $('pnTop'); if (!top) { if (!here) return null; top = document.createElement('section'); top.id = 'pnTop'; top.className = 'pn-top'; document.body.prepend(top);
     // drawn once, and then only what they say changes: a Clear key under a finger is never replaced
-    put(top, html`<div class="pn-up">${[['words', 'Words', 'slide'], ['pic', 'Picture', 'media']].map(([k, nm, layer]) => html`<div class="pn-r" id="pnUp-${k}"><div class="pn-rn"><small>${nm}</small><b></b></div><button class="pn-clr" data-a="clear:${layer}">Clear</button></div>`)}</div>`); }
+    put(top, html`<div class="pn-up">${[['words', 'Words', 'slide'], ['pic', 'Picture', 'media']].map(([k, nm, layer]) => html`<div class="pn-r" id="pnUp-${k}"><div class="pn-rn"><small id="pnUn-${k}">${nm}</small><b></b></div><button class="pn-clr" id="pnUc-${k}" data-a="clear:${layer}" aria-labelledby="pnUn-${k} pnUc-${k}">Clear</button></div>`)}</div>`); }
   if (here && mon.parentElement !== top) top.prepend(mon); else if (!here && mon.parentElement === top) $('pgHead').after(mon);
   return here ? top : null;
 }
@@ -13468,7 +13468,7 @@ function phMoreCount() {
   put(key, html`<span>More</span>${n ? html`<small><span class="rm-content">${n}</span> <span>on screen</span></small>` : ''}`);
 }
 function phMoreDraw() {
-  const rest = $('phLiveRest'); if (!rest || !document.body.classList.contains('pn')) return;
+  const rest = $('phLiveRest'); if (!rest || !phLinesHere()) return;
   let box = $('pnMore'); if (!box) { box = document.createElement('div'); box.id = 'pnMore'; box.className = 'pn-more'; rest.prepend(box); }
   // A row that opens says in words what of it is on the screens, beside its lamp
   for (const [k, n] of [['props', (state.propsOn || []).length], ['audio', layerOn('audio') ? -1 : 0]]) { const key = document.querySelector(`#phRow-${k} .ph-open`); if (!key) continue;
@@ -13511,23 +13511,28 @@ addEventListener('resize', () => phMediaDraw());      /* a window made wide or n
 
 // The film or camera that is on, with its keys in words: in Media, and on its own page in Service. What takes it off is Clear, at the top.
 function phFilm() {
-  const r = rowVideo(); if (r) return { ref: r.m.id, name: mediaLabel(r.m), key: r.key, video: true, playing: !!r.v.playing, mute: !!r.v.mute, seek: r.key === 'video' };
+  const box = typeof REMOTE === 'object' && REMOTE.on && atBox();      /* a Room box has no computer to set how loud it plays: here is the one place */
+  const r = rowVideo(); if (r) return { ref: r.m.id, name: mediaLabel(r.m), key: r.key, video: true, playing: !!r.v.playing, mute: !!r.v.mute, seek: r.key === 'video', level: box && r.key === 'video' ? DOC.settings.sound.video.level : null };
   const m = state.mediaOn && mediaById(state.mediaOn); if (!m) return null;
-  if (typeof state.ndiMuted === 'boolean') return { ref: m.id, name: mediaLabel(m), key: 'video', mute: state.ndiMuted };
-  return m.input && !(typeof REMOTE === 'object' && REMOTE.on) ? { ref: m.id, name: mediaLabel(m), act: 'inMute', mute: inputMuted(m) } : null;
+  const says = m.input ? inputSays(inputRow(m)) : '';      // a camera that sends no picture says so
+  if (typeof state.ndiMuted === 'boolean') return { ref: m.id, name: mediaLabel(m), key: 'video', mute: state.ndiMuted, says };
+  return m.input && !(typeof REMOTE === 'object' && REMOTE.on) ? { ref: m.id, name: mediaLabel(m), act: 'inMute', mute: inputMuted(m), says } : says ? { ref: m.id, name: mediaLabel(m), says, still: true } : null;
 }
 function phFilmDraw() {
   const f = phLinesHere() ? phFilm() : null, sig = JSON.stringify([f, UI.lang]);
   for (const box of document.querySelectorAll('[data-film]')) { if (box.dataset.sig === sig) continue; box.dataset.sig = sig;
-    put(box, !f ? '' : html`<div class="pn-row on pn-frow"><span class="pn-rt"><b class="rm-content">${f.name}</b>${f.video ? html`<span>${f.playing ? 'Playing' : 'Paused'}</span>` : html`<em>On screen</em>`}</span>
+    put(box, !f ? '' : html`<div class="pn-row on pn-frow"><span class="pn-rt"><b class="rm-content">${f.name}</b>${f.video ? html`<span>${f.playing ? 'Playing' : 'Paused'}</span>` : f.says ? html`<span class="in-say" role="status">${f.says}</span>` : html`<em>On screen</em>`}</span>
       ${f.video ? html`<button class="pn-key" data-a="${f.key}:play" data-ref="${f.ref}">${f.playing ? 'Pause' : 'Play'}</button>` : ''}
       ${f.seek ? html`<div class="pn-seek"><span class="mono" data-gone></span><input type="range" min="0" step="1" data-i="vseek" aria-label="Place in the video"><span class="mono" data-left></span></div>` : ''}
-      <div class="pn-fkeys">${f.video ? html`<button class="pn-key" data-a="${f.key}:restart" data-ref="${f.ref}">Start Over</button>` : ''}<button class="pn-key" data-a="${f.act || f.key + ':mute'}" data-ref="${f.ref}">${f.mute ? 'Sound On' : 'Sound Off'}</button></div></div>`); }
+      ${f.level != null ? html`<div class="pn-seek pn-vol"><span>Volume</span><input type="range" min="0" max="100" value="${f.level}" data-i="soundLevel" style="--p:${f.level}%" aria-label="The video's volume"></div>` : ''}
+      ${f.still ? '' : html`<div class="pn-fkeys">${f.video ? html`<button class="pn-key" data-a="${f.key}:restart" data-ref="${f.ref}">Start Over</button>` : ''}<button class="pn-key" data-a="${f.act || f.key + ':mute'}" data-ref="${f.ref}">${f.mute ? 'Sound On' : 'Sound Off'}</button></div>`}</div>`); }
   phFilmTimes();
 }
+// A film's key is for the film it was drawn for: with another on by now it does nothing, and the keys are drawn for that one
+for (const k of ['video', 'annVideo', 'inMute']) { const act = A[k]; if (act) A[k] = (a, el, ev) => { if (el && el.closest && el.closest('[data-film]')) { const f = phFilm(); if (!f || String(f.ref) !== el.dataset.ref) return phFilmDraw(); } return act(a, el, ev); }; }
 function phFilmTimes() {
   const r = rowVideo(); if (!r || r.key !== 'video') return; const { m, v } = r;
-  for (const row of document.querySelectorAll('.pn-seek')) { if (!row.getClientRects().length) continue; const bar = row.querySelector('input'); if (bar.max !== String(m.length)) bar.max = m.length;
+  for (const row of document.querySelectorAll('.pn-seek:not(.pn-vol)')) { const bar = row.querySelector('input'); if (bar.max !== String(m.length)) bar.max = m.length;
     if (document.activeElement !== bar) bar.value = v.pos; bar.style.setProperty('--p', (m.length ? v.pos / m.length * 100 : 0) + '%');
     row.querySelector('[data-gone]').textContent = mmss(v.pos); row.querySelector('[data-left]').textContent = '-' + mmss(Math.max(0, vidEndAt(m) - v.pos)); }
 }

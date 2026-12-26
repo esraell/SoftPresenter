@@ -3436,9 +3436,9 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
 /* PROPOSED, 15 December: on the phone an open video handle has the page. The slides (or the media) step aside until Hide,
    so no row of its keys is cut or squeezed; each row's name stands over its keys. Prev, Clear All and Next stay. */
 @media (--phone) {
-  body.ph2:not(.ph-big):has(#pgFoot > .vd-handle.open) .center { display: none !important; }
-  body.ph2:not(.ph-big):has(#pgFoot > .vd-handle.open) .main { grid-template-rows: minmax(0, 1fr); }
-  body.ph2[data-ph="slides"]:has(#pgFoot > .vd-handle.open) .right, body.ph2[data-ph="media"]:has(#pgFoot > .vd-handle.open) .right { max-height: none; }
+  body.ph2:not(.ph-big):not(.pn):has(#pgFoot > .vd-handle.open) .center { display: none !important; }
+  body.ph2:not(.ph-big):not(.pn):has(#pgFoot > .vd-handle.open) .main { grid-template-rows: minmax(0, 1fr); }
+  body.ph2[data-ph="slides"]:not(.pn):has(#pgFoot > .vd-handle.open) .right, body.ph2[data-ph="media"]:not(.pn):has(#pgFoot > .vd-handle.open) .right { max-height: none; }
   body.ph2:not(.ph-big) .program { row-gap: 10px; }
   body.ph2:not(.ph-big) #pgFoot > .vd-pre { padding: 12px; row-gap: 14px; }
   body.ph2:not(.ph-big) #pgFoot > .vd-pre .vd-row { flex-wrap: wrap; row-gap: 6px; height: auto; }
@@ -3596,14 +3596,14 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
 }
 @media (--phone) {
   /* opened from the Playlist page, the video's controls have the page there too */
-  body.ph2[data-ph="playlist"]:not(.ph-big):has(#pgFoot > .vd-handle.open) .left { display: none !important; }
-  body.ph2[data-ph="playlist"]:not(.ph-big):has(#pgFoot > .vd-handle.open) .right { display: block !important; position: static; width: auto; max-height: none; }
-  body.ph2[data-ph="playlist"]:not(.ph-big):has(#pgFoot > .vd-handle.open) .program > .monitor, body.ph2[data-ph="playlist"]:not(.ph-big):has(#pgFoot > .vd-handle.open) #pgFoot > .readout { display: none; }
+  body.ph2[data-ph="playlist"]:not(.ph-big):not(.pn):has(#pgFoot > .vd-handle.open) .left { display: none !important; }
+  body.ph2[data-ph="playlist"]:not(.ph-big):not(.pn):has(#pgFoot > .vd-handle.open) .right { display: block !important; position: static; width: auto; max-height: none; }
+  body.ph2[data-ph="playlist"]:not(.ph-big):not(.pn):has(#pgFoot > .vd-handle.open) .program > .monitor, body.ph2[data-ph="playlist"]:not(.ph-big):not(.pn):has(#pgFoot > .vd-handle.open) #pgFoot > .readout { display: none; }
 }
 @media (--phone) {
   /* opened on the Live page, the video's controls have the page: the layer keys and tabs step aside until Hide */
-  body.ph2[data-ph="live"]:not(.ph-big):has(#pgFoot > .vd-handle.open) .layers, body.ph2[data-ph="live"]:not(.ph-big):has(#pgFoot > .vd-handle.open) .tabs,
-  body.ph2[data-ph="live"]:not(.ph-big):has(#pgFoot > .vd-handle.open) .tabbody { display: none !important; }
+  body.ph2[data-ph="live"]:not(.ph-big):not(.pn):has(#pgFoot > .vd-handle.open) .layers, body.ph2[data-ph="live"]:not(.ph-big):not(.pn):has(#pgFoot > .vd-handle.open) .tabs,
+  body.ph2[data-ph="live"]:not(.ph-big):not(.pn):has(#pgFoot > .vd-handle.open) .tabbody { display: none !important; }
 }
 
 /* PROPOSED, 15 December: the phone's Live page as one list (see main.js, phLiveDraw). */
@@ -3737,7 +3737,7 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
   body.ph2 .ph-back { position: fixed; z-index: 40; top: calc(8px + env(safe-area-inset-top)); left: 10px; margin: 0; max-width: var(--ph-free, calc(100vw - 280px)); }
   body.ph2 .ph-back button { height: 44px; max-width: 100%; padding: 0 12px 0 8px; gap: 4px; }
   body.ph2 .ph-back button b { font: 700 15px/1.3 var(--font); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  body.ph2:has(.findwrap:focus-within) .ph-back, body.ph2:not([data-ph="live"]) .ph-back, body.ph2:has(#pgFoot > .vd-handle.open) .ph-back { display: none; }
+  body.ph2:has(.findwrap:focus-within) .ph-back, body.ph2:not([data-ph="live"]) .ph-back, body.ph2:not(.pn):has(#pgFoot > .vd-handle.open) .ph-back { display: none; }
   body.ph2.ph-list.ph-sec[data-ph="live"] .ph-live { padding: 0; min-height: 0; }
   body.ph2.ph-list.ph-sec[data-ph="live"] .tabbody { padding-top: 4px; }
 }
@@ -4300,6 +4300,7 @@ body.role-room [data-a="mode:settings"] { display: none !important; }
 .pn-top, .pn-media, .pn-film, .pn-nw { display: none; }
 @media (--phone) {
   body.ph2.pn { --ph-bar: calc(131px + env(safe-area-inset-bottom)); --pn-pw: 188px; --pn-ph: 106px; grid-template-rows: auto auto minmax(0, 1fr) 0; }
+  body.ph2.pn { --ph-vid-room: 0px; } body.ph2.pn[data-ph="live"] .ph-live { display: grid; gap: 6px; }      /* a film's keys are in Media: no row over the foot, and no drawer */
   body.ph2.pn > .top { grid-row: 2; } body.ph2.pn > .main { grid-row: 3; }
   /* the top: the same on every place */
   body.ph2.pn .pn-top { grid-row: 1; display: flex; gap: 10px; min-width: 0; padding: calc(8px + env(safe-area-inset-top)) 10px 8px; background: #000; border-bottom: 1px solid var(--line); }
@@ -4312,6 +4313,7 @@ body.role-room [data-a="mode:settings"] { display: none !important; }
   body.ph2.pn .pn-clr { flex: none; height: 46px; min-width: 56px; padding: 0 9px; border: 0; border-radius: 11px; background: var(--key); color: var(--ink); font: 650 14px/1.1 var(--font); }
   body.ph2.pn .pn-clr:active { background: var(--key-hi); }
   body.ph2.pn .pn-r.none b { color: var(--faint); font-weight: 500; } body.ph2.pn .pn-r.none .pn-clr { opacity: .4; }
+  body.ph2.pn.rm-away .pn-top > * { filter: grayscale(1); opacity: .45; }
   /* the foot: Clear All, Prev and Next, and the places under them */
   body.ph2.pn .mobilebar { grid-template-columns: 92px 84px minmax(0, 1fr); grid-template-rows: 60px 46px; gap: 8px; padding: 8px 10px calc(8px + env(safe-area-inset-bottom)); background: var(--panel); }
   body.ph2.pn .mobilebar > .tbtn { grid-row: 1; grid-column: 2; height: 60px; margin: 0; padding: 0 6px; border-radius: 13px; font: 700 16px/1.15 var(--font); letter-spacing: 0; white-space: normal; overflow: hidden; }
@@ -4391,6 +4393,7 @@ body.role-room [data-a="mode:settings"] { display: none !important; }
   body.ph2.pn .pn-key { flex: none; min-width: 64px; min-height: 44px; padding: 0 12px; border: 0; border-radius: 11px; background: var(--key); color: var(--ink); font: 650 14px var(--font); }
   body.ph2.pn .pn-key:active, body.ph2.pn .pn-back:active { background: var(--key-hi); }
   body.ph2.pn .pn-frow { flex-wrap: wrap; } body.ph2.pn .pn-seek { flex: 0 0 100%; display: flex; align-items: center; gap: 10px; min-height: 44px; padding-right: 6px; font: 600 13px var(--mono); }
+  body.ph2.pn .pn-rt > .in-say { white-space: normal; }
   body.ph2.pn .pn-seek input { flex: 1; min-width: 0; height: 44px; } body.ph2.pn .pn-fkeys { flex: 0 0 100%; display: flex; gap: 8px; } body.ph2.pn .pn-fkeys .pn-key { flex: 1; min-width: 0; }
   body.ph2.pn .pn-page .pn-film { display: block; margin-top: 8px; }
   /* Media */

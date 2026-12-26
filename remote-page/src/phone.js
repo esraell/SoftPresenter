@@ -7,7 +7,7 @@ function phTopPlace() {
   const mon = $('monThumb') && $('monThumb').parentElement, here = phLinesHere(); if (!mon) return null;
   let top = $('pnTop'); if (!top) { if (!here) return null; top = document.createElement('section'); top.id = 'pnTop'; top.className = 'pn-top'; document.body.prepend(top);
     // drawn once, and then only what they say changes: a Clear key under a finger is never replaced
-    put(top, html`<div class="pn-up">${[['words', 'Words', 'slide'], ['pic', 'Picture', 'media']].map(([k, nm, layer]) => html`<div class="pn-r" id="pnUp-${k}"><div class="pn-rn"><small>${nm}</small><b></b></div><button class="pn-clr" data-a="clear:${layer}">Clear</button></div>`)}</div>`); }
+    put(top, html`<div class="pn-up">${[['words', 'Words', 'slide'], ['pic', 'Picture', 'media']].map(([k, nm, layer]) => html`<div class="pn-r" id="pnUp-${k}"><div class="pn-rn"><small id="pnUn-${k}">${nm}</small><b></b></div><button class="pn-clr" id="pnUc-${k}" data-a="clear:${layer}" aria-labelledby="pnUn-${k} pnUc-${k}">Clear</button></div>`)}</div>`); }
   if (here && mon.parentElement !== top) top.prepend(mon); else if (!here && mon.parentElement === top) $('pgHead').after(mon);
   return here ? top : null;
 }
