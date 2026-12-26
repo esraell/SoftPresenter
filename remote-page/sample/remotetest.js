@@ -94,6 +94,37 @@
       for (const key of [...REMOTE.slides.keys()]) if (Object.keys(app.songs).some(k => key.includes(uid(k)) || key.includes(sid(k)))) REMOTE.slides.delete(key);      // the next check has other songs under these ids, at the library's old revision
       await wait(120); }
   };
+  // The server allows a page 20 commands a second, with 40 in hand, reads and presses alike. A service of 60 items read at once used it up, and a press
+  // in that moment was refused: the page reads a few a second, what is open and in sight first, and not right after a press.
+  await run('The page’s own reading never costs a press: services of 60 and 360 items', () => atComputer(async app => {
+    const sock = REMOTE.socket, answer = sock.send, no = m => setTimeout(() => remoteTake({ type: 'reply', id: m.id, reply: { ok: false, code: 'rate_limited', text: 'Too many commands at once; slow down.' } }), 0);
+    for (const many of [60, 360]) {
+      const keys = Array.from({ length: many }, (_, n) => String.fromCharCode(0x400 + many + n)); for (const k of keys) app.songs[k] = [1, 2, 3].map(n => ({ id: app.slide(k, n), group: `Verse ${n}`, words: `${k} ${n}` }));
+      let left = 40, at = performance.now(), reads = 0, readsNo = 0, pressNo = 0, most = 0, pressed = 0, soon = 0; const times = [];
+      sock.send = text => { const m = JSON.parse(text), a = m.args || []; if (m.type !== 'command') return answer(text);
+        const now = performance.now(); left = Math.min(40, left + (now - at) * .02); at = now;
+        if (a[0] !== 'slides') pressed = now; else if (pressed && now - pressed < 300) soon++;
+        if (left < 1) { a[0] === 'slides' ? readsNo++ : pressNo++; return no(m); }
+        left--; if (a[0] === 'slides') { reads++; times.push(now); most = Math.max(most, times.filter(t => now - t < 1000).length); } return answer(text); };
+      const r0 = refusals; app.put(keys); await until(() => reads >= 3, 4000); await wait(700);
+      ok(`${many} items: the open item is read first (${reads} reads so far)`, !!app.deck(keys[0]) && app.deck(keys[0]).song.loaded);
+      const before = reads, sent = await app.tap(keys[0], 1); ok(`${many} items: a press during the reading goes up (${sent})`, sent === `go --aim ${app.uid(keys[0])} 2` && pressNo === 0);      /* by its number: these songs' ids are longer than an id of the app's */
+      await wait(350); ok(`${many} items: and no read goes out in the 0.3 s after it (${soon})`, pressed > 0 && soon === 0);
+      await wait(1500); ok(`${many} items: no read is refused, and at most sixteen go out in a second (${reads} reads, ${readsNo} refused, ${most} in a second)`, readsNo === 0 && reads > before && most <= 16 && refusals === r0);
+      if (many === 60) ok(`60 items: all are read in the end (${keys.filter(k => app.deck(k) && app.deck(k).song.loaded).length})`, await until(() => keys.every(k => app.deck(k) && app.deck(k).song.loaded), 15000) && readsNo === 0);
+      sock.send = answer; }
+    // keys pressed four times a second without a pause: a read waits for them 2 s at most, then one goes out all the same
+    { const keys = Array.from({ length: 6 }, (_, n) => String.fromCharCode(0x3a0 + n)); for (const k of keys) app.songs[k] = [1, 2, 3].map(n => ({ id: app.slide(k, n), group: `Verse ${n}`, words: `${k} ${n}` }));
+      const at = []; let quick = 0, last = 0; sock.send = text => { const m = JSON.parse(text); if (m.type === 'command' && m.args[0] === 'slides') { const now = performance.now(); at.push(now); if (last && now - last < 1500) quick++; last = now; } return answer(text); };
+      remotePressed(); const press = setInterval(remotePressed, 250), t0 = performance.now(); app.put(keys);
+      const one = await until(() => at.length >= 1, 4000), first = Math.round(at[0] - t0); await until(() => at.length >= 2, 4000); clearInterval(press);
+      ok(`under steady quick presses a read goes out after 2 s, one at a time (the first after ${first} ms, ${at.length} in all, ${quick} close together)`, one && first >= 1800 && first < 3000 && at.length >= 2 && quick === 0);
+      ok('and when the presses stop, the rest is read', await until(() => keys.every(k => app.deck(k) && app.deck(k).song.loaded), 6000)); sock.send = answer; }
+    // refused for the rate all the same (another page of the same device has used the allowance): asked again later, and nothing is said
+    { const k = 'Z'; app.songs[k] = [1, 2, 3].map(n => ({ id: app.slide(k, n), group: `Verse ${n}`, words: `${k} ${n}` })); let refuse = 2; const r0 = refusals;
+      sock.send = text => { const m = JSON.parse(text); if (m.type === 'command' && m.args[0] === 'slides' && refuse > 0) { refuse--; return no(m); } return answer(text); };
+      app.put([k]); ok(`a read refused for the rate is asked again until it is taken, without a word (${2 - refuse} refused)`, await until(() => !!app.deck(k) && app.deck(k).song.loaded, 6000) && refuse === 0 && refusals === r0); sock.send = answer; }
+  }));
   await run('An item’s slides are its own, whatever changes while they are read', () => atComputer(async app => {
     app.held = []; app.put(['A', 'B']); await until(() => app.held.length === 2); app.order = ['C', 'A', 'B']; app.release(); await wait(20); app.put(['C', 'A', 'B']); await app.read('A'); await app.read('B');
     ok(`an item put in, the answer before the change (${app.words('A')} · ${app.words('B')})`, app.words('A') === 'A 1|A 2|A 3' && app.words('B') === 'B 1|B 2|B 3');
@@ -867,7 +898,7 @@
     if (!pic) return ok('the sample has a picture in Service', false);
     const i = REMOTE.sent.length; click(pic); await wait();
     const say = q('.grid .slide .lbl.say');
-    ok('opening it sends nothing', REMOTE.sent.length === i);
+    ok('opening it sends nothing', !sentSince(i).filter(x => !/^slides /.test(x)).length);      // but the page's own reading of the service, which goes on at its pace
     ok('its key says Tap to show it', !!say && say.textContent.trim() === 'Tap to show it');
     { // the sample has no media playlist in Service, so its card is drawn here, as Service draws it
       const box = document.createElement('div'); put(box, deckHTML({ kind: 'mediaPlaylist', key: 'check-mp', title: 'Check', mp: { id: 'check-mp', name: 'Check', items: [] } }));

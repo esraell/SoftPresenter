@@ -10520,7 +10520,7 @@ const remoteSays = r => !r.ok ? (r.text || 'SoftPresenter said no.')
 // (Or what they were at an earlier moment, as remoteSeen gave it.) A change is a press too ('change'), but remoteChange says what comes of it; what it sends of itself after that ('again') is no press.
 // Something is pressed: what was pressed before it and still waits for its turn is dropped (a Next, see step; a verse clicked and
 // still looked up, see brShow in bible-remote.js), so that a Clear, say, is never followed by it.
-const remotePressed = () => { REMOTE.stepAgain = 0; phBDrop(); };
+const remotePressed = () => { REMOTE.stepAgain = 0; REMOTE.pressedAt = Date.now(); phBDrop(); };
 const remoteSeen = parts => ({ version: REMOTE.version, epoch: REMOTE.epoch, parts });
 function remoteSend(args, how, at = Date.now(), ask, parts) {
   const quiet = !!how && how !== 'change' && how !== 'again', expect = Array.isArray(parts) ? remoteSeen(parts) : parts;
@@ -10950,8 +10950,18 @@ function remoteFetchLibrary(name) {
   });
 }
 
-// Slides are read when they come into view, so a long playlist opens at once: two at a time (the server lets four
-// commands wait, and Next must never queue behind reads), each tried again a little later if the app was busy.
+// Slides are read a few at a time, so a long playlist opens at once and a press never loses to the page's own reading: the server
+// allows a page 20 commands a second, with 40 in hand, and a service of 60 items read at once used all of it, so that a press in that
+// moment was refused. Reads take READS_AT_ONCE at once and READS_A_SECOND after that, two at a time, and none for READ_AFTER_PRESS after something was
+// pressed. First the open item, the one on screen and the rows in sight; the rest follow. One the app was too busy for is tried
+// again a little later; one the server refused for the rate is asked again later too, and says nothing.
+const READS_A_SECOND = 8, READS_AT_ONCE = 8, READ_AFTER_PRESS = 400, READ_WAIT_MOST = 2000, READ_REFUSED = 1500;      // a short service is read at once, as before: 8 in hand, 8 a second after them
+function remoteReadRank(id) {
+  const d = decks().find(x => x.song && x.song.id === id); if (!d) return 3;
+  if (d.key === state.openItem || (state.live && state.live.deck === d.key)) return 0;
+  const row = document.querySelector(`#left [data-a="openItem:${CSS.escape(d.key)}"]`), r = row && row.getClientRects().length ? row.getBoundingClientRect() : null;
+  return r && r.bottom > -innerHeight / 2 && r.top < innerHeight * 1.5 ? 1 : 2;
+}
 function remoteLoadVisible() {
   if (!REMOTE.on || REMOTE.status !== 'on') return;
   for (const d of decks()) { const so = d.song; if (so && !so.loaded && !REMOTE.loading.has(so.id) && !REMOTE.queue.some(x => x.id === so.id)) REMOTE.queue.push({ id: so.id, tries: 0 }); }
@@ -10959,7 +10969,17 @@ function remoteLoadVisible() {
 }
 function remotePump() {
   while (REMOTE.loading.size < 2 && REMOTE.queue.length) {
-    const job = REMOTE.queue.shift(), so = byId(DOC.songs, job.id); if (!so || so.loaded) continue;
+    const now = Date.now(); REMOTE.readLeft = Math.min(READS_AT_ONCE, (REMOTE.readLeft === undefined ? READS_AT_ONCE : REMOTE.readLeft) + (now - (REMOTE.readAt || now)) * READS_A_SECOND / 1000); REMOTE.readAt = now;
+    let at = 0, best = 9; for (let k = 0; k < REMOTE.queue.length && best; k++) { const rank = remoteReadRank(REMOTE.queue[k].id); if (rank < best) { best = rank; at = k; } }
+    /* Presses come first, but not for ever: after READ_WAIT_MOST of waiting for them, one read goes out all the same (the open item
+       first, then the rows in sight, then the rest), so steady quick pressing never leaves the list empty. One read can't use up the allowance. */
+    let press = (REMOTE.pressedAt || 0) + READ_AFTER_PRESS - now;
+    if (press > 0) { REMOTE.readHeld = REMOTE.readHeld || now; press = Math.min(press, REMOTE.readHeld + READ_WAIT_MOST - now); } else REMOTE.readHeld = 0;
+    const wait = Math.max(REMOTE.readLeft >= 1 ? 0 : (1 - REMOTE.readLeft) * 1000 / READS_A_SECOND, press);
+    if (wait > 0) { clearTimeout(REMOTE.pumpSoon); REMOTE.pumpSoon = setTimeout(remotePump, wait + 5); return; }
+    REMOTE.readHeld = 0;
+    const job = REMOTE.queue.splice(at, 1)[0], so = byId(DOC.songs, job.id); if (!so || so.loaded) continue;
+    REMOTE.readLeft -= 1;
     REMOTE.loading.add(so.id); REMOTE.maxLoading = Math.max(REMOTE.maxLoading || 0, REMOTE.loading.size);
     const place = so.item, listed = REMOTE.listed, args = so.item ? ['slides', 'item', so.item] : so.appId ? ['slides', so.appId] : ['slides', so.num];
     remoteSend(args, true).then(r => {
@@ -10970,7 +10990,8 @@ function remotePump() {
         if (now) { now.slides = slides; now.loaded = true; }
         const was = JSON.stringify(state.live); deckCache = null; remoteLive();
         if (!as || JSON.stringify(state.live) !== was) render(); else if (state.mode === 'show' && state.src.type === 'lib') renderShowLeft();      // the slides that stand there already: nothing is drawn anew
-      } else if (job.tries < 3 && REMOTE.on) setTimeout(() => { REMOTE.queue.push({ ...job, tries: job.tries + 1 }); remotePump(); }, 800 * (job.tries + 1));
+      } else if (r.code === 'rate_limited' && REMOTE.on) setTimeout(() => { REMOTE.queue.push(job); remotePump(); }, READ_REFUSED);      // refused for the rate: not a try lost
+      else if (job.tries < 3 && REMOTE.on) setTimeout(() => { REMOTE.queue.push({ ...job, tries: job.tries + 1 }); remotePump(); }, 800 * (job.tries + 1));
       remotePump();
     });
   }
