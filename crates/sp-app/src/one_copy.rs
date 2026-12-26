@@ -569,6 +569,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
     }
 
+    /// Two starts wait for a copy that is closing, and the other one has the folder first: this one
+    /// then asks that copy to come to the front, as any start does, once its note no longer says closing.
+    #[test]
+    fn of_two_starts_waiting_for_a_closing_copy_the_second_brings_the_first_to_the_front() {
+        let folder = folder("two-waiting");
+        let other = take_for(&folder);
+        let (mut looks, mut asked) = (0, 0);
+        let settled = settle(
+            || take_for(&folder),
+            |_| {
+                asked += 1;
+                true
+            },
+            |_| {
+                looks += 1;
+                (looks <= 3).then_some(Duration::from_secs(58))
+            },
+            Duration::from_secs(10),
+            Duration::from_millis(1),
+        );
+        assert!(matches!(settled, Settled::Handed));
+        assert_eq!((looks, asked), (4, 1), "not asked while the note said closing");
+        drop(other);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
     #[test]
     fn a_hold_that_cannot_be_asked_lets_the_app_start_as_before() {
         let mut asked = false;
