@@ -14764,12 +14764,14 @@ fn everything_cleared_while_the_graphics_are_away_leaves_ndi_and_decklink_at_onc
     const BACK: &str = "The graphics are back after";
     wait_for_log(&run, lost, "black went to 1 NDI and 1 DeckLink outputs", Duration::from_secs(4));
     assert!(!run.log().contains(BACK), "the graphics were back before their time{}", run.context());
-    wait_for_log(&run, lost, "the operator is told", Duration::from_secs(10));
+    let told = wait_for_log(&run, lost, "the operator is told", Duration::from_secs(10));
     const TOLD: &str = "The graphics of this computer stopped working";
     assert!(copy.ok(&["notices"]).text.contains(TOLD), "the window doesn't say so{}", run.context());
-    let back = wait_for_log(&run, lost, BACK, Duration::from_secs(30));
-    // What is drawn then has no slide on it, though the slide was put on before Clear.
-    let empty = sent_rests_on(&run, back, "the empty screens");
+    wait_for_log(&run, lost, BACK, Duration::from_secs(30));
+    // What is drawn then has no slide on it, though the slide was put on before Clear. (Looked for
+    // from before the graphics came back: the screens' thread may draw and send it just before
+    // the log says they are back.)
+    let empty = sent_rests_on(&run, told, "the empty screens");
     let from = run.log().len();
     copy.ok(&["go", "Brighter"]);
     sent_leaves(&run, from, &empty, "a slide after it");
@@ -15816,7 +15818,9 @@ fn the_output_stopping_is_told_at_once_while_the_edit_view_rests() {
     assert!(editing(), "the Edit view is still open{}", run.context());
     let stopped = "The output has stopped. Restart SoftPresenter to bring it back.";
     let gave_up = wait_for_log(&run, 0, "could not be started again", Duration::from_secs(60));
-    wait_for_log(&run, gave_up, stopped, Duration::from_secs(5));
+    // Two threads write the two lines, so either may be first: looked for from the last panic on.
+    let panicked = run.log()[..gave_up].rfind("[crash]").expect("the panic it gave up on");
+    wait_for_log(&run, panicked, stopped, Duration::from_secs(5));
     copy.ok(&["notices", "clear"]);
     copy.ok(&["previous"]);
     std::thread::sleep(Duration::from_secs(2));
