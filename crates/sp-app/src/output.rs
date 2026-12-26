@@ -11065,8 +11065,10 @@ impl Output {
             let window = window.filter(|_| frame.enabled == self.frame.enabled);
             // (Nor a window's while a waiting screen is set: a stage screen may go out over NDI
             // or DeckLink, and the waiting screen's code is for the room only. The picture is
-            // made from the frame, without it.)
-            let window = window.filter(|_| self.waiting.is_none());
+            // made from the frame, without it.
+            // Nor while the window's own may still hold it: a fade that began over it mixes it in
+            // to its end, though the room was taken meanwhile.)
+            let window = window.filter(|index| self.waiting.is_none() && self.holds_no_code(*index));
             let window =
                 window.filter(|index| behind.is_none_or(|behind| self.window_fades(*index, behind.new_picture)));
             let shown = window.and_then(|index| {
@@ -11101,6 +11103,12 @@ impl Output {
         pictures
     }
 
+    /// Whether nothing of the room's waiting screen is in the window's picture, nor in what its
+    /// fade mixes in (`CodeKept`): only then may the picture go where the room can't see it.
+    fn holds_no_code(&self, index: usize) -> bool {
+        self.targets[index].code.all() == CodeHeld::Nothing
+    }
+
     /// The stage screens' windows whose layouts show a picture of a screen that is fading.
     fn stage_following_fades(&self) -> Vec<usize> {
         let motion = self.screen_motion();
@@ -11126,10 +11134,12 @@ impl Output {
                 || self.placings.parts.iter().any(|(have, _)| *have == id)
                 || self.tested(id).is_some()
         };
-        // (A window showing the waiting screen never holds it: no NDI picture has that. A screen
-        // on planes may have its picture in no texture: its NDI picture is painted.)
+        // (A window showing the waiting screen never holds it, nor one that fades from it still: no
+        // NDI picture has that. A screen on planes may have its picture in no texture: its NDI
+        // picture is painted.)
         self.waiting.is_none()
-            && matches!(target.onto, Onto::Window(_))
+            && self.holds_no_code(index)
+            && !self.on_planes(target.id)
             && target.part.is_none()
             && self.ndi_size(of) == NDI_SIZE
             && (target.texture.width(), target.texture.height()) == NDI_SIZE
@@ -16506,6 +16516,62 @@ mod tests {
         assert_eq!(output.targets[0].code, CodeKept { before: card, built: CodeHeld::Whole });
         assert!(pay(&mut output, Duration::from_secs(5)) >= 1 && output.targets[0].up_to_date(), "shown after all");
         assert_eq!(output.targets[0].code, CodeKept { before: CodeHeld::Nothing, built: CodeHeld::Whole });
+    }
+
+    /// The room taken in mid-fade, a slide fading in over the waiting screen: the window mixes that
+    /// in to the fade's end, and it is no other screen's meanwhile. A stage screen's picture of the
+    /// room's screen (which may go out over NDI) is made of the slide alone, and an NDI picture of
+    /// the same is painted, not copied from the window. Afterwards both are the window's own again.
+    #[test]
+    fn a_fade_from_the_waiting_screen_is_no_other_screens_once_the_room_is_taken() {
+        let test = "a_fade_from_the_waiting_screen_is_no_other_screens_once_the_room_is_taken";
+        let Some((mut output, device)) = with_no_screens(test) else { return };
+        let mut hall = screen_that_refuses(&device, "Hall", []);
+        (hall.config.width, hall.config.height) = NDI_SIZE;
+        hall.texture = target_texture(&device, NDI_SIZE.0, NDI_SIZE.1);
+        let (hall_id, stage, on_ndi) = (hall.id, Uuid::new_v4(), Uuid::new_v4());
+        output.targets = vec![hall];
+        let mut layout = Theme::builtin();
+        layout.templates.truncate(1);
+        layout.templates[0].objects = vec![sp_model::Object::screen(Some(hall_id))];
+        (output.stage, output.stage_on) = (vec![(stage, Arc::new(layout))], true);
+        let waiting = room_waiting(false);
+        let code = sp_render::waiting_laid(waiting.words(), NDI_SIZE.0, NDI_SIZE.1).code.expect("a code to scan");
+        output.waiting = Some(waiting);
+        output.look = sp_model::Transition::of(sp_model::TransitionKind::Cut);
+        output.frame = Frame { slide: None, ..frame_with(&slide_saying("Grace")) };
+        output.draw(true);
+        output.look = sp_model::Transition { seconds: 20.0, ..sp_model::Transition::default() };
+        output.frame = frame_with(&slide_saying("Grace"));
+        output.draw(true);
+        // Taken, as `OutputMsg::Waiting` does it with a slide up and no corner card.
+        output.waiting = None;
+        output.step_fade();
+        assert!(output.targets[0].fade.is_some(), "it still fades");
+        assert_eq!(light_and_dark(&in_window(&output), NDI_SIZE.0, code), (true, true), "from the code");
+        let on_the_stage = |output: &mut Output| {
+            let frame = output.frame.clone();
+            let shown = output.screen_pictures(stage, &frame).remove(0);
+            assert_eq!((shown.screen, shown.width, shown.height), (hall_id, NDI_SIZE.0, NDI_SIZE.1));
+            let texture = target_texture(&output.device, shown.width, shown.height);
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            output.paint(&shown.scene, &view, shown.width, shown.height, false, For::Screen(stage)).expect("painted");
+            read_pixels(&output.device, &output.queue, &texture).expect("read back")
+        };
+        let slide_alone = {
+            let frame = output.frame.clone();
+            let scene = output.scene_for(on_ndi, &frame, NDI_SIZE.0, NDI_SIZE.1);
+            let texture = target_texture(&output.device, NDI_SIZE.0, NDI_SIZE.1);
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            output.paint(&scene, &view, NDI_SIZE.0, NDI_SIZE.1, false, For::Ndi(on_ndi)).expect("painted");
+            read_pixels(&output.device, &output.queue, &texture).expect("read back")
+        };
+        assert!(on_the_stage(&mut output) == slide_alone, "the stage has the slide and nothing else");
+        assert!(!output.window_is_ndi_picture(0, on_ndi), "nor is the window's sent out");
+        output.fading = Some((Instant::now() - Duration::from_secs(30), output.look));
+        fade_to_its_end(&mut output);
+        assert!(output.window_is_ndi_picture(0, on_ndi), "the slide faded in: the window's is NDI's too");
+        assert!(on_the_stage(&mut output) == slide_alone, "and the stage's");
     }
 
     /// The copy for the phone pages made from a screen's pixels (a display's planes) leaves the
