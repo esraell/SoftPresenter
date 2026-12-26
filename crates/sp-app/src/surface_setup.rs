@@ -73,9 +73,10 @@
 //! so no picture is left on its way there.
 //!
 //! Where DirectX 12 draws in software ([`warp`]), each drawing waits for as long as it takes, up
-//! to a second, as every drawing once did. Looked for briefly there, the graphics driver's queue
-//! came to stand still, and a quit waited for it without end: 3 of 5 quits of a test build, and
-//! none of 8 with the drawings waiting so (25 December 2026). Why is not known.
+//! to a second, as every drawing once did. It was made so on 25 December 2026 because 3 of 5 quits
+//! of a test build hadn't ended after 10 s where pictures were looked for briefly. They were slow,
+//! not stuck: with more time, 16 of 16 such quits ended by themselves (26 December 2026). So this
+//! may go again, once the window has been seen to answer better without it.
 //!
 //! On a Mac the picture is asked for on a thread of the window's own, as the screens' windows
 //! ask for theirs (`output::next_picture`). Metal's wait can't be made shorter: it has no limit

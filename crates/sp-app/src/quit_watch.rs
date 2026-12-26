@@ -14,8 +14,16 @@
 //! The watch ends the program without running those handlers ([`end_now`]), with the exit code it
 //! would have had. Two ends differ. Where a Mac or Linux can't start `sh`, the program ends by the
 //! signal SIGTERM, and that is what its exit code says. And on Windows the libraries are still told of
-//! the end, inside ExitProcess: one that stands still there is not helped.
+//! the end, inside ExitProcess: one that stands still there before the system has stopped the other
+//! threads is cut off by one of them ([`WAY_OUT_WITHIN`]), one that does so after that is not helped.
+//!
+//! Where no graphics card or chip draws, the letting go is slow and not stuck: it waits for the
+//! pictures already handed over, each up to a second's work for the processor. With no limit, every
+//! quit measured on Windows in software (DirectX 12, December 2026) ended by itself, right after a
+//! change in 4 to 20 s and after five panics made on purpose in up to 32 s. So there it has
+//! [`WITHIN_IN_SOFTWARE`].
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -26,6 +34,25 @@ use crate::{applog, move_app, one_copy, safety_copy};
 /// on a computer kept busy, 4.5 s. Less than a start waits for a copy that is closing
 /// (`one_copy::ASK_WITHIN`), so one made just after the quit still opens.
 pub const WITHIN: Duration = Duration::from_secs(8);
+/// How long the letting go may take where the graphics draw in software. A start made meanwhile may
+/// be turned away, and is told that SoftPresenter is still closing.
+const WITHIN_IN_SOFTWARE: Duration = Duration::from_secs(45);
+/// How long Windows' own way out may take ([`end_now`]).
+#[cfg(windows)]
+const WAY_OUT_WITHIN: Duration = Duration::from_secs(5);
+
+static IN_SOFTWARE: AtomicBool = AtomicBool::new(false);
+
+/// The graphics that draw were chosen, at the start or after they were lost.
+pub fn drawn_in_software(software: bool) {
+    IN_SOFTWARE.store(software, Ordering::Relaxed);
+}
+
+/// How long the letting go may take here. (One that a test has stand still for ever is never
+/// waited for longer than a graphics card's.)
+fn letting_go_within(software: bool, stands_still: bool) -> Duration {
+    if software && !stands_still { WITHIN_IN_SOFTWARE } else { WITHIN }
+}
 
 /// What is done once everything is let go.
 #[derive(Default)]
@@ -127,12 +154,13 @@ impl Watch {
         }
     }
 
-    /// Waits until something isn't done `within` its time. What `main` does in between has all the
-    /// time it needs. The program's end ends the wait otherwise.
-    fn late(&self, within: Duration) -> Late {
+    /// Waits until something isn't done in its time: the letting go in `letting_go`, the program's own
+    /// end in `end`. What `main` does in between has all the time it needs. The program's end ends the
+    /// wait otherwise.
+    fn late(&self, letting_go: Duration, end: Duration) -> Late {
         let waited = self
             .changed
-            .wait_timeout_while(self.stage(), within, |stage| matches!(stage, Stage::LettingGo { .. }))
+            .wait_timeout_while(self.stage(), letting_go, |stage| matches!(stage, Stage::LettingGo { .. }))
             .unwrap_or_else(PoisonError::into_inner);
         let mut stage = waited.0;
         if matches!(*stage, Stage::LettingGo { .. })
@@ -143,7 +171,7 @@ impl Watch {
         loop {
             if let Stage::Ending(code) = *stage {
                 drop(stage);
-                std::thread::sleep(within);
+                std::thread::sleep(end);
                 return Late::Ending(code);
             }
             stage = self.changed.wait(stage).unwrap_or_else(PoisonError::into_inner);
@@ -158,18 +186,18 @@ pub fn begin(what: &'static str, after: After) {
     }
     // Without a thread nothing is watched, and the app ends as it always did.
     let _ = std::thread::Builder::new().name("quit watch".to_owned()).spawn(|| {
-        let late = WATCH.late(WITHIN);
-        end_now(code_of(|| do_the_rest(late)));
+        let within = letting_go_within(IN_SOFTWARE.load(Ordering::Relaxed), hangs().is_some());
+        let late = WATCH.late(within, WITHIN);
+        end_now(code_of(|| do_the_rest(late, within)));
     });
 }
 
 /// Says what stands still and does what was to come after it. Gives the program's exit code.
-fn do_the_rest(late: Late) -> i32 {
-    let seconds = WITHIN.as_secs();
+fn do_the_rest(late: Late, within: Duration) -> i32 {
     match late {
         Late::LettingGo { what, after } => {
             let code = i32::from(after.failed);
-            applog::problem("quit", &not_let_go(what, seconds));
+            applog::problem("quit", &not_let_go(what, within));
             let since = after.quit_began.map_or(String::new(), |began| {
                 format!(", {:.1} s after the quit began", began.elapsed().as_secs_f64())
             });
@@ -177,7 +205,7 @@ fn do_the_rest(late: Late) -> i32 {
             code
         }
         Late::Ending(code) => {
-            applog::problem("quit", &not_ended(seconds));
+            applog::problem("quit", &not_ended(WITHIN.as_secs()));
             applog::last_run::ended();
             code
         }
@@ -192,10 +220,16 @@ fn code_of(work: impl FnOnce() -> i32) -> i32 {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or(PANICKED)
 }
 
-fn not_let_go(what: &str, seconds: u64) -> String {
+fn not_let_go(what: &str, within: Duration) -> String {
+    let why = if within == WITHIN_IN_SOFTWARE {
+        "the graphics draw in software, which is slow, or stand still there"
+    } else {
+        "a driver stands still there"
+    };
     format!(
-        "everything is saved, but letting go of {what} hasn't ended in {seconds} s: a driver stands still there, \
-         so the program is ended without it"
+        "everything is saved, but letting go of {what} hasn't ended in {} s: {why}, so the program is ended \
+         without it",
+        within.as_secs()
     )
 }
 
@@ -245,12 +279,16 @@ pub fn ending(failed: bool) {
 /// Testing aid: SOFTPRESENTER_LETTING_GO_HANGS=graphics has the letting go stand still for ever, and
 /// `=end` the program's own end, as a driver does.
 pub fn stand_still_if_asked(at: &str) {
-    if crate::testing_aids::var("SOFTPRESENTER_LETTING_GO_HANGS").is_some_and(|asked| asked == at) {
+    if hangs().is_some_and(|asked| asked == at) {
         applog::event("quit", &format!("Testing aid: standing still for ever ({at})"));
         loop {
             std::thread::park();
         }
     }
+}
+
+fn hangs() -> Option<String> {
+    crate::testing_aids::var("SOFTPRESENTER_LETTING_GO_HANGS")
 }
 
 /// Ends the program at once with this exit code, running no exit handler of any library where it can be
@@ -273,6 +311,13 @@ fn end_now(code: i32) -> ! {
         sp_winapi::stop_signal::end_by_it();
         sp_winapi::stop_signal::end_by_it();
     }
+    // Before it stops the other threads, ExitProcess waits for the lock the libraries are loaded under,
+    // which a driver may hold. This thread still runs then, and ends the program without them.
+    #[cfg(windows)]
+    let _ = std::thread::Builder::new().name("way out".to_owned()).spawn(|| {
+        std::thread::sleep(WAY_OUT_WITHIN);
+        std::process::abort();
+    });
     std::process::exit(code)
 }
 
@@ -286,7 +331,7 @@ mod tests {
     fn a_letting_go_that_stands_still_is_the_watchs_to_end_and_no_longer_mains() {
         let watch = Watch::new();
         assert!(watch.begin("the windows", After { quiet: true, ..After::default() }));
-        let Late::LettingGo { what, after } = watch.late(SHORT) else { panic!("it stood still") };
+        let Late::LettingGo { what, after } = watch.late(SHORT, SHORT) else { panic!("it stood still") };
         assert!(what == "the windows" && after.quiet);
         assert!(watch.take().is_none(), "done once");
     }
@@ -298,7 +343,7 @@ mod tests {
         assert!(!watch.begin("the windows", After::default()), "once in a run");
         assert!(watch.take().is_some());
         std::thread::scope(|scope| {
-            let late = scope.spawn(|| watch.late(SHORT));
+            let late = scope.spawn(|| watch.late(SHORT, SHORT));
             std::thread::sleep(SHORT * 4);
             assert!(!late.is_finished(), "a copy put back takes as long as it takes");
             watch.ending(1);
@@ -323,5 +368,16 @@ mod tests {
     #[test]
     fn a_start_made_just_after_the_quit_outlasts_the_watch() {
         assert!(WITHIN < one_copy::ASK_WITHIN);
+    }
+
+    #[test]
+    fn a_letting_go_drawn_in_software_has_longer_and_the_log_says_why() {
+        assert_eq!(letting_go_within(false, false), WITHIN);
+        assert_eq!(letting_go_within(true, false), WITHIN_IN_SOFTWARE);
+        assert_eq!(letting_go_within(true, true), WITHIN, "a test's never ends");
+        let said = not_let_go("the graphics and the sound", WITHIN_IN_SOFTWARE);
+        assert!(said.contains("hasn't ended in 45 s: the graphics draw in software"), "{said}");
+        let said = not_let_go("the graphics and the sound", WITHIN);
+        assert!(said.contains("hasn't ended in 8 s: a driver stands still there"), "{said}");
     }
 }

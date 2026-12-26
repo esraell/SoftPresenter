@@ -4065,7 +4065,9 @@ fn primary_of(el: &dyn Host) -> Option<winit::monitor::MonitorHandle> {
 /// Tells the reports and the videos which graphics draw.
 fn tell_of_gpu(chosen: &wgpu::AdapterInfo) {
     reports::gpu_chosen(chosen);
-    gpu_finish::chosen(surface_setup::software_graphics(&chosen.name, chosen.device_type));
+    let software = surface_setup::software_graphics(&chosen.name, chosen.device_type);
+    gpu_finish::chosen(software);
+    quit_watch::drawn_in_software(software);
     // On Linux, FFmpeg decodes videos with the decoder of the graphics that draw, where it pays
     // (`sp_video::set_drawing_gpu`): the log says which, and for which videos.
     let drawing = sp_video::DrawingGpu {
