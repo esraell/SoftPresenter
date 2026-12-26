@@ -205,6 +205,23 @@ the lock is here, and it isn't held while a swapchain is made or let go, as thei
 are for their change: this smaller one was not run on an NVIDIA card. The change adds no `unsafe`.
 It goes with wgpu 31.0.0 or later.
 
+## A picture in hand when the device is lost (Vulkan)
+
+- **`src/vulkan/swapchain/native.rs`:** a surface let go while one of its pictures is taken and not
+  shown leaves that picture's semaphores undestroyed. The published crate panics ("still in use by
+  a SurfaceTexture"). Once the device is lost, wgpu-core 30 neither shows nor takes back a picture
+  (`present` and `discard` in its `present.rs` ask first whether the device is valid) and drops it
+  only after the surface is let go, so an app that lets everything go to make another device met
+  that panic whenever a drawing had a picture in hand.
+
+This is the part in wgpu-hal of wgpu's own mend, by MarcelStruckWO
+(<https://github.com/gfx-rs/wgpu/pull/10230>, merged as 3b3506ea31154edc04de64debda0e780cba2639c;
+MIT OR Apache-2.0, as this copy). Its other part, in wgpu-core, lets the picture go first, so that
+nothing is left behind; wgpu-core isn't copied here, so each window whose picture was in hand at a
+loss leaves the few semaphores of that one picture. It goes with a wgpu that has the pull request.
+Tested end to end by
+`a_slide_comes_back_when_the_device_is_lost_with_a_screens_picture_in_hand` and the test after it.
+
 ## Updating
 
 As for `third_party/naga`: when wgpu takes a fix for issue 5827, drop both copies, but only
