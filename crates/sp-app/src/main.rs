@@ -74,6 +74,7 @@ mod key_table;
 mod keys;
 mod kit;
 mod left_out;
+mod let_go;
 mod libraries;
 mod library_folder;
 mod links;
@@ -21706,12 +21707,36 @@ impl App {
             self.leave_at_once();
         }
         #[cfg(target_os = "linux")]
-        drop(self.running.take());
+        {
+            // With a limit, as everywhere else (`main`).
+            self.wait_for_what_writes();
+            let (began, leaving, quiet) = (Instant::now(), self.safety.leaving.clone(), self.quiet());
+            let limit = let_go::Limit::start(u8::from(self.failed), move |ended| {
+                if ended == let_go::Ended::Late {
+                    finish_replies();
+                    end_late(began, leaving.as_ref(), quiet);
+                }
+            });
+            let_go::late_aid();
+            drop(self.running.take());
+            limit.done();
+        }
         finish_replies();
         // The copies of pictures no longer the backdrop go, last: the folder may not answer. A
         // backdrop not kept past the quit goes with them.
         gear::here::stand_still("backdrops");
         backdrop::sweep(kept.as_ref());
+    }
+
+    /// Waits for what still writes to a disk as the program ends, before the rest is let go with a
+    /// limit (`let_go`). The writer has nothing left after a Quit; a song of a pack may be being copied.
+    /// And takes the control socket away: a program that ends without the rest would leave it behind.
+    fn wait_for_what_writes(&mut self) {
+        if let Ok(mut listening) = self._control.lock() {
+            listening.take();
+        }
+        self.packs_copying.clear();
+        self.writer.drain();
     }
 
     /// The pass the loop makes before it sleeps: what is due is done, and the loop is told how
@@ -23367,22 +23392,50 @@ fn main() -> ExitCode {
     let quiet = app.quiet();
     // (None once the system ended the app instead, `leave_at_once`.)
     let leaving = app.safety.leaving.take();
+    let start_again = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let again = start_again.clone();
+    let after = move |ended| {
+        // Moved to an Applications folder: the moved copy starts once this program has ended.
+        if let Some(moved) = &moved_to {
+            move_app::start_moved(moved, quiet);
+        }
+        if ended == let_go::Ended::Late {
+            end_late(loop_ended, leaving.as_ref(), quiet);
+            return;
+        }
+        let words = one_copy::ending_words(quit_began.map(|at| at.elapsed()), loop_ended.elapsed());
+        applog::event("quit", &words);
+        // A copy put back, or the version before put in, now that nothing uses the library; this
+        // copy's hold on the data folder goes last, so no other start opens it meanwhile.
+        let starts = leaving.is_some_and(|leaving| safety_copy::leave::leave(&leaving));
+        again.store(starts, std::sync::atomic::Ordering::Release);
+    };
+    let failed = u8::from(app.failed);
+    // First whatever may still write, for as long as that takes; then everything, with a limit.
+    // (On Linux the windows went as the loop ended: `App::leaving`.)
+    app.wait_for_what_writes();
+    let limit = let_go::Limit::start(failed, after);
+    #[cfg(not(target_os = "linux"))]
+    let_go::late_aid();
     drop(app);
-    // Moved to an Applications folder: the moved copy starts once this program has ended.
-    if let Some(moved) = &moved_to {
-        move_app::start_moved(moved, quiet);
-    }
-    applog::event("quit", &one_copy::ending_words(quit_began.map(|at| at.elapsed()), loop_ended.elapsed()));
-    // A copy put back, or the version before put in, now that nothing uses the library; this
-    // copy's hold on the data folder goes last, so no other start opens it meanwhile.
-    if let Some(leaving) = leaving
-        && safety_copy::leave::leave(&leaving)
-    {
+    limit.done();
+    if start_again.load(std::sync::atomic::Ordering::Acquire) {
         drop(last_run);
         drop(hold);
         safety_copy::leave::start_again(quiet);
     }
     code
+}
+
+/// The last steps of a program that couldn't let go of everything in time (`let_go`), on the thread that ends it
+/// right after. Its hold on the data folder goes with it, which a start waits for.
+fn end_late(began: Instant, leaving: Option<&safety_copy::leave::Leaving>, quiet: bool) {
+    applog::problem("quit", &let_go::late_words(began));
+    let starts = leaving.is_some_and(safety_copy::leave::leave);
+    applog::last_run::ended();
+    if starts {
+        safety_copy::leave::start_again(quiet);
+    }
 }
 
 /// Whether NDI is wanted here, so that where the app installs it by itself it does: a source

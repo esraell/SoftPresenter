@@ -8749,6 +8749,116 @@ fn next_goes_on_with_words_hidden_over_an_opened_picture() {
     }
 }
 
+/// Letting go of the graphics can wait on a driver for good (seen once, on a machine that draws in
+/// software). The copy ends all the same, with what was changed saved, and the next one starts as
+/// after any quit.
+#[test]
+fn a_copy_that_cannot_let_go_of_everything_ends_all_the_same() {
+    let Some(run) = Run::new("a_copy_that_cannot_let_go_of_everything_ends_all_the_same") else { return };
+    let copy = run.start(&[("SOFTPRESENTER_LET_GO_LATE", "600")]);
+    copy.ok(&["song", "new", "Kept at the end", "--words", "One\n\nTwo"]);
+    let quitted = copy.quit();
+    // Windows leaves out the libraries' last work, and its exit code says so (`let_go.rs`).
+    if cfg!(windows) {
+        assert_eq!(quitted.status.code(), Some(0xC000_0409_u32 as i32), "{}", run.context());
+        for bad in ["[crash]", "panicked", "still unwritten"] {
+            assert!(!quitted.log.contains(bad), "the copy's log says {bad:?}{}", run.context());
+        }
+        assert!(std::fs::symlink_metadata(&run.socket).is_err(), "the copy left its socket behind{}", run.context());
+        assert!(!run.data.join("running").exists(), "the copy left its running note behind{}", run.context());
+    } else {
+        quitted.assert_clean(&run);
+    }
+    assert!(quitted.log.contains("letting go of everything hadn't ended after 10 s"), "{}", run.context());
+    let copy = run.start(&[]);
+    assert!(copy.ok(&["song", "text", "Kept at the end"]).text.contains("Two"), "saved{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
+/// A copy of the library as it is, as an update leaves one (`safety_copy::make`): only a build with a
+/// version makes its own.
+fn leave_a_safety_copy(data: &Path) {
+    use sha2::{Digest, Sha256};
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let (mut files, mut songs) = (0, 0);
+    for (folder, ending) in [("", "json"), ("Songs", "sppres"), ("Themes", "sptheme")] {
+        for entry in std::fs::read_dir(data.join(folder)).into_iter().flatten().flatten() {
+            let (path, name) = (entry.path(), entry.file_name().to_string_lossy().into_owned());
+            // (`NOT_COPIED`: one of these in it, and the app takes the copy for a damaged one.)
+            let left_out = ["ai-assistants.json", "canva-test-sign-in.json", "song-ids-index.json", "ndi-check.json"]
+                .contains(&name.as_str());
+            if name.starts_with('.') || left_out || path.extension().is_none_or(|it| it != ending) {
+                continue;
+            }
+            let name = if folder.is_empty() { name } else { format!("{folder}/{name}") };
+            zip.start_file(name, zip::write::SimpleFileOptions::default()).expect("a file of the copy");
+            zip.write_all(&std::fs::read(&path).expect("a file of the library")).expect("a file of the copy");
+            files += 1;
+            songs += usize::from(folder == "Songs");
+        }
+    }
+    assert!(songs > 0, "the copy has no songs");
+    let zip = zip.finish().expect("the copy").into_inner();
+    let sha256: String = Sha256::digest(&zip).iter().map(|byte| format!("{byte:02x}")).collect();
+    let folder = data.join("Safety copies").join("2026-12-25 10.00 before 1.1.0");
+    std::fs::create_dir_all(&folder).expect("the copy's folder");
+    let record = serde_json::json!({"format": 1, "made": 1_798_214_400, "why": "update", "from": "1.0.2", "to": "1.1.0",
+        "songs": songs, "files": files, "bytes": zip.len(), "sha256": sha256, "state": ""});
+    std::fs::write(folder.join("Songs and settings.zip"), &zip).expect("the copy");
+    std::fs::write(folder.join("copy.json"), record.to_string()).expect("the copy's record");
+}
+
+/// A copy of the library put back by a quit that can't let go of everything: the library is the
+/// copy's, whole, and SoftPresenter is started again, once.
+#[test]
+fn a_copy_is_put_back_and_the_app_started_again_by_a_quit_that_cannot_let_go() {
+    let Some(run) = Run::new("a_copy_is_put_back_and_the_app_started_again_by_a_quit_that_cannot_let_go") else {
+        return;
+    };
+    let copy = run.start(&[]);
+    copy.ok(&["song", "new", "In the copy", "--words", "One\n\nTwo"]);
+    copy.quit().assert_clean(&run);
+    leave_a_safety_copy(&run.data);
+    // (The app started again is started with the same settings: it is late at its quit too.)
+    let mut copy = run.start(&[("SOFTPRESENTER_LET_GO_LATE", "30")]);
+    let starts = starts_logged(&run.log());
+    copy.ok(&["song", "new", "Made since", "--words", "Three"]);
+    // However the test ends, the app started again is quit.
+    struct QuitsIt<'a>(&'a Run);
+    impl Drop for QuitsIt<'_> {
+        fn drop(&mut self) {
+            self.0.sp(&["menu", "Quit"]);
+        }
+    }
+    let _quits = QuitsIt(&run);
+    copy.ok(&["update", "put-back", "1", "--yes"]);
+    let asked = Instant::now();
+    let status = copy.wait_exit(QUIT_WITHIN).unwrap_or_else(|| panic!("it didn't quit{}", run.context()));
+    assert!(asked.elapsed() < Duration::from_secs(20), "it waited out what didn't answer{}", run.context());
+    assert!(cfg!(windows) || status.success(), "it ended with {status}{}", run.context());
+    let answers = Instant::now();
+    while !run.sp(&["status"]).ok {
+        assert!(answers.elapsed() < START_WITHIN, "it wasn't started again{}", run.context());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let songs = run.sp(&["song", "text", "In the copy"]);
+    assert!(songs.ok && songs.text.contains("Two"), "{}{}", songs.text, run.context());
+    assert!(!run.sp(&["song", "text", "Made since"]).ok, "the library is the copy's{}", run.context());
+    let log = run.log();
+    assert_eq!(starts_logged(&log), starts + 1, "started again once{}", run.context());
+    assert!(log.contains("was put back:") && !log.contains("[crash]"), "{}", run.context());
+    // It has no parent here to wait for it: its log says when it has ended.
+    let late = "letting go of everything hadn't ended after 10 s";
+    let before = log.matches(late).count();
+    assert_eq!(before, 1, "{}", run.context());
+    assert!(run.sp(&["menu", "Quit"]).ok, "menu Quit{}", run.context());
+    let quitting = Instant::now();
+    while run.log().matches(late).count() == before {
+        assert!(quitting.elapsed() < QUIT_WITHIN, "it didn't quit{}", run.context());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 /// A song's words cleared over a video that has ended, and the video's row clicked again, with another
 /// row clicked before or not: opening only lines up, so Next goes on in the song. What asks for the
 /// video itself starts it: Enter (`go --aim ITEM` starts an item as Enter does), and a click on its
