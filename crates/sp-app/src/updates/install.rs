@@ -8,7 +8,9 @@
 //! system's own signature on the unpacked copy when the plan asks for one ([`Plan::signed_by`]:
 //! on a Mac `codesign --verify` against a requirement, which includes notarization; on Windows
 //! every program and library through WinVerifyTrust, [`check_windows_files`]), and that the copy
-//! is the version the plan names, and only then swaps the two. If any step fails the old copy
+//! is the version the plan names, and only then swaps the two. It waits longer than any quit may
+//! take ([`APP_GONE_WITHIN`]), or a computer whose quits are slow would never get a version: the
+//! helper is always the old version's, so it goes by that version's own limits. If any step fails the old copy
 //! stays (or is put back), and the helper writes how it went in `result.json`, which the next
 //! start reads ([`finish_previous`]).
 //!
@@ -26,15 +28,30 @@
 
 use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
 pub mod rules;
+use crate::quit_watch::limits;
 use rules::{MOST_UNPACKED, Must, Program, is_the_program, kept_as_named, must_for, starts_as_a_program};
 
 /// The argument that starts this program as the Windows updater ([`apply_update`]).
 #[cfg_attr(not(windows), allow(dead_code))]
 pub const APPLY_UPDATE: &str = "--apply-update";
+
+/// How long the helper waits for the app to be gone. It is started last, once everything is saved.
+/// After it come what was changed in that moment, given a minute for a disk slow to answer, and
+/// the quit's own limits where they are longest, with the graphics drawn in software.
+pub const APP_GONE_WITHIN: Duration = Duration::from_secs(limits::at_most(true).as_secs() + 60);
+
+/// An app not gone by then keeps its version. It was to be started again, though, and may only
+/// be slow to end: the helper goes on waiting this long, and starts it once it has gone. (Started
+/// while the old one still ends, it would be turned away, and then nothing would be open.)
+const THEN_STARTED_WITHIN: Duration = Duration::from_secs(10 * 60);
+
+/// Why nothing went in where the app wasn't gone in time.
+const DID_NOT_QUIT: &str = "the app did not quit";
 
 // ---------------------------------------------------------------------------------------------
 // Can this copy replace itself?
@@ -290,6 +307,7 @@ pub fn start_helper(plan: &Plan, folder: &Path, then: Then) -> Result<(), String
             .arg(&result)
             .args([plan.from.as_str(), plan.to.as_str(), how, plan.sha256.as_str()])
             .arg(plan.signed_by.as_deref().unwrap_or(""))
+            .args([APP_GONE_WITHIN, THEN_STARTED_WITHIN].map(|within| within.as_secs().to_string()))
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .process_group(0)
@@ -375,7 +393,8 @@ pub fn system_tool(program: &str) -> std::process::Command {
 /// The Mac helper. Arguments: the app's process, the zip, the running app bundle, the result
 /// file, from, to, how it ends ("direct": started again as itself, with the settings it was
 /// started with; "open": opened as a Mac app; "none": nothing is started), the zip's SHA-256,
-/// and the code requirement the new copy must meet (empty: none is checked). Nothing is built
+/// the code requirement the new copy must meet (empty: none is checked), and in seconds how long
+/// the app may take to be gone, and then to be started again without the update. Nothing is built
 /// into the script from outside: everything comes as an argument, quoted, and what it writes to
 /// the result file is escaped for JSON. It waits for the app to quit, checks the zip once more,
 /// unpacks it beside the old copy (`ditto`, which keeps the signature, and a file our own
@@ -387,6 +406,7 @@ pub fn system_tool(program: &str) -> std::process::Command {
 pub fn helper_script_mac() -> &'static str {
     r#"#!/bin/sh
 pid="$1"; zip="$2"; app="$3"; result="$4"; from="$5"; to="$6"; how="$7"; sha="$8"; requirement="$9"
+gone_within="${10}"; then_within="${11}"
 # Text for a JSON string: backslashes and quotes escaped, control characters left out.
 esc() { printf '%s' "$1" | /usr/bin/sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | /usr/bin/tr -d '\000-\037'; }
 say() { printf '{"from":"%s","to":"%s","ok":%s,"why":"%s"}\n' "$(esc "$from")" "$(esc "$to")" "$1" "$(esc "$2")" > "$result"; }
@@ -412,10 +432,20 @@ open_app() {
     done
     /usr/bin/open "$@" "$target"
 }
-# Wait for the app to quit (a minute at the most).
-n=0
-while kill -0 "$pid" 2>/dev/null && [ "$n" -lt 300 ]; do sleep 0.2; n=$((n + 1)); done
-if kill -0 "$pid" 2>/dev/null; then say false "the app did not quit"; start "$app"; exit 1; fi
+# Whether the app is gone, waited for so many seconds.
+gone() {
+    n=0
+    while kill -0 "$pid" 2>/dev/null; do
+        [ "$n" -lt $(($1 * 5)) ] || return 1
+        sleep 0.2; n=$((n + 1))
+    done
+}
+if ! gone "$gone_within"; then
+    say false "the app did not quit"
+    # Started again only once it has gone: opened before, it is only brought forward, and then ends.
+    [ "$how" = "none" ] || ! gone "$then_within" || start "$app"
+    exit 1
+fi
 # The file is checked once more here, in case it was changed since the app checked it.
 got=$(/usr/bin/shasum -a 256 "$zip" | cut -d' ' -f1)
 if [ "$got" != "$sha" ]; then say false "the download changed before it was installed"; start "$app"; exit 1; fi
@@ -536,6 +566,10 @@ pub fn apply_update(args: &[String]) -> std::process::ExitCode {
     let said = serde_json::json!({ "from": plan.from, "to": plan.to, "ok": ok, "why": why });
     let _ = std::fs::write(&plan.result, said.to_string());
     if plan.start_again {
+        if why == DID_NOT_QUIT {
+            let gone = sp_winapi::wait_for_process(plan.pid, THEN_STARTED_WITHIN.as_millis() as u32);
+            note(if gone { "it has quit after all: started again" } else { "it still hasn't quit" });
+        }
         let _ = std::process::Command::new(&plan.exe).spawn();
     }
     if ok { std::process::ExitCode::SUCCESS } else { std::process::ExitCode::FAILURE }
@@ -812,8 +846,8 @@ pub fn apply_with(
     note: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     note(&format!("waiting for {} to quit ({} to {})", plan.pid, plan.from, plan.to));
-    if !wait(plan.pid, 90_000) {
-        return Err("the app did not quit".to_owned());
+    if !wait(plan.pid, APP_GONE_WITHIN.as_millis() as u32) {
+        return Err(DID_NOT_QUIT.to_owned());
     }
     note("it has quit");
     // Checked and unpacked through one opened file, which nothing else may change meanwhile.

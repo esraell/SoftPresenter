@@ -31,7 +31,7 @@ use std::time::{Duration, Instant};
 
 use crate::{applog, move_app, one_copy, safety_copy};
 
-mod limits;
+pub mod limits;
 
 #[cfg(windows)]
 use limits::TASKKILL_WITHIN;

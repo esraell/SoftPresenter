@@ -732,6 +732,65 @@ fn how_the_last_install_went_is_read_once() {
 // ---------------------------------------------------------------------------------------------
 // The Mac helper
 
+/// The helper is the old version's, so it must outwait that version's own quit. (It waited 60 s on a
+/// Mac where a quit may take 58.)
+#[test]
+fn the_helper_waits_longer_than_the_slowest_quit_may_take() {
+    let slowest = limits::at_most(true);
+    assert!(APP_GONE_WITHIN >= slowest + Duration::from_secs(30), "{APP_GONE_WITHIN:?} for {slowest:?}");
+    let asked = std::cell::Cell::new(0);
+    let (root, install, zip, sha) = windows_install_and_download("waits", NEW_BUILD);
+    let wait = |_, within| {
+        asked.set(within);
+        false
+    };
+    apply_with(&plan_for(&install, &zip, &sha, None), wait, &no_check_asked, &mut |_: &str| {}).unwrap_err();
+    assert_eq!(Duration::from_millis(asked.get().into()), APP_GONE_WITHIN);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// An app that goes only after the helper gave the update up is started again then, and not before:
+/// started beside the one still ending it was turned away, and nothing was open in the end.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_mac_helper_starts_the_old_build_again_once_it_has_gone_after_all() {
+    let root = temp("helper-late");
+    let marker = root.join("old.txt");
+    fake_app(&root, "old", &marker);
+    let (app, result, script) = (root.join("SoftPresenter.app"), root.join("result.json"), root.join("helper.sh"));
+    std::fs::write(&script, helper_script_mac()).unwrap();
+    for (how, starts) in [("direct", true), ("none", false)] {
+        let _ = std::fs::remove_file(&result);
+        let mut closing = std::process::Command::new("/bin/sleep").arg("600").spawn().unwrap();
+        let mut helper = helper_shell(true)
+            .arg(&script)
+            .arg(closing.id().to_string())
+            .args([&root.join("no.zip"), &app, &result])
+            .args(["0.9.0", "0.9.1", how, "", "", "1", "60"])
+            .spawn()
+            .unwrap();
+        let until = std::time::Instant::now() + Duration::from_secs(30);
+        while !std::fs::read_to_string(&result).is_ok_and(|words| words.ends_with('\n')) {
+            assert!(std::time::Instant::now() < until, "{how}: the helper never gave up");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!((said(&result)["ok"].as_bool(), said(&result)["why"].as_str()), (Some(false), Some(DID_NOT_QUIT)));
+        std::thread::sleep(Duration::from_millis(600));
+        assert!(!marker.exists(), "{how}: started while the old one still ends");
+        closing.kill().unwrap();
+        closing.wait().unwrap();
+        assert!(!helper.wait().unwrap().success(), "{how}");
+        if starts {
+            assert_eq!(written(&marker).trim(), "old", "started again");
+            std::fs::remove_file(&marker).unwrap();
+        } else {
+            std::thread::sleep(Duration::from_millis(600));
+            assert!(!marker.exists(), "nothing is started after Update When I Quit");
+        }
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn the_helper_script_takes_everything_as_arguments() {
     // Nothing from outside is pasted into the script's text: no placeholders, no paths.
@@ -889,7 +948,7 @@ fn run_helper_to(root: &Path, zip: &Path, app: &Path, result: &Path, sha: &str, 
         .arg(zip)
         .arg(app)
         .arg(result)
-        .args(["0.9.0", to, "direct", sha, requirement])
+        .args(["0.9.0", to, "direct", sha, requirement, "60", "60"])
         .status()
         .unwrap();
     // Time for a program that must not have been started to show itself.
