@@ -5844,6 +5844,8 @@ impl App {
                         left until SoftPresenter quits";
             applog::event("gpu", what);
         });
+        #[cfg(windows)]
+        wgpu::hal::patience::tell_queue_at_work(queue_at_work);
         let software_first = self.software_first;
         let mut context = if software_first { RenderContext::software_first() } else { RenderContext::new() };
         start_steps::mark("graphics instance made");
@@ -22737,6 +22739,22 @@ fn long_context_wait(waited: Duration, thread: Option<&str>, asked_at: &'static 
     applog::event("gpu", &exactly);
     if SAID.lock().is_ok_and(|mut said| said.is_news(&problem, Instant::now())) {
         applog::problem("gpu", &problem);
+    }
+}
+
+/// The graphics were still at work after the longest wait for them, as a window was closed or set up
+/// again (DirectX 12): written at most once a minute for each, as setting up is tried again.
+#[cfg(windows)]
+fn queue_at_work(let_go: bool) {
+    static SAID: std::sync::Mutex<LongWaitsSaid> = std::sync::Mutex::new(LongWaitsSaid::new());
+    let what = if let_go {
+        "The graphics were still at work 15 s after a window was closed: what it was drawn with is left until \
+         SoftPresenter quits"
+    } else {
+        "The graphics were still at work after 5 s, so a window was not set up again yet: it keeps its picture"
+    };
+    if SAID.lock().is_ok_and(|mut said| said.is_news(what, Instant::now())) {
+        applog::event("gpu", what);
     }
 }
 

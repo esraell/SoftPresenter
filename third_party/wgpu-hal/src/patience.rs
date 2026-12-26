@@ -98,6 +98,23 @@ pub(crate) fn left_behind() {
     }
 }
 
+static QUEUE_AT_WORK: OnceLock<fn(bool)> = OnceLock::new();
+
+/// Has `told` called when DirectX 12's queue was still at work after the longest wait for it, as a
+/// surface was let go (`true`: what it was drawn with is left as it is) or set up (`false`: it is
+/// to be tried again). Only the first call counts.
+pub fn tell_queue_at_work(told: fn(bool)) {
+    let _ = QUEUE_AT_WORK.set(told);
+}
+
+#[cfg_attr(not(dx12), allow(dead_code))]
+pub(crate) fn queue_at_work(let_go: bool) {
+    log::warn!("The queue was still at work as a surface was let go ({let_go}) or set up");
+    if let Some(told) = QUEUE_AT_WORK.get() {
+        told(let_go);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

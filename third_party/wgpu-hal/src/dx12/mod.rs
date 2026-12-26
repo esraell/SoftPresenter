@@ -630,6 +630,9 @@ struct SwapChain {
     /// SoftPresenter: when the picture asked for is ready, for a testing aid
     /// (`patience::next_picture_late`).
     late: Option<std::time::Instant>,
+    /// SoftPresenter: the queue was still at work when this was to be set up again, and wgpu-core
+    /// lets a surface go without `unconfigure` after that (see `Drop` for `Surface`).
+    in_use: bool,
 }
 
 enum SurfaceTarget {
@@ -660,6 +663,16 @@ pub struct Surface {
 
 unsafe impl Send for Surface {}
 unsafe impl Sync for Surface {}
+
+impl Drop for Surface {
+    fn drop(&mut self) {
+        // SoftPresenter: nothing here can say whether the queue has finished since, so what it may
+        // still use is left until the program ends.
+        if let Some(sc) = self.swap_chain.get_mut().take_if(|sc| sc.in_use) {
+            mem::forget(sc);
+        }
+    }
+}
 
 impl Surface {
     pub fn swap_chain(&self) -> Option<Dxgi::IDXGISwapChain3> {
@@ -760,7 +773,8 @@ struct Idler {
 }
 
 impl Idler {
-    /// Blocks until `queue` is finished with all the work it has now.
+    /// Blocks until `queue` is finished with all the work it has now, `most` at most: whether it
+    /// is.
     ///
     /// SoftPresenter: each wait has a value of its own, and the queue is asked for them in order.
     /// The published crate waits for the fence's value now and one more, for every surface of the
@@ -770,7 +784,8 @@ impl Idler {
     unsafe fn wait(
         &self,
         queue: &Direct3D12::ID3D12CommandQueue,
-    ) -> Result<(), crate::DeviceError> {
+        most: core::time::Duration,
+    ) -> Result<bool, crate::DeviceError> {
         if unsafe { self.fence.GetCompletedValue() } == !0 {
             return Err(crate::DeviceError::Lost);
         }
@@ -786,10 +801,25 @@ impl Idler {
         };
         unsafe { self.fence.SetEventOnCompletion(value, event.0) }
             .into_device_result("Set event")?;
-        unsafe { Threading::WaitForSingleObject(event.0, Threading::INFINITE) };
-        Ok(())
+        match unsafe { Threading::WaitForSingleObject(event.0, most.as_millis() as u32) } {
+            Foundation::WAIT_OBJECT_0 => Ok(true),
+            Foundation::WAIT_TIMEOUT => {
+                // The fence still has the event to set.
+                mem::forget(event);
+                Ok(false)
+            }
+            _ => Err(crate::DeviceError::Unexpected),
+        }
     }
 }
+
+/// SoftPresenter: how long a surface being set up waits for the queue. wgpu-core has waited for the
+/// drawing by then; what can be left is the showing of its pictures, and other threads' drawing.
+const SET_UP_WAITS: core::time::Duration = core::time::Duration::from_secs(5);
+
+/// SoftPresenter: how long a surface being let go waits for the queue. All drawing handed over may
+/// still be to come, and one drawing made with the processor can take over 5 s.
+const LET_GO_WAITS: core::time::Duration = core::time::Duration::from_secs(15);
 
 #[derive(Debug, Clone)]
 struct CommandSignatures {
@@ -1537,7 +1567,16 @@ impl crate::Surface for Surface {
 
         // While `configure`s contract ensures that no work on the GPU's main queues
         // are in flight, we still need to wait for the present queue to be idle.
-        unsafe { device.wait_for_present_queue_idle() }?;
+        //
+        // SoftPresenter: `SET_UP_WAITS` at most. If the queue is still at work then, nothing is
+        // changed, the window keeps the picture it has, and the surface can be set up later.
+        if !unsafe { device.wait_for_present_queue_idle(SET_UP_WAITS) }? {
+            if let Some(sc) = self.swap_chain.write().as_mut() {
+                sc.in_use = true;
+            }
+            crate::patience::queue_at_work(false);
+            return Err(crate::SurfaceError::Timeout);
+        }
 
         let non_srgb_format = auxil::dxgi::conv::map_texture_format_nosrgb(config.format);
 
@@ -1753,6 +1792,7 @@ impl crate::Surface for Surface {
             format: config.format,
             size: config.extent,
             late: None,
+            in_use: false,
         });
 
         Ok(())
@@ -1767,7 +1807,14 @@ impl crate::Surface for Surface {
                 // The major failure mode of this function is device loss,
                 // which if we have lost the device, we should just continue
                 // cleaning up, without error.
-                let _ = device.wait_for_present_queue_idle();
+                //
+                // SoftPresenter: `LET_GO_WAITS` at most. What a queue still at work uses may not be
+                // destroyed, so it is left until the program ends.
+                if let Ok(false) = device.wait_for_present_queue_idle(LET_GO_WAITS) {
+                    mem::forget(sc);
+                    crate::patience::queue_at_work(true);
+                    return;
+                }
 
                 let _raw = sc.release_resources();
             }
@@ -2006,6 +2053,28 @@ mod idler_tests {
         }
     }
 
+    const MINUTE: core::time::Duration = core::time::Duration::from_secs(60);
+
+    /// The queue held at a fence, as a driver holds it: the wait runs out, and one made once the
+    /// queue goes on ends well.
+    #[test]
+    fn a_wait_runs_out_while_the_queue_stands_and_ends_once_it_goes_on() {
+        let (device, queue, idler) = made();
+        let short = core::time::Duration::from_millis(100);
+        unsafe {
+            assert_eq!(idler.wait(&queue, MINUTE), Ok(true));
+            let gate: Direct3D12::ID3D12Fence =
+                device.CreateFence(0, Direct3D12::D3D12_FENCE_FLAG_NONE).expect("a fence");
+            queue.Wait(&gate, 1).expect("held");
+            let began = std::time::Instant::now();
+            assert_eq!(idler.wait(&queue, short), Ok(false));
+            assert_eq!(idler.wait(&queue, short), Ok(false));
+            assert!(began.elapsed() >= short && began.elapsed() < MINUTE / 2);
+            gate.Signal(1).expect("let on");
+            assert_eq!(idler.wait(&queue, MINUTE), Ok(true));
+        }
+    }
+
     /// The fence never goes back: a wait that asks to be told of a value the fence had passed, and
     /// has gone back from, is never told. With the published crate's numbers it does go back.
     #[test]
@@ -2016,7 +2085,7 @@ mod idler_tests {
                 scope.spawn(|| {
                     let mut seen = 0;
                     for _ in 0..5000 {
-                        assert_eq!(unsafe { idler.wait(&queue) }, Ok(()));
+                        assert_eq!(unsafe { idler.wait(&queue, MINUTE) }, Ok(true));
                         let now = unsafe { idler.fence.GetCompletedValue() };
                         assert!(now >= seen, "the fence went back from {seen} to {now}");
                         seen = now;

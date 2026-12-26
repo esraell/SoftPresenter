@@ -243,7 +243,17 @@ It goes with wgpu 31.0.0 or later.
   lock held for that alone (`Idler::wait`). (What the published crate calls the present queue is
   the device's one queue, so this waits for all drawing handed over before it.)
 
-Read in the code, not met in use. wgpu's pull request 10675 (above) has a lock in wgpu-core around
+- **The same, and `src/patience.rs`: the wait has a limit.** In the published crate it has none. On
+  25 December 2026 SoftPresenter hung at quit in it, in 2 of 4 runs on Windows' software drawing (the
+  operator window's surface let go; why the queue stood is not known). A surface set up waits 5 s, and
+  then answers with a timeout with nothing changed: the window keeps its picture and is set up again
+  later. One let go waits 15 s, and then its swapchain is left undestroyed until the program ends, as
+  what the queue uses may not be destroyed. `tell_queue_at_work` says so to SoftPresenter, for its
+  log. wgpu-core's own waits for the queue, as the device goes, still have no limit; SoftPresenter's
+  limit on its whole quit stands over those. Tested by
+  `a_wait_runs_out_while_the_queue_stands_and_ends_once_it_goes_on`, as below.
+
+The numbers were read in the code, not met in use. wgpu's pull request 10675 (above) has a lock in wgpu-core around
 the whole of it, for a milder outcome of the same numbers: a wait that ends too early. Tested by
 `the_fence_never_goes_back_with_waits_at_once_on_several_threads`, on Windows only:
 

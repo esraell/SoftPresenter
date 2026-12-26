@@ -262,8 +262,13 @@ impl super::Device {
     // Blocks until the dedicated present queue is finished with all of its work.
     //
     // Once this method completes, the surface is able to be resized or deleted.
-    pub(super) unsafe fn wait_for_present_queue_idle(&self) -> Result<(), crate::DeviceError> {
-        unsafe { self.idler.wait(&self.present_queue) }
+    //
+    // SoftPresenter: waits `most` at most, and says whether it is.
+    pub(super) unsafe fn wait_for_present_queue_idle(
+        &self,
+        most: Duration,
+    ) -> Result<bool, crate::DeviceError> {
+        unsafe { self.idler.wait(&self.present_queue, most) }
     }
 
     /// When generating the vertex shader, the fragment stage must be passed if it exists!
