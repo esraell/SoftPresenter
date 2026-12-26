@@ -673,6 +673,8 @@ function remoteLoadVisible() {
   for (const d of decks()) { const so = d.song; if (so && !so.loaded && !REMOTE.loading.has(so.id) && !REMOTE.queue.some(x => x.id === so.id)) REMOTE.queue.push({ id: so.id, tries: 0 }); }
   remotePump();
 }
+// One that waited outside the queue goes back into it, unless a drawing in the meantime has put it there already.
+function remoteAgain(job) { if (!REMOTE.loading.has(job.id) && !REMOTE.queue.some(x => x.id === job.id)) REMOTE.queue.push(job); remotePump(); }
 function remotePump() {
   while (REMOTE.loading.size < 2 && REMOTE.queue.length) {
     const now = Date.now(); REMOTE.readLeft = Math.min(READS_AT_ONCE, (REMOTE.readLeft === undefined ? READS_AT_ONCE : REMOTE.readLeft) + (now - (REMOTE.readAt || now)) * READS_A_SECOND / 1000); REMOTE.readAt = now;
@@ -695,8 +697,8 @@ function remotePump() {
         if (now) { now.slides = slides; now.loaded = true; }
         const was = JSON.stringify(state.live); deckCache = null; remoteLive();
         if (!as || JSON.stringify(state.live) !== was) render(); else if (state.mode === 'show' && state.src.type === 'lib') renderShowLeft();      // the slides that stand there already: nothing is drawn anew
-      } else if (r.code === 'rate_limited' && REMOTE.on) setTimeout(() => { REMOTE.queue.push(job); remotePump(); }, READ_REFUSED);      // refused for the rate: not a try lost
-      else if (job.tries < 3 && REMOTE.on) setTimeout(() => { REMOTE.queue.push({ ...job, tries: job.tries + 1 }); remotePump(); }, 800 * (job.tries + 1));
+      } else if (r.code === 'rate_limited' && REMOTE.on) setTimeout(() => remoteAgain(job), READ_REFUSED);      // refused for the rate: not a try lost
+      else if (job.tries < 3 && REMOTE.on) setTimeout(() => remoteAgain({ ...job, tries: job.tries + 1 }), 800 * (job.tries + 1));
       remotePump();
     });
   }
