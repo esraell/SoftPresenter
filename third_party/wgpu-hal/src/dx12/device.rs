@@ -206,7 +206,10 @@ impl super::Device {
         Ok(super::Device {
             raw: raw.clone(),
             present_queue,
-            idler: super::Idler { fence: idle_fence },
+            idler: super::Idler {
+                fence: idle_fence,
+                asked: Mutex::new(0),
+            },
             features,
             shared: Arc::new(shared),
             rtv_pool: Arc::new(Mutex::new(rtv_pool)),
@@ -260,20 +263,7 @@ impl super::Device {
     //
     // Once this method completes, the surface is able to be resized or deleted.
     pub(super) unsafe fn wait_for_present_queue_idle(&self) -> Result<(), crate::DeviceError> {
-        let cur_value = unsafe { self.idler.fence.GetCompletedValue() };
-        if cur_value == !0 {
-            return Err(crate::DeviceError::Lost);
-        }
-
-        let event = Event::create(false, false)?;
-
-        let value = cur_value + 1;
-        unsafe { self.present_queue.Signal(&self.idler.fence, value) }
-            .into_device_result("Signal")?;
-        let hr = unsafe { self.idler.fence.SetEventOnCompletion(value, event.0) };
-        hr.into_device_result("Set event")?;
-        unsafe { Threading::WaitForSingleObject(event.0, Threading::INFINITE) };
-        Ok(())
+        unsafe { self.idler.wait(&self.present_queue) }
     }
 
     /// When generating the vertex shader, the fragment stage must be passed if it exists!

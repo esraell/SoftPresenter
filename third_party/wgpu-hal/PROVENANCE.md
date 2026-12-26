@@ -233,6 +233,24 @@ the lock is here, and it isn't held while a swapchain is made or let go, as thei
 are for their change: this smaller one was not run on an NVIDIA card. The change adds no `unsafe`.
 It goes with wgpu 31.0.0 or later.
 
+## Waits for the queue to come idle (DirectX 12)
+
+- **`src/dx12/mod.rs`, `device.rs`:** as a surface is set up or let go, the published crate has the
+  queue signal a fence and waits for it. The value is the fence's own plus one, read and signalled
+  with no lock, on one fence for all surfaces of a device. With three such waits at once the fence
+  can be set back to a value it had passed, and the wait that asks only then to be told of the next
+  one never ends. Now each wait has a value of its own, and they are asked for in order, under a
+  lock held for that alone (`Idler::wait`). (What the published crate calls the present queue is
+  the device's one queue, so this waits for all drawing handed over before it.)
+
+Read in the code, not met in use. wgpu's pull request 10675 (above) has a lock in wgpu-core around
+the whole of it, for a milder outcome of the same numbers: a wait that ends too early. Tested by
+`the_fence_never_goes_back_with_waits_at_once_on_several_threads`, on Windows only:
+
+    cargo test --manifest-path third_party/wgpu-hal/Cargo.toml --target-dir target/wgpu-hal --lib --features dx12 idler_tests
+
+It goes with wgpu 31.0.0 or later.
+
 ## A picture in hand when the device is lost (Vulkan)
 
 - **`src/vulkan/swapchain/native.rs`:** a surface let go while one of its pictures is taken and not

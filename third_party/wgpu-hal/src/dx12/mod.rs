@@ -754,6 +754,41 @@ impl Drop for Event {
 /// Helper structure for waiting for GPU.
 struct Idler {
     fence: Direct3D12::ID3D12Fence,
+    /// SoftPresenter: the last value the queue was asked to signal, held while the next is asked
+    /// for (see `Idler::wait`).
+    asked: Mutex<crate::FenceValue>,
+}
+
+impl Idler {
+    /// Blocks until `queue` is finished with all the work it has now.
+    ///
+    /// SoftPresenter: each wait has a value of its own, and the queue is asked for them in order.
+    /// The published crate waits for the fence's value now and one more, for every surface of the
+    /// device on this one fence and with no lock. Of waits at once on several threads, one can then
+    /// have the fence set back to a value it had passed, and another, asking only then to be told of
+    /// the higher one, is never told.
+    unsafe fn wait(
+        &self,
+        queue: &Direct3D12::ID3D12CommandQueue,
+    ) -> Result<(), crate::DeviceError> {
+        if unsafe { self.fence.GetCompletedValue() } == !0 {
+            return Err(crate::DeviceError::Lost);
+        }
+
+        let event = Event::create(false, false)?;
+
+        let value = {
+            let mut asked = self.asked.lock();
+            let value = *asked + 1;
+            unsafe { queue.Signal(&self.fence, value) }.into_device_result("Signal")?;
+            *asked = value;
+            value
+        };
+        unsafe { self.fence.SetEventOnCompletion(value, event.0) }
+            .into_device_result("Set event")?;
+        unsafe { Threading::WaitForSingleObject(event.0, Threading::INFINITE) };
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1946,4 +1981,48 @@ pub enum ShaderModel {
     V6_7,
     V6_8,
     V6_9,
+}
+
+#[cfg(test)]
+mod idler_tests {
+    use super::*;
+
+    /// A queue and an idler on the computer's first graphics (Windows' software drawing where it
+    /// has none).
+    fn made() -> (Direct3D12::ID3D12Device, Direct3D12::ID3D12CommandQueue, Idler) {
+        unsafe {
+            let mut device: Option<Direct3D12::ID3D12Device> = None;
+            Direct3D12::D3D12CreateDevice(None, Direct3D::D3D_FEATURE_LEVEL_11_0, &mut device)
+                .expect("a device");
+            let device = device.expect("a device");
+            let queue = device
+                .CreateCommandQueue(&Direct3D12::D3D12_COMMAND_QUEUE_DESC::default())
+                .expect("a queue");
+            let fence = device
+                .CreateFence(0, Direct3D12::D3D12_FENCE_FLAG_NONE)
+                .expect("a fence");
+            let asked = Mutex::new(0);
+            (device, queue, Idler { fence, asked })
+        }
+    }
+
+    /// The fence never goes back: a wait that asks to be told of a value the fence had passed, and
+    /// has gone back from, is never told. With the published crate's numbers it does go back.
+    #[test]
+    fn the_fence_never_goes_back_with_waits_at_once_on_several_threads() {
+        let (_device, queue, idler) = made();
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    let mut seen = 0;
+                    for _ in 0..5000 {
+                        assert_eq!(unsafe { idler.wait(&queue) }, Ok(()));
+                        let now = unsafe { idler.fence.GetCompletedValue() };
+                        assert!(now >= seen, "the fence went back from {seen} to {now}");
+                        seen = now;
+                    }
+                });
+            }
+        });
+    }
 }
