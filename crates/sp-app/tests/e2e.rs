@@ -29329,10 +29329,15 @@ fn a_video_plays_on_as_its_copy_takes_over() {
     let Some(run) = Run::new(name) else { return };
     let Some(video) = video_of_length(&run, name, "Loop.mkv", 8) else { return };
     let size = std::fs::metadata(&video).expect("the video").len();
-    // Testing aid: SOFTPRESENTER_SLOW_FILES waits between the copy's last piece and its new name.
-    let copy = run.start(&[("SOFTPRESENTER_SLOW_FILES", "5000")]);
+    // Added in a run of its own: one just added is shown once its small picture has been read, and the
+    // testing aid below holds that up too.
+    let copy = run.start(&[]);
     copy.ok(&["media", "add", &video.to_string_lossy()]);
     copy.ok(&["media", "set", "1", "loop=on"]);
+    copy.quit().assert_clean(&run);
+    // Testing aid: SOFTPRESENTER_SLOW_FILES waits between the copy's last piece and its new name. (Before
+    // the last piece a video on the screens holds the copy.)
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_FILES", "5000")]);
     std::thread::scope(|scope| {
         scope.spawn(|| run.sp(&["media", "copy", "1"]));
         wait_for(&run, "all of it written", &|| {
