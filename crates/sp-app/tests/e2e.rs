@@ -5884,7 +5884,7 @@ fn saved_fit(run: &Run, file: &str) -> String {
     let text = std::fs::read_to_string(run.data.join("media.json")).unwrap_or_default();
     let list: Value = serde_json::from_str(&text).unwrap_or_default();
     let entries = list["entries"].as_array().cloned().unwrap_or_default();
-    let named = |entry: &&Value| entry["path"].as_str().is_some_and(|path| path.ends_with(file));
+    let named = |entry: &&Value| entry["path"].as_str().is_some_and(|path| path.replace('\\', "/").ends_with(file));
     let Some(entry) = entries.iter().find(named) else { return String::new() };
     if entry["fit_by_shape"] == true {
         return "undecided".to_owned();
@@ -6868,6 +6868,10 @@ fn a_library_of_100_videos_is_checked_quietly_and_told_of_in_one_notice() {
             } else {
                 std::fs::copy(&good, &path).expect("a video");
             }
+            // A file of this moment may still be being copied, and is told of by itself, later.
+            let hour_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
+            let file = std::fs::File::options().write(true).open(&path).expect("the video again");
+            file.set_modified(hour_ago).expect("its time set");
             serde_json::json!({ "path": path })
         })
         .collect();
