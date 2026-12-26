@@ -15271,6 +15271,11 @@ mod tests {
             println!("SKIPPED: {source}: the renderer paints every picture here");
             return None;
         }
+        // On a busy computer that draws in software a drawing can take seconds, and rightly no slide
+        // is kept then: its painting is given up after the usual wait, and an input that gave its
+        // last picture over two seconds ago has stopped. So here the painter waits longer, and the
+        // input gives a picture as a new one between the two drawings.
+        output.painter.wait_at_most(Some(Duration::from_secs(60)));
         output.targets = vec![screen_that_refuses(&device, "Hall", [])];
         output.look = sp_model::Transition::of(sp_model::TransitionKind::Cut);
         output.frame.enabled = true;
@@ -15278,6 +15283,8 @@ mod tests {
         output.frame.slide = Some(slide_saying("Morning light"));
         input_gives(source, 10);
         output.draw(true);
+        sp_render::forget_ndi(source);
+        input_gives(source, 10);
         output.draw_with(false, Which::Moving);
         assert_eq!(output.steady.len(), 1, "the slide is kept");
         Some((output, device))
