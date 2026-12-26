@@ -1494,6 +1494,7 @@ const voxReady = () => DOC.voxlive.connected && DOC.voxlive.screens.length > 0;
 
 const canMake = () => !onApp() || atBox();      // a new presentation: at a Room box a page may make one, elsewhere it is done at the computer and the key isn't there
 function renderShowLeft() {
+  if (typeof phPageDraw === 'function' && phPageDraw()) return;      // the phone: one item open, on its own page
   if (waits(renderShowLeft)) return;
   const f = state.filter.trim().toLowerCase(), hit = t => !f || t.toLowerCase().includes(f);
   const dots = (kind, id) => !hasMenu(kind) ? '' : html`<button class="iconbtn sh-dots" data-a="menu:${kind},${id}" aria-label="More">${I.more}</button>`;
@@ -1529,8 +1530,8 @@ function renderShowLeft() {
       n++; if (!hit(d.title)) return '';
       const live = state.live && state.live.deck === d.key && !!state.on, ver = d.item && d.item.version && byId(DOC.versions, d.item.version);
       return html`<div class="item ${live ? 'live' : ''} ${state.dropped === d.key ? 'dropped' : ''} ${d.kind === 'missing' || (d.kind === 'media' && !d.media) ? 'gone' : ''}"><button class="rowbtn ${rowCls}" data-a="openItem:${d.key}" data-m="item:${d.key}" draggable="true" data-drag="item:${d.key}">
-        <span class="num mono">${two(n)}${ver ? html`<i class="sh-vbadge ${verLive(d) ? 'on' : ''}" title="Shows with the ${ver.name} version">${I.theme}</i>` : ''}</span><span class="t"><span class="tt">${d.title}</span>${d.slot ? html`<i class="sh-slot">${d.slot}</i>` : ''}${d.kind === 'missing' ? html` <i class="sh-slot">missing</i>` : ''}${document.body.classList.contains('pn') ? html`<i class="pn-tag"></i>` : ''}</span>
-        ${ic[d.kind] ? html`<span class="ico" title="${{ passage: 'A Bible passage', media: d.media && !d.media.video ? 'A picture' : 'A video', mediaPlaylist: 'A media playlist, played in turn', placeholder: 'An empty place' }[d.kind]}">${d.kind === 'media' && d.media && !d.media.video && ic.picture || ic[d.kind]}</span>` : ''}${itemMore(d.key)}</button>${typeof phShowKey === 'function' ? [phShowKey(d), phLines(d)] : ''}</div>`;
+        <span class="num mono">${two(n)}${ver ? html`<i class="sh-vbadge ${verLive(d) ? 'on' : ''}" title="Shows with the ${ver.name} version">${I.theme}</i>` : ''}</span><span class="t"><span class="tt">${d.title}</span>${d.slot ? html`<i class="sh-slot">${d.slot}</i>` : ''}${d.kind === 'missing' ? html` <i class="sh-slot">missing</i>` : ''}</span>
+        ${ic[d.kind] ? html`<span class="ico" title="${{ passage: 'A Bible passage', media: d.media && !d.media.video ? 'A picture' : 'A video', mediaPlaylist: 'A media playlist, played in turn', placeholder: 'An empty place' }[d.kind]}">${d.kind === 'media' && d.media && !d.media.video && ic.picture || ic[d.kind]}</span>` : ''}${itemMore(d.key)}${phRowEnd(d)}</button></div>`;
     });
     add = hasMenu('addItem') ? html`<button class="btn sh-add" data-a="menu:addItem">${I.plus} Add to playlist</button>` : '';
   } else if (state.src.type === 'lib') {
@@ -1538,13 +1539,13 @@ function renderShowLeft() {
     if (order === 'az') listed.sort((a, b) => a.title.localeCompare(b.title, undefined, { numeric: true, sensitivity: 'base' })); const count = s => s.loaded === false ? 0 : s.slides.length; if (order === 'slides') listed.sort((a, b) => count(b) - count(a));
     const inLib = id => (DOC.libraries.find(l => l.songs.includes(id)) || {}).name;
     rows = listed.length ? listed.map(s =>
-      html`<div class="item ${state.live && state.live.deck === 'lib-' + s.id && state.on ? 'live' : ''}"><button class="rowbtn ${state.openSong === s.id ? 'on' : ''} ${state.songPick.includes(s.id) ? 'pickd' : ''}" data-a="openSong:${s.id}" data-m="song:${s.id}" draggable="true" data-drag="song:${s.id}"><span class="ico">${I.song}</span><span class="t"><span class="tt">${s.title}</span>${state.changedOutside === s.id ? html`<i class="sh-slot sh-chg">changed</i>` : ''}${state.src.id === 'all' && inLib(s.id) ? html`<i class="sh-slot">${inLib(s.id)}</i>` : ''}</span><span class="meta mono">${count(s) || ''}</span>${hasMenu('song') ? html`<span class="sh-rowmore" data-a="menu:song,${s.id}" title="More">${I.more}</span>` : ''}</button></div>`)
+      html`<div class="item ${state.live && state.live.deck === 'lib-' + s.id && state.on ? 'live' : ''}"><button class="rowbtn ${state.openSong === s.id ? 'on' : ''} ${state.songPick.includes(s.id) ? 'pickd' : ''}" data-a="openSong:${s.id}" data-m="song:${s.id}" draggable="true" data-drag="song:${s.id}"><span class="ico">${I.song}</span><span class="t"><span class="tt">${s.title}</span>${state.changedOutside === s.id ? html`<i class="sh-slot sh-chg">changed</i>` : ''}${state.src.id === 'all' && inLib(s.id) ? html`<i class="sh-slot">${inLib(s.id)}</i>` : ''}</span><span class="meta mono">${count(s) || ''}</span>${hasMenu('song') ? html`<span class="sh-rowmore" data-a="menu:song,${s.id}" title="More">${I.more}</span>` : ''}${phRowEnd(null)}</button></div>`)
       : html`<div class="sh-none">${f ? 'No songs match' : 'No songs here yet. Make one, import some, or drag songs onto this library’s name.'}</div>`;
     add = html`<div class="sh-order"><span class="cap">Order</span>${seg([['listed', 'As listed'], ['az', 'A–Z'], ['slides', 'Longest']], order, 'songOrder')}</div>${canMake() ? html`<button class="btn sh-add" data-a="newSong" title="New Song or New Slides: from words, blank slides or files">${I.plus} New</button>` : ''}`;
   } else if (state.src.type === 'cat') ({ rows, add } = catLeft(hit));
   else rows = html`<div class="sh-none">The church’s VoxLive screens, one slide each. Click one to put its live captions on the screens.</div>`;
   put('left', html`<div class="sect items"><div class="sect-h"><span class="cap">${state.src.type === 'pl' ? 'Playlist' : state.src.type === 'vox' ? 'Integration' : state.src.type === 'cat' ? 'Song catalog' : 'Library'}</span>${hasMenu('importMenu') ? html`<button class="iconbtn" data-a="menu:importMenu" title="Import songs or slides">${svg('M6.500 2v6.500M4 6l2.500 2.500L9 6M2.500 10.500h8')}</button>` : ''}</div>
-    <button class="plbtn ${state.srcMenu ? 'open' : ''}" data-a="srcMenu" title="Choose a library or playlist (${keyText('⌘P')})"><i class="sh-kind ${state.src.type === 'pl' ? 'pl' : state.src.type === 'cat' ? 'cat' : 'lib'}">${state.src.type === 'pl' ? I.playlist : state.src.type === 'cat' ? I.catalog : I.library}</i><span>${srcName()}</span><span class="chev">${I.chev}</span></button>${panel}${rows}</div>
+    <button class="plbtn ${state.srcMenu ? 'open' : ''}" data-a="srcMenu" title="Choose a library or playlist (${keyText('⌘P')})"><i class="sh-kind ${state.src.type === 'pl' ? 'pl' : state.src.type === 'cat' ? 'cat' : 'lib'}">${state.src.type === 'pl' ? I.playlist : state.src.type === 'cat' ? I.catalog : I.library}</i><span>${srcName()}</span><span class="chev">${I.chev}</span>${phLinesHere() ? html`<i class="pn-key pn-chg" data-say>Change</i>` : ''}</button>${panel}${rows}</div>
     <div class="sh-foot">${add}<input class="search" placeholder="Filter" data-i="filter" value="${state.filter}"></div>`);
   fitTitles(document.getElementById('left'));
 }
@@ -1628,13 +1629,13 @@ A.openItem = ([id, how], _el, ev) => {      // opening an item only brings it in
   if (ev && (ev.metaKey || ev.ctrlKey)) { const p = itemSel(); state.itemPick = p.includes(id) ? p.filter(x => x !== id) : [...p, id]; state.itemAnchor = id; return renderShowLeft(); }
   if (ev && ev.shiftKey) { state.itemPick = itemRange(state.itemAnchor || state.openItem || id, id); state.itemCursor = id; return renderShowLeft(); }
   state.itemPick = [id]; state.itemAnchor = state.itemCursor = id; state.mediaPick = [];
-  state.openItem = id; chosen(); state.picked = { deck: null, set: [] }; if (how === 'key') cueFirst(id); document.body.classList.remove('nav-open'); if (state.phTab === 'playlist' && !phLinesHere()) phGo('slides'); render();      // the phone's new Service opens an item where it stands (phone-service.js)
+  state.openItem = id; chosen(); state.picked = { deck: null, set: [] }; if (how === 'key') cueFirst(id); document.body.classList.remove('nav-open'); if (state.phTab === 'playlist' && !phLinesHere()) phGo('slides'); render();      // the phone opens it on a page of its own (phone-service.js)
   scrollToDeck(id); const el = $('deck-' + id); if (el) { el.classList.add('opened'); setTimeout(() => el.classList.remove('opened'), 1400); }
 };
 A.openSong = ([id], el, ev) => {
   if (ev && (ev.metaKey || ev.ctrlKey)) { state.songPick.includes(id) ? state.songPick.splice(state.songPick.indexOf(id), 1) : state.songPick.push(id); return renderShowLeft(); }
   if (ev && ev.shiftKey) { const list = librarySongs().map(s => s.id), a = list.indexOf(state.openSong), b = list.indexOf(id); state.songPick = list.slice(Math.min(a, b), Math.max(a, b) + 1); return renderShowLeft(); }
-  state.songPick = []; state.openSong = id; chosen(); state.picked = { deck: null, set: [] }; deckCache = null; if (el === 'key') cueFirst('lib-' + id); if (state.phTab === 'playlist' && typeof phGo === 'function') phGo('slides'); render();      // on the phone a library's song opens its slides, as a service's item does
+  state.songPick = []; state.openSong = id; chosen(); state.picked = { deck: null, set: [] }; deckCache = null; if (el === 'key') cueFirst('lib-' + id); if (state.phTab === 'playlist' && !phLinesHere()) phGo('slides'); render();      // on the phone a library's song opens its slides, as a service's item does
 };
 A.newLibrary = () => ask('New library', 'Name', '', v => mutate(() => { const l = { id: newId('lib'), name: v, songs: [] }; DOC.libraries.push(l); state.src = { type: 'lib', id: l.id }; state.srcMenu = false; }), { placeholder: 'Christmas' });
 /* ───────── what is done to the playlists ───────── */
@@ -2493,7 +2494,7 @@ function renderRight() {
   // Next, Previous and the bar on a narrow screen too: with a mouse, a key replaced while it is held gets no click at all
   if (!$('transport').firstElementChild) put('transport', html`<button class="tbtn" data-a="step:-1">${I.prev} Previous</button><button class="tbtn nextbtn" data-a="step:1">Next ${I.next}</button>`);
   { const bar = $('mobilebar'), phone = document.body.classList.contains('ph2'), here = phNavOf(state.phTab || PH_HOME);      // on the phone Clear All is on the Screen tab (phLiveDraw), not between the two keys a thumb hits most
-    if (!bar.firstElementChild) put(bar, html`<div class="ph-nav" role="tablist">${PH_TABS.map(([k, nm]) => html`<button role="tab" data-a="phTab:${k}">${nm}</button>`)}</div><button class="pn-now" id="phNow" data-a="phDetails"></button><button class="tbtn" data-a="step:-1">${I.prev} Prev</button><button class="tbtn clr" data-a="clear:all">Clear All</button><button class="tbtn nextbtn" data-a="step:1">Next ${I.next}</button>`);
+    if (!bar.firstElementChild) put(bar, html`<div class="ph-nav" role="tablist">${PH_TABS.map(([k, nm]) => html`<button role="tab" data-a="phTab:${k}">${nm}</button>`)}</div><button class="tbtn" data-a="step:-1">${I.prev} Prev</button><button class="tbtn clr" data-a="clear:all">Clear All</button><button class="tbtn nextbtn" data-a="step:1"><span class="pn-nn">Next ${I.next}</span><span class="pn-nw" id="pnNext"></span></button>`);
     PH_TABS.forEach(([k], n) => { const t = bar.firstElementChild.children[n]; t.classList.toggle('on', k === here); t.setAttribute('aria-selected', String(k === here)); });
     bar.querySelector('.clr').classList.toggle('idle', !(on || state.stageMsg)); }
 
@@ -11043,7 +11044,7 @@ remoteWrap('step', (orig, dir, at = Date.now(), waited = false) => {
   // which isn't seen there. Asked again when a press that waited is let go; and since a clear may not have reached this page yet, the app
   // is told as well (--going-on), and refuses the press unless a slide is on screen when it comes. waited: pressed there and let go now, maybe after a change to Service.
   const four = phLinesHere(), here = phBHere(), bible = here || waited;      // the view of four places too: on its Bible place with nothing on screen Next starts nothing, for the Service's open item isn't seen there
-  if (bible && !state.on && !REMOTE.stepping) return here && dir > 0 ? refuse(phBHeld()) : undefined;
+  if (bible && !state.on && !REMOTE.stepping) return here && dir > 0 && !four ? refuse(phBHeld()) : undefined;
   const marked = cueHere(); followMarks(); 
   if (!bible && !state.on && (dir > 0 ? Date.now() < enterFrom : marked && !cueHere())) return render();      // the marked slide has gone just now, or is on its way up: Next waits as Enter does
   if (!bible && cueHere() && !state.on) { if (dir < 0) return moveCue(-1, true);
@@ -11690,7 +11691,7 @@ document.addEventListener('keydown', e => { const f = e.target.closest && e.targ
 let pressed = null;
 // Held on a key that switches something, Enter presses it once: each repeat would switch it back
 document.addEventListener('keydown', e => { const el = e.key === 'Enter' && e.repeat && e.target.closest && e.target.closest('[data-a]'); if (el && isSwitch(el.dataset.a)) e.preventDefault(); }, true);
-const PRESS_STEPS = new Set(['clear', 'step']), PRESS_SHOWS = new Set(['go', 'goAt', 'arrGo', 'media', 'playMp', 'brVerse', 'bnShow', 'phBShow', 'phShowItem', 'phShowMedia', 'phSongShow', 'phBTap', 'phBVerse', 'pickSongRow', 'vox', 'macro', 'message', 'messageQuick', 'stageMsg', 'prop', 'timer', 'out', 'test',
+const PRESS_STEPS = new Set(['clear', 'step']), PRESS_SHOWS = new Set(['go', 'goAt', 'arrGo', 'media', 'playMp', 'brVerse', 'bnShow', 'phBShow', 'phShowMedia', 'phSongShow', 'phBTap', 'phBVerse', 'pickSongRow', 'vox', 'macro', 'message', 'messageQuick', 'stageMsg', 'prop', 'timer', 'out', 'test',
   'identify', 'video', 'annVideo', 'audio', 'remoteAnswer', 'sheetBtn', 'menuPick']);
 const pressPic = el => { const i = el.querySelector('img'); return i ? i.getAttribute('src') : ''; };
 // data-ref: what a key is of, where two can read alike or its name is only its place in a list (a verse's reference, a slide's id, the video that is on)
@@ -11821,8 +11822,8 @@ const roomLoginAt = () => REMOTE_MODE === 'app' ? '/login' : 'login.html';
 const PH_TABS = PH3 ? [['playlist', 'Service'], ['bible', 'Bible'], ['media', 'Media'], ['live', 'More']] : [['slides', 'Slides'], ['playlist', 'Playlist'], ['media', 'Media'], ['live', 'Live']];
 const phNavOf = t => document.body.classList.contains('ph-set') ? 'live' : PH3 && (t === 'slides' || t === 'import') ? 'playlist' : t;
 const PH_HOME = PH3 ? 'playlist' : 'slides';
-const phGo = t => { if (t !== 'slides' && typeof phWordsOff === 'function') phWordsOff(); requestAnimationFrame(() => { if (typeof phFree === 'function') phFree(); }); state.phTab = t; document.body.dataset.ph = t; phBDim(); document.body.classList.remove('nav-open'); for (const b of document.querySelectorAll('.ph-nav button')) { const on = b.dataset.a === 'phTab:' + phNavOf(t); b.classList.toggle('on', on); b.setAttribute('aria-selected', String(on)); } };
-A.phTab = ([t]) => { if (document.body.classList.contains('ph-set')) phSetLeave(); if (t === 'bible') return A.phBible(); if (t === 'live' && (state.phSec || state.pnDetails)) { state.phSec = null; state.pnDetails = false; renderRight(); }      /* More always opens at its start, whatever was open in it before */ if (t === 'playlist') phFindLeave(); phGo(t); if (t === 'playlist') phFindBack(); };
+const phGo = t => { if (t !== 'slides' && typeof phWordsOff === 'function') phWordsOff(); requestAnimationFrame(() => { if (typeof phFree === 'function') phFree(); }); state.phTab = t; document.body.dataset.ph = t; phBDim(); if (typeof phNextDraw === 'function') phNextDraw(); document.body.classList.remove('nav-open'); for (const b of document.querySelectorAll('.ph-nav button')) { const on = b.dataset.a === 'phTab:' + phNavOf(t); b.classList.toggle('on', on); b.setAttribute('aria-selected', String(on)); } };
+A.phTab = ([t]) => { if (document.body.classList.contains('ph-set')) phSetLeave(); if (t === 'bible') return A.phBible(); if (t === 'live' && state.phSec) { state.phSec = null; renderRight(); }      /* More always opens at its start, whatever was open in it before */ if (t === 'playlist') phFindLeave(); phGo(t); if (t === 'playlist') phFindBack(); };
 // Find a Song, on Service under the playlist's name (the owner, 24 December: what the magnifying glass does wasn't seen): the search box, with the
 // keyboard up. ‹ Service leaves it, and brings back the list it was opened over, at the same place, also from the song it opened,
 // which may have put All Songs there. A list chosen meanwhile is what the person wants, and stays.
@@ -12003,7 +12004,7 @@ const phBLooks = () => { const w = phBR().want; return w && !w.tap ? w : null; }
 const phBTell = (w, found) => { const show = w && w.show; if (!show) return; w.show = null; show(found); }, phBDrop = () => phBTell(phBR().want, false);
 function phBAsk(ref, again = '', words = false, show = null, tap = false) {
   if (again && $('hint')) $('hint').classList.remove('on');      // said on the page itself, not over the tabs as well
-  brNow.clicked = brNow.asked = null; phBDrop(); const m = phBR(), w = m.want = { ref, again, words, show, tap }; m.why = ''; if (!tap) { m.ring = ''; phBSet(ref); } phBRedraw();      // the field keeps the keyboard until something is found: in a look-up that fails, ← then moves in what was typed and not on the screens
+  brNow.clicked = brNow.asked = null; phBDrop(); phBR().books = null; const m = phBR(), w = m.want = { ref, again, words, show, tap }; m.why = ''; if (!tap) { m.ring = ''; phBSet(ref); } phBRedraw();      // the field keeps the keyboard until something is found: in a look-up that fails, ← then moves in what was typed and not on the screens
   setTimeout(() => { if (m.want !== w) return; m.want = null; phBTell(w, false); if (w.tap) refuse(NO_ANSWER_SAID); else phBSay(m, NO_ANSWER_SAID); phBRedraw(); }, NO_ANSWER);      // of a verse tapped it is said by the finger: the page's top may be far up
   phBSend(m);
 }
@@ -12090,22 +12091,23 @@ function phBibleRemoteDraw() {
   const key = box.querySelector('[data-a="phBLook"]'), looks = phBLooks(), looking = !!looks, says = looking ? 'Looking…' : 'Look Up';
   key.disabled = looking && phBTyped() === looks.ref; if (key.said !== says) { key.said = says; key.textContent = says; }
   const other = !!f && phBTyped() !== f.passage;
-  phBPart('phBHead', [m.why, f && [f.passage, f.bibles], other], () => [m.why ? html`<p class="ph-b-why" role="status">${m.why}</p>` : '',
+  if (phLinesHere()) phBPart('phBHead', [4, m.why, f && [f.passage, f.bibles], other, m.books], () => [m.why ? html`<p class="ph-b-why" role="status">${m.why}</p>` : '',
+    html`<div class="pn-ph">${m.books ? html`<button class="pn-back" data-a="pnBooks:shut">${I.prev}<span>Bible</span></button>` : f && other ? html`<button class="pn-back" data-a="phBAgain">${I.prev}<span class="rm-content">${f.passage}</span></button>` : f ? html`<b><span class="rm-content">${f.passage}</span> <small class="rm-content">${f.bibles.map(b => String(b).toUpperCase()).join(' · ')}</small></b>` : html`<b>Bible</b>`}${m.books ? '' : html`<button class="pn-key" data-a="pnBooks">Books</button>`}</div>`]);
+  else phBPart('phBHead', [m.why, f && [f.passage, f.bibles], other], () => [m.why ? html`<p class="ph-b-why" role="status">${m.why}</p>` : '',
     f ? other ? html`<button class="ph-b-up" data-a="phBAgain"><b class="rm-content">${f.passage}</b><span>Open Again</span></button>`
       : html`<button class="ph-b-up" data-a="phBBack">${I.prev}<span class="ph-b-back">Bible</span><span class="ph-b-name"><b class="rm-content">${f.passage}</b><span class="rm-content">${f.bibles.map(b => String(b).toUpperCase()).join(' · ')}</span></span></button>` : '']);
   const high = $('phBHead').offsetHeight; if (m.headed !== undefined && m.headed !== high) m.shifted = Date.now(); m.headed = high;
   const up = phBUp(), rows = f ? phBRows(f) : [], may = phBMay(), one = brOneClick(), said = r => r.slides.some(sl => sl.words === up), exact = !!up && rows.some(said), on = exact ? said : brOn, listed = rows.some(on);      // by its reference too, where two verses read alike
   if (m.ring && up !== m.ringUp && rows.some(r => on(r) && brRef(r, r) === m.ring)) m.ring = '';      // up since, from anywhere: its ring is spent
-  // The four-place view marks the verse Next goes to as the Service marks its line; one that is not in the passage looked up is named in one line under the list
-  const four = phLinesHere(), nx0 = four ? phBNext() : null, nxAt = nx0 && !nx0.end ? rows.findIndex(r => brRef(r, r) === nx0.name) : -1;
-  m.listed = f; phBPart('phBMid', f ? [f.slides, up, m.ring, may, four && nx0 && [nx0.name, nx0.end, nxAt]] : m.recent, () => f
-    ? html`<div class="ph-b-vs">${rows.map((row, n) => { const says = html`${n === nxAt ? html`<em class="pn-vtag">Next</em>` : ''}<i class="rm-content">${row.label}</i><span class="rm-content">${phBLines(row).map(t => html`<span class="ph-b-line ${phBIsRef(t) ? 'ref' : ''}">${t}</span>`)}</span>`, cls = `ph-b-v ph-b-v-read ${on(row) ? 'live' : ''} ${n === nxAt ? 'pn-nxv' : ''} ${m.ring && brRef(row, row) === m.ring ? 'cued' : ''}`;
-      return may ? html`<button class="${cls}" data-a="phBTap:${n}" data-ref="${brRef(row, row)}">${says}</button>` : html`<div class="${cls}">${says}</div>`; })}${four && nx0 && !nx0.end && nxAt < 0 ? html`<p class="ph-b-next pn-nxout">${phBNextSays({ ...nx0, words: '' })}</p>` : ''}</div>`
+    const four = phLinesHere(), books = four && !!m.books;
+  m.listed = books ? null : f; phBPart('phBMid', books ? ['books', m.books, UI.lang] : f ? [f.slides, up, m.ring, may] : m.recent, () => books ? phBBooksHtml(m.books) : f
+    ? html`<div class="ph-b-vs">${rows.map((row, n) => { const says = html`<i class="rm-content">${row.label}</i><span class="rm-content">${phBLines(row).map(t => html`<span class="ph-b-line ${phBIsRef(t) ? 'ref' : ''}">${t}</span>`)}</span>`, cls = `ph-b-v ph-b-v-read ${on(row) ? 'live' : ''} ${m.ring && brRef(row, row) === m.ring ? 'cued' : ''}`;
+      return may ? html`<button class="${cls}" data-a="phBTap:${n}" data-ref="${brRef(row, row)}">${says}</button>` : html`<div class="${cls}">${says}</div>`; })}</div>`
     : html`<p class="ph-b-note">Type a book, a chapter and a verse in any of the app’s languages, such as John 3:16 or Johannes 3,16. The verses come in the translations chosen at the computer.</p>
       ${m.recent.length ? html`<div class="ph-b-recent"><span class="cap">Looked up</span>${m.recent.map((r, n) => html`<button class="ph-row-key" data-a="phBLook:${n}" data-ref="${r.ref}"><span class="rm-content">${r.passage}</span>${I.next}</button>`)}</div>` : ''}`);
   // Show puts up the passage from its first verse, and is there until one of the verses listed is on the screens: Next goes on from it then
-  const nx = phBNext(), ready = phBReady() && may && !listed && !(phLinesHere() && one && rows.length < 2);      // the phone: one verse found is shown by its tap; the key is for a range
-  if (four) phBPart('phBNext', [!!f && may, one, 4], () => f && may && !one ? html`<p class="ph-b-note">Tap a verse, then tap it again to show it.</p>` : '');      /* where one tap shows a verse the list needs no words; the next verse is marked in it */
+  const nx = phBNext(), ready = !four && phBReady() && may && !listed;      // the phone: a verse goes up by its own tap
+  if (four) phBPart('phBNext', [!!f && may && !books, one, 4], () => f && may && !one && !books ? html`<p class="ph-b-note">Tap a verse, then tap it again to show it.</p>` : '');      /* where one tap shows a verse the list needs no words */
   else phBPart('phBNext', [nx, !!f && may, one], () => [f && may ? html`<p class="ph-b-note">${one ? 'Tap a verse to show it.' : 'Tap a verse, then tap it again to show it.'}</p>` : '', nx ? html`<p class="ph-b-next">${phBNextSays(nx)}</p>` : '']);
   phBPart('phBShow', ready && f.passage, () => ready ? html`<button class="ph-b-show" data-a="phBShow"><b>Show</b><span class="rm-content">${f.passage}</span></button>` : '');
 }
@@ -12237,7 +12239,7 @@ function phRemoteDraw() {
   const a = on ? { lbl: on.group || '', title: on.title || '', words: on.hidden ? '' : slideWords(on.slide), hidden: !!on.hidden } : null;
   const openName = (decks().find(x => x.key === state.openItem) || {}).title || '';
   const verses = !!phBChapter();
-  phNowDraw(a, other, also); phSvcMarks(); phSvcFollow(); phMediaDraw(); phSongFollow();
+  phTopDraw(a); phSvcMarks(); phSvcFollow(); phMediaDraw(); phSongFollow();
   const sig = JSON.stringify([a, nx, other, also, openName, verses, typeof REMOTE === 'object' && REMOTE.on]);
   if (box.dataset.sig === sig) return; box.dataset.sig = sig;
   const end = nx && nx.end, far = nx && !nx.end && a && nx.title && nx.title !== a.title;
@@ -13170,37 +13172,58 @@ A.keychainRetry = () => { const left = state.keychain || []; keychainNote(left.l
 { const src = A.src; A.src = a => { const r = src(a); if (document.body.classList.contains('ph2') && matchMedia(PH_QUERY).matches && state.srcMenu) { state.srcMenu = false; render(); } return r; }; }
 
 /* ═════════ phone.js ═════════ */
-// The phone view's own parts, one function each. The frame is the same on every page: Find and the screens' keys at the top, the page,
-// then what is on screen, the four places, and Clear All, Prev and Next, which never move.
+// The phone view's own parts, one function each. The frame is the same on every page: the live picture at the top with the words and the
+// picture that are on, each with its Clear; the page; then Clear All, Prev and Next, and the four places. None of it ever moves.
+// One rule everywhere: a name with an arrow opens, and shows nothing; words and pictures go on the screens with the tap.
 
-// What is on screen, in a few words, over the places on every page. Drawn only when what it says changes. A tap on it opens Details:
-// each thing on the screens with its own Clear.
-function phNowDraw(a, other, also) {
-  phScreensDraw(); const el = $('phNow'); if (!el) return;
-  const m = state.message ? byId(DOC.messages, state.message) : null, msg = !a && !other ? m : null, beside = m && !msg ? m.text : ''; if (m) also = also.filter(w => w !== 'Messages');      // a message is shown by its words, alone or beside a slide
-  const th = phThen(); let key = $('phThen'); if (!key) { key = document.createElement('button'); key.id = 'phThen'; key.className = 'pn-show pn-thenkey'; key.hidden = true; el.after(key); put(key, html`Show`); }
-  if (key.hidden !== !th) key.hidden = !th; if (th && key.dataset.a !== th.a) key.dataset.a = th.a;      /* beside the card, not in it: the card is a key itself */
-  const sig = JSON.stringify([a, other, also, m && m.text, th]); if (el.dataset.sig === sig) return; el.dataset.sig = sig;
-  // A verse on screen is named by its own reference, the last line of its words, not by its chapter's
-  let ref = ''; if (a && a.words) { const lines = a.words.split('\n'); if (lines.length > 1 && phBIsRef(lines[lines.length - 1])) { ref = lines.pop(); a = { ...a, words: lines.join('\n'), lbl: ref, title: '' }; } }
-  el.classList.toggle('on', !!(a || other || msg));
-  put(el, html`<span class="cap">${a ? html`On screen${a.lbl ? html` · <span class="rm-content">${a.lbl}</span>` : ''}${a.title ? html` · <span class="rm-content">${a.title}</span>` : ''}${a.hidden ? html` · <span>words hidden</span>` : ''}`
-      : msg ? html`On screen · <span>Message</span>` : other ? 'On screen' : also.length ? 'No slide on screen' : 'Nothing on screen'}</span>
-    <div class="pn-words rm-content">${a ? a.words : msg ? msg.text : other}</div>
-    ${beside || also.length || th ? html`<span class="pn-also">${th ? html`<span class="pn-then"><span>Then</span>: <span class="rm-content">${th.title}</span></span>${beside || also.length ? ' · ' : ''}` : ''}${beside ? html`<span>Message</span>: <span class="rm-content">${beside}</span>${also.length ? ' · ' : ''}` : also.length ? html`<span>Also on screen:</span> ` : ''}${also.map((w, i) => html`${i ? ' · ' : ''}<span>${w}</span>`)}</span>` : ''}`);
+// The live picture is the page's one preview (#program .monitor): on the phone it stands in the top strip, on a wide window in its own place.
+function phTopPlace() {
+  const mon = $('monThumb') && $('monThumb').parentElement, here = phLinesHere(); if (!mon) return null;
+  let top = $('pnTop'); if (!top) { if (!here) return null; top = document.createElement('section'); top.id = 'pnTop'; top.className = 'pn-top'; document.body.prepend(top);
+    // drawn once, and then only what they say changes: a Clear key under a finger is never replaced
+    put(top, html`<div class="pn-up">${[['words', 'Words', 'slide'], ['pic', 'Picture', 'media']].map(([k, nm, layer]) => html`<div class="pn-r" id="pnUp-${k}"><div class="pn-rn"><small>${nm}</small><b></b></div><button class="pn-clr" data-a="clear:${layer}">Clear</button></div>`)}</div>`); }
+  if (here && mon.parentElement !== top) top.prepend(mon); else if (!here && mon.parentElement === top) $('pgHead').after(mon);
+  return here ? top : null;
 }
-
-const PN_FIND = 'Find a song or a verse';      // the phone's box is too narrow for the window's longer words
-// One key for the screens, with a lamp each: it opens the two switches. Switching one off asks first (A.out); on, it does not.
-function phScreensDraw() {
-  let k = $('pnScreens'); const home = document.querySelector('.top-right');
-  if (!k && home) { k = document.createElement('button'); k.id = 'pnScreens'; k.className = 'pn-screens'; k.dataset.a = 'menu:pnScreens'; k.setAttribute('aria-haspopup', 'menu'); home.append(k); put(k, html`<i class="led"></i><i class="led"></i><span>Screens</span>`); }
+PH_NARROW.addEventListener('change', () => { phTopPlace(); render(); });
+// A name in the strip: cut with dots at its end, never pushing its Clear
+function phUpRow(k, name, content, layer) {
+  const row = $('pnUp-' + k), b = row.querySelector('b'), sig = JSON.stringify([name, content]); row.classList.toggle('none', !name);
+  if (b.dataset.sig !== sig) { b.dataset.sig = sig; b.className = name && content ? 'rm-content' : ''; b.replaceChildren(name || 'None'); }
+  const key = row.querySelector('.pn-clr'); if (key.dataset.a !== 'clear:' + layer) key.dataset.a = 'clear:' + layer;
+}
+function phTopDraw(a) {
   { const f = $('find'); if (f && phLinesHere() && !f.dataset.pn) { f.dataset.pn = '1'; f.placeholder = PN_FIND; } }
-  if (k) { k.children[0].classList.toggle('on', !!state.audience); k.children[1].classList.toggle('on', !!state.stage); }
+  if (!phTopPlace()) return;
+  // A verse is named by its own reference, the last line of its words, not by its chapter's
+  let words = ''; if (a) { const lines = String(a.words || '').split('\n'), ref = lines[lines.length - 1]; words = lines.length > 1 && phBIsRef(ref) ? ref : a.title || a.lbl; }
+  phUpRow('words', a ? words || 'On screen' : '', !!words, 'slide');
+  // Announcements cover the picture under them, so they are what is named, and what Clear takes off first
+  const m = state.mediaOn && mediaById(state.mediaOn), ann = layerOn('announcements');
+  phUpRow('pic', ann ? annName() || 'Announcements' : m ? mediaLabel(m) : state.mediaOn ? 'On screen' : '', ann ? !!annName() : !!m, ann ? 'announcements' : 'media');
+  phNextDraw(); phMoreCount();
 }
-M.pnScreens = () => [['audience', 'Audience'], ['stage', 'Stage']].map(([k, t]) => ({ t, on: !!state[k], f: () => A.out([k], $('pnScreens')) }));
-A.phDetails = () => { if (state.pnDetails && state.phTab === 'live') { state.pnDetails = false; document.body.classList.remove('pn-details'); return A.phTab([state.pnFrom || 'playlist']); }      // a second tap on the card closes it
-  state.pnFrom = phNavOf(state.phTab || PH_HOME); state.pnDetails = true; state.phSec = null; if (document.body.classList.contains('ph-set')) phSetLeave(); phGo('live'); renderRight(); const r = document.querySelector('.right'); if (r) r.scrollTop = 0; };
+const PN_FIND = 'Find a song';
+
+// The Next key says what it will bring: the slide's part and first words, or the name of the item opened since. With nothing to bring ('') it is
+// dim and says nothing; where the app hasn't told (null) it says nothing either, but isn't dim.
+function phNextBrings() {
+  const remote = typeof REMOTE === 'object' && REMOTE.on, first = w => String(w || '').split('\n').map(l => l.trim()).find(Boolean) || '';
+  const slide = (g, w) => [g, first(w)].filter(Boolean).join(' · '), start = d => d && phShowAct(d) ? d.title || (d.media && d.media.name) || (d.mp && d.mp.name) || '' : '';
+  if (phBHere()) { if (!state.on) return ''; const nx = phBNext(); if (nx) return nx.end ? '' : slide(nx.name, nx.words); }
+  if (cueHere() && !state.on) { const d = deckByKey(state.cue.deck), sl = d && d.slides[d.seq[state.cue.q]]; if (sl) return slide(sl.group || d.title, slideWords(sl)); }
+  if (!remote) { const nx = nextPeek(); return !nx || nx.end ? '' : nx.title && !(state.on && state.on.title === nx.title) ? nx.title : slide(nx.group, nx.words); }
+  if (REMOTE.lined) return start(deckByKey(state.openItem));
+  const L = REMOTE.parts.live || {}, nx = L.next; if (nx && nx.kind === 'end') return '';
+  if (nx && nx.title && !(L.live && L.live.song === nx.title)) return nx.title;      // another item's start is named by the item
+  if (nx && (nx.group || nx.words)) return slide(nx.group, nx.words);
+  return state.on || state.mediaOn ? null : start(deckByKey(state.openItem));
+}
+function phNextDraw() {
+  const el = $('pnNext'); if (!el) return; const says = phNextBrings(), words = says || ''; if (el.textContent !== words) { el.className = 'pn-nw rm-content'; el.textContent = words; }
+  // Dim, but still a key: this phone may be a moment behind the computer, which decides what Next does
+  document.body.classList.toggle('pn-nonext', phLinesHere() && says === '');
+}
 
 // Esc clears the screens, as on the computer; but in the phone view not within a second of a text box closing (Enter closes the
 // Find box, and the Esc that was meant for the box would clear what the people see).
@@ -13215,80 +13238,62 @@ A.phDetails = () => { if (state.pnDetails && state.phTab === 'live') { state.pnD
 document.addEventListener('focusin', e => { const el = e.target; if (el && el.id === 'phBRef' && el.value && phLinesHere()) setTimeout(() => { if (document.activeElement === el) el.select(); }, 0); });
 
 /* ═════════ phone-service.js ═════════ */
-// The phone's Service: the list of the service's items. A row opens its item where it stands: its slides come under it, each one tap
-// from the screens, and the item open before closes. Show puts an item's first slide up without opening it first. The slide on screen
-// is lit, the one Next goes to says "Next", and the list goes along so that both stay in sight.
+// The phone's Service: the list of the service's items, and each item on a page of its own. A name opens its page and shows nothing;
+// there each slide, or the picture or film, goes on the screens with one tap. The slide on screen is lit, and the page goes along with
+// the screens so that it and the one after it stay in sight. Both are drawn in the same column (#left), so a tap is minded alike in both.
 
-const phLinesHere = () => document.body.classList.contains('pn') && document.body.classList.contains('ph2') && matchMedia(PH_QUERY).matches;
-const phLitDeck = () => state.on && state.live ? state.live.deck : null;
+function phLinesHere() { return document.body.classList.contains('pn') && document.body.classList.contains('ph2') && matchMedia(PH_QUERY).matches; }      // (functions, not constants: the first drawing comes before this file has run)
+function phLitDeck() { return state.on && state.live ? state.live.deck : null; }
 
-const phShowAct = d => d.kind === 'song' || d.kind === 'passage' || (d.slides && d.seq.length) ? `phShowItem:${d.key}` : (d.kind === 'media' && d.media) || d.mp ? `phShowMedia:${d.key}` : '';
+// What an item can put on the screens: its slides, or itself. A header, a placeholder or one that has gone: nothing.
+function phShowAct(d) { return !d ? '' : d.kind === 'song' || d.kind === 'passage' || (d.slides && d.seq.length) ? 'slides' : (d.kind === 'media' && d.media) || d.mp ? 'media' : ''; }
 // A picture, a film or a media playlist of the service is on the screens: its own picture is up, or one of the playlist's, or the
 // announcements run under its name ("List (picture)", as the app names what runs)
-const phMediaUp = d => { if (!d) return false; const on = state.mediaOn, ann = layerOn('announcements') ? annName() : '';
+function phMediaUp(d) { if (!d) return false; const on = state.mediaOn, ann = layerOn('announcements') ? annName() : '';
   if (d.kind === 'media' && d.media) return on === d.media.id;
   const pl = typeof REMOTE === 'object' && REMOTE.on ? ((REMOTE.parts.media || {}).media_playlist || {}).id : state.mediaPl && state.mediaPl.id;      /* the app names the media playlist that plays */
-  return !!d.mp && (pl === d.mp.id || (!!on && (d.mp.items || []).includes(on)) || (!!ann && (ann === d.mp.name || ann.startsWith(d.mp.name + ' (')))); };
-// The service's item that went up last and is still on the screens. A film shown after a song leaves the song's slide up, so what is
-// lit does not say it: the page notes each item as it comes up (a slide's item when another item's slide comes, a picture, film or
-// media playlist when it starts), from this page or the computer, and keeps it in state.pnLast.
-function phUpDeck() {
-  const list = decks(), here = k => !!k && list.some(d => d.key === k), lit = here(phLitDeck()) ? phLitDeck() : null;
-  const meds = list.filter(phMediaUp).map(d => d.key), seen = state.pnSeen || { meds: [] }, come = meds.find(k => !seen.meds.includes(k));      /* a film still up under a later song is not new */
-  if (lit && lit !== seen.lit) state.pnLast = lit;
-  if (come) state.pnLast = come;
-  state.pnSeen = { lit, meds };
-  return here(state.pnLast) ? state.pnLast : null;
-}
-// Show on a picture, film or media playlist of the service: it goes up, and counts as the item shown last
-A.phShowMedia = ([key]) => { const d = deckByKey(key); if (!d) return; state.pnLast = key; return d.kind === 'media' && d.media ? A.media([d.media.id]) : d.mp ? A.playMp([d.mp.id]) : undefined; };
-// "Then": the item due after the one on screen, named in the card with a Show key of its own, when a song is over and the next is due:
-// while an item's last slide is up, and after the screens were cleared. It is the item after the one last shown from the service (a verse
-// called out in between does not change it); none at the service's end. Next stays what it is: it never starts the next item by itself.
-function phThen() {
-  if (!phLinesHere() || state.src.type !== 'pl') return null;
-  const list = decks(), cur = phUpDeck(), lit = phLitDeck(), i = cur ? list.findIndex(d => d.key === cur) : -1; if (i < 0) return null;
-  if (cur === lit) { const d = list[i]; if (!d.slides) return null;      /* a song or passage: not before its end */
-    if (typeof REMOTE === 'object' && REMOTE.on) { const nx = (REMOTE.parts.live || {}).next; if (!nx || nx.kind !== 'end') return null; }      /* the app says where an item ends: a chorus sung after the last verse is its end, not the last slide in the list */
-    else { let last = d.seq.length - 1; while (last > 0 && (d.slides[d.seq[last]] || {}).enabled === false) last--; if (state.live.q < last) return null; } }
-  else if (state.on && !phMediaUp(list[i]) && !list.some(d => d.key === lit)) return null;      /* something from elsewhere is up, a verse called out: nothing is offered over it */
-  /* else a picture, film or media playlist, which has no end the page knows of: the item after it is offered while it is up, and after it has gone */
-  for (let n = i + 1; n < list.length; n++) { const a = phShowAct(list[n]), d = list[n]; if (a) return { a, title: d.title || (d.media && d.media.name) || (d.mp && d.mp.name) || '' }; }
-  return null;
-}
-// Show on a row: the item's first slide, the picture or video, or the media playlist. Not on the item that is on screen: there it
-// would throw a song back to its first verse in the middle of singing; its first slide is one tap away, under it.
-function phShowKey(d) {
-  if (!phLinesHere() || phLitDeck() === d.key || phMediaUp(d)) return '';      /* the phone view only: the wide page has its own keys. What is on has no Show: a film would start anew; to do that, open its row or Media */
-  const a = phShowAct(d);
-  return a ? html`<button class="pn-show" data-a="${a}">Show</button>` : '';
-}
+  return !!d.mp && (pl === d.mp.id || (!!on && (d.mp.items || []).includes(on)) || (!!ann && (ann === d.mp.name || ann.startsWith(d.mp.name + ' (')))); }
+// The picture, film or media playlist of the page goes up
+A.phShowMedia = ([key]) => { const d = deckByKey(key); if (!d) return; return d.kind === 'media' && d.media ? A.media([d.media.id]) : d.mp ? A.playMp([d.mp.id]) : undefined; };
+function phItemUp(d) { return (!!state.on && phLitDeck() === d.key) || phMediaUp(d); }
+// A row of the list ends in an arrow, as it opens; and says so while it is on the screens
+function phRowEnd(d) { return phLinesHere() ? html`<span class="pn-re">${d && phItemUp(d) ? html`<em>On screen</em>` : ''}${!d || phShowAct(d) ? I.next : ''}</span>` : ''; }
 // The open item's slides, in the order they are sung
 function phLines(d) {
-  if (!phLinesHere() || (d.key !== state.openItem && d.key !== phLitDeck()) || state.pnShut === d.key || !d.slides || !d.seq.length) return '';      // the open item, and the one on screen when Next has lined up another
+  if (!d.slides || !d.seq.length) return html`<p class="ph-empty">${d.song && d.song.loaded === false ? 'Looking…' : 'Nothing found'}</p>`;
   return html`<div class="pn-lines">${d.seq.map((s, q) => { const sl = d.slides[s]; if (!sl || sl.enabled === false) return '';
     const live = !!state.on && !!state.live && state.live.deck === d.key && (state.live.q >= 0 ? state.live.q === q : state.live.s === s), name = [sl.group, sl.label].filter(Boolean).join(' · ') || `Slide ${q + 1}`;
-    return html`<button class="pn-line ${live ? 'live' : ''}" style="--g:${sl.bible || sl.vox ? 'var(--c-bible)' : groupColour(sl.group)}" data-a="goAt:${d.key},${q}"><span class="pn-lg"><i class="dot"></i><span class="rm-content">${name}</span><i class="pn-ltag">Next</i></span><span class="pn-lw rm-content">${slideWords(sl)}</span></button>`; })}</div>`;
+    return html`<button class="pn-line ${live ? 'live' : ''}" style="--g:${sl.bible || sl.vox ? 'var(--c-bible)' : groupColour(sl.group)}" data-a="goAt:${d.key},${q}"><span class="pn-lg"><i class="dot"></i><span class="rm-content">${name}</span></span><span class="pn-lw rm-content">${slideWords(sl)}</span></button>`; })}</div>`;
 }
-// The app is asked by the item, as its slides may not have been read here yet; it becomes the open item, so Next goes on in it.
-A.phShowItem = ([key], el) => {
-  const d = deckByKey(key); if (!d) return;
-  if (!(typeof REMOTE === 'object' && REMOTE.on)) { state.pnShut = null; return d.slides && d.seq.length ? phStay(key, () => A.goAt([key, 0])) : undefined; }
-  const aim = aimOf(key); if (!aim) return refuse('That can’t be put on screen from here yet.');
-  const was = [state.openItem, REMOTE.lined]; state.cue = null; state.pnShut = null; phStay(key, () => { state.openItem = key; remoteOpen('opened'); render(); });
-  return remoteSend(['go', aim[0], aim[1], 1, ...aim.slice(2)]).then(r => { if (!r.ok && state.openItem === key) { [state.openItem, REMOTE.lined] = was; remoteOpen(''); render(); } return r; });
-};
-// An item that opens closes the one above it: the row that was tapped stays under the finger
+// The item open on its page: { key } an item of the list, { song } one that was found and is in no list here
+function phPageOf() { const p = phLinesHere() && state.mode === 'show' && state.phTab === 'playlist' && !state.phEdit ? state.pnPage : null; return p && (p.song ? byId(DOC.songs, p.song) : deckByKey(p.key)) ? p : null; }
+const phPageTop = () => { const box = $('left'); svcMoved = Date.now(); box.scrollTop = 0; };
+function phPageOpen(p) { if (!state.pnPage) state.pnListTop = $('left').scrollTop; state.pnPage = p; svcSeen = ''; }
+// Back to the list, where it stood
+A.pnBack = () => { state.pnPage = null; phSong.id = null; render(); const to = state.pnListTop || 0; svcMoved = Date.now(); $('left').scrollTop = to; };
+// One picture, large: a tap shows it. What is on already is no key: a film would start anew.
+function phTile(d) {
+  const m = d.media || (d.mp && mediaById((d.mp.items || [])[0])), up = phMediaUp(d), pic = html`<span class="pn-im" style="background:${m ? m.bg : '#151515'}">${m && m.poster ? html`<img src="${m.poster}" alt="" draggable="false">` : m && m.video ? I.film : ''}</span><span class="pn-tn"><span class="rm-content">${d.title || (m && m.name)}</span>${up ? html`<em>On screen</em>` : ''}</span>`;
+  return up ? html`<div class="pn-tile live">${pic}</div>` : html`<button class="pn-tile" data-a="phShowMedia:${d.key}">${pic}</button>`;
+}
+// What comes after it in the service: its name, under the last slide. It opens, as every name does.
+function phAfter(d) {
+  if (state.src.type !== 'pl') return ''; const all = decks(), n = all.slice(all.findIndex(x => x.key === d.key) + 1).find(x => phShowAct(x)); if (!n) return '';
+  return html`<div class="pn-after"><div class="cap ph-cap">${d.kind === 'song' ? 'After this song' : 'After this'}</div><div class="item"><button class="rowbtn" data-a="openItem:${n.key}"><span class="t"><span class="tt">${n.title}</span></span>${phRowEnd(n)}</button></div></div>`;
+}
+function phPageDraw() {
+  const p = phPageOf(); document.body.classList.toggle('pn-open', !!p); if (!p) return false;
+  const d = p.song ? null : deckByKey(p.key), so = p.song && byId(DOC.songs, p.song), of = p.song || p.key, same = $('left').firstElementChild && $('left').firstElementChild.dataset.of === of, at = $('left').scrollTop;
+  put('left', html`<div class="pn-page" data-of="${of}"><div class="pn-ph"><button class="pn-back" data-a="pnBack">${I.prev}<span>Service</span></button><b class="rm-content">${so ? so.title : d.title || (d.media && d.media.name) || ''}</b></div>
+    ${so ? phSongLines(so) : phShowAct(d) === 'media' ? html`${phTile(d)}${phMediaUp(d) ? html`<div class="pn-film" data-film></div>` : ''}` : phLines(d)}${d ? phAfter(d) : ''}</div>`);
+  if (same) $('left').scrollTop = at; else phPageTop();
+  phFilmDraw(); return true;
+}
 const phSvcBox = () => { for (let e = $('left'); e && e !== document.body; e = e.parentElement) if (e.scrollHeight > e.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(e).overflowY)) return e; return null; };
-const phRowOf = key => { const b = document.querySelector(`#left .item > .rowbtn[data-a="openItem:${key}"]`); return b && b.parentElement; };
-function phStay(key, f) {
-  const top = () => { const r = phRowOf(key); return r ? r.getBoundingClientRect().top : null; }, was = phLinesHere() ? top() : null; f();
-  const now = was == null ? null : top(), box = now == null ? null : phSvcBox(); if (box && Math.abs(now - was) > 1) { svcMoved = Date.now(); box.scrollTop += now - was; }
-}
 // What is in sight stays where it is on the glass when the list changes above it, a song put in at the computer: a finger may be on its way
 // to it. Where not all of it stands together any more, most of it stays, and a press that comes at once shows nothing (`early`, in main.js).
 const svcRows = box => { const b = box.getBoundingClientRect(); return [...box.querySelectorAll('#left .item > .rowbtn, #left .pn-line')].map(e => [e.dataset.a, e.getBoundingClientRect()]).filter(([, r]) => r.height && r.bottom > b.top && r.top < b.bottom).map(([a, r]) => [a, r.top]); };
-const svcRowsOf = () => phLinesHere() && state.phTab === 'playlist' && state.src.type === 'pl' ? `${state.src.id} ${state.filter}` : '';
+const svcRowsOf = () => phLinesHere() && state.phTab === 'playlist' && state.src.type === 'pl' ? `${state.src.id} ${state.filter} ${JSON.stringify(state.pnPage || '')}` : '';
 function phRowsStand() { const of = svcRowsOf(), box = of && phSvcBox(); return box ? { of, box, rows: svcRows(box) } : null; }
 function phRowsStay(p) {
   if (!p || p.of !== svcRowsOf() || !p.box.isConnected) return;
@@ -13297,11 +13302,14 @@ function phRowsStay(p) {
   const went = p.box.scrollTop - was; if (by.some(d => d === null || Math.abs(d - went) > 2.5)) slidePress.moved = Date.now();
 }
 { const left0 = VIEWS.show.left; VIEWS.show.left = () => { const stood = phRowsStand(); left0(); phRowsStay(stood); }; }
-// A tap on the open item's name closes it, so the next item is not a whole song's scroll away; another tap opens it again. It stays the open item: Next still goes on in it.
-{ const open0 = A.openItem; A.openItem = (args, el, ev) => { if (!(phLinesHere() && state.phTab === 'playlist')) return open0(args, el, ev);
-    if (el && el.closest && el.closest('#left') && (args[0] === state.openItem || args[0] === phLitDeck()) && (state.pnShut === args[0] || !!phRowOf(args[0]).querySelector('.pn-lines')) && !(ev && (ev.metaKey || ev.ctrlKey || ev.shiftKey))) { state.pnShut = state.pnShut === args[0] ? null : args[0]; return phStay(args[0], render); }
-    state.pnShut = null; return phStay(args[0], () => open0(args, el, ev)); }; }
-
+// A name opens its page. With nothing on the screens, or something else, that lines it up for Next, as it always has.
+for (const [act, of] of [['openItem', id => id], ['openSong', id => 'lib-' + id]]) { const open0 = A[act]; A[act] = (args, el, ev) => {
+    if (!(phLinesHere() && state.phTab === 'playlist') || (ev && (ev.metaKey || ev.ctrlKey || ev.shiftKey))) return open0(args, el, ev);
+    if (act === 'openItem' && !phShowAct(deckByKey(args[0]))) return;      /* a header, or a placeholder, which is filled at the computer */
+    phPageOpen({ key: of(args[0]) }); return open0(args, el, ev); }; }
+// Another list chosen, or the place's own key: the list itself
+{ const src0 = A.src; A.src = (...a) => { state.pnPage = null; return src0(...a); }; }
+{ const tab0 = A.phTab; A.phTab = (a, el, ev) => { if (a[0] === 'playlist' && state.pnPage && state.phTab === 'playlist' && phLinesHere() && !document.body.classList.contains('ph-set')) return A.pnBack(); const r = tab0(a, el, ev); if (phLinesHere() && a[0] === 'playlist') renderShowLeft(); return r; }; }
 
 // Where Next goes, as far as the page knows: the item, and the name of its slide. The app says it of itself (the live part's `next`); on the sample, nextPeek() does.
 function phNextAt() {
@@ -13315,13 +13323,10 @@ function phNextAt() {
   const from = lit ? all.indexOf(lit) : -1, d = all.slice(from + 1).find(x => x.title === nx.title) || all.find(x => x.title === nx.title);
   return d ? { key: d.key, group: nx.group || '', q: 0 } : null;
 }
-// The row, and the slide under it, that Next goes to say so before Next is pressed
+// The slide Next goes to, on the page open: nothing marks it (the Next key says it); it is kept in sight with the one on screen
 function phSvcMarks() {
-  const nx = phNextAt(), key = nx ? 'openItem:' + nx.key : '', line = nx && nx.q >= 0 ? `goAt:${nx.key},${nx.q}` : '';
-  for (const row of document.querySelectorAll('#left .item')) { const b = row.querySelector('.rowbtn'), tag = row.querySelector('.pn-tag'); if (!b || !tag) continue;
-    const is = !!key && b.dataset.a === key, sig = is ? 'n' + nx.group : ''; if (tag.dataset.sig !== sig) { tag.dataset.sig = sig; row.classList.toggle('pn-nx', is);
-      put(tag, is ? html`<span>Next</span>${nx.group ? html` · <span class="rm-content">${nx.group}</span>` : ''}` : ''); }
-    for (const l of row.querySelectorAll('.pn-line')) l.classList.toggle('pn-nxl', !!line && l.dataset.a === line); }
+  const nx = phNextAt(), line = nx && nx.q >= 0 ? `goAt:${nx.key},${nx.q}` : '';
+  for (const l of document.querySelectorAll('#left .pn-line')) l.classList.toggle('pn-nxl', !!line && l.dataset.a === line);
 }
 
 // The list goes along with the screens: the lit slide and the one after it are brought into sight. Never under a finger: while one is down
@@ -13336,13 +13341,15 @@ document.addEventListener('scroll', e => { if (e.target === phSvcBox() && Date.n
 { const step0 = A.step; A.step = (...a) => { svcStep = Date.now(); return step0(...a); }; }
 function phSvcFollow(late) {
   if (!phLinesHere() || state.phTab !== 'playlist') return;
+  // The page of the item on screen goes on with the show to the next one; a page opened of something else stays
+  { const up = state.on ? phLitDeck() : null, was = state.pnUp; if (up) state.pnUp = up; if (up && was && up !== was && state.pnPage && state.pnPage.key === was && decks().some(d => d.key === up)) { state.pnPage = { key: up }; return render(); } }
   const lit = document.querySelector('#left .pn-line.live') || document.querySelector('#left .item.live > .rowbtn'), sig = lit ? lit.dataset.a : '';
   if (!late && sig === svcSeen) return; svcSeen = sig; clearTimeout(svcLater); if (!lit) return;
   const stepped = Date.now() - svcStep < 2000, wait = svcDown ? FOLLOW_LEAST : stepped ? 0 : Math.max(svcScroll + SVC_LEFT, svcTouch + followRest(svcGap)) - Date.now();
   if (wait > 0) { svcLater = setTimeout(() => phSvcFollow(true), wait + 30); return; }
   const box = phSvcBox(); if (!box) return;
-  const b = box.getBoundingClientRect(), bottom = Math.min(b.bottom, ((($('phNow') || $('mobilebar')).getBoundingClientRect().top) || b.bottom)) - 8,      /* the card's top: sideways the bar itself is as high as the page */
-     row = lit.closest('.item'), head = row ? row.querySelector('.rowbtn').offsetHeight + 8 : 0;
+  const b = box.getBoundingClientRect(), bottom = Math.min(b.bottom, $('mobilebar').getBoundingClientRect().top || b.bottom) - 8,      /* sideways the bar is as high as the page: then the list's own end */
+     bar = document.querySelector('#left .pn-ph'), head = bar ? bar.offsetHeight + 4 : 0;      /* the page's name stands still over its slides */
   const next = document.querySelector('#left .pn-line.pn-nxl') || lit, l = lit.getBoundingClientRect(), n = next.getBoundingClientRect();
   let by = 0; if (l.top < b.top + head) by = l.top - b.top - head; else if (n.bottom > bottom && n.top > l.top) by = Math.min(n.bottom - bottom, l.top - b.top - head); else if (l.bottom > bottom) by = Math.min(l.bottom - bottom, l.top - b.top - head);
   const was = box.scrollTop; if (Math.abs(by) > 1) { svcMoved = Date.now(); box.scrollTop += by; }
@@ -13355,33 +13362,29 @@ function phSvcFollow(late) {
 
 addEventListener('resize', () => setTimeout(() => phSvcFollow(true), 350));      /* a phone turned: what is on screen comes back into sight */
 
-// A song found with the Find box. One that is in the service in front opens there, where it stands. Any other opens in a sheet of
-// the same look: Show for its first slide, and each slide one tap from the screens. Nothing changes what the Service lists.
+// A song found with the Find box opens on its page: one of the service in front as that item, any other by itself, and the Service still
+// lists what it listed.
 const phSong = { id: null, slides: null, failed: false };
 const phSongLine = sl => [sl.group, sl.label].filter(Boolean).join(' · ');
-function phSongSheet() {
-  const so = byId(DOC.songs, phSong.id); if (!so) return;
+function phSongLines(so) {
   const up = typeof REMOTE === 'object' && REMOTE.on ? ((REMOTE.parts.live || {}).live || {}) : {}, lit = n => !!state.on && up.song === so.title && +up.slide === n + 1;
-  openSheet({ key: 'pnSong', cls: 'pn-song', title: html`<span class="rm-content">${so.title}</span>`, shut: () => { phSong.id = null; },
-    body: phSong.slides ? html`<button class="pn-key pn-go pn-songshow" data-a="phSongShow:1">Show</button><div class="pn-lines">${phSong.slides.map((sl, n) => html`<button class="pn-line ${lit(n) ? 'live' : ''}" style="--g:${groupColour(sl.group)}" data-a="phSongShow:${n + 1}"><span class="pn-lg"><i class="dot"></i><span class="rm-content">${phSongLine(sl) || `Slide ${n + 1}`}</span></span><span class="pn-lw rm-content">${slideWords(sl)}</span></button>`)}</div>`
-      : html`<p class="ui-p">${phSong.failed ? 'Nothing found' : 'Looking…'}</p>` });
+  return phSong.id === so.id && phSong.slides ? html`<div class="pn-lines">${phSong.slides.map((sl, n) => html`<button class="pn-line ${lit(n) ? 'live' : ''}" style="--g:${groupColour(sl.group)}" data-a="phSongShow:${n + 1}"><span class="pn-lg"><i class="dot"></i><span class="rm-content">${phSongLine(sl) || `Slide ${n + 1}`}</span></span><span class="pn-lw rm-content">${slideWords(sl)}</span></button>`)}</div>`
+    : html`<p class="ph-empty">${phSong.failed ? 'Nothing found' : 'Looking…'}</p>`;
 }
 function phSongOpen(id) {
-  const so = byId(DOC.songs, id); if (!so) return; Object.assign(phSong, { id, slides: so.loaded || !(typeof REMOTE === 'object' && REMOTE.on) ? so.slides : null, failed: false, sig: '' }); phSongSheet();
-  if (!phSong.slides) remoteSend(['slides', so.appId || so.num], true).then(r => { if (phSong.id !== id) return; if (r.ok && Array.isArray(r.data)) phSong.slides = r.data.map(x => wordsSlideFrom(x)); else phSong.failed = true; phSongSheet(); });
+  const so = byId(DOC.songs, id); if (!so) return; const app = typeof REMOTE === 'object' && REMOTE.on; Object.assign(phSong, { id, slides: so.loaded || !app ? so.slides : null, failed: false, sig: '' });
+  if (state.phTab !== 'playlist') phGo('playlist'); phPageOpen({ song: id }); render();
+  if (!phSong.slides) remoteSend(['slides', so.appId || so.num], true).then(r => { if (phSong.id !== id) return; if (r.ok && Array.isArray(r.data)) phSong.slides = r.data.map(x => wordsSlideFrom(x)); else phSong.failed = true; render(); });
 }
-A.phSongShow = ([n]) => { const so = byId(DOC.songs, phSong.id); if (!so) return;
-  if (!(typeof REMOTE === 'object' && REMOTE.on)) { closeSheet(); return; }
+A.phSongShow = ([n]) => { const so = byId(DOC.songs, phSong.id); if (!so || !(typeof REMOTE === 'object' && REMOTE.on)) return;
   remoteOpen('shown'); return remoteSend(['go', so.appId || so.num, +n]).then(r => { if (!r.ok) remoteOpen(''); return r; }); };
-// the sheet's lit slide follows the screens
-function phSongFollow() { if (!state.sheet || state.sheet.key !== 'pnSong' || !phSong.slides) return; const L = typeof REMOTE === 'object' && REMOTE.on ? (REMOTE.parts.live || {}).live : null, sig = JSON.stringify([!!state.on, L && L.song, L && L.slide]); if (phSong.sig !== sig) { phSong.sig = sig; phSongSheet(); } }
+// its lit slide follows the screens
+function phSongFollow() { const p = phPageOf(); if (!p || !p.song || !phSong.slides) return; const L = typeof REMOTE === 'object' && REMOTE.on ? (REMOTE.parts.live || {}).live : null, sig = JSON.stringify([!!state.on, L && L.song, L && L.slide]); if (phSong.sig !== sig) { phSong.sig = sig; renderShowLeft(); } }
 { const find0 = A.findSong; A.findSong = (args, el, ev) => { if (!phLinesHere()) return find0(args, el, ev);
     const id = args[0], f = $('find'); f.value = ''; $('found').hidden = true; f.blur(); renderFind();
-    const d = state.src.type === 'pl' ? decks().find(x => x.song && x.song.id === id) : null;
-    if (!d) return phSongOpen(id);
-    if (state.phTab !== 'playlist') phGo('playlist'); state.pnShut = null; if (state.openItem !== d.key) A.openItem([d.key]); else render();
-    requestAnimationFrame(() => { const row = phRowOf(d.key), box = phSvcBox(); if (row && box) { svcMoved = Date.now(); box.scrollTop += row.getBoundingClientRect().top - box.getBoundingClientRect().top - 8; } }); }; }
-// A song the app found in the whole library: the same, and what the Service lists stays what it was
+    const d = state.src.type === 'pl' ? decks().find(x => x.song && x.song.id === id) : null; if (!d) return phSongOpen(id);
+    if (state.phTab !== 'playlist') phGo('playlist'); A.openItem([d.key]); }; }
+// A song the app found in the whole library: the same
 { const lib0 = A.findLib; A.findLib = args => { if (!phLinesHere()) return lib0(args);
     const id = args[0], x = ((REMOTE.find || {}).songs || []).find(s => s.id === id); if (!x) return;
     const here = state.src.type === 'pl' && DOC.songs.find(s => s.notInLibrary && s.appId === id); if (here) return A.findSong([here.id, args[1]]);
@@ -13389,21 +13392,27 @@ function phSongFollow() { if (!state.sheet || state.sheet.key !== 'pnSong' || !p
     const f = $('find'); f.value = ''; $('found').hidden = true; f.blur(); renderFind(); phSongOpen(libKey(id)); }; }
 
 /* ═════════ phone-more.js ═════════ */
-// The phone's More: the two parts used most in a service stand open at its top, the saved messages with Show and the timers with
-// Start and Reset; the other parts open from their rows below. What clears one thing from the screens is Details (a tap on the
-// On screen card), which is this same page showing only those rows.
+// The phone's More: the screens, the saved messages and the timers stand open, as they are what a service needs; the other parts open
+// from their rows below. What of it is on the screens says so where it stands, with its own Clear, and the key More counts it.
+const phMoreUp = () => (state.message ? 1 : 0) + (state.stageMsg ? 1 : 0) + (state.propsOn || []).length;
+function phMoreCount() {
+  const key = document.querySelector('.ph-nav [data-a="phTab:live"]'); if (!key) return; const n = phLinesHere() ? phMoreUp() : 0; if (key.dataset.n === String(n)) return; key.dataset.n = String(n);
+  put(key, html`<span>More</span>${n ? html`<small><span class="rm-content">${n}</span> <span>on screen</span></small>` : ''}`);
+}
 function phMoreDraw() {
   const rest = $('phLiveRest'); if (!rest || !document.body.classList.contains('pn')) return;
   let box = $('pnMore'); if (!box) { box = document.createElement('div'); box.id = 'pnMore'; box.className = 'pn-more'; rest.prepend(box); }
-  document.body.classList.toggle('pn-details', !!state.pnDetails);
-  phDetailsDraw(rest);
   // A row that opens says in words what of it is on the screens, beside its lamp
   for (const [k, n] of [['props', (state.propsOn || []).length], ['audio', layerOn('audio') ? -1 : 0]]) { const key = document.querySelector(`#phRow-${k} .ph-open`); if (!key) continue;
     let w = key.querySelector('.pn-onw'); if (!w) { w = document.createElement('span'); w.className = 'pn-onw'; key.append(w); }
     if (w.dataset.n !== String(n)) { w.dataset.n = String(n); put(w, n ? html`${n > 0 ? html`<span class="rm-content">${n}</span> ` : ''}<span>on</span>` : ''); } }
-  const saved = DOC.messages.filter(m => !m.quick), sig = JSON.stringify([saved.map(m => [m.id, m.name, m.text, state.message === m.id]), DOC.timers.map(t => [t.id, t.name, !!t.run])]);
-  if (box.dataset.sig !== sig) { box.dataset.sig = sig; put(box, html`<div class="pn-head"><span class="cap">Messages</span><button data-a="phSec:Messages"><span>All messages</span>${I.next}</button></div>
-    ${saved.map(m => html`<div class="pn-row ${state.message === m.id ? 'on' : ''}"><span class="pn-rt"><b class="rm-content">${m.name}</b><span class="rm-content">${m.text}</span></span><button class="pn-key" data-a="message:${m.id}">${state.message === m.id ? 'Hide' : 'Show'}</button></div>`)}
+  const saved = DOC.messages.filter(m => !m.quick), typed = state.message && !saved.some(m => m.id === state.message) ? (byId(DOC.messages, state.message) || { text: '' }).text : null, sig = JSON.stringify([!!state.audience, !!state.stage, typed, state.stageMsg, saved.map(m => [m.id, m.name, m.text, state.message === m.id]), DOC.timers.map(t => [t.id, t.name, !!t.run])]);
+  if (box.dataset.sig !== sig) { box.dataset.sig = sig; put(box, html`<div class="pn-head"><span class="cap">Screens</span></div>
+    ${[['audience', 'Audience'], ['stage', 'Stage']].map(([k, nm]) => html`<div class="pn-row"><span class="pn-rt"><b>${nm}</b><span class="${state[k] ? 'pn-ok' : ''}">${state[k] ? 'On' : 'Off'}</span></span><button class="pn-key" data-a="out:${k}">${state[k] ? 'Turn Off' : 'Turn On'}</button></div>`)}
+    <div class="pn-head"><span class="cap">Messages</span><button data-a="phSec:Messages"><span>All messages</span>${I.next}</button></div>
+    ${typed !== null ? html`<div class="pn-row on"><span class="pn-rt"><b class="rm-content">${typed}</b><em>On screen</em></span><button class="pn-key" data-a="clear:messages">Clear</button></div>` : ''}
+    ${state.stageMsg ? html`<div class="pn-row on"><span class="pn-rt"><b class="rm-content">${typeof state.stageMsg === 'string' ? state.stageMsg : ''}</b><span>Stage</span></span><button class="pn-key" data-a="clear:messages">Clear</button></div>` : ''}
+    ${saved.map(m => html`<div class="pn-row ${state.message === m.id ? 'on' : ''}"><span class="pn-rt"><b class="rm-content">${m.name}</b>${state.message === m.id ? html`<em>On screen</em>` : html`<span class="rm-content">${m.text}</span>`}</span><button class="pn-key" data-a="message:${m.id}">${state.message === m.id ? 'Clear' : 'Show'}</button></div>`)}
     <button class="ph-row-key" data-a="phMsgType"><span>Type a message for the screens</span>${I.next}</button>
     <div class="pn-head"><span class="cap">Timers</span><button data-a="phSec:Timers"><span>All timers</span>${I.next}</button></div>
     ${DOC.timers.length ? DOC.timers.map(t => html`<div class="pn-row ${t.run ? 'run' : ''}"><span class="pn-rt"><b class="rm-content">${t.name}</b><span class="pn-time mono" data-t="${t.id}">${fmt(t.left)}</span></span><button class="pn-key" data-a="timer:reset,${t.id}">Reset</button><button class="pn-key pn-go" data-a="timer:run,${t.id}">${t.run ? 'Stop' : 'Start'}</button></div>`) : html`<p class="ph-empty">No timers yet</p>`}`); }
@@ -13411,7 +13420,7 @@ function phMoreDraw() {
 }
 // The timers' readouts, as they run
 function phMoreTimes() { for (const el of document.querySelectorAll('#pnMore .pn-time')) { const t = byId(DOC.timers, el.dataset.t), s = t ? fmt(t.left) : ''; if (el.textContent !== s) el.textContent = s; } }
-setInterval(() => { if (document.hidden || !$('pnMore') || !$('pnMore').getClientRects().length) return; if (typeof REMOTE === 'object' && REMOTE.on && typeof remoteTimes === 'function') remoteTimes(); phMoreTimes(); }, 500);
+setInterval(() => { if (document.hidden) return; phFilmTimes(); if (!$('pnMore') || !$('pnMore').getClientRects().length) return; if (typeof REMOTE === 'object' && REMOTE.on && typeof remoteTimes === 'function') remoteTimes(); phMoreTimes(); }, 500);
 // The typed message: its page opens with the box ready to type in
 A.phMsgType = () => { A.phSec(['Messages']); const f = $('quickMsg'); if (f) f.focus(); };
 
@@ -13419,26 +13428,48 @@ A.phMsgType = () => { A.phSec(['Messages']); const f = $('quickMsg'); if (f) f.f
 // and the one key that adds pictures or videos from this phone.
 function phMediaDraw() {
   const media = $('media'); if (!media || !document.body.classList.contains('pn')) return;
-  if (!phLinesHere()) { const old = $('pnMedia'); if (old) old.remove(); return; }      /* the wide page has no such box: it would stand between the foot and the pictures, whose look goes by their being neighbours */
-  let box = $('pnMedia'); if (!box) { box = document.createElement('div'); box.id = 'pnMedia'; box.className = 'pn-media'; media.before(box); }
+  if (!phLinesHere()) { for (const id of ['pnMedia', 'pnFilm']) { const old = $(id); if (old) old.remove(); } return; }      /* the wide page has no such box: it would stand between the foot and the pictures, whose look goes by their being neighbours */
+  let film = $('pnFilm'); if (!film) { film = document.createElement('div'); film.id = 'pnFilm'; film.className = 'pn-film'; film.dataset.film = ''; media.before(film); }
+  let box = $('pnMedia'); if (!box) { box = document.createElement('div'); box.id = 'pnMedia'; box.className = 'pn-media'; film.before(box); }
+  phFilmDraw();
   const on = layerOn('announcements'), name = on ? annName() : '', lists = DOC.mediaPlaylists.filter(p => p.announce), runs = p => on && (lists.length === 1 || name === p.name || name.startsWith(p.name + ' ('));      // the app names what runs "List (picture)"
   const mv = state.mediaView && byId(DOC.mediaPlaylists, state.mediaView), sig = JSON.stringify([lists.map(p => [p.id, p.name, runs(p)]), on, mv && mv.name, !!state.ndiMedia]); if (box.dataset.sig === sig) return; box.dataset.sig = sig;
   put(box, html`${lists.map(p => html`<div class="pn-row ${runs(p) ? 'on' : ''}"><span class="pn-rt"><b>Announcements</b>${p.name === 'Announcements' ? '' : html`<span class="rm-content">${p.name}</span>`}</span><button class="pn-key" data-a="${runs(p) ? 'clear:announcements' : 'playMp:' + p.id}">${runs(p) ? 'Stop' : 'Start'}</button></div>`)}
-    <div class="pn-mhead"><button class="mh-key mh-pick" data-a="menu:mediaSrc" aria-haspopup="menu"><span class="${mv ? 'rm-content' : ''}">${mv ? mv.name : 'All Media'}</span>${I.chev}</button><button class="pn-key" data-a="addMedia">${I.plus} Add</button></div>`);
+    <div class="pn-mhead"><b class="${mv ? 'rm-content' : ''}">${mv ? mv.name : 'All Media'}</b><button class="pn-key" data-a="menu:mediaSrc" aria-haspopup="menu">Change</button><button class="pn-key" data-a="addMedia">Add</button></div>`);
 }
 addEventListener('resize', () => phMediaDraw());      /* a window made wide or narrow: the box goes or comes */
 // Add Video Input, a rare act, is the last row of the chooser beside the Add key
 { const src0 = M.mediaSrc; M.mediaSrc = () => { const all = src0(); return phLinesHere() && state.ndiMedia ? [...all, { sep: true }, { t: 'Add Video Input', f: () => A.addInput([]) }] : all; }; }
 
-// Details: what is on the screens, each with its own Clear, first; what is not on is one quiet line. Drawn only when that changes,
-// so a Clear key under a finger is never replaced.
-const PN_LAYERS = [['slide', 'Slide'], ['media', 'Media'], ['announcements', 'Announcements'], ['messages', 'Messages'], ['props', 'Props'], ['audio', 'Audio']];
-function phDetailsDraw(rest) {
-  let box = $('pnDetails'); if (!box) { box = document.createElement('div'); box.id = 'pnDetails'; box.className = 'pn-dets'; rest.prepend(box); }
-  if (!state.pnDetails) return;
-  const lit = k => layerOn(k) || (k === 'messages' && !!state.stageMsg), on = PN_LAYERS.filter(([k]) => lit(k)), off = PN_LAYERS.filter(([k]) => !lit(k)), sig = on.map(x => x[0]).join();
-  if (box.dataset.sig === sig) return; box.dataset.sig = sig;
-  put(box, html`<div class="cap ph-cap">${on.length ? 'Clear from the screen' : 'Nothing on screen'}</div>
-    ${on.map(([k, nm]) => html`<div class="pn-row on"><span class="pn-rt"><b>${nm}</b></span><button class="pn-key" data-a="clear:${k}">Clear</button></div>`)}
-    ${on.length && off.length ? html`<p class="pn-off"><span>Not on screen:</span> ${off.map(([, nm], i) => html`${i ? ' · ' : ''}<span>${nm}</span>`)}</p>` : ''}`);
+// The film or camera that is on, with its keys in words: in Media, and on its own page in Service. What takes it off is Clear, at the top.
+function phFilm() {
+  const r = rowVideo(); if (r) return { ref: r.m.id, name: mediaLabel(r.m), key: r.key, video: true, playing: !!r.v.playing, mute: !!r.v.mute, seek: r.key === 'video' };
+  const m = state.mediaOn && mediaById(state.mediaOn); if (!m) return null;
+  if (typeof state.ndiMuted === 'boolean') return { ref: m.id, name: mediaLabel(m), key: 'video', mute: state.ndiMuted };
+  return m.input && !(typeof REMOTE === 'object' && REMOTE.on) ? { ref: m.id, name: mediaLabel(m), act: 'inMute', mute: inputMuted(m) } : null;
 }
+function phFilmDraw() {
+  const f = phLinesHere() ? phFilm() : null, sig = JSON.stringify([f, UI.lang]);
+  for (const box of document.querySelectorAll('[data-film]')) { if (box.dataset.sig === sig) continue; box.dataset.sig = sig;
+    put(box, !f ? '' : html`<div class="pn-row on pn-frow"><span class="pn-rt"><b class="rm-content">${f.name}</b>${f.video ? html`<span>${f.playing ? 'Playing' : 'Paused'}</span>` : html`<em>On screen</em>`}</span>
+      ${f.video ? html`<button class="pn-key" data-a="${f.key}:play" data-ref="${f.ref}">${f.playing ? 'Pause' : 'Play'}</button>` : ''}
+      ${f.seek ? html`<div class="pn-seek"><span class="mono" data-gone></span><input type="range" min="0" step="1" data-i="vseek" aria-label="Place in the video"><span class="mono" data-left></span></div>` : ''}
+      <div class="pn-fkeys">${f.video ? html`<button class="pn-key" data-a="${f.key}:restart" data-ref="${f.ref}">Start Over</button>` : ''}<button class="pn-key" data-a="${f.act || f.key + ':mute'}" data-ref="${f.ref}">${f.mute ? 'Sound On' : 'Sound Off'}</button></div></div>`); }
+  phFilmTimes();
+}
+function phFilmTimes() {
+  const r = rowVideo(); if (!r || r.key !== 'video') return; const { m, v } = r;
+  for (const row of document.querySelectorAll('.pn-seek')) { if (!row.getClientRects().length) continue; const bar = row.querySelector('input'); if (bar.max !== String(m.length)) bar.max = m.length;
+    if (document.activeElement !== bar) bar.value = v.pos; bar.style.setProperty('--p', (m.length ? v.pos / m.length * 100 : 0) + '%');
+    row.querySelector('[data-gone]').textContent = mmss(v.pos); row.querySelector('[data-left]').textContent = '-' + mmss(Math.max(0, vidEndAt(m) - v.pos)); }
+}
+
+// The Bible's books, for whoever would rather tap than type: a testament, a book, a chapter. Picking one only looks it up.
+A.pnBooks = ([shut]) => { phBR().books = shut ? null : { test: (phBR().books || {}).test || 'nt' }; phBibleDraw(); $('phBible').scrollTop = 0; };
+A.pnTest = ([test]) => { phBR().books = { test }; phBibleDraw(); };
+A.pnBook = ([n]) => { if (BOOKS[+n].chapters === 1) return A.pnChap([n, 1]); phBR().books = { ...phBR().books, n: +n }; phBibleDraw(); $('phBible').scrollTop = 0; };
+A.pnChap = ([n, c]) => { phBR().books = null; phBAsk(`${brNames(UI.lang)[+n]} ${c}`); };
+const phBBooksHtml = ({ test, n }) => { const names = brNames(UI.lang), at = test === 'ot' ? 0 : 39;
+  return n != null ? html`<div class="pn-h2 rm-content">${names[n]}</div><div class="ph-b-chaps">${Array.from({ length: BOOKS[n].chapters }, (_, i) => html`<button data-a="pnChap:${n},${i + 1}">${i + 1}</button>`)}</div>`
+    : html`<div class="ph-b-seg" role="group"><button class="${test === 'ot' ? 'on' : ''}" data-a="pnTest:ot">Old Testament</button><button class="${test === 'ot' ? '' : 'on'}" data-a="pnTest:nt">New Testament</button></div>
+      <div class="ph-b-books">${names.slice(at, test === 'ot' ? 39 : 66).map((name, i) => html`<button class="rm-content" data-a="pnBook:${at + i}">${name}</button>`)}</div>`; };

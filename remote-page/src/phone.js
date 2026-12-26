@@ -1,34 +1,55 @@
-// The phone view's own parts, one function each. The frame is the same on every page: Find and the screens' keys at the top, the page,
-// then what is on screen, the four places, and Clear All, Prev and Next, which never move.
+// The phone view's own parts, one function each. The frame is the same on every page: the live picture at the top with the words and the
+// picture that are on, each with its Clear; the page; then Clear All, Prev and Next, and the four places. None of it ever moves.
+// One rule everywhere: a name with an arrow opens, and shows nothing; words and pictures go on the screens with the tap.
 
-// What is on screen, in a few words, over the places on every page. Drawn only when what it says changes. A tap on it opens Details:
-// each thing on the screens with its own Clear.
-function phNowDraw(a, other, also) {
-  phScreensDraw(); const el = $('phNow'); if (!el) return;
-  const m = state.message ? byId(DOC.messages, state.message) : null, msg = !a && !other ? m : null, beside = m && !msg ? m.text : ''; if (m) also = also.filter(w => w !== 'Messages');      // a message is shown by its words, alone or beside a slide
-  const th = phThen(); let key = $('phThen'); if (!key) { key = document.createElement('button'); key.id = 'phThen'; key.className = 'pn-show pn-thenkey'; key.hidden = true; el.after(key); put(key, html`Show`); }
-  if (key.hidden !== !th) key.hidden = !th; if (th && key.dataset.a !== th.a) key.dataset.a = th.a;      /* beside the card, not in it: the card is a key itself */
-  const sig = JSON.stringify([a, other, also, m && m.text, th]); if (el.dataset.sig === sig) return; el.dataset.sig = sig;
-  // A verse on screen is named by its own reference, the last line of its words, not by its chapter's
-  let ref = ''; if (a && a.words) { const lines = a.words.split('\n'); if (lines.length > 1 && phBIsRef(lines[lines.length - 1])) { ref = lines.pop(); a = { ...a, words: lines.join('\n'), lbl: ref, title: '' }; } }
-  el.classList.toggle('on', !!(a || other || msg));
-  put(el, html`<span class="cap">${a ? html`On screen${a.lbl ? html` · <span class="rm-content">${a.lbl}</span>` : ''}${a.title ? html` · <span class="rm-content">${a.title}</span>` : ''}${a.hidden ? html` · <span>words hidden</span>` : ''}`
-      : msg ? html`On screen · <span>Message</span>` : other ? 'On screen' : also.length ? 'No slide on screen' : 'Nothing on screen'}</span>
-    <div class="pn-words rm-content">${a ? a.words : msg ? msg.text : other}</div>
-    ${beside || also.length || th ? html`<span class="pn-also">${th ? html`<span class="pn-then"><span>Then</span>: <span class="rm-content">${th.title}</span></span>${beside || also.length ? ' · ' : ''}` : ''}${beside ? html`<span>Message</span>: <span class="rm-content">${beside}</span>${also.length ? ' · ' : ''}` : also.length ? html`<span>Also on screen:</span> ` : ''}${also.map((w, i) => html`${i ? ' · ' : ''}<span>${w}</span>`)}</span>` : ''}`);
+// The live picture is the page's one preview (#program .monitor): on the phone it stands in the top strip, on a wide window in its own place.
+function phTopPlace() {
+  const mon = $('monThumb') && $('monThumb').parentElement, here = phLinesHere(); if (!mon) return null;
+  let top = $('pnTop'); if (!top) { if (!here) return null; top = document.createElement('section'); top.id = 'pnTop'; top.className = 'pn-top'; document.body.prepend(top);
+    // drawn once, and then only what they say changes: a Clear key under a finger is never replaced
+    put(top, html`<div class="pn-up">${[['words', 'Words', 'slide'], ['pic', 'Picture', 'media']].map(([k, nm, layer]) => html`<div class="pn-r" id="pnUp-${k}"><div class="pn-rn"><small>${nm}</small><b></b></div><button class="pn-clr" data-a="clear:${layer}">Clear</button></div>`)}</div>`); }
+  if (here && mon.parentElement !== top) top.prepend(mon); else if (!here && mon.parentElement === top) $('pgHead').after(mon);
+  return here ? top : null;
 }
-
-const PN_FIND = 'Find a song or a verse';      // the phone's box is too narrow for the window's longer words
-// One key for the screens, with a lamp each: it opens the two switches. Switching one off asks first (A.out); on, it does not.
-function phScreensDraw() {
-  let k = $('pnScreens'); const home = document.querySelector('.top-right');
-  if (!k && home) { k = document.createElement('button'); k.id = 'pnScreens'; k.className = 'pn-screens'; k.dataset.a = 'menu:pnScreens'; k.setAttribute('aria-haspopup', 'menu'); home.append(k); put(k, html`<i class="led"></i><i class="led"></i><span>Screens</span>`); }
+PH_NARROW.addEventListener('change', () => { phTopPlace(); render(); });
+// A name in the strip: cut with dots at its end, never pushing its Clear
+function phUpRow(k, name, content, layer) {
+  const row = $('pnUp-' + k), b = row.querySelector('b'), sig = JSON.stringify([name, content]); row.classList.toggle('none', !name);
+  if (b.dataset.sig !== sig) { b.dataset.sig = sig; b.className = name && content ? 'rm-content' : ''; b.replaceChildren(name || 'None'); }
+  const key = row.querySelector('.pn-clr'); if (key.dataset.a !== 'clear:' + layer) key.dataset.a = 'clear:' + layer;
+}
+function phTopDraw(a) {
   { const f = $('find'); if (f && phLinesHere() && !f.dataset.pn) { f.dataset.pn = '1'; f.placeholder = PN_FIND; } }
-  if (k) { k.children[0].classList.toggle('on', !!state.audience); k.children[1].classList.toggle('on', !!state.stage); }
+  if (!phTopPlace()) return;
+  // A verse is named by its own reference, the last line of its words, not by its chapter's
+  let words = ''; if (a) { const lines = String(a.words || '').split('\n'), ref = lines[lines.length - 1]; words = lines.length > 1 && phBIsRef(ref) ? ref : a.title || a.lbl; }
+  phUpRow('words', a ? words || 'On screen' : '', !!words, 'slide');
+  // Announcements cover the picture under them, so they are what is named, and what Clear takes off first
+  const m = state.mediaOn && mediaById(state.mediaOn), ann = layerOn('announcements');
+  phUpRow('pic', ann ? annName() || 'Announcements' : m ? mediaLabel(m) : state.mediaOn ? 'On screen' : '', ann ? !!annName() : !!m, ann ? 'announcements' : 'media');
+  phNextDraw(); phMoreCount();
 }
-M.pnScreens = () => [['audience', 'Audience'], ['stage', 'Stage']].map(([k, t]) => ({ t, on: !!state[k], f: () => A.out([k], $('pnScreens')) }));
-A.phDetails = () => { if (state.pnDetails && state.phTab === 'live') { state.pnDetails = false; document.body.classList.remove('pn-details'); return A.phTab([state.pnFrom || 'playlist']); }      // a second tap on the card closes it
-  state.pnFrom = phNavOf(state.phTab || PH_HOME); state.pnDetails = true; state.phSec = null; if (document.body.classList.contains('ph-set')) phSetLeave(); phGo('live'); renderRight(); const r = document.querySelector('.right'); if (r) r.scrollTop = 0; };
+const PN_FIND = 'Find a song';
+
+// The Next key says what it will bring: the slide's part and first words, or the name of the item opened since. With nothing to bring ('') it is
+// dim and says nothing; where the app hasn't told (null) it says nothing either, but isn't dim.
+function phNextBrings() {
+  const remote = typeof REMOTE === 'object' && REMOTE.on, first = w => String(w || '').split('\n').map(l => l.trim()).find(Boolean) || '';
+  const slide = (g, w) => [g, first(w)].filter(Boolean).join(' · '), start = d => d && phShowAct(d) ? d.title || (d.media && d.media.name) || (d.mp && d.mp.name) || '' : '';
+  if (phBHere()) { if (!state.on) return ''; const nx = phBNext(); if (nx) return nx.end ? '' : slide(nx.name, nx.words); }
+  if (cueHere() && !state.on) { const d = deckByKey(state.cue.deck), sl = d && d.slides[d.seq[state.cue.q]]; if (sl) return slide(sl.group || d.title, slideWords(sl)); }
+  if (!remote) { const nx = nextPeek(); return !nx || nx.end ? '' : nx.title && !(state.on && state.on.title === nx.title) ? nx.title : slide(nx.group, nx.words); }
+  if (REMOTE.lined) return start(deckByKey(state.openItem));
+  const L = REMOTE.parts.live || {}, nx = L.next; if (nx && nx.kind === 'end') return '';
+  if (nx && nx.title && !(L.live && L.live.song === nx.title)) return nx.title;      // another item's start is named by the item
+  if (nx && (nx.group || nx.words)) return slide(nx.group, nx.words);
+  return state.on || state.mediaOn ? null : start(deckByKey(state.openItem));
+}
+function phNextDraw() {
+  const el = $('pnNext'); if (!el) return; const says = phNextBrings(), words = says || ''; if (el.textContent !== words) { el.className = 'pn-nw rm-content'; el.textContent = words; }
+  // Dim, but still a key: this phone may be a moment behind the computer, which decides what Next does
+  document.body.classList.toggle('pn-nonext', phLinesHere() && says === '');
+}
 
 // Esc clears the screens, as on the computer; but in the phone view not within a second of a text box closing (Enter closes the
 // Find box, and the Esc that was meant for the box would clear what the people see).

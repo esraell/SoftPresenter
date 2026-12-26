@@ -106,7 +106,7 @@ function renderRight() {
   // Next, Previous and the bar on a narrow screen too: with a mouse, a key replaced while it is held gets no click at all
   if (!$('transport').firstElementChild) put('transport', html`<button class="tbtn" data-a="step:-1">${I.prev} Previous</button><button class="tbtn nextbtn" data-a="step:1">Next ${I.next}</button>`);
   { const bar = $('mobilebar'), phone = document.body.classList.contains('ph2'), here = phNavOf(state.phTab || PH_HOME);      // on the phone Clear All is on the Screen tab (phLiveDraw), not between the two keys a thumb hits most
-    if (!bar.firstElementChild) put(bar, html`<div class="ph-nav" role="tablist">${PH_TABS.map(([k, nm]) => html`<button role="tab" data-a="phTab:${k}">${nm}</button>`)}</div><button class="pn-now" id="phNow" data-a="phDetails"></button><button class="tbtn" data-a="step:-1">${I.prev} Prev</button><button class="tbtn clr" data-a="clear:all">Clear All</button><button class="tbtn nextbtn" data-a="step:1">Next ${I.next}</button>`);
+    if (!bar.firstElementChild) put(bar, html`<div class="ph-nav" role="tablist">${PH_TABS.map(([k, nm]) => html`<button role="tab" data-a="phTab:${k}">${nm}</button>`)}</div><button class="tbtn" data-a="step:-1">${I.prev} Prev</button><button class="tbtn clr" data-a="clear:all">Clear All</button><button class="tbtn nextbtn" data-a="step:1"><span class="pn-nn">Next ${I.next}</span><span class="pn-nw" id="pnNext"></span></button>`);
     PH_TABS.forEach(([k], n) => { const t = bar.firstElementChild.children[n]; t.classList.toggle('on', k === here); t.setAttribute('aria-selected', String(k === here)); });
     bar.querySelector('.clr').classList.toggle('idle', !(on || state.stageMsg)); }
 

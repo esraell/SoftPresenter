@@ -742,7 +742,7 @@ remoteWrap('step', (orig, dir, at = Date.now(), waited = false) => {
   // which isn't seen there. Asked again when a press that waited is let go; and since a clear may not have reached this page yet, the app
   // is told as well (--going-on), and refuses the press unless a slide is on screen when it comes. waited: pressed there and let go now, maybe after a change to Service.
   const four = phLinesHere(), here = phBHere(), bible = here || waited;      // the view of four places too: on its Bible place with nothing on screen Next starts nothing, for the Service's open item isn't seen there
-  if (bible && !state.on && !REMOTE.stepping) return here && dir > 0 ? refuse(phBHeld()) : undefined;
+  if (bible && !state.on && !REMOTE.stepping) return here && dir > 0 && !four ? refuse(phBHeld()) : undefined;
   const marked = cueHere(); followMarks(); 
   if (!bible && !state.on && (dir > 0 ? Date.now() < enterFrom : marked && !cueHere())) return render();      // the marked slide has gone just now, or is on its way up: Next waits as Enter does
   if (!bible && cueHere() && !state.on) { if (dir < 0) return moveCue(-1, true);
