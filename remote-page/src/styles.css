@@ -4295,3 +4295,153 @@ body.role-room [data-a="mode:settings"] { display: none !important; }
   body.ph2.dash .out, body.ph2.dash .out:hover, body.ph2.dash .out:active { padding: 0 8px; gap: 6px; font: 600 11px var(--font); letter-spacing: .02em; }
   body.ph2 .ph-back button { padding: 0 8px 0 5px; gap: 2px; } body.ph2 .ph-back button b { font-size: 14px; }
 }
+
+/* ═════ The phone view's frame (25 December 2026): what is on screen, four places, and Clear All beside Prev and Next, on every page ═════ */
+.pn-now, .pn-screens, .pn-media { display: none; }
+@media (--phone) {
+  body.ph2.pn { --ph-bar: calc(205px + env(safe-area-inset-bottom)); }
+  body.ph2.pn .mobilebar { grid-template-columns: 100px 96px minmax(0, 1fr); grid-template-rows: 70px 46px 56px; row-gap: 6px; }
+  body.ph2.pn .mobilebar > .ph-nav { height: 46px; } body.ph2.pn .mobilebar > .ph-nav button { height: 40px; }
+  /* The top is one row, the same on every place: the Find box, and one key for the screens */
+  body.ph2.pn .top .top-mid { order: 1; flex: 1 1 0; gap: 0; }
+  body.ph2.pn .top-mid > :not(.findwrap) { display: none; }
+  /* every place begins at the same height under it */
+  body.ph2.pn[data-ph="playlist"] .left > .sect:first-child, body.ph2.pn #phBible, body.ph2.pn #pnMedia, body.ph2.pn #phLive { padding-top: 8px; }
+  body.ph2.pn .top .top-right { order: 2; }
+  body.ph2.pn.pn .top-mid .findwrap { display: flex !important; flex: 1 1 auto; margin: 0; max-width: none; }
+  body.ph2.pn .find:not(:focus):placeholder-shown { padding: 0 12px 0 38px; color: var(--ink); background: var(--well); box-shadow: inset 0 0 0 1px var(--line); cursor: text; }
+  body.ph2.pn .find:not(:focus):placeholder-shown::placeholder { color: var(--faint); }
+  body.ph2.pn .find::placeholder { font-size: 14px; }
+  body.ph2.pn .find { padding-left: 38px; text-overflow: ellipsis; }
+  body.ph2.pn .top #outAudience, body.ph2.pn .top #outStage, body.ph2.pn #phFindRow { display: none !important; }
+  body.ph2.pn .pn-screens { display: flex; align-items: center; gap: 5px; height: 44px; padding: 0 12px; border: 0; border-radius: 12px; background: var(--key); color: var(--ink); font: 600 11.5px var(--mono); letter-spacing: .05em; text-transform: uppercase; box-shadow: 0 1px 0 #000, inset 0 1px 0 rgba(255,255,255,.08); }
+  body.ph2.pn .pn-screens .led { width: 8px; height: 8px; border-radius: 50%; background: #555; }
+  body.ph2.pn .pn-screens .led.on { background: var(--ok); box-shadow: 0 0 6px var(--ok); }
+  body.ph2.pn .pn-screens span { margin-left: 2px; }
+  body.ph2.pn .mobilebar > .pn-now { display: block; grid-column: 1 / -1; grid-row: 1; border-radius: 12px; background: var(--screen); box-shadow: inset 0 0 0 1px var(--line); padding: 5px 12px; overflow: hidden; }
+  body.ph2.pn .mobilebar > .pn-now.on { box-shadow: inset 0 0 0 2px var(--hot); }
+  /* "Then": the next item's Show key stands in the card's right end, in the card's own place, so nothing under it moves */
+  body.ph2.pn .mobilebar > .pn-thenkey { grid-column: 1 / -1; grid-row: 1; justify-self: end; align-self: stretch; margin: 6px; min-width: 76px; z-index: 1; }
+  body.ph2.pn .mobilebar > .pn-thenkey[hidden] { display: none; }
+  body.ph2.pn .mobilebar > .pn-now:has(+ .pn-thenkey:not([hidden])) { padding-right: 92px; }
+  body.ph2.pn .pn-then .rm-content { color: var(--ink); font-weight: 600; }
+  /* The Find box starts where the list under it starts */
+  body.ph2.pn .top .top-mid { justify-content: flex-start; }
+  body.ph2.pn .top-mid .findwrap { flex: 1 1 auto; width: 100%; max-width: none; margin: 0; }
+  /* Bible, in the Service's own language: one colour for what is on screen, the yellow edge and NEXT for the verse Next goes to, no reference under each verse */
+  body.ph2.pn .ph-b-v.live { background: color-mix(in srgb, var(--hot) 22%, var(--well)); box-shadow: inset 0 0 0 2px var(--hot); }
+  body.ph2.pn .ph-b-v.pn-nxv { box-shadow: inset 3px 0 0 var(--next); }
+  body.ph2.pn .pn-vtag { grid-column: 1 / -1; justify-self: end; margin: -5px 0 -8px; font: 600 11.5px/16px var(--mono); letter-spacing: .05em; text-transform: uppercase; font-style: normal; color: var(--next); }
+  body.ph2.pn .ph-b-v-read .ph-b-line.ref { display: none; }
+  body.ph2.pn .ph-b-next.pn-nxout { margin: 4px 2px 0; } body.ph2.pn .ph-b-next.pn-nxout em { display: none; }
+  /* More: a lamp only on a row that can light, and in words when it does */
+  body.ph2.pn .ph-row:not(:has(.ph-clr)) .led { visibility: hidden; }      /* its place is kept: the names stand in one line */
+  body.ph2.pn .pn-onw { margin-left: auto; padding-left: 8px; flex: none; font: 600 13px/1 var(--font); color: var(--hot); } body.ph2.pn .pn-onw:empty { display: none; }
+  /* Media: a film says so by its length, large enough to read */
+  body.ph2.pn .bin .vlen { font-size: 12px; padding: 3px 7px; border-radius: 6px; }
+  body.ph2.pn .pn-now .cap { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  body.ph2.pn .pn-now.on .cap { color: var(--hot); }
+  body.ph2.pn .pn-words { margin-top: 1px; font: 600 16px/21px var(--font); max-height: 42px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; white-space: pre-line; }
+  body.ph2.pn .pn-now:has(.pn-also) .pn-words { max-height: 21px; -webkit-line-clamp: 1; }
+  body.ph2.pn .pn-also { display: block; margin-top: 3px; font: 500 13px/17px var(--font); color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  body.ph2.pn .mobilebar > .ph-nav { grid-row: 2; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  body.ph2.pn .mobilebar > .tbtn { grid-row: 3; grid-column: 2; }
+  body.ph2.pn .mobilebar > .tbtn.clr { grid-column: 1; margin-right: 4px; font-size: 14px; }
+  body.ph2.pn .mobilebar > .tbtn.nextbtn { grid-column: 3; }
+  body.ph2.pn .ph-live .ph-clearall { display: none; }
+  /* More, and Details in the same place: the old rows that clear are not shown on either */
+  body.ph2.pn #phLiveRest > .ph-cap, body.ph2.pn #phLiveRest > .ph-layers, body.ph2.pn #phRow-messages, body.ph2.pn #phRow-Timers { display: none; }
+  body.ph2.pn:not(.pn-details) #pnDetails, body.ph2.pn.pn-details #pnMore, body.ph2.pn.pn-details #phLiveMore, body.ph2.pn.pn-details #phLiveRest > .ph-row { display: none; }
+  body.ph2.pn .pn-dets { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  body.ph2.pn .pn-dets .ph-cap { display: block; }
+  body.ph2.pn .pn-off { margin: 8px 4px 0; font: 500 13px/18px var(--font); color: var(--faint); }
+  body.ph2.pn .ph-row .ph-clr { display: none; }
+  body.ph2.pn .pn-more { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin-bottom: 14px; }
+  body.ph2.pn .pn-head { display: flex; align-items: center; justify-content: space-between; min-height: 36px; margin-top: 6px; padding-left: 4px; }
+  body.ph2.pn .pn-head:first-child { margin-top: 0; }
+  body.ph2.pn .pn-head button { display: flex; align-items: center; gap: 4px; min-height: 36px; padding: 0 4px 0 12px; border: 0; background: none; color: var(--dim); font: 600 13px var(--font); }
+  body.ph2.pn #sheet .pn-song .pn-lines { border: 0; margin: 10px 0 0; padding: 0; }
+  body.ph2.pn #sheet .pn-song .pn-songshow { width: 100%; height: 52px; font-size: 16px; }
+  body.ph2.pn .pn-pics { display: flex; align-items: center; justify-content: flex-end; gap: 4px; min-height: 36px; padding: 0 6px; border: 0; background: none; color: var(--dim); font: 600 13px var(--font); }
+  body.ph2.pn .pn-row { display: flex; align-items: stretch; gap: 6px; min-height: 56px; padding: 6px 6px 6px 14px; border-radius: 12px; background: var(--well); }
+  body.ph2.pn .pn-row.on { box-shadow: inset 0 0 0 2px var(--hot); }
+  body.ph2.pn .pn-row.run { box-shadow: inset 0 0 0 2px var(--ok); }
+  body.ph2.pn .pn-rt { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; font: 500 13px/17px var(--font); color: var(--dim); }
+  body.ph2.pn .pn-rt b { font: 650 15px/20px var(--font); color: var(--ink); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+  body.ph2.pn .pn-rt > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  body.ph2.pn .pn-time { font: 600 15px/20px var(--mono); color: var(--ink); }
+  body.ph2.pn .pn-key { flex: none; min-width: 64px; padding: 0 10px; border: 0; border-radius: 10px; background: var(--key); color: var(--ink); font: 650 14px var(--font); box-shadow: 0 1px 0 var(--key-edge); }
+  body.ph2.pn .pn-key:active { background: var(--key-hi); }
+  body.ph2.pn .pn-row.on .pn-key { background: var(--hot); color: #fff; }
+  body.ph2.pn .pn-key.pn-go { background: var(--ink); color: #111; }
+  body.ph2.pn .pn-row.run .pn-key.pn-go { background: var(--key); color: var(--ink); }
+  body.ph2.pn .mobilebar > .pn-now { display: flex; flex-direction: column; justify-content: flex-start; align-items: stretch; text-align: left; border: 0; color: inherit; font: inherit; width: 100%; }
+  /* A part opened from More has its way back as a row of the page; the old place of that key is the Find box's now */
+  body.ph2.pn #phLiveBack .ph-back { display: block; position: static; max-width: none; margin: 0 0 8px; }
+  body.ph2.pn.ph-three:is([data-ph="slides"], [data-ph="import"]):not(:has(.findwrap:focus-within)) .top-mid, body.ph2.pn.ph-set:not(:has(.findwrap:focus-within)) .top-mid { padding-left: var(--ph-backw, 116px); }
+  /* Media: the Add tiles stood among the pictures and were tapped by mistake */
+  body.ph2.pn .sh-addtile { display: none !important; }
+  body.ph2.pn .pn-media { display: none; grid-template-columns: minmax(0, 1fr); gap: 6px; margin-bottom: 10px; }
+  body.ph2.pn[data-ph="media"] .pn-media { display: grid; flex: none; align-content: start; }
+  body.ph2.pn[data-ph="media"] .center { grid-template-rows: auto minmax(0, 1fr); }      /* the keys take their own height, and the pictures the rest */
+  body.ph2.pn[data-ph="media"] .media-h { display: none !important; }
+  body.ph2.pn .pn-mhead { display: flex; gap: 6px; align-items: stretch; }
+  body.ph2.pn .pn-mhead .mh-pick { flex: 1; min-width: 0; min-height: 48px; display: flex; align-items: center; justify-content: space-between; padding: 0 14px; border: 0; border-radius: 12px; background: var(--key); color: var(--ink); font: 650 19px/1.2 var(--font); letter-spacing: -.02em; text-align: left; }
+  body.ph2.pn .pn-mhead .mh-pick > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  body.ph2.pn .pn-mhead .pn-key { display: flex; align-items: center; gap: 4px; }
+  /* the empty card says so in its middle; a range's Show key is lower, so the verse under it is seen to go on */
+  body.ph2.pn .mobilebar > .pn-now:not(.on):not(:has(.pn-also)) { justify-content: center; text-align: center; }
+  body.ph2.pn .ph-b-show { min-height: 46px; padding: 4px 16px; border-radius: 12px; } body.ph2.pn .ph-b-show b { font-size: 17px; }
+  /* Service: a row opens its item; Show puts it on the screens; the row Next goes to says so */
+  body.ph2.pn .left .item { display: flex; flex-wrap: wrap; gap: 6px; align-items: stretch; }
+  body.ph2.pn .left .item > .rowbtn { flex: 1; min-width: 0; min-height: 52px; }
+  body.ph2.pn .left .item .tt { line-height: 1.3; padding-top: 2px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; white-space: normal; overflow-wrap: anywhere; }
+  body.ph2.pn .left .item .t { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; }
+  body.ph2.pn .pn-show { flex: none; min-width: 64px; padding: 0 10px; border: 0; border-radius: 10px; background: var(--key); color: var(--ink); font: 650 14px var(--font); box-shadow: 0 1px 0 var(--key-edge); }
+  body.ph2.pn .pn-show:active { background: var(--key-hi); }
+  body.ph2.pn .left .item.live .pn-show { background: var(--hot); color: #fff; }
+  body.ph2.pn .pn-tag { display: none; font: 600 11.5px/15px var(--mono); letter-spacing: .05em; text-transform: uppercase; color: var(--next); font-style: normal; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  body.ph2.pn .left .item.pn-nx .pn-tag { display: block; }
+  body.ph2.pn .left .item.pn-nx > .rowbtn { box-shadow: inset 3px 0 0 var(--next); }
+  body.ph2.pn .left .item.live.pn-nx > .rowbtn { box-shadow: inset 0 0 0 2px var(--hot); }
+  body.ph2.pn .left .item:has(.pn-lines) .pn-tag { display: none; }
+  body.ph2.pn .left .item:has(.pn-lines) > .rowbtn .tt { font-weight: 650; color: var(--ink); }
+  body.ph2.pn .pn-lines { flex: 0 0 calc(100% - 8px); box-sizing: border-box; display: grid; gap: 4px; padding: 0 0 8px 12px; border-left: 2px solid var(--line); margin-left: 6px; }
+  body.ph2.pn .pn-line { display: block; width: 100%; min-height: 56px; padding: 7px 12px 8px; border: 0; border-radius: 10px; background: var(--well); color: var(--dim); text-align: left; font: 500 15px/20px var(--font); }
+  body.ph2.pn .pn-line:active { background: var(--key); }
+  body.ph2.pn .pn-lg { display: flex; align-items: center; gap: 6px; font: 600 11.5px/16px var(--mono); letter-spacing: .05em; text-transform: uppercase; color: var(--faint); }
+  body.ph2.pn .pn-lg .dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--g, var(--faint)); }
+  body.ph2.pn .pn-lg > .rm-content { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  body.ph2.pn .pn-ltag { display: none; margin-left: auto; flex: none; font-style: normal; color: var(--next); }
+  body.ph2.pn .pn-line.pn-nxl .pn-ltag { display: block; }
+  body.ph2.pn .pn-line.pn-nxl { box-shadow: inset 3px 0 0 var(--next); }
+  body.ph2.pn .pn-lw { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-line; overflow-wrap: anywhere; padding-top: 2px; color: var(--ink); }
+  body.ph2.pn .pn-line.live { background: color-mix(in srgb, var(--hot) 22%, var(--well)); box-shadow: inset 0 0 0 2px var(--hot); }
+  body.ph2.pn .pn-line.live .pn-lg { color: var(--hot); }
+  body.ph2.pn.pn.pn.ph-three:is([data-ph="bible"], [data-ph="media"]):not(.ph-set) .ph-back.ph-back-svc { display: none !important; }
+}
+@media (--phone-side) {
+  /* Sideways the height is the scarce thing: the keys are a column at the right edge (Next large, under the thumb; Clear All apart, at the top),
+     the places a column at the left, and the list and the card have the whole height between them. */
+  body.ph2.pn { --ph-bar: calc(58px + env(safe-area-inset-bottom)); --pn-l: calc(96px + env(safe-area-inset-left)); --pn-r: calc(152px + env(safe-area-inset-right)); }
+  body.ph2.pn .mobilebar { top: 0; background: none; border: 0; pointer-events: none; padding: 8px calc(10px + env(safe-area-inset-right)) calc(8px + env(safe-area-inset-bottom)) calc(10px + env(safe-area-inset-left));
+    grid-template-columns: 78px minmax(0, 1fr) 134px; grid-template-rows: 52px 6px 52px minmax(0, 1fr) 44px; gap: 8px; }      /* the 6 px row keeps Clear All apart from Prev */
+  body.ph2.pn .mobilebar > * { pointer-events: auto; }
+  body.ph2.pn .top, body.ph2.pn .main { padding-left: var(--pn-l); padding-right: var(--pn-r); }
+  body.ph2.pn .mobilebar > .pn-now, body.ph2.pn .mobilebar > .pn-now:not(.on):not(:has(.pn-also)) { grid-column: 2; grid-row: 5; padding: 4px 12px; display: flex; flex-direction: row; justify-content: flex-start; gap: 10px; align-items: center; border-radius: 10px; }
+  body.ph2.pn .mobilebar > .pn-thenkey { grid-column: 2; grid-row: 5; margin: 3px; }
+  body.ph2.pn .pn-now .pn-also { flex: 0 1 auto; min-width: 0; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  body.ph2.pn .pn-now .cap { flex: none; max-width: 45%; }
+  body.ph2.pn .pn-words, body.ph2.pn .pn-now:has(.pn-also) .pn-words { margin: 0; max-height: 21px; -webkit-line-clamp: 1; flex: 1; }
+  body.ph2.pn .pn-also { flex: none; max-width: 30%; margin: 0; }
+  body.ph2.pn .mobilebar > .ph-nav { grid-column: 1; grid-row: 1 / -1; height: auto; align-self: stretch; grid-template-columns: 1fr; grid-auto-rows: minmax(44px, 1fr); padding: 4px; }
+  body.ph2.pn .mobilebar > .ph-nav button { height: auto; min-height: 44px; padding: 0 4px; }
+  body.ph2.pn .mobilebar > .tbtn { grid-column: 3; grid-row: 3; height: auto; margin: 0; }
+  body.ph2.pn .mobilebar > .tbtn.clr { grid-column: 3; grid-row: 1; margin: 0; }
+  body.ph2.pn .pn-now:has(.pn-then) .cap { max-width: 28%; }
+  body.ph2.pn .mobilebar > .tbtn.nextbtn { grid-row: 4 / -1; }
+  body.ph2.pn #menu { left: var(--pn-l) !important; right: var(--pn-r); }
+  body.ph2.pn .found { left: var(--pn-l); right: var(--pn-r); }
+  body.ph2.pn #pgFoot > .pg-ctx:has(.lv-vid), body.ph2.pn #rmAway, body.ph2.pn .ph-roomband { left: var(--pn-l) !important; right: var(--pn-r) !important; }      /* what stands over the foot stands between the two columns */
+  body.ph2.pn #pgFoot > .vd-handle:not(.open) { right: calc(var(--pn-r) + 6px) !important; }
+}

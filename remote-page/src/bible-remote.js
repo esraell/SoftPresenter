@@ -91,7 +91,7 @@ function brDraw() {
 }
 // The words that put a passage up here, by the app's Show a slide with
 const brOneClick = () => (REMOTE.parts.app || {}).slide_click === 'one';
-const phBHeld = () => state.mode !== 'bible' ? PH_B_HELD : brOneClick() ? 'Look up a passage, then click a verse to put it on screen.' : 'Look up a passage, then click a verse twice to put it on screen.';
+const phBHeld = () => state.mode !== 'bible' && !phLinesHere() ? PH_B_HELD : brOneClick() ? 'Look up a passage, then click a verse to put it on screen.' : 'Look up a passage, then click a verse twice to put it on screen.';
 const brOn = row => { const up = phBUp(); return !!up && row.slides.some(sl => brSame({ group: '', words: up }, { group: '', words: sl.words })); };
 // The verse ringed has come on screen, from here or anywhere: its ring is spent, so that Space goes on from it
 function brSpent(m) { const up = phBUp(), rose = !!up && up !== brNow.was; brNow.was = up; if (rose && m.picked) { const row = brRows().find(r => r.on); if (row && brOn(row)) m.picked = false; } }

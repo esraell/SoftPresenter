@@ -741,7 +741,7 @@ remoteWrap('step', (orig, dir, at = Date.now(), waited = false) => {
   // On the Bible page a press goes on in what is on screen, or starts nothing: with nothing there it would be the Service's open item,
   // which isn't seen there. Asked again when a press that waited is let go; and since a clear may not have reached this page yet, the app
   // is told as well (--going-on), and refuses the press unless a slide is on screen when it comes. waited: pressed there and let go now, maybe after a change to Service.
-  const here = phBOpen(), bible = here || waited;
+  const four = phLinesHere(), here = phBHere(), bible = here || waited;      // the view of four places too: on its Bible place with nothing on screen Next starts nothing, for the Service's open item isn't seen there
   if (bible && !state.on && !REMOTE.stepping) return here && dir > 0 ? refuse(phBHeld()) : undefined;
   const marked = cueHere(); followMarks(); 
   if (!bible && !state.on && (dir > 0 ? Date.now() < enterFrom : marked && !cueHere())) return render();      // the marked slide has gone just now, or is on its way up: Next waits as Enter does
@@ -755,7 +755,7 @@ remoteWrap('step', (orig, dir, at = Date.now(), waited = false) => {
   // A press waits until what the one before did is on this page: sent sooner, it would be aimed at the item on screen before
   // it (at a song's end, the song Continuous has just left) and start that one again. One press waits, the last one; anything else pressed or opened after it drops it, so it can't move
   // past a slide tapped since, or put words up after a Clear.
-  if (REMOTE.stepping) { if (REMOTE.overdue.size) return refuse(NO_ANSWER_SAID); REMOTE.stepAgain = dir; REMOTE.stepAgainAt = at; REMOTE.stepAgainBible = bible; return; }
+  if (REMOTE.stepping) { if (REMOTE.overdue.size) return refuse(NO_ANSWER_SAID); REMOTE.stepAgain = dir; REMOTE.stepAgainAt = at; REMOTE.stepAgainBible = bible || (four && phBOpen()); return; }
   REMOTE.lastStep = Date.now();
   const aim = REMOTE.away ? null : aimOf(state.openItem), settle = remoteHold();
   remoteSend([dir > 0 ? 'next' : 'previous', ...(aim || []), ...(bible ? ['--going-on'] : [])], bible ? 'change' : false, at).then(r => {
