@@ -29350,14 +29350,15 @@ fn a_video_plays_on_as_its_copy_takes_over() {
         copy.ok(&["media", "show", "1"]);
         // (Its length is known once it plays.)
         wait_for(&run, "the video on", &|| copy.sp(&["video", "status"]).data["ends_at"].is_number());
-        if bin_item(&copy, 0)["in_library"] == true {
-            say_skipped(name, "the copy took over before the video was on");
-        } else {
-            wait_for_log(&run, 0, "Loop.mkv takes over at the end of the pass", Duration::from_secs(60));
-            assert_eq!(copy.status()["media"], "Loop.mkv", "it is on all the while");
-            wait_for_log(&run, 0, "Loop.mkv took over at the end of the pass", Duration::from_secs(60));
-            assert_eq!(copy.status()["media"], "Loop.mkv");
-        }
+        assert!(
+            bin_item(&copy, 0)["in_library"] != true,
+            "the copy took over before the video was on{}",
+            run.context()
+        );
+        wait_for_log(&run, 0, "Loop.mkv takes over at the end of the pass", Duration::from_secs(60));
+        assert_eq!(copy.status()["media"], "Loop.mkv", "it is on all the while");
+        wait_for_log(&run, 0, "Loop.mkv took over at the end of the pass", Duration::from_secs(60));
+        assert_eq!(copy.status()["media"], "Loop.mkv");
     });
     assert_eq!(bin_item(&copy, 0)["in_library"], true);
     copy.ok(&["clear", "media"]);
