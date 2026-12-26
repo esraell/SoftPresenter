@@ -1723,8 +1723,10 @@ impl Output {
         }
         let target = &self.targets[index];
         let screen = (target.wide(), target.high());
+        // (The slide over the video may hold the room's code in its corner: `CodeKept`.)
+        let code = target.code.all();
         let room = &mut self.video_room;
-        let slide_now = Arc::as_ptr(&slide.held()).cast::<()>() as usize;
+        let slide_now = (Arc::as_ptr(&slide.held()).cast::<()>() as usize, code);
         let Some((_, video, _)) = room.room else { return };
         if room.small.is_empty() || (!std::mem::take(&mut room.small_new) && room.previewed == slide_now) {
             return;
@@ -1736,8 +1738,6 @@ impl Output {
         compose_still(&room.small, (w, h), slide.bytes(), screen, placed, video, &mut still);
         let (Ok(wide), Ok(tall)) = (u16::try_from(w), u16::try_from(h)) else { return };
         let Some(pixels) = sp_render::Pixels::from_bytes(&still, wide, tall) else { return };
-        // (The slide over the video may hold the room's code in its corner: `CodeKept`.)
-        let code = self.targets[index].code.all();
         self.live_preview.set_pixels(Some(PreviewPixels { pixels, size: (w, h), screen, code }));
         self.previewed_at[0] = Instant::now();
         self.preview_debts[0] = super::Debt::default();
@@ -1911,8 +1911,9 @@ pub(super) struct VideoRoom {
     plain: Vec<u8>,
     /// `small` has changed since the preview was last made from it.
     small_new: bool,
-    /// The slide the preview was last made with, by its pixels' place.
-    previewed: usize,
+    /// The slide the preview was last made with, by its pixels' place, and what was covered of
+    /// the room's code (less once a fade from the waiting screen has ended).
+    previewed: (usize, super::CodeHeld),
 }
 
 impl VideoRoom {
