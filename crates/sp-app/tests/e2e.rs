@@ -21543,9 +21543,11 @@ fn a_pages_next_goes_on_in_a_song_the_playlist_has_twice_when_its_copy_is_moved(
     phone.send(&["previous", "--aim", &first]);
     assert_eq!(live(), alpha(1), "{}", run.context());
 
-    // Put on screen from one copy, the other one is another item: Next starts it.
+    // Put on screen from one copy, the other one is another item: Next starts it. (The page has
+    // heard so: the other was on screen for a moment, and one that is behind goes on from now.)
     phone.send(&["go", "--aim", &first, "2"]);
     assert_eq!(live(), alpha(2), "{}", run.context());
+    phone.catch_up();
     phone.send(&["next", "--aim", &second]);
     assert_eq!(live(), alpha(1), "the other copy, from its start{}", run.context());
 }
