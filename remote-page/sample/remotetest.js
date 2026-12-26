@@ -90,7 +90,7 @@
         return setTimeout(() => there ? reply(m, {}) : remoteTake({ type: 'reply', id: m.id, reply: { ok: false, code: 'not_found', text: 'It changed.' } }), 0); }
       if (a[0] === 'next' && app.still) return setTimeout(() => reply(m, { at_end: true }), 0);
       return FixtureSocket.prototype.send.call(sock, text); };
-    app.put = (list, name = was.playlist.name) => { app.order = list; const now = `${9000 + ++rev}-1`; take({ playlists: was.playlists.map(p => p.front ? { ...p, name, rev: now, items: list.length } : p), playlist: { ...was.playlist, name, rev: now, live_item: null, items: list.map((k, n) => ({ item: n + 1, uid: uid(k), id: app.kinds[k] ? null : sid(k), number: n + 1, kind: app.kinds[k] || 'song', title: k, missing: false })) } }); };
+    app.put = (list, name = was.playlist.name, more = {}) => { app.order = list; const now = `${9000 + ++rev}-1`; take({ playlists: was.playlists.map(p => p.front ? { ...p, name, rev: now, items: list.length } : p), playlist: { ...was.playlist, name, rev: now, live_item: null, items: list.map((k, n) => ({ item: n + 1, uid: uid(k), id: app.kinds[k] ? null : sid(k), number: n + 1, kind: app.kinds[k] || 'song', title: k, missing: false })) }, ...more }); };
     app.library = () => take({ library: { ...was.library, rev: `${9000 + ++rev}-1` } });      // some song was changed
     app.read = async k => { const done = await until(() => app.deck(k) && app.deck(k).song.loaded && !REMOTE.waiting.size); await wait(60); return done; };
     app.sends = async g => { const i = REMOTE.sent.length; await g(); await wait(20); return sentSince(i).filter(x => /^(go|next|audience|stage|message|prop|timer|audio|video|continuous) /.test(x)).join('|'); };
@@ -519,15 +519,19 @@
       app.up('A', 1); await wait(200); ok('the slide on screen is lit in the list, under its item', !!lit() && all('#left .pn-line').length === 24);
       app.up('A', 20); await wait(250); ok('one far below put up at the computer comes into sight', inSight());
       { const next = q('#left .pn-line.pn-nxl'); ok('and the one marked Next, where the app names one', !next || next.getBoundingClientRect().bottom <= q('#mobilebar').getBoundingClientRect().top + 1); }
-      finger(1); const at = box.scrollTop; app.up('A', 2); await wait(300); ok('with a finger down nothing moves', box.scrollTop === at && !inSight());
+      svcBegan = 0; finger(1); const at = box.scrollTop; app.up('A', 2); await wait(300); ok('with a finger down nothing moves', box.scrollTop === at && !inSight());
       finger(0); await wait(400); ok('nor right after it lifts: the next tap may be on its way', box.scrollTop === at);
       await wait(2600); ok('a while later the list has gone to the slide on screen', inSight());
       // Taps in a steady rhythm: the list waits twice the time between them, and a tap that comes just as it has moved shows nothing
       for (const n of [1, 0, 1, 0]) { finger(n); await wait(n ? 60 : 1140); } { const at = box.scrollTop; app.up('A', 21); await wait(700); ok('two taps 1.2 seconds apart: 1.8 seconds after the last the list is still where it was', box.scrollTop === at); await wait(900); ok('and then it goes along', box.scrollTop !== at && inSight()); }
       { const press = async () => { const l = all('#left .pn-line').find(e => { const r = e.getBoundingClientRect(); return !e.classList.contains('live') && r.top > box.getBoundingClientRect().top + 4 && document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)?.closest('.pn-line') === e; }), i = REMOTE.sent.length; if (!l) return 'no line'; await iphone(l, { late: 60 }); return sentSince(i).filter(x => /^go /.test(x)).join('|'); };
         slidePress.moved = Date.now() + 5000; const early = await press(); slidePress.moved = 0; ok(`a slide pressed just as the list has moved under the finger does not go up (${early || 'nothing'})`, early === ''); await wait(500);
-        const then = await press(); ok(`and pressed again it does (${then})`, /^go --aim /.test(then)); await wait(500); app.up('A', 2); await wait(200); }
-      { const at = slidePress.moved; click('.mobilebar .nextbtn'); app.up('A', 23); await wait(250); ok('the list says when it moved by itself', slidePress.moved > at && inSight()); app.up('A', 2); await wait(250); }
+        const then = await press(); ok(`and pressed again it does (${then})`, /^go --aim /.test(then)); await wait(1200); app.up('A', 2); await wait(200); }
+      { const at = slidePress.moved; svcStep = Date.now(); app.up('A', 23); await wait(250); ok('after a Next it goes along at once, and says when it moved', slidePress.moved > at && inSight()); app.up('A', 2); await wait(250); }
+      // The list changed at the computer above what is in sight: it stays under the finger, and the press shows what stood there
+      { app.up('A', 12); await wait(5200); const now = () => document.querySelector(`#left .pn-line[data-a="goAt:ru${app.uid('A')},12"]`), top = () => now() ? now().getBoundingClientRect().top : NaN, first = top(); ok('the slide looked at stands in sight', first > box.getBoundingClientRect().top);
+        for (const [says, list] of [['a song put in above', ['C', 'A', 'B']], ['two', ['C', 'D', 'A', 'B']], ['both taken out', ['A', 'B']], ['one put in below', ['A', 'C', 'B']]]) { app.put(list, undefined, { live: { ...REMOTE.parts.live, live_item: list.indexOf('A') + 1 } }); await wait(120); const at = top(); for (const k of list) await app.read(k); await wait(60); ok(`${says}: the slides in sight stay where they are (${first} · ${at} · ${top()})`, Math.abs(at - first) <= 2.5 && Math.abs(top() - first) <= 2.5); }
+        await wait(400); const i = REMOTE.sent.length; await iphone(now(), { late: 60 }); ok(`and one pressed goes up (${sentSince(i).join(' | ')})`, sentSince(i).some(x => x === `go --aim ${app.uid('A')} #${id(12)}`)); app.put(['A', 'B']); app.up('A', 2); await wait(3000); }
       const line = all('#left .pn-line')[4], y = line.getBoundingClientRect().top, i = REMOTE.sent.length; click(line); await wait(150);
       ok('a tap on a slide shows that one, by its id', sentSince(i).some(x => x === `go --aim ${app.uid('A')} #${id(4)}`));
       { const now = all('#left .pn-line')[4]; ok('and it stays where the finger is', Math.abs(now.getBoundingClientRect().top - y) <= 2.5); }

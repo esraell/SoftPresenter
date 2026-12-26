@@ -68,6 +68,18 @@ function phStay(key, f) {
   const top = () => { const r = phRowOf(key); return r ? r.getBoundingClientRect().top : null; }, was = phLinesHere() ? top() : null; f();
   const now = was == null ? null : top(), box = now == null ? null : phSvcBox(); if (box && Math.abs(now - was) > 1) { svcMoved = Date.now(); box.scrollTop += now - was; }
 }
+// What is in sight stays where it is on the glass when the list changes above it, a song put in at the computer: a finger may be on its way
+// to it. Where not all of it stands together any more, most of it stays, and a press that comes at once shows nothing (`early`, in main.js).
+const svcRows = box => { const b = box.getBoundingClientRect(); return [...box.querySelectorAll('#left .item > .rowbtn, #left .pn-line')].map(e => [e.dataset.a, e.getBoundingClientRect()]).filter(([, r]) => r.height && r.bottom > b.top && r.top < b.bottom).map(([a, r]) => [a, r.top]); };
+const svcRowsOf = () => phLinesHere() && state.phTab === 'playlist' && state.src.type === 'pl' ? `${state.src.id} ${state.filter}` : '';
+function phRowsStand() { const of = svcRowsOf(), box = of && phSvcBox(); return box ? { of, box, rows: svcRows(box) } : null; }
+function phRowsStay(p) {
+  if (!p || p.of !== svcRowsOf() || !p.box.isConnected) return;
+  const now = new Map([...document.querySelectorAll('#left .item > .rowbtn, #left .pn-line')].map(e => [e.dataset.a, e])), by = p.rows.map(([a, top]) => now.has(a) ? now.get(a).getBoundingClientRect().top - top : null), there = by.filter(d => d !== null).sort((a, b) => a - b), most = there[there.length >> 1] || 0;
+  const was = p.box.scrollTop; if (Math.abs(most) > .1) { svcMoved = Date.now(); p.box.scrollTop += most; }
+  const went = p.box.scrollTop - was; if (by.some(d => d === null || Math.abs(d - went) > 2.5)) slidePress.moved = Date.now();
+}
+{ const left0 = VIEWS.show.left; VIEWS.show.left = () => { const stood = phRowsStand(); left0(); phRowsStay(stood); }; }
 // A tap on the open item's name closes it, so the next item is not a whole song's scroll away; another tap opens it again. It stays the open item: Next still goes on in it.
 { const open0 = A.openItem; A.openItem = (args, el, ev) => { if (!(phLinesHere() && state.phTab === 'playlist')) return open0(args, el, ev);
     if (el && el.closest && el.closest('#left') && (args[0] === state.openItem || args[0] === phLitDeck()) && (state.pnShut === args[0] || !!phRowOf(args[0]).querySelector('.pn-lines')) && !(ev && (ev.metaKey || ev.ctrlKey || ev.shiftKey))) { state.pnShut = state.pnShut === args[0] ? null : args[0]; return phStay(args[0], render); }
