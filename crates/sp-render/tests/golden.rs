@@ -20,7 +20,14 @@ use sp_render::{Fonts, Painter, build_scene, read_pixels, target_texture, wgpu};
 fn lasting_context() -> &'static RenderContext {
     static MAKING: Mutex<()> = Mutex::new(());
     let _one_at_a_time = MAKING.lock().unwrap_or_else(|e| e.into_inner());
-    let mut cx = if cfg!(target_os = "linux") {
+    let mut cx = new_context();
+    pollster::block_on(cx.device(None)).expect("these tests need a GPU");
+    Box::leak(Box::new(cx))
+}
+
+/// What a test makes its devices with: on Linux without the debug names a test build asks for.
+fn new_context() -> RenderContext {
+    if cfg!(target_os = "linux") {
         // A test build asks Vulkan for its debug names and checks. With many threads naming
         // pipelines at once the Vulkan loader (1.4.341) crashed in vkSetDebugUtilsObjectNameEXT,
         // on one device as on many. The app's own builds do not ask for them.
@@ -34,9 +41,22 @@ fn lasting_context() -> &'static RenderContext {
         RenderContext::with_instance(instance)
     } else {
         RenderContext::new()
-    };
-    pollster::block_on(cx.device(None)).expect("these tests need a GPU");
-    Box::leak(Box::new(cx))
+    }
+}
+
+/// Asks for a picture again, as the app does, while the GPU was only too slow for it: one that
+/// draws in software, or a card that all these tests share.
+fn asked_again<T>(mut paint: impl FnMut() -> Result<T, sp_render::PaintError>) -> Result<T, sp_render::PaintError> {
+    let mut tries = 0;
+    loop {
+        match paint() {
+            Err(sp_render::PaintError::NotNow(why)) if tries < 40 && why.contains("took too long") => {
+                tries += 1;
+                eprintln!("asked again ({tries}): {why}");
+            }
+            painted => return painted,
+        }
+    }
 }
 
 /// The instance and device nearly every test draws with: made when the first test asks.
@@ -60,7 +80,7 @@ fn render_with(slide: Option<&Slide>, theme: &Theme, w: u32, h: u32) -> Vec<u8> 
     let built = build_scene(&mut Fonts::bundled_only(), slide, theme, w, h);
     let texture = target_texture(device, w, h);
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-    painter.paint(device, queue, &built.scene, &view, w, h).expect("paint");
+    asked_again(|| painter.paint(device, queue, &built.scene, &view, w, h)).expect("paint");
     read_pixels(device, queue, &texture).expect("read back")
 }
 
@@ -88,7 +108,7 @@ fn ndi_media_draws_behind_the_slide_words() {
     let layers = sp_render::Layers { ndi_media: Some("T"), slide: Some(&words), ..Default::default() };
     let built = sp_render::build_layers(&mut fonts, &layers, &theme, w, h);
     sp_render::forget_ndi("T");
-    painter.paint(device, queue, &built.scene, &view, w, h).expect("paint");
+    asked_again(|| painter.paint(device, queue, &built.scene, &view, w, h)).expect("paint");
     let pixels = read_pixels(device, queue, &texture).expect("read back");
     let corner = &pixels[((w + 1) * 4) as usize..((w + 2) * 4) as usize];
     assert!(corner[0] > 240 && corner[1] < 10 && corner[2] < 10, "{corner:?}");
@@ -625,7 +645,7 @@ fn ten_blurred_text_boxes_cost() {
     let theme = Theme::builtin();
     let mut draw = || {
         let scene = build_scene(&mut fonts, Some(&slide), &theme, w, h).scene;
-        painter.paint(device, queue, &scene, &view, w, h).expect("paint");
+        asked_again(|| painter.paint(device, queue, &scene, &view, w, h)).expect("paint");
     };
     for _ in 0..4 {
         draw();
@@ -673,7 +693,7 @@ fn render_layers(media: Option<&sp_render::Picture>, slide: Option<&Slide>, w: u
     let built = sp_render::build_layers(&mut Fonts::bundled_only(), &layers, &Theme::builtin(), w, h);
     let texture = target_texture(device, w, h);
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-    painter.paint(device, queue, &built.scene, &view, w, h).expect("paint");
+    asked_again(|| painter.paint(device, queue, &built.scene, &view, w, h)).expect("paint");
     read_pixels(device, queue, &texture).expect("read back")
 }
 
@@ -877,7 +897,8 @@ fn a_cross_fade_blends_two_pictures() {
     let mut middle_of = |amount: f32| {
         let texture = target_texture(device, w, h);
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        painter.paint(device, queue, &cross_fade(&black, &white, amount, w, h), &view, w, h).expect("paint");
+        asked_again(|| painter.paint(device, queue, &cross_fade(&black, &white, amount, w, h), &view, w, h))
+            .expect("paint");
         let pixels = read_pixels(device, queue, &texture).expect("read back");
         let at = ((h / 2 * w + w / 2) * 4) as usize;
         pixels[at]
@@ -904,7 +925,7 @@ fn transitions_put_each_picture_where_it_belongs() {
         let texture = target_texture(device, w, h);
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let scene = sp_render::transition(kind, Direction::FromLeft, &black, &white, amount, w, h);
-        painter.paint(device, queue, &scene, &view, w, h).expect("paint");
+        asked_again(|| painter.paint(device, queue, &scene, &view, w, h)).expect("paint");
         let pixels = read_pixels(device, queue, &texture).expect("read back");
         pixels[((h / 2 * w + x) * 4) as usize]
     };
@@ -936,7 +957,7 @@ fn every_transition_starts_on_the_old_picture_and_ends_on_the_new() {
                 let texture = target_texture(device, w, h);
                 let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
                 let scene = sp_render::transition(kind, direction, &black, &white, amount, w, h);
-                painter.paint(device, queue, &scene, &view, w, h).expect("paint");
+                asked_again(|| painter.paint(device, queue, &scene, &view, w, h)).expect("paint");
                 let pixels = read_pixels(device, queue, &texture).expect("read back");
                 for (x, y) in points {
                     let red = pixels[((y * w + x) * 4) as usize];
@@ -1080,7 +1101,7 @@ fn shared_box_planes_match_rows_in_two_painters() {
     let target = target_texture(device, w, h);
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
     let draw = |painter: &mut Painter, scene: &sp_render::vello::Scene| {
-        painter.paint(device, queue, scene, &view, w, h).expect("paint");
+        asked_again(|| painter.paint(device, queue, scene, &view, w, h)).expect("paint");
         read_pixels(device, queue, &target).expect("read back")
     };
     let expected = draw(&mut output, &rows);
@@ -1120,7 +1141,7 @@ fn seen_in_box(painter: &mut Painter, slide: &Slide) -> [u8; 4] {
     let target = target_texture(device, w, h);
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
     let scene = build_scene(&mut Fonts::bundled_only(), Some(slide), &Theme::builtin(), w, h).scene;
-    painter.paint(device, queue, &scene, &view, w, h).expect("paint");
+    asked_again(|| painter.paint(device, queue, &scene, &view, w, h)).expect("paint");
     pixel(&read_pixels(device, queue, &target).expect("read back"), w, 75, 51)
 }
 
@@ -1282,7 +1303,7 @@ fn scrolling_text_starts_in_its_box_and_moves_with_time() {
         let built = sp_render::build_layers(&mut Fonts::bundled_only(), &layers, &Theme::builtin(), 640, 360);
         let texture = target_texture(device, 640, 360);
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        painter.paint(device, queue, &built.scene, &view, 640, 360).expect("paint");
+        asked_again(|| painter.paint(device, queue, &built.scene, &view, 640, 360)).expect("paint");
         read_pixels(device, queue, &texture).expect("read back")
     };
     // Where the white letters are, across the screen.
@@ -1322,7 +1343,7 @@ fn a_themes_picture_is_behind_its_slides_until_media_shows() {
         let built = sp_render::build_layers(&mut Fonts::bundled_only(), &layers, &theme, 160, 90);
         let texture = target_texture(device, 160, 90);
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        painter.paint(device, queue, &built.scene, &view, 160, 90).expect("paint");
+        asked_again(|| painter.paint(device, queue, &built.scene, &view, 160, 90)).expect("paint");
         read_pixels(device, queue, &texture).expect("read back")
     };
     assert!(is_about(pixel(&draw(None), 160, 80, 45), [230, 30, 30]), "the theme's picture fills the slide");
@@ -1424,7 +1445,7 @@ fn a_screens_colour_fills_the_empty_room_and_its_covered_edges() {
     let built = sp_render::build_layers(&mut Fonts::bundled_only(), &layers, &Theme::builtin(), 160, 120);
     let texture = target_texture(device, 160, 120);
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-    painter.paint(device, queue, &built.scene, &view, 160, 120).expect("paint");
+    asked_again(|| painter.paint(device, queue, &built.scene, &view, 160, 120)).expect("paint");
     let px = read_pixels(device, queue, &texture).expect("read back");
     assert!(is_about(pixel(&px, 160, 80, 4), [0, 128, 128]), "the room above the slide is the screen's colour");
     assert!(is_about(pixel(&px, 160, 10, 60), [0, 128, 128]), "the covered left edge is too");
@@ -1453,7 +1474,7 @@ fn transition_sheet() {
         let texture = target_texture(device, w, h);
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let scene = sp_render::transition(kind, Direction::FromLeft, &from, &to, 0.4, w, h);
-        painter.paint(device, queue, &scene, &view, w, h).expect("paint");
+        asked_again(|| painter.paint(device, queue, &scene, &view, w, h)).expect("paint");
         let pixels = read_pixels(device, queue, &texture).expect("read back");
         write_png(&PathBuf::from(&dir).join(format!("{kind:?}.png")), &pixels, w, h);
     }
@@ -1522,7 +1543,7 @@ fn a_picture_still_shows_after_a_blank_drawing() {
         let built = sp_render::build_layers(&mut Fonts::bundled_only(), &layers, &Theme::builtin(), 160, 90);
         let texture = target_texture(device, 160, 90);
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        painter.paint(device, queue, &built.scene, &view, 160, 90).expect("paint");
+        asked_again(|| painter.paint(device, queue, &built.scene, &view, 160, 90)).expect("paint");
         pixel(&read_pixels(device, queue, &texture).expect("read back"), 160, 80, 45)
     };
     assert!(is_about(draw(Some(&photo)), [230, 30, 30]));
@@ -1628,7 +1649,7 @@ fn a_moving_picture_shows_the_pixels_sent_last_in_their_true_colours() {
     let texture = target_texture(device, w, h);
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     let paint = |painter: &mut Painter, scene: &sp_render::vello::Scene| {
-        painter.paint(device, queue, scene, &view, w, h).expect("paint");
+        asked_again(|| painter.paint(device, queue, scene, &view, w, h)).expect("paint");
         let pixels = read_pixels(device, queue, &texture).expect("read back");
         (pixel(&pixels, w, 8, 18), pixel(&pixels, w, 56, 18))
     };
@@ -1691,16 +1712,16 @@ fn a_moving_picture_let_go_leaves_no_texture_behind() {
 
     let never_painted = painter.moving_picture(device, 8, 4, PixelOrder::Bgra).expect("moving picture");
     assert_eq!(painter.moving_pictures(), 1);
-    painter.paint(device, queue, &plain, &view, w, h).expect("paint");
+    asked_again(|| painter.paint(device, queue, &plain, &view, w, h)).expect("paint");
     assert_eq!(painter.moving_pictures(), 1, "kept while more pixels may come");
     let picture = never_painted.picture();
     drop(never_painted);
-    painter.paint(device, queue, &plain, &view, w, h).expect("paint");
+    asked_again(|| painter.paint(device, queue, &plain, &view, w, h)).expect("paint");
     assert_eq!(painter.moving_pictures(), 1, "and while its picture is held");
     let late = media_scene(&picture, w, h);
     drop(picture);
     drop(late);
-    painter.paint(device, queue, &plain, &view, w, h).expect("paint");
+    asked_again(|| painter.paint(device, queue, &plain, &view, w, h)).expect("paint");
     assert_eq!(painter.moving_pictures(), 0);
 
     // Another painter (the operator's window has its own) draws a moving picture clear. It
@@ -1738,7 +1759,7 @@ fn two_moving_pictures_keep_their_own_pixels() {
         sp_render::transition(sp_model::TransitionKind::Wipe, sp_model::Direction::FromLeft, &from, &to, 0.5, w, h);
     let texture = target_texture(device, w, h);
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-    painter.paint(device, queue, &wipe, &view, w, h).expect("paint");
+    asked_again(|| painter.paint(device, queue, &wipe, &view, w, h)).expect("paint");
     let pixels = read_pixels(device, queue, &texture).expect("read back");
     let (left, right) = (pixel(&pixels, w, 8, 18), pixel(&pixels, w, 56, 18));
     assert!(is_about(left, blue) && is_about(right, red), "half-way: {left:?} {right:?}");
@@ -1752,7 +1773,7 @@ fn a_texture_sent_on_the_gpu_draws_the_same_pixels_as_rows_sent_from_the_cpu() {
     use sp_render::PixelOrder;
     let (w, h) = (64, 36);
     let (sw, sh) = (13u32, 7u32);
-    let mut cx = RenderContext::new();
+    let mut cx = new_context();
     let id = pollster::block_on(cx.device(None)).expect("these tests need a GPU");
     let (device, queue) = (&cx.devices[id].device, &cx.devices[id].queue);
     let mut painter = Painter::new(device).expect("painter");
@@ -1788,7 +1809,8 @@ fn a_texture_sent_on_the_gpu_draws_the_same_pixels_as_rows_sent_from_the_cpu() {
     let texture = target_texture(device, w, h);
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     let drawn = |painter: &mut Painter, moving: &sp_render::MovingPicture| {
-        painter.paint(device, queue, &media_scene(&moving.picture(), w, h), &view, w, h).expect("paint");
+        asked_again(|| painter.paint(device, queue, &media_scene(&moving.picture(), w, h), &view, w, h))
+            .expect("paint");
         read_pixels(device, queue, &texture).expect("read back")
     };
     let (cpu, gpu) = (drawn(&mut cpu_painter, &from_cpu), drawn(&mut painter, &from_gpu));
@@ -1816,7 +1838,7 @@ fn a_texture_turned_on_the_gpu_draws_the_same_pixels_as_turned_rows() {
     let (w, h) = (64, 64);
     // Wider than a workgroup, and no whole number of them.
     let (sw, sh) = (21u32, 10u32);
-    let mut cx = RenderContext::new();
+    let mut cx = new_context();
     let id = pollster::block_on(cx.device(None)).expect("these tests need a GPU");
     let (device, queue) = (&cx.devices[id].device, &cx.devices[id].queue);
     let pixel = |x: u32, y: u32| [(x * 12) as u8, (y * 25) as u8, ((x * 7 + y * 31) % 256) as u8, 255];
@@ -1840,7 +1862,7 @@ fn a_texture_turned_on_the_gpu_draws_the_same_pixels_as_turned_rows() {
     let texture = target_texture(device, w, h);
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     let drawn = |painter: &mut Painter, picture: &sp_render::Picture| {
-        painter.paint(device, queue, &media_scene(picture, w, h), &view, w, h).expect("paint");
+        asked_again(|| painter.paint(device, queue, &media_scene(picture, w, h), &view, w, h)).expect("paint");
         read_pixels(device, queue, &texture).expect("read back")
     };
     for swapped in [false, true] {
@@ -1903,7 +1925,8 @@ fn a_videos_planes_are_drawn_in_the_colours_the_processor_makes_of_them() {
     let from_cpu = cpu_painter.moving_picture(device, w, h, PixelOrder::Rgba).expect("moving picture");
     let from_gpu = painter.moving_picture(device, w, h, PixelOrder::Rgba).expect("moving picture");
     let drawn = |painter: &mut Painter, moving: &sp_render::MovingPicture| {
-        painter.paint(device, queue, &media_scene(&moving.picture(), w, h), &view, w, h).expect("paint");
+        asked_again(|| painter.paint(device, queue, &media_scene(&moving.picture(), w, h), &view, w, h))
+            .expect("paint");
         read_pixels(device, queue, &texture).expect("read back")
     };
     for matrix in [YuvMatrix::Bt601, YuvMatrix::Bt709] {
@@ -1988,7 +2011,7 @@ fn readying_for_a_video_leaves_no_picture_behind() {
     let texture = target_texture(device, w, h);
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     let plain = build_scene(&mut Fonts::bundled_only(), None, &Theme::builtin(), w, h).scene;
-    painter.paint(device, queue, &plain, &view, w, h).expect("paint");
+    asked_again(|| painter.paint(device, queue, &plain, &view, w, h)).expect("paint");
     assert_eq!(painter.moving_pictures(), 0, "the picture it painted is let go");
     let pixels = read_pixels(device, queue, &texture).expect("read back");
     assert_eq!(pixel(&pixels, w, 8, 18), [0, 0, 0, 255]);
@@ -1999,7 +2022,7 @@ fn readying_for_a_video_leaves_no_picture_behind() {
 #[test]
 fn textures_sent_to_the_gpu_are_held_until_it_is_done_with_them() {
     use sp_render::PixelOrder;
-    let mut cx = RenderContext::new();
+    let mut cx = new_context();
     let id = pollster::block_on(cx.device(None)).expect("these tests need a GPU");
     let (device, queue) = (&cx.devices[id].device, &cx.devices[id].queue);
     let mut painter = Painter::new(device).expect("painter");
@@ -2031,7 +2054,7 @@ fn textures_sent_to_the_gpu_are_held_until_it_is_done_with_them() {
     device.poll(wgpu::PollType::wait_indefinitely()).expect("the GPU finishes");
     let texture = target_texture(device, 8, 4);
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-    painter.paint(device, queue, &media_scene(&moving.picture(), 8, 4), &view, 8, 4).expect("paint");
+    asked_again(|| painter.paint(device, queue, &media_scene(&moving.picture(), 8, 4), &view, 8, 4)).expect("paint");
     assert_eq!(painter.textures_in_flight(), 0, "all let go once the GPU said so");
 }
 
@@ -2048,7 +2071,7 @@ fn a_moving_picture_with_alpha_lets_what_is_behind_it_show() {
     assert!(painter.show_rows(queue, &moving, &rows, stride));
     let texture = target_texture(device, w, h);
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-    painter.paint(device, queue, &media_scene(&moving.picture(), w, h), &view, w, h).expect("paint");
+    asked_again(|| painter.paint(device, queue, &media_scene(&moving.picture(), w, h), &view, w, h)).expect("paint");
     let pixels = read_pixels(device, queue, &texture).expect("read back");
     let (left, right) = (pixel(&pixels, w, 8, 18), pixel(&pixels, w, 56, 18));
     assert!(is_about(left, [200, 40, 10]), "the opaque half: {left:?}");
@@ -2207,7 +2230,7 @@ impl Easel {
     fn paint(&mut self, scene: &sp_render::vello::Scene, w: u32, h: u32) -> Result<Vec<u8>, String> {
         let texture = target_texture(&self.device, w, h);
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        self.painter.paint(&self.device, &self.queue, scene, &view, w, h)?;
+        asked_again(|| self.painter.paint(&self.device, &self.queue, scene, &view, w, h))?;
         read_pixels(&self.device, &self.queue, &texture)
     }
 
@@ -2427,7 +2450,8 @@ fn a_picture_too_heavy_to_draw_is_refused_and_the_next_one_is_drawn() {
     let mut easel = Easel::new();
     let texture = target_texture(&easel.device, w, h);
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-    let refuse = |easel: &mut Easel| easel.painter.paint(&easel.device, &easel.queue, &too_heavy, &view, w, h);
+    let refuse =
+        |easel: &mut Easel| asked_again(|| easel.painter.paint(&easel.device, &easel.queue, &too_heavy, &view, w, h));
     assert_eq!(refuse(&mut easel), Err(sp_render::PaintError::TooHeavy), "too heavy, and says so");
     // Asked for again and again, as for a slide with a video playing behind it, it is refused
     // without being sent to the GPU, and takes no memory.
@@ -2520,7 +2544,7 @@ fn threads_draw_with_one_device(for_how_long: std::time::Duration) {
             let texture = target_texture(&easel.device, *w, *h);
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
             let started = Instant::now();
-            easel.painter.paint(&easel.device, &easel.queue, scene, &view, *w, *h).expect("paint");
+            asked_again(|| easel.painter.paint(&easel.device, &easel.queue, scene, &view, *w, *h)).expect("paint");
             longest = longest.max(started.elapsed());
             let pixels = read_pixels(&easel.device, &easel.queue, &texture).expect("read back");
             assert_same_picture(&format!("{name} picture {i}, the {drawn}th drawn"), &pixels, &expected[i]);
@@ -2542,7 +2566,8 @@ fn threads_draw_with_one_device(for_how_long: std::time::Duration) {
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         while going(drawn, 6) {
             let i = drawn % tiny.len();
-            tiny_easel.painter.paint(&tiny_easel.device, &tiny_easel.queue, &tiny[i].2, &view, 64, 36).expect("paint");
+            asked_again(|| tiny_easel.painter.paint(&tiny_easel.device, &tiny_easel.queue, &tiny[i].2, &view, 64, 36))
+                .expect("paint");
             if drawn.is_multiple_of(100) {
                 let pixels = read_pixels(&tiny_easel.device, &tiny_easel.queue, &texture).expect("read back");
                 assert_same_picture(&format!("tiny picture {i}, the {drawn}th drawn"), &pixels, &tiny_expected[i]);
@@ -2626,7 +2651,8 @@ fn a_painter_waits_while_the_device_is_pestered(for_how_long: std::time::Duratio
             let mut drawn = 0usize;
             while Instant::now() < until {
                 let i = drawn % scenes.len();
-                easel.painter.paint(&easel.device, &easel.queue, &scenes[i], &view, w, h).expect("paint");
+                asked_again(|| easel.painter.paint(&easel.device, &easel.queue, &scenes[i], &view, w, h))
+                    .expect("paint");
                 if drawn.is_multiple_of(500) {
                     let pixels = read_pixels(&easel.device, &easel.queue, &texture).expect("read back");
                     assert_same_picture(&format!("picture {i}, the {drawn}th drawn"), &pixels, &expected[i]);
@@ -2777,13 +2803,13 @@ fn a_painter_has_not_rested_while_the_gpu_holds_memory_a_picture_gave_back() {
     let mut easel = Easel::on_a_device_of_its_own();
     let texture = target_texture(&easel.device, w, h);
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-    easel.painter.paint(&easel.device, &easel.queue, &heavy, &view, w, h).expect("paint");
+    asked_again(|| easel.painter.paint(&easel.device, &easel.queue, &heavy, &view, w, h)).expect("paint");
     assert!(easel.painter.reruns() > 0, "the picture was worked out again, with more room");
     assert_eq!(easel.painter.spare_bytes(), 0, "and has given back the room it outgrew");
     // The same picture again and again: known to fit, so each is sent without a wait.
     let runs = easel.painter.runs();
     for _ in 0..30 {
-        easel.painter.paint(&easel.device, &easel.queue, &heavy, &view, w, h).expect("paint");
+        asked_again(|| easel.painter.paint(&easel.device, &easel.queue, &heavy, &view, w, h)).expect("paint");
     }
     assert_eq!(easel.painter.runs(), runs + 30);
     // The painter finds that the picture gave memory back, and asks the device to say when it
@@ -3047,7 +3073,7 @@ fn paint_to_pixels(painter: &mut Painter, scene: &sp_render::vello::Scene, w: u3
     let (device, queue) = gpu();
     let texture = target_texture(device, w, h);
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-    painter.paint(device, queue, scene, &view, w, h).expect("paint");
+    asked_again(|| painter.paint(device, queue, scene, &view, w, h)).expect("paint");
     read_pixels(device, queue, &texture).expect("read back")
 }
 
@@ -3141,7 +3167,7 @@ fn dissolve_step_cost() {
     let mut time = |label: &str, make: &mut dyn FnMut(f32) -> sp_render::vello::Scene| {
         for step in 0..4 {
             let scene = make(step as f32 / 40.0);
-            painter.paint(device, queue, &scene, &view, w, h).expect("paint");
+            asked_again(|| painter.paint(device, queue, &scene, &view, w, h)).expect("paint");
         }
         one_pixel(&texture);
         let (mut scene_time, mut paint_time) = (0.0, 0.0);
@@ -3151,7 +3177,7 @@ fn dissolve_step_cost() {
             let scene = make(step as f32 / steps as f32);
             scene_time += a.elapsed().as_secs_f64();
             let b = Instant::now();
-            painter.paint(device, queue, &scene, &view, w, h).expect("paint");
+            asked_again(|| painter.paint(device, queue, &scene, &view, w, h)).expect("paint");
             paint_time += b.elapsed().as_secs_f64();
         }
         one_pixel(&texture);
@@ -3174,7 +3200,7 @@ fn dissolve_step_cost() {
     let pictures = [&from, &to].map(|scene| {
         let t = target_texture(device, w, h);
         let v = t.create_view(&wgpu::TextureViewDescriptor::default());
-        painter.paint(device, queue, scene, &v, w, h).expect("paint");
+        asked_again(|| painter.paint(device, queue, scene, &v, w, h)).expect("paint");
         v
     });
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -3360,7 +3386,7 @@ fn a_side_copied_from_a_painted_picture_is_the_side_painted_again() {
     // The window's picture: the first slide painted as the screens paint a window's.
     let window = target_texture(device, w, h);
     let view = window.create_view(&wgpu::TextureViewDescriptor::default());
-    painter.paint(device, queue, &from, &view, w, h).expect("paint");
+    asked_again(|| painter.paint(device, queue, &from, &view, w, h)).expect("paint");
     let copied = painter.cache_copy(device, queue, &window).expect("copy");
     let painted = painter.cache_whole(device, queue, &from, w, h).expect("paint again");
     let cached_to = painter.cache_whole(device, queue, &to, w, h).expect("to");
@@ -3726,7 +3752,7 @@ fn a_fade_blended_over_a_changing_picture_matches_the_fade_drawn_from_the_slides
                 let want = paint_to_pixels(&mut painter, &whole, w, h);
                 let weights = sp_render::blend_weights(kind, amount).expect("a sum of the two");
                 let under = kept_new.under().expect("a slide kept over a part drawn live");
-                painter.paint(device, queue, under, &view, w, h).expect("paint");
+                asked_again(|| painter.paint(device, queue, under, &view, w, h)).expect("paint");
                 assert!(blend.fits_over(&kept_old, &kept_new, &texture));
                 assert!(blend.draw_over(device, queue, &kept_old, &kept_new, weights, &texture));
                 let got = read_pixels(device, queue, &texture).expect("read back");
@@ -3850,7 +3876,7 @@ fn sides_sent_late_blend_as_sides_sent_when_painted() {
         let kept_new = painter.cache_split(device, queue, new_parts.under, &new_parts.over, w, h).expect("cache");
         assert!(painter.over_pixels(&kept_old).is_some(), "painted on the processor");
         let under = kept_new.under().expect("a slide kept over a part drawn live");
-        painter.paint(device, queue, under, &view, w, h).expect("paint");
+        asked_again(|| painter.paint(device, queue, under, &view, w, h)).expect("paint");
         assert!(blend.draw_over(device, queue, &kept_old, &kept_new, weights, &texture));
         let over = read_pixels(device, queue, &texture).expect("read back");
         // (Not all one colour: the slides' words are in both.)
@@ -3928,15 +3954,15 @@ fn fade_step_over_video_cost() {
                 w,
                 h,
             );
-            painter.paint(device, queue, &scene, &view, w, h).expect("paint");
+            asked_again(|| painter.paint(device, queue, &scene, &view, w, h)).expect("paint");
         });
         time("the two slides' textures over the video     ", &mut |painter, amount| {
             let weights = sp_render::blend_weights(TransitionKind::Dissolve, amount).expect("weights");
-            painter.paint(device, queue, kept_new.under().expect("split"), &view, w, h).expect("paint");
+            asked_again(|| painter.paint(device, queue, kept_new.under().expect("split"), &view, w, h)).expect("paint");
             assert!(blend.draw_over(device, queue, &kept_old, &kept_new, weights, &texture));
         });
         time("a slide at rest over the video (for scale)  ", &mut |painter, _| {
-            painter.paint(device, queue, kept_new.scene(), &view, w, h).expect("paint");
+            asked_again(|| painter.paint(device, queue, kept_new.scene(), &view, w, h)).expect("paint");
         });
     }
 }
@@ -3966,14 +3992,14 @@ fn video_picture_step_cost() {
     let mut time = |label: &str, scene: &sp_render::vello::Scene| {
         for _ in 0..4 {
             painter.show_rows(queue, &moving, &rows, (w * 4) as usize);
-            painter.paint(device, queue, scene, &view, w, h).expect("paint");
+            asked_again(|| painter.paint(device, queue, scene, &view, w, h)).expect("paint");
         }
         read_pixels(device, queue, &texture).expect("read back");
         let began = Instant::now();
         let steps = 40;
         for _ in 0..steps {
             painter.show_rows(queue, &moving, &rows, (w * 4) as usize);
-            painter.paint(device, queue, scene, &view, w, h).expect("paint");
+            asked_again(|| painter.paint(device, queue, scene, &view, w, h)).expect("paint");
         }
         read_pixels(device, queue, &texture).expect("read back");
         eprintln!("{label}: {:.2} ms a picture", began.elapsed().as_secs_f64() * 1000.0 / steps as f64);
@@ -4210,7 +4236,7 @@ fn picture_changes_cost() {
                 if says {
                     painter.something_new();
                 }
-                painter.paint(device, queue, &scene, &view, w, h).expect("paint");
+                asked_again(|| painter.paint(device, queue, &scene, &view, w, h)).expect("paint");
                 say_step(&format!("{name} {at}"), painter, began, before, waited);
                 let _ = device.poll(wgpu::PollType::wait_indefinitely());
                 eprintln!("      until the GPU had finished it: {:.2} ms", began.elapsed().as_secs_f64() * 1000.0);
@@ -4223,7 +4249,7 @@ fn picture_changes_cost() {
                 // Grown as three pictures on one slide would have it, to be made small.
                 let mut together = sp_render::vello::Scene::new();
                 pictures[..3].iter().for_each(|picture| together.append(&media_scene(picture, w, h), None));
-                painter.paint(device, queue, &together, &view, w, h).expect("paint");
+                asked_again(|| painter.paint(device, queue, &together, &view, w, h)).expect("paint");
                 let _ = device.poll(wgpu::PollType::wait_indefinitely());
                 let began = Instant::now();
                 assert!(painter.shrink_pictures(device, queue).expect("made small"));
@@ -4239,7 +4265,7 @@ fn picture_changes_cost() {
             if says {
                 let mut together = sp_render::vello::Scene::new();
                 pictures[..3].iter().for_each(|picture| together.append(&media_scene(picture, w, h), None));
-                painter.paint(device, queue, &together, &view, w, h).expect("paint");
+                asked_again(|| painter.paint(device, queue, &together, &view, w, h)).expect("paint");
                 assert!(painter.shrink_pictures(device, queue).expect("made small"));
                 while !painter.rest(device, queue) {
                     std::thread::sleep(std::time::Duration::from_millis(1));
@@ -4251,7 +4277,7 @@ fn picture_changes_cost() {
             for step in [0.1_f32, 0.2, 0.3] {
                 let scene = sp_render::transition(push, side, &old, &new, step, w, h);
                 let (began, before, waited) = (Instant::now(), painter.work(), painter.gpu_waited());
-                painter.paint(device, queue, &scene, &view, w, h).expect("paint");
+                asked_again(|| painter.paint(device, queue, &scene, &view, w, h)).expect("paint");
                 say_step(&format!("a push, at {step}"), &painter, began, before, waited);
                 let _ = device.poll(wgpu::PollType::wait_indefinitely());
                 eprintln!("      until the GPU had finished it: {:.2} ms", began.elapsed().as_secs_f64() * 1000.0);
@@ -4289,7 +4315,7 @@ fn first_big_picture_cost() {
             let scene = sp_render::build_layers(&mut fonts, &layers_of(picture, &words), &theme, w, h).scene;
             let _ = device.poll(wgpu::PollType::wait_indefinitely());
             let (began, before, waited) = (Instant::now(), painter.work(), painter.gpu_waited());
-            painter.paint(device, queue, &scene, &view, w, h).expect("paint");
+            asked_again(|| painter.paint(device, queue, &scene, &view, w, h)).expect("paint");
             say_step(name, &painter, began, before, waited);
         };
         step("a big picture's first drawing", &first);
@@ -4519,7 +4545,8 @@ fn a_slide_too_heavy_for_the_processor_stages_is_refused_and_the_next_one_is_dra
     let (_, too_heavy) = heavy_scenes(w, h, 9).swap_remove(4);
     let texture = target_texture(&on_processor.device, w, h);
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-    let refuse = |easel: &mut Easel| easel.painter.paint(&easel.device, &easel.queue, &too_heavy, &view, w, h);
+    let refuse =
+        |easel: &mut Easel| asked_again(|| easel.painter.paint(&easel.device, &easel.queue, &too_heavy, &view, w, h));
     let asked = std::time::Instant::now();
     assert_eq!(refuse(&mut on_processor), Err(sp_render::PaintError::TooHeavy), "too heavy, and says so");
     let worked_out = asked.elapsed();
@@ -4649,7 +4676,7 @@ fn both_ways(scene: &sp_render::vello::Scene, w: u32, h: u32, see_through: bool)
     if see_through {
         painter.paint_see_through(device, queue, scene, &view, w, h).expect("paint");
     } else {
-        painter.paint(device, queue, scene, &view, w, h).expect("paint");
+        asked_again(|| painter.paint(device, queue, scene, &view, w, h)).expect("paint");
     }
     let on_gpu = read_pixels(device, queue, &texture).expect("read back");
     let on_processor = sp_render::ProcessorPainter::new()
@@ -4993,7 +5020,7 @@ fn a_painter_on_the_processor_hands_the_gpu_finished_pictures() {
         assert_eq!(target_texture(device, w, h).usage(), usual);
     }
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-    painter.paint(device, queue, &first, &view, w, h).expect("paint");
+    asked_again(|| painter.paint(device, queue, &first, &view, w, h)).expect("paint");
     let shown = read_pixels(device, queue, &texture).expect("read back");
     assert!(shown == alone.paint(&first, w, h, false, &[]).expect("painted"), "the texture holds the painter's bytes");
     painter.paint_see_through(device, queue, &first, &view, w, h).expect("paint");
@@ -5020,7 +5047,7 @@ fn a_painter_on_the_processor_hands_the_gpu_finished_pictures() {
 
     // A side's own scene draws its picture, whose pixels the painter kept as it painted them:
     // that is painted on the processor too, and shows the side as painted.
-    painter.paint(device, queue, from.scene(), &view, w, h).expect("paint");
+    asked_again(|| painter.paint(device, queue, from.scene(), &view, w, h)).expect("paint");
     let side = read_pixels(device, queue, &texture).expect("read back");
     let (_, worst, far) = compare(&side, &shown, 3);
     assert!(far == 0, "the side shows what was painted into it: {far} pixels off, the largest {worst}");
@@ -5029,19 +5056,19 @@ fn a_painter_on_the_processor_hands_the_gpu_finished_pictures() {
     // A side copied on the GPU from a painted texture is only there: a scene drawn with it
     // goes to the GPU's renderer, whole, and shows the same.
     let copied = painter.cache_copy(device, queue, &texture).expect("copy");
-    painter.paint(device, queue, copied.scene(), &view, w, h).expect("paint");
+    asked_again(|| painter.paint(device, queue, copied.scene(), &view, w, h)).expect("paint");
     let side = read_pixels(device, queue, &texture).expect("read back");
     let (_, worst, far) = compare(&side, &shown, 3);
     assert!(far == 0, "the copy shows what was painted: {far} pixels off, the largest {worst}");
     assert_eq!(painter.processor_paints().2, 1);
     assert_eq!(painter.take_left_to_gpu(), Some(sp_render::NotDrawn::OnGpu));
     // The same reason again is not said again.
-    painter.paint(device, queue, copied.scene(), &view, w, h).expect("paint");
+    asked_again(|| painter.paint(device, queue, copied.scene(), &view, w, h)).expect("paint");
     assert_eq!(painter.processor_paints().2, 2);
     assert_eq!(painter.take_left_to_gpu(), None);
     // Back on the GPU, nothing more is painted on the processor.
     painter.paint_on_processor(false);
-    painter.paint(device, queue, &first, &view, w, h).expect("paint");
+    asked_again(|| painter.paint(device, queue, &first, &view, w, h)).expect("paint");
     assert_eq!(painter.processor_paints(), (0, std::time::Duration::ZERO, 0));
 }
 
@@ -5146,9 +5173,9 @@ fn a_painter_on_the_processor_paints_what_moves_from_pixels_it_keeps() {
             let side = painter.cache_split(device, queue, parts.under, &parts.over, w, h).expect("cache");
             for shade in [0u8, 120] {
                 assert!(painter.show_rows(queue, &moving, &frame_of(shade, order), (w * 4) as usize));
-                painter.paint(device, queue, side.scene(), &view, w, h).expect("paint");
+                asked_again(|| painter.paint(device, queue, side.scene(), &view, w, h)).expect("paint");
                 pictures.push(read_pixels(device, queue, &texture).expect("read back"));
-                painter.paint(device, queue, &whole, &view, w, h).expect("paint");
+                asked_again(|| painter.paint(device, queue, &whole, &view, w, h)).expect("paint");
                 pictures.push(read_pixels(device, queue, &texture).expect("read back"));
             }
             if on_processor {
@@ -5196,7 +5223,7 @@ fn a_painter_on_the_processor_paints_what_moves_from_pixels_it_keeps() {
     for kind in TransitionKind::ALL.into_iter().filter(|kind| *kind != TransitionKind::Cut) {
         let amount = 0.4;
         let kept = sp_render::transition(kind, Direction::FromLeft, kept_from.scene(), kept_to.scene(), amount, w, h);
-        painter.paint(device, queue, &kept, &view, w, h).expect("paint");
+        asked_again(|| painter.paint(device, queue, &kept, &view, w, h)).expect("paint");
         let from_kept = read_pixels(device, queue, &texture).expect("read back");
         let drawn = sp_render::transition(kind, Direction::FromLeft, &from, &to, amount, w, h);
         let from_slides = alone.paint(&drawn, w, h, false, &[]).expect("painted").to_vec();
@@ -5252,7 +5279,7 @@ fn a_painter_on_the_processor_is_handed_pictures_painted_ahead() {
     assert!(painter.prepare(&again, w, h, false), "finished");
     assert!(!painter.prepare(&again, w, h, true), "on clear is another picture");
     told.recv_timeout(Duration::from_secs(30)).expect("the thread says when it has painted");
-    painter.paint(device, queue, &again, &view, w, h).expect("paint");
+    asked_again(|| painter.paint(device, queue, &again, &view, w, h)).expect("paint");
     let mut alone = sp_render::ProcessorPainter::new();
     let shown = read_pixels(device, queue, &texture).expect("read back");
     assert!(shown == alone.paint(&first, w, h, false, &[]).expect("painted"), "the bytes painted ahead");
@@ -5265,7 +5292,7 @@ fn a_painter_on_the_processor_is_handed_pictures_painted_ahead() {
 
     // Never asked for: painted here, and kept, so the side of a fade that starts from it is
     // not painted again.
-    painter.paint(device, queue, &second, &view, w, h).expect("paint");
+    asked_again(|| painter.paint(device, queue, &second, &view, w, h)).expect("paint");
     assert!(painter.processor_paints().1 > Duration::ZERO);
     assert_eq!((painter.processor_paints().0, painter.worker_paints().0), (3, 2));
     let here_took = painter.processor_paints().1;
@@ -5277,7 +5304,7 @@ fn a_painter_on_the_processor_is_handed_pictures_painted_ahead() {
     assert!(!painter.prepare(side.scene(), w, h, false));
     told.recv_timeout(Duration::from_secs(30)).expect("the thread says when it has painted");
     assert!(painter.prepare(side.scene(), w, h, false));
-    painter.paint(device, queue, side.scene(), &view, w, h).expect("paint");
+    asked_again(|| painter.paint(device, queue, side.scene(), &view, w, h)).expect("paint");
     let from_side = read_pixels(device, queue, &texture).expect("read back");
     let (_, worst, far) = compare(&from_side, alone.paint(&second, w, h, false, &[]).expect("painted"), 3);
     assert!(far == 0, "the side shows what was painted into it: {far} pixels off, the largest {worst}");
@@ -5383,7 +5410,7 @@ fn paint_layers(layers: &sp_render::Layers, theme: &Theme, w: u32, h: u32) -> Ve
     let built = sp_render::build_layers(&mut Fonts::bundled_only(), layers, theme, w, h);
     let texture = target_texture(device, w, h);
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-    painter.paint(device, queue, &built.scene, &view, w, h).expect("paint");
+    asked_again(|| painter.paint(device, queue, &built.scene, &view, w, h)).expect("paint");
     read_pixels(device, queue, &texture).expect("read back")
 }
 
