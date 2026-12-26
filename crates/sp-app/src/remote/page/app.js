@@ -11381,6 +11381,24 @@ document.addEventListener('click', e => {
 document.addEventListener('pointerdown', e => { pointerHeld = true; pointerEl = e.target; }, true);
 const pointerGone = () => { pointerHeld = false; pointerEl = null; setTimeout(flushRender, 0); };
 document.addEventListener('pointerup', pointerGone, true); document.addEventListener('pointercancel', pointerGone, true); window.addEventListener('blur', pointerGone);
+// Next, Previous and Clear don't wait for a phone's click: an iPhone may give none for a finger that did come down on the key and was let go there. They act as the first
+// finger lifts, by a click of the page's own, once: the browser's click is called off, one that comes later all the same is swallowed, and after one that came first there is
+// nothing left to do. Touch events, as a hold may cancel its pointer though nothing scrolled. Not once the finger was off the key, scrolled the page, or stopped a list running on.
+let finger = null, fingerActed = 0, scrolled = { at: 0, box: null };
+const stepKey = e => { const el = e && e.closest && e.closest('[data-a]'); return el && PRESS_STEPS.has(el.dataset.a.split(':')[0]) ? el : null; };
+document.addEventListener('scroll', e => { scrolled = { at: Date.now(), box: e.target }; }, { capture: true, passive: true });
+document.addEventListener('pointerdown', () => { fingerActed = 0; }, true);
+document.addEventListener('pointercancel', e => { if (finger && e.isPrimary) finger.cancelled = true; }, true);
+document.addEventListener('touchstart', e => { fingerActed = 0; if (e.touches.length > 1) return; const el = stepKey(e.target), t = e.changedTouches[0];
+  finger = el && !el.disabled && !(Date.now() - scrolled.at < 150 && scrolled.box.contains(el)) ? { el, a: el.dataset.a, id: t.identifier, x: t.clientX, y: t.clientY, far: false, cancelled: false } : null; }, { capture: true, passive: true });
+const fingerAt = e => { const t = finger && [...e.changedTouches].find(t => t.identifier === finger.id); if (!t) return false; if (Math.hypot(t.clientX - finger.x, t.clientY - finger.y) > 10) finger.far = true;
+  const at = document.elementFromPoint(t.clientX, t.clientY); if (stepKey(at) !== finger.el || (finger.far && finger.cancelled)) finger = null; return t; };
+document.addEventListener('touchmove', fingerAt, { capture: true, passive: true }); document.addEventListener('touchcancel', () => { finger = null; }, true);
+document.addEventListener('touchend', e => { const t = fingerAt(e), f = finger; if (!t || !f) return; finger = null; if (f.el.disabled || f.el.dataset.a !== f.a) return;
+  if (e.cancelable) e.preventDefault(); { const a = document.activeElement; if (a && a.matches('input, textarea, select, [contenteditable]')) a.blur(); }      // as the click would have done
+  const other = pressed && pressed.a !== f.a ? pressed : null; pressed = null; f.el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window, detail: 1, clientX: t.clientX, clientY: t.clientY })); pressed = other; fingerActed = Date.now(); }, { capture: true, passive: false });
+window.addEventListener('click', e => { if (e.detail && Date.now() - fingerActed < 1000) { fingerActed = 0; e.preventDefault(); return e.stopImmediatePropagation(); } if (finger && stepKey(e.target) === finger.el) finger = null; }, true);
+document.addEventListener('contextmenu', e => { if (finger && stepKey(e.target) === finger.el) e.preventDefault(); }, true);      // Android's long press on the key is still that press
 document.addEventListener('contextmenu', e => {
   const el = e.target.closest('[data-m]'); if (!el) return;
   e.preventDefault();

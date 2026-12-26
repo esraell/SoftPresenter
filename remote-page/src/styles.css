@@ -4181,6 +4181,7 @@ body.role-buttons .ph-view .ph-edkey, body.role-buttons #left .sh-panel .sect-h 
    15 December, from the owner's iPhone). Pinching still zooms. Every field a phone can focus stays at 16 px or more, for the
    same reason: Safari zooms into a smaller one and stays zoomed. */
 html { touch-action: manipulation; }
+[data-a^="step:"], [data-a^="clear:"] { touch-action: manipulation; -webkit-touch-callout: none; user-select: none; -webkit-user-select: none; }      /* held, a key is a key: no callout, no words marked */
 @media (--phone) { input:not([type=range]):not([type=checkbox]):not([type=radio]), textarea, select { font-size: max(16px, 1em); } }
 
 /* The app session's fourth pass on a real app (15 December): the empty line runs across the page, not one tile wide; and Media's
