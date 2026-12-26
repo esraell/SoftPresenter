@@ -28486,16 +28486,19 @@ fn what_is_on_screen_reaches_the_files_and_osc_outputs_and_a_clear_empties_them(
         let until = Instant::now() + SOON;
         while !ready() {
             let said: Vec<_> =
-                ["song.txt", "slide.txt", "words.txt"].into_iter().map(|name| (name, read(name))).collect();
+                ["song.txt", "slide.txt", "words.txt", "now.json"].into_iter().map(|name| (name, read(name))).collect();
             assert!(Instant::now() < until, "files: {what}; they hold {said:?}{}", run.context());
             std::thread::sleep(Duration::from_millis(50));
         }
     };
+    // `now.json` is written after the others: it is waited for as they are.
+    let json = || read("now.json").and_then(|said| serde_json::from_str::<Value>(&said).ok()).unwrap_or_default();
     copy.ok(&["go", "Alpha", "1"]);
     files_say("the slide on screen", &|| {
         read("song.txt").as_deref() == Some("Alpha")
             && read("slide.txt").as_deref() == Some("1")
             && read("words.txt").is_some_and(|said| said.contains(words))
+            && json()["song"] == "Alpha"
     });
     let now: Value = serde_json::from_str(&read("now.json").expect("now.json")).expect("now.json is JSON");
     assert_eq!((now["song"].as_str(), now["slide"].as_u64()), (Some("Alpha"), Some(1)), "{now}");
@@ -28516,6 +28519,7 @@ fn what_is_on_screen_reaches_the_files_and_osc_outputs_and_a_clear_empties_them(
         read("song.txt").as_deref() == Some("")
             && read("slide.txt").as_deref() == Some("")
             && read("words.txt").as_deref() == Some("")
+            && json().get("song").is_some_and(Value::is_null)
     });
     let now: Value = serde_json::from_str(&read("now.json").expect("now.json")).expect("now.json is JSON");
     assert!(now["song"].is_null() && now["slide"].is_null(), "{now}");
