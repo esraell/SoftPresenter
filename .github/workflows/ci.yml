@@ -18,6 +18,9 @@ permissions:
 env:
   SOFTPRESENTER_QUIET: "1"
   CARGO_TERM_COLOR: always
+  # Without debug information, which only a debugger or a line in a backtrace needs: the compiler
+  # takes less memory, of which these Macs have little.
+  CARGO_PROFILE_DEV_DEBUG: "0"
 
 # The Mac check runs as jobs side by side, on Macs of their own, as the Windows check does:
 # formatting, the build and lints; the tests other than the end-to-end ones; and the end-to-end
@@ -79,7 +82,9 @@ jobs:
   tests:
     name: Mac tests, all but the end-to-end ones
     runs-on: macos-latest
-    timeout-minutes: 90
+    # Compiling alone took 77 minutes on 25 December 2026, 65 of them for sp-app's tests, and the
+    # 90 this had cut the tests off.
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install the Rust version in rust-toolchain.toml
