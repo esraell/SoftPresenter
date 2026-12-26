@@ -23895,7 +23895,8 @@ fn main() -> ExitCode {
         player: audio::Player::default(),
         held: winit::keyboard::ModifiersState::empty(),
         refused_keys: key_table::RefusedKeys::default(),
-        media_named: media_paths,
+        // (By their usual names, as the bin's list has them: the same file named two ways is two files there.)
+        media_named: media_paths.iter().map(|path| convert::plain(path)).collect(),
         capture_selects_box: false,
         typing_aid: None,
         focused: None,
