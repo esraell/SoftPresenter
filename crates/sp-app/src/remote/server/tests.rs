@@ -549,6 +549,40 @@ fn the_sign_in_page_is_public_and_everything_else_needs_a_device() {
     }
 }
 
+/// A browser keeps the SameSite=Strict cookie back when a link on another site is followed, so a
+/// remembered phone looks like a new one: `/` is opened anew from this server's own page.
+#[test]
+fn a_link_on_another_site_opens_the_page_for_a_remembered_phone() {
+    let test = start_test("known-by-link");
+    let token = test.token();
+    let cookie = format!("{COOKIE}={token}");
+    let ask = |path: &str, headers: &[(&str, &str)]| test.runtime.block_on(test.http("GET", path, headers, b""));
+    // The link, followed: no cookie comes with it. The answer opens `/` again, and nothing else.
+    let followed = ask("/", &[("Sec-Fetch-Site", "cross-site")]);
+    assert_eq!((followed.status, followed.header("location")), (200, None));
+    assert!(followed.text().contains(r#"http-equiv="refresh" content="0;url=/""#), "{}", followed.text());
+    assert!(followed.header("set-cookie").is_none());
+    assert_eq!(followed.header("cache-control"), Some("no-store"));
+    assert_eq!(followed.header("x-frame-options"), Some("DENY"));
+    // Asked again from that page: a remembered phone is in, anyone else gets the sign-in page.
+    let again = ask("/", &[("Sec-Fetch-Site", "same-origin"), ("Cookie", &cookie)]);
+    assert_eq!((again.status, again.text().as_str()), (200, INDEX_HTML));
+    for site in ["same-origin", "same-site", "none"] {
+        let unknown = ask("/", &[("Sec-Fetch-Site", site)]);
+        assert_eq!((unknown.status, unknown.header("location")), (303, Some("/login")), "{site}");
+    }
+    // Only the page's own address does that: what needs a device stays refused.
+    for path in ["/app.js", "/api/v1/now", "/thumb/7f6a1c2e-0000-4000-8000-000000000001/usual/00ff00ff00ff00ff.jpg"] {
+        assert_eq!(ask(path, &[("Sec-Fetch-Site", "cross-site")]).status, 401, "{path}");
+    }
+    // The cookie is as strict as before (`token` looks at it), and with it another site's page
+    // still can't open the WebSocket or read the state.
+    test.runtime.block_on(async {
+        assert!(test.socket(&token, Some("https://evil.example")).await.is_err());
+    });
+    assert_eq!(ask("/api/v1/now", &[("Sec-Fetch-Site", "cross-site"), ("Cookie", &cookie)]).status, 403);
+}
+
 #[test]
 fn the_page_and_its_files_are_served_with_their_types_to_the_right_people() {
     let test = start_test("files");

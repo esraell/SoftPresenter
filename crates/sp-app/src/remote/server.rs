@@ -1638,6 +1638,17 @@ fn only_get(parts: &Parts, host: &str) -> Option<Response<Body>> {
     (parts.method != Method::GET && parts.method != Method::HEAD).then(|| not_allowed(host, "GET, HEAD", "Not here."))
 }
 
+/// The page that opens `/` anew at once, from this server's own page. It says nothing about
+/// whether a device is known, and takes nothing from the request.
+const ASK_AGAIN: &str = "<!doctype html>\n<meta charset=\"utf-8\">\n<meta name=\"color-scheme\" content=\"dark\">\n\
+     <title>SoftPresenter</title>\n<meta http-equiv=\"refresh\" content=\"0;url=/\">\n";
+
+/// Whether the browser says that another site's page led here. Asked again from [`ASK_AGAIN`]
+/// it says `same-origin`, so that page can't lead to itself.
+fn from_another_site(parts: &Parts) -> bool {
+    parts.headers.get("sec-fetch-site").is_some_and(|site| site.as_bytes() == b"cross-site")
+}
+
 /// A built-in file: the page, its script and the slide fonts for a signed-in device, the
 /// sign-in page, style sheet and interface fonts for anyone. A file is sent with a tag and
 /// `no-cache`, so a browser can check whether it has the latest.
@@ -1652,7 +1663,11 @@ async fn page_at(State(shared): State<Arc<Shared>>, request: Request) -> Respons
         return plain(StatusCode::NOT_FOUND, &gate.host, "Not here.");
     };
     if who == Who::SignedIn && gate.device.is_none() {
-        return if path == "/" {
+        return if path == "/" && from_another_site(&parts) {
+            // Followed from a link on another site, so the browser kept back a SameSite=Strict
+            // cookie it may hold: asked again from here, it sends it.
+            html(StatusCode::OK, &gate.host, ASK_AGAIN.to_owned())
+        } else if path == "/" {
             // A room box is joined with the room's code; its admin signs in from that page.
             see_other(&gate.host, if shared.is_room_box() { "/join" } else { "/login" })
         } else {

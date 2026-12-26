@@ -179,7 +179,10 @@ someone typing its address.
 
 ## Signing in, and remembered devices
 
-`GET /` without a signed-in device answers `303` to `/login`, the sign-in page. It posts:
+`GET /` without a signed-in device answers `303` to `/login`, the sign-in page. When the browser says
+that a link on another site led there (`Sec-Fetch-Site: cross-site`), it kept the SameSite=Strict cookie
+back, so the answer is a page that opens `/` anew at once: from this server's own page the cookie goes
+along, and a remembered device is let in. The sign-in page posts:
 
     POST /api/login
     Origin: https://192.168.1.20:4316
