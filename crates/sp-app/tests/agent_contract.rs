@@ -7862,10 +7862,8 @@ fn an_assistants_dry_run_is_refused_a_start_up_macro_and_checks_its_screen_set()
     copy.quit();
 }
 
-/// `test off` and `test bars` took a needless word after them until `test wall SCREEN` came, which
-/// takes a screen's name there. Known in 1.1.0.
+/// A word after `test off` is passed over, as it always was but for 1.1.0, which refused it.
 #[test]
-#[ignore = "1.1.0 refuses a word after `test off`; the next version takes it again"]
 fn a_word_after_test_off_is_still_passed_over() {
     let Some(run) = Run::new("a_word_after_test_off_is_still_passed_over") else { return };
     let copy = run.start();
