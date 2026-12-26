@@ -641,6 +641,26 @@ mod tests {
         assert_eq!(closing(&format!("{runs}closing soon\n")), None);
     }
 
+    /// A copy that died while it was closing leaves a note that says so: the next one to run writes its
+    /// own in its place, or every start after that would wait for a copy that isn't going.
+    #[test]
+    fn the_copy_after_one_that_died_closing_is_not_taken_for_closing() {
+        let folder = folder("died-closing");
+        let closing = || Left::read(&std::fs::read_to_string(folder.join(NAME)).unwrap()).unwrap().closing;
+        let (mut file, _) = start(&folder, "2026-12-26T10:00:00+01:00");
+        add(&mut file, "opened");
+        add(&mut file, "closing 58");
+        assert_eq!(closing(), Some(58));
+        drop(file);
+        let (mut file, said) = start(&folder, "2026-12-26T10:05:00+01:00");
+        assert!(said.is_some(), "it never quit");
+        assert_eq!(closing(), None, "while it starts");
+        add(&mut file, "opened");
+        assert_eq!(closing(), None, "and while it runs");
+        end(file, &folder.join(NAME), &[]);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
     fn folder(name: &str) -> PathBuf {
         let folder = crate::test_folder::folder().join(format!("softpresenter-last-run-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
