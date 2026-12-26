@@ -4226,14 +4226,19 @@ fn resized_while_late(name: &str, run: &Run, how: &str) {
          resized: {}, drawn after: {drew}",
         resized_at.is_some()
     ));
+    let software = draws_in_software(&copy);
     let quitted = copy.quit();
     assert!(resized_at.is_some(), "the window was resized there and back twice within two minutes{}", run.context());
     // Not asserted on a Mac that asks on the window's thread: Metal's own wait for a picture (up
     // to a second, for a window that is covered, as a quiet copy's comes to be) can't be cut
     // short, and is not the 150 ms played here. Asked for on a thread of the window's own, as a
-    // Mac does unasked, that wait is the other thread's.
+    // Mac does unasked, that wait is the other thread's. Nor where the processor draws: answers wait
+    // behind the drawing itself.
+    if software {
+        say_skipped(name, "the answers' times aren't judged where the processor draws");
+    }
     assert!(
-        (cfg!(target_os = "macos") && how == "brief") || (slow <= 3 && asked >= 20 * slow),
+        software || (cfg!(target_os = "macos") && how == "brief") || (slow <= 3 && asked >= 20 * slow),
         "{slow} of {asked} answers waited 300 ms or more while the window was resized (the slowest {longest:?}){}",
         run.context()
     );
@@ -4286,9 +4291,14 @@ fn a_window_whose_picture_is_late_does_not_hold_up_sp() {
             "{name} (asked for {how:?}): with each window picture 0.9 s late, status answered {asked} times in 8 s, {slow} of them in \
          300 ms or more, the slowest in {longest:?}"
         ));
-        // (A few may be late for reasons of the computer's own, as in the test of a window not shown.)
+        // (A few may be late for reasons of the computer's own, as in the test of a window not shown; many
+        // where the processor draws, which holds them up by itself.)
+        let software = draws_in_software(&copy);
+        if software {
+            say_skipped(name, "the answers' times aren't judged where the processor draws");
+        }
         assert!(
-            slow <= 3 && asked >= 20 * slow,
+            software || (slow <= 3 && asked >= 20 * slow),
             "{slow} of {asked} answers waited 300 ms or more behind the window's picture (the slowest {longest:?}){}",
             run.context()
         );
@@ -4376,6 +4386,8 @@ fn next_reaches_the_audience_at_once_while_the_window_cannot_draw() {
                 "no press was held by the window, so this shows nothing: {took:?}{}",
                 run.context()
             );
+        } else if draws_in_software(&copy) {
+            say_skipped(name, "how soon a press reaches the audience isn't judged where the processor draws");
         } else {
             // One may be late for reasons of the computer's own.
             assert!(
