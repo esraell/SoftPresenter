@@ -1406,6 +1406,7 @@ fn router(shared: Arc<Shared>) -> Router {
         .route("/api/pair", any(pair))
         .route("/join/{code}", any(join_page))
         .route("/join.js", any(join_script))
+        .route("/join.css", any(join_style))
         .route("/api/join", any(join))
         .route("/api/ws", any(socket))
         .route("/api/room", any(room::link))
@@ -1870,7 +1871,7 @@ async fn login(State(shared): State<Arc<Shared>>, request: Request) -> Response<
     let Ok(LoginBody { password }) = serde_json::from_slice(&body) else {
         return bad_request();
     };
-    let agent = parts.headers.get(header::USER_AGENT).and_then(|value| value.to_str().ok()).unwrap_or("");
+    let agent = user_agent(&parts);
     let name = auth::device_name(agent);
     // One password checked at a time, off the runtime's own thread.
     let Ok(Ok(permit)) = tokio::time::timeout(Duration::from_secs(5), shared.hashing.acquire()).await else {
@@ -2191,7 +2192,8 @@ async fn pair_as(shared: Arc<Shared>, request: Request, browser: bool) -> Respon
 /// The script of the room's join page. Its words are all the server's: the page's own, the
 /// `data-` words on its answer line, and each answer's `text`.
 /// - After a scan (a hidden `code` in the form), it sends that code to `POST /api/join` at
-///   once. Refused, the page becomes the page to type the code, with the refusal said.
+///   once, or, where the page has "Join here anyway", when that is pressed. Refused, the page
+///   becomes the page to type the code, with the refusal said.
 /// - The field shows what is typed or pasted as the TV shows the code: capitals, a dash after
 ///   the fourth, anything not a letter or a figure dropped. Join waits for eight.
 /// - Let in, it opens the remote page. Refused, it says why in red and selects the field; told
@@ -2207,6 +2209,7 @@ const JOIN_JS: &str = r#""use strict";
   var field = document.getElementById("code");
   if (!form || !said || !go || !field) { return; }
   var scan = form.querySelector("input[type=hidden][name=code]");
+  var anyway = document.getElementById("joinAnyway");
   var resting = 0, timer = 0;
   function clean(v) { return String(v).toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8); }
   function shown(v) { return v.length > 4 ? v.slice(0, 4) + "-" + v.slice(4) : v; }
@@ -2229,8 +2232,10 @@ const JOIN_JS: &str = r#""use strict";
       var part = document.getElementById(id);
       if (part) { part.hidden = false; }
     });
-    var head = document.getElementById("scanHead");
-    if (head) { head.hidden = true; }
+    ["scanHead", "scanWhy", "joinAnyway"].forEach(function (id) {
+      var part = document.getElementById(id);
+      if (part) { part.hidden = true; }
+    });
   }
   function refused(text, wait) {
     if (scan) { typed(); }
@@ -2241,8 +2246,9 @@ const JOIN_JS: &str = r#""use strict";
     field.select();
   }
   function join(code) {
-    if (!scan) { tell(said.getAttribute("data-sending"), false); }
+    if (!scan || anyway) { tell(said.getAttribute("data-sending"), false); }
     go.disabled = true;
+    if (anyway) { anyway.disabled = true; }
     fetch("/api/join", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -2273,11 +2279,16 @@ const JOIN_JS: &str = r#""use strict";
     ready();
     if (!go.disabled) { join(shown(clean(field.value))); }
   });
-  if (scan) { join(scan.value); return; }
+  if (scan && !anyway) { join(scan.value); return; }
   ready();
   if (said.textContent) { field.focus(); field.select(); }
 })();
 "#;
+
+/// What the join page's look needs besides `/style.css`: "Join here anyway" as tall as a finger
+/// needs, on two lines where the words are long.
+const JOIN_CSS: &str =
+    "#joinAnyway { height: auto; min-height: 48px; padding: 8px 13px; font-size: 16px; white-space: normal; }\n";
 
 /// Whether a word could be a room code: URL-safe base64, as the code is, and not too long. Only
 /// such a word is put in the join page (anything else could carry markup).
@@ -2305,7 +2316,10 @@ fn escaped(text: &str) -> String {
 /// drawn (one answer for all, so it tells a guesser nothing).
 fn room_code_refused(shared: &Shared) -> &'static str {
     shared.said(|| {
-        t("remote.room.wrong", "This code doesn't work. Ask whoever is running the screens for the room's code.")
+        t(
+            "remote.room.wrong",
+            "This code doesn't work. Each code lets in one phone, once. If this phone joined already, open the page where you joined. Otherwise ask for a new code.",
+        )
     })
 }
 
@@ -2326,7 +2340,9 @@ fn room_held_said(shared: &Shared) -> &'static str {
 /// browser fetching ahead can't use the code up): it is a small page, made here in the app's
 /// language, whose script sends the code to `POST /api/join` at once, from this server's own
 /// page, so the cookie it is given is this site's and goes with the next request. With scripts
-/// off, its button sends the same form. A device signed in already (with the password, paired,
+/// off, its button sends the same form. Inside another app on an iPhone or iPad it sends nothing
+/// by itself: the sign-in would stay in that app, so it says to open the page in Safari, and
+/// "Join here anyway" sends the code. A device signed in already (with the password, paired,
 /// or the room phone) goes to the remote page, its code unspent and its cookie as it is.
 async fn join_page(State(shared): State<Arc<Shared>>, request: Request) -> Response<Body> {
     let (parts, _) = request.into_parts();
@@ -2347,16 +2363,28 @@ async fn join_page(State(shared): State<Arc<Shared>>, request: Request) -> Respo
     if !code_shaped(code) {
         return plain(StatusCode::NOT_FOUND, host, room_code_refused(&shared));
     }
-    html(StatusCode::OK, host, join_html(&shared, Some(code), None))
+    // Told here and not by the page's script, so that the page says the same with scripts off.
+    let inside_another_app = auth::inside_another_app(user_agent(&parts));
+    html(StatusCode::OK, host, join_html(&shared, Some(Scan { code, inside_another_app }), None))
 }
 
-/// The join page, in the app's language. With the code from the QR in it (`code`), it says only
-/// that it is joining, and its script sends the code at once; the page to type the code is in it
+/// What the address the QR code opens brings to the join page.
+struct Scan<'a> {
+    /// Only a word that is [`code_shaped`].
+    code: &'a str,
+    /// Opened inside another app ([`auth::inside_another_app`]).
+    inside_another_app: bool,
+}
+
+/// The join page, in the app's language. With the code from the QR in it (`scan`), it says only
+/// that it is joining, and its script sends the code at once; inside another app it says to open
+/// it in Safari, and has the button "Join here anyway" (`joinAnyway`), which the script then
+/// waits for. The page to type the code is in it
 /// too, hidden, for the script to show if that join is refused. With none, it is the page to
 /// type the code shown on the room's screen, and a way to the password for the box's admin.
 /// `said` is what the last join was told, for a form sent with scripts off: always one of the
 /// server's own sentences, chosen by the join's outcome, never words from the request.
-fn join_html(shared: &Shared, code: Option<&str>, said: Option<&str>) -> String {
+fn join_html(shared: &Shared, scan: Option<Scan<'_>>, said: Option<&str>) -> String {
     let language = shared.language().code();
     let room = shared.room_name();
     let (title, joining, heading, label, hint, button, sending, no_answer, password) = shared.said(|| {
@@ -2372,11 +2400,18 @@ fn join_html(shared: &Shared, code: Option<&str>, said: Option<&str>) -> String 
             t("remote.room.password_instead", "Sign in with the password"),
         )
     });
+    let (in_safari, in_safari_why, anyway) = shared.said(|| {
+        (
+            t("remote.room.in_safari", "Open this page in Safari"),
+            t("remote.room.in_safari_why", "Then this phone stays signed in."),
+            t("remote.room.join_anyway", "Join here anyway"),
+        )
+    });
     // The page to type the code is hidden while a scan's code is sent; its field is then
     // neither named nor required, so the form sent with scripts off carries the scan's code
     // alone and isn't stopped by an empty field nobody sees.
-    let (scan, typed, field_named, button_hidden, noscript) = match code {
-        Some(code) => (
+    let (scan, typed, field_named, button_hidden, scan_sent) = match scan {
+        Some(Scan { code, inside_another_app: false }) => (
             format!("<h1 class=\"lg-h\" id=\"scanHead\">{}</h1>\n", escaped(joining)),
             " hidden",
             String::new(),
@@ -2386,6 +2421,22 @@ fn join_html(shared: &Shared, code: Option<&str>, said: Option<&str>) -> String 
                  type=\"submit\">{}</button></noscript>\n",
                 escaped(code),
                 escaped(button)
+            ),
+        ),
+        Some(Scan { code, inside_another_app: true }) => (
+            format!(
+                "<h1 class=\"lg-h\" id=\"scanHead\">{}</h1>\n<p class=\"lg-p\" id=\"scanWhy\">{}</p>\n",
+                escaped(in_safari),
+                escaped(in_safari_why)
+            ),
+            " hidden",
+            String::new(),
+            " hidden",
+            format!(
+                "<input type=\"hidden\" name=\"code\" value=\"{}\">\n<button class=\"btn lg-go\" type=\"submit\" \
+                 id=\"joinAnyway\">{}</button>\n",
+                escaped(code),
+                escaped(anyway)
             ),
         ),
         None => (String::new(), "", " name=\"code\" required autofocus".to_owned(), "", String::new()),
@@ -2398,12 +2449,13 @@ fn join_html(shared: &Shared, code: Option<&str>, said: Option<&str>) -> String 
         "<!doctype html>\n<html lang=\"{language}\">\n<head>\n<meta charset=\"utf-8\">\n\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
          <meta name=\"referrer\" content=\"no-referrer\">\n<title>{title}</title>\n\
-         <link rel=\"stylesheet\" href=\"/style.css\">\n</head>\n<body class=\"login\">\n<main class=\"lg-card\">\n\
+         <link rel=\"stylesheet\" href=\"/style.css\">\n<link rel=\"stylesheet\" href=\"/join.css\">\n\
+         </head>\n<body class=\"login\">\n<main class=\"lg-card\">\n\
          <div class=\"lg-brand\"><span class=\"mark\"></span><b>SoftPresenter</b></div>\n\
          <p class=\"lg-what\"><span class=\"rm-content\">{room}</span></p>\n\
          {scan}<h1 class=\"lg-h\" id=\"head\"{typed}>{heading}</h1>\n\
          <form id=\"join\" class=\"lg-form\" method=\"post\" action=\"/api/join\">\n\
-         {noscript}\
+         {scan_sent}\
          <label class=\"ui-f\" for=\"code\" id=\"codeLabel\"{typed}><span class=\"cap\">{label}</span></label>\n\
          <input class=\"field lg-code\" id=\"code\"{field_named} type=\"text\" inputmode=\"text\" autocomplete=\"off\" \
          autocapitalize=\"characters\" autocorrect=\"off\" spellcheck=\"false\" maxlength=\"9\" placeholder=\"XXXX-XXXX\" \
@@ -2457,18 +2509,25 @@ async fn join_typed(State(shared): State<Arc<Shared>>, request: Request) -> Resp
 
 /// GET /join.js: the join page's script, for anyone who can reach the server.
 async fn join_script(State(shared): State<Arc<Shared>>, request: Request) -> Response<Body> {
+    join_file(&shared, request, "text/javascript; charset=utf-8", JOIN_JS)
+}
+
+/// GET /join.css: the join page's few styles of its own, for anyone who can reach the server.
+async fn join_style(State(shared): State<Arc<Shared>>, request: Request) -> Response<Body> {
+    join_file(&shared, request, "text/css; charset=utf-8", JOIN_CSS)
+}
+
+/// A file of the join page's, made here.
+fn join_file(shared: &Shared, request: Request, kind: &'static str, file: &'static str) -> Response<Body> {
     let (parts, _) = request.into_parts();
-    let gate = match gate(&shared, &parts) {
+    let gate = match gate(shared, &parts) {
         Ok(gate) => gate,
         Err(answer) => return *answer,
     };
     if let Some(answer) = only_get(&parts, &gate.host) {
         return answer;
     }
-    let response = Response::builder()
-        .header(header::CONTENT_TYPE, "text/javascript; charset=utf-8")
-        .body(Body::from(JOIN_JS))
-        .unwrap_or_default();
+    let response = Response::builder().header(header::CONTENT_TYPE, kind).body(Body::from(file)).unwrap_or_default();
     finish(response, &gate.host)
 }
 
@@ -2506,6 +2565,11 @@ fn form_code(body: &[u8]) -> Option<String> {
     let body = std::str::from_utf8(body).ok()?;
     // A space typed in the field comes as `+`, which no code has.
     body.split('&').find_map(|pair| pair.strip_prefix("code=")).map(|code| code.replace('+', " "))
+}
+
+/// What the browser calls itself, or nothing.
+fn user_agent(parts: &Parts) -> &str {
+    parts.headers.get(header::USER_AGENT).and_then(|value| value.to_str().ok()).unwrap_or("")
 }
 
 /// Whether a request's body is a form, as a page's form without its script sends it.
@@ -2657,7 +2721,7 @@ async fn join(State(shared): State<Arc<Shared>>, request: Request) -> Response<B
         }
     }
     let code = spending.keep();
-    let agent = parts.headers.get(header::USER_AGENT).and_then(|value| value.to_str().ok()).unwrap_or("");
+    let agent = user_agent(&parts);
     let name = auth::device_name(agent);
     let busy = shared.said(|| t("remote.busy", "Busy.")).to_owned();
     let (keeping, ip, named) = (shared.clone(), gate.ip, name.clone());

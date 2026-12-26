@@ -4172,7 +4172,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   settings set room_name=…`, at most 40 letters; the computer's name until one is set) on a
   dark panel, with a lamp and one word for its state, and on a light card beside it the room's
   code as a QR code with "Scan to run this screen" and the address under it, to type on a
-  laptop. A phone on the church's network that scans it joins the room. Under the name it says
+  laptop. A phone on the church's network that scans it joins the room; an iPhone whose
+  scanner shows the page inside its own app is told to open it in Safari first, so that it stays
+  signed in. Under the name it says
   that the phone must be on the church Wi-Fi, and that a phone which says the page is not
   private should go on. A slide, a video or anything else put on the screens takes its place.
   The phone that joined holds the room: while its page is connected, and for 10 minutes after,

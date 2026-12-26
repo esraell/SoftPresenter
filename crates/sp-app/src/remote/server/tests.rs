@@ -2996,6 +2996,10 @@ impl Test {
     }
 }
 
+/// What a phone is told of a code that is wrong, spent or not drawn: the same for all three.
+const ROOM_CODE_REFUSED: &str = "This code doesn't work. Each code lets in one phone, once. \
+     If this phone joined already, open the page where you joined. Otherwise ask for a new code.";
+
 #[test]
 fn a_phone_joins_the_room_once_with_no_password_and_runs_only_what_room_may() {
     // No password is set: the code is the proof, and nothing asks for one.
@@ -3042,7 +3046,7 @@ fn a_phone_joins_the_room_once_with_no_password_and_runs_only_what_room_may() {
     assert_ne!(fresh, code);
     let again = test.join(&code);
     assert_eq!(again.status, 403, "{}", again.text());
-    assert_eq!(said(&again)["text"], "This code doesn't work. Ask whoever is running the screens for the room's code.");
+    assert_eq!(said(&again)["text"], ROOM_CODE_REFUSED);
     assert!(again.header("set-cookie").is_none());
     assert_eq!(test.room().len(), 1);
     // The log names the phone and its address, never a code.
@@ -3239,16 +3243,15 @@ fn ten_wrong_room_codes_draw_a_new_code_and_refuse_every_join() {
 fn wrong_room_codes_are_counted_by_the_guard() {
     let test = start_test("room-wrong");
     // With no code drawn, any code is wrong, and counted.
-    assert_eq!(test.join("AAAAAAAAAAAAAAAAAAAAAA").status, 403);
+    let none_drawn = test.join("AAAAAAAAAAAAAAAAAAAAAA");
+    assert_eq!(none_drawn.status, 403);
+    assert_eq!(said(&none_drawn)["text"], ROOM_CODE_REFUSED);
     let code = test.shared.open_room().expect("drawn");
     let wrong = format!("{}{}", &code[..8], if code.ends_with('A') { 'B' } else { 'A' });
     for _ in 0..2 {
         let answer = test.join(&wrong);
         assert_eq!(answer.status, 403, "{}", answer.text());
-        assert_eq!(
-            said(&answer)["text"],
-            "This code doesn't work. Ask whoever is running the screens for the room's code."
-        );
+        assert_eq!(said(&answer)["text"], ROOM_CODE_REFUSED);
     }
     // The fourth in a row must wait, as a fourth wrong password does; while it waits, even the
     // right code isn't looked at, nor a password: it is the same guard.
@@ -3324,11 +3327,86 @@ fn the_join_takes_only_its_own_pages_post_and_works_as_a_form_without_script() {
     assert_eq!(wrong.status, 403);
     assert_eq!(wrong.header("content-type"), Some("text/html; charset=utf-8"));
     let page = wrong.text();
-    assert!(
-        page.contains("This code doesn&#39;t work. Ask whoever is running the screens for the room&#39;s code."),
-        "{page}"
-    );
+    assert!(page.contains(&ROOM_CODE_REFUSED.replace('\'', "&#39;")), "{page}");
     assert!(page.contains("<input class=\"field lg-code\" id=\"code\" name=\"code\""), "{page}");
+}
+
+/// A page inside another app on an iPhone or iPad keeps its sign-in to itself, so there the code
+/// isn't used up before the person says so; every other browser goes on by itself.
+#[test]
+fn a_page_inside_another_app_joins_the_room_only_when_asked() {
+    let test = start_test("room-in-app");
+    let code = test.shared.open_room().expect("drawn");
+    let opened = |agent: &str| {
+        let page = test.runtime.block_on(test.http("GET", &format!("/join/{code}"), &[("User-Agent", agent)], b""));
+        assert_eq!(page.status, 200, "{agent}: {}", page.text());
+        let text = page.text();
+        assert!(text.contains(&format!("<input type=\"hidden\" name=\"code\" value=\"{code}\">")), "{agent}: {text}");
+        text
+    };
+    let kit = "AppleWebKit/605.1.15 (KHTML, like Gecko)";
+    let iphone = format!("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) {kit}");
+    let ipad = format!("Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) {kit}");
+    let button = "<button class=\"btn lg-go\" type=\"submit\" id=\"joinAnyway\">Join here anyway</button>";
+    for agent in [
+        format!("{iphone} Mobile/15E148"),
+        format!("{ipad} Mobile/15E148"),
+        format!("{iphone} Mobile/15E148 <script>alert(1)</script>"),
+    ] {
+        let text = opened(&agent);
+        assert!(
+            text.contains("Open this page in Safari") && text.contains("Then this phone stays signed in."),
+            "{text}"
+        );
+        assert!(!text.contains("Joining the room"), "{text}");
+        // In the form and outside any <noscript>: it sends the code with scripts on or off.
+        let form = text.split_once("action=\"/api/join\">").and_then(|(_, rest)| rest.split_once("</form>"));
+        assert!(form.is_some_and(|(form, _)| form.contains(button)), "{text}");
+        assert!(!text.contains("<noscript>") && !text.contains("alert"), "{text}");
+    }
+    for agent in [
+        format!("{iphone} Version/18.0 Mobile/15E148 Safari/604.1"),
+        format!("{iphone} CriOS/131.0.0.0 Mobile/15E148 Safari/604.1"),
+        format!("{iphone} FxiOS/133.0 Mobile/15E148 Safari/605.1.15"),
+        format!("{iphone} Version/18.0 EdgiOS/131.0.0.0 Mobile/15E148 Safari/604.1"),
+        format!("{ipad} Version/18.0 Mobile/15E148 Safari/604.1"),
+        // An iPad that calls itself a Mac, in Safari and inside an app: not told from a computer.
+        format!("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) {kit} Version/18.0 Safari/605.1.15"),
+        format!("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) {kit}"),
+        "Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36".to_owned(),
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36".to_owned(),
+        String::new(),
+    ] {
+        let text = opened(&agent);
+        assert!(text.contains("Joining the room&#39;s screens…"), "{agent}: {text}");
+        assert!(!text.contains("joinAnyway") && !text.contains("in Safari"), "{agent}: {text}");
+    }
+    // What the script does with that button: with it in the page, nothing is sent by itself. The
+    // code is sent from two places only, the form's own submit and the line that asks first.
+    let script = test.get("/join.js", None).text();
+    assert!(script.contains("var anyway = document.getElementById(\"joinAnyway\");"), "{script}");
+    assert!(script.contains("\n  if (scan && !anyway) { join(scan.value); return; }\n"), "{script}");
+    assert_eq!(script.matches("join(scan.value)").count(), 2, "{script}");
+    assert_eq!(script.matches("fetch(").count(), 1, "{script}");
+    // A finger's size.
+    let style = test.get("/join.css", None);
+    assert_eq!((style.status, style.header("content-type")), (200, Some("text/css; charset=utf-8")));
+    assert!(style.text().contains("#joinAnyway { height: auto; min-height: 48px;"), "{}", style.text());
+
+    // All those pages spent nothing, and the button's form lets the phone in.
+    assert_eq!(test.shared.room_code().as_deref(), Some(code.as_str()), "nothing spent");
+    assert!(test.room().is_empty());
+    let (origin, agent) = (test.origin(), format!("{iphone} Mobile/15E148"));
+    let headers = [
+        ("Content-Type", "application/x-www-form-urlencoded"),
+        ("Origin", origin.as_str()),
+        ("User-Agent", agent.as_str()),
+    ];
+    let joined = test.runtime.block_on(test.http("POST", "/api/join", &headers, format!("code={code}").as_bytes()));
+    assert_eq!((joined.status, joined.header("location")), (303, Some("/")), "{}", joined.text());
+    assert!(joined.header("set-cookie").is_some());
+    let room = test.room();
+    assert_eq!((room.len(), room[0].name.as_str()), (1, "A browser on an iPhone"));
 }
 
 #[test]

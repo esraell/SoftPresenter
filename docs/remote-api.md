@@ -488,7 +488,7 @@ code up, so the address the QR code opens spends nothing:
    device signed in already (with the password, paired, or the room phone) is sent on to `/`
    (`303`).
 2. `GET /join.js`, the page's script (a file, as the [Content-Security-Policy](#the-rules-every-request-goes-through)
-   asks), sends the code at once, with no tap:
+   asks), sends the code at once, with no tap (but see below for a page inside another app):
 
        POST /api/join
        Origin: https://192.168.1.20:4316
@@ -498,6 +498,14 @@ code up, so the address the QR code opens spends nothing:
 
    With scripts off, the page's **Join** button sends the same as a form
    (`application/x-www-form-urlencoded`, `code=…`).
+
+   **Inside another app on an iPhone or iPad** (a code scanner that shows the page itself) the
+   sign-in would stay in that app, and Safari would find the code used. There the page sends
+   nothing by itself: it says "Open this page in Safari. Then this phone stays signed in.", and
+   its **Join here anyway** button sends the code, with scripts on or off. The server tells by the
+   `User-Agent`: one that names an iPhone or iPad and no browser it knows (Safari, Chrome, Firefox,
+   Edge, Opera). It is a help, not a check: `POST /api/join` answers every browser alike. An app
+   that calls itself Safari, and an iPad that calls itself a Mac, join at once.
 3. Let in, the script opens `/` with the cookie it was given: the request comes from this
    server's own page, so the browser sends the SameSite=Strict cookie with it (a redirect from a
    camera app's cross-site open might not).
@@ -508,7 +516,7 @@ code up, so the address the QR code opens spends nothing:
 |---|---|
 | `200 {"ok": true}` and `Set-Cookie: __Host-sp_device=<token>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=31536000` (a form: `303` to `/` with the cookie) | The code is right, and nothing is on the audience screens. The phone is remembered as the **room phone**, in the Room role, and the code is spent: a new one is drawn in its place, so the address scanned works no more. The room phone before it is forgotten, and its pages close with [`4409`](#close-codes): the last phone to scan runs the room |
 | `200 {"ok": true}`, no cookie (a form: `303` to `/`) | The request carries a signed-in device's cookie already: nothing is spent and its cookie stays as it is (a Control page stays Control) |
-| `403 {"ok": false, "text": "This code doesn't work. Ask whoever is running the screens for the room's code."}` | A wrong code, one used already, or none drawn: one answer for all. It counts toward the address's waits as a wrong password does |
+| `403 {"ok": false, "text": "This code doesn't work. Each code lets in one phone, once. If this phone joined already, open the page where you joined. Otherwise ask for a new code."}` | A wrong code, one used already, or none drawn: one answer for all. It counts toward the address's waits as a wrong password does |
 | `409 {"ok": false, "text": "The main computer is in control of this room."}` | At a SoftPresenter Room box while its main computer is connected: first of all, so whatever was sent gets this answer, untried and uncounted, and no phone holds the room the moment the main's link drops |
 | `409 {"ok": false, "text": "Someone is running this room now. Its code comes back on the screen when they leave."}` | On a box that runs its screens only, while its room phone holds the room (a page of it is connected, or it was here less than 10 minutes ago). No code is drawn then, so whatever was sent gets this answer: it isn't tried and isn't counted |
 | `409 {"ok": false, "text": "The screens are in use; ask whoever is running them."}` | The code is right, but a slide, media, props, a message or an announcement is on the audience screens (asked of the app at that moment, as its layer keys show it). The code isn't spent, and it isn't counted as wrong. On a box whose room phone has been gone 10 minutes or more, a right code is let in over whatever is showing: the phone before isn't coming back to clear it. A code drawn over the last picture of a [main computer that has gone](cli.md#rooms) is let in too. Otherwise, with no room phone remembered, the screens must be clear. On a box with no code drawn and the room not held (a moment after a start or a hold's end), any code gets this answer, untried and uncounted |
@@ -667,7 +675,7 @@ Room isn't sent (each screen's output, the displays).
 2. **A signed-in device** (a page's cookie, or a paired program's token sent as
    `Authorization: Bearer` or as that cookie), for everything except `/login`, `/login.js`,
    `/style.css`, the interface fonts and their licences, the `/next/` redirects, `/favicon.ico`,
-   `POST /api/login`, `POST /api/pair`, and the room's `/join/{code}`, `/join.js` and
+   `POST /api/login`, `POST /api/pair`, and the room's `/join/{code}`, `/join.js`, `/join.css` and
    `POST /api/join`. Without a device, protected endpoints answer `401` (or `303` to `/login`
    for `/`).
 3. **Origin** must be `https://` + that Host on `POST /api/login`, `POST /api/logout`,
@@ -711,7 +719,7 @@ put it in with `textContent`, never `innerHTML`.
 | `GET /favicon.ico` | no | 204 |
 | `POST /api/login` | no | Sign in (above) |
 | `POST /api/pair` | no | A program pairs with the code opened at the computer ([above](#post-apipair)) |
-| `GET /join/{code}`, `/join.js` | no (signed in: 303 to /) | The room's join page and its script; they spend nothing ([above](#rooms-the-qr-join-and-the-room-role)) |
+| `GET /join/{code}`, `/join.js`, `/join.css` | no (signed in: 303 to /) | The room's join page, its script and its few styles; they spend nothing ([above](#rooms-the-qr-join-and-the-room-role)) |
 | `POST /api/join` | no | A phone joins the room with the code drawn at the computer ([above](#rooms-the-qr-join-and-the-room-role)) |
 | `POST /api/logout` | yes | Forget this device |
 | `GET /api/ws` | yes | The WebSocket (Origin checked, unless the token came as `Authorization: Bearer`) |

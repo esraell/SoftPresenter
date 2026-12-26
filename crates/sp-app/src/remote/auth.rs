@@ -866,23 +866,37 @@ pub fn password_is(hash: &str, password: &str) -> bool {
         .is_ok_and(|parsed| argon2::Argon2::default().verify_password(password.as_bytes(), &parsed).is_ok())
 }
 
+/// The browser a user agent names, if it names one we know.
+fn browser_named(agent: &str) -> Option<&'static str> {
+    let has = |word: &str| agent.contains(word);
+    if has("Edg/") || has("EdgA/") || has("EdgiOS/") {
+        Some("Edge")
+    } else if has("OPR/") {
+        Some("Opera")
+    } else if has("Firefox/") || has("FxiOS/") {
+        Some("Firefox")
+    } else if has("Chrome/") || has("CriOS/") {
+        Some("Chrome")
+    } else if has("Safari/") {
+        Some("Safari")
+    } else {
+        None
+    }
+}
+
+/// Whether a user agent is that of a page shown inside another app on an iPhone or iPad (a code
+/// scanner's, say), which keeps its cookies apart from Safari's: it names the device but no
+/// browser. A guess to help people with, never a check: anyone can send any user agent. An iPad
+/// that calls itself a Mac isn't seen, nor an app that calls itself Safari.
+pub fn inside_another_app(agent: &str) -> bool {
+    (agent.contains("iPhone") || agent.contains("iPad")) && browser_named(agent).is_none()
+}
+
 /// A device's name from its browser's user agent: "Safari on an iPad", "Chrome on Windows". Only
 /// these few words are kept, never the whole string.
 pub fn device_name(agent: &str) -> String {
     let has = |word: &str| agent.contains(word);
-    let browser = if has("Edg/") || has("EdgA/") || has("EdgiOS/") {
-        "Edge"
-    } else if has("OPR/") {
-        "Opera"
-    } else if has("Firefox/") || has("FxiOS/") {
-        "Firefox"
-    } else if has("Chrome/") || has("CriOS/") {
-        "Chrome"
-    } else if has("Safari/") {
-        "Safari"
-    } else {
-        "A browser"
-    };
+    let browser = browser_named(agent).unwrap_or("A browser");
     let system = if has("iPad") {
         Some("an iPad")
     } else if has("iPhone") {
