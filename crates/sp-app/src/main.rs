@@ -4360,6 +4360,8 @@ fn draw_ui(
         // for now, or its picture still to come.
         None => None,
         Some(Some(wgpu::CurrentSurfaceTexture::Success(frame) | wgpu::CurrentSurfaceTexture::Suboptimal(frame))) => {
+            // Testing aid: SOFTPRESENTER_LOSE_GPU (see `graphics_lost::aid`).
+            graphics_lost::aid(&gpu.device, graphics_lost::Place::WindowPicture);
             set_up.answered();
             Some(frame)
         }

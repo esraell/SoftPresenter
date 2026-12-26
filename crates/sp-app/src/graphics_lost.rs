@@ -535,6 +535,11 @@ pub enum Place {
     Window,
     /// The screens' thread, as a drawing of every screen begins.
     Screens,
+    /// The operator's window, with its next picture in hand: taken, and not shown yet. A driver
+    /// that restarts is mostly found then, by the drawing's own work.
+    WindowPicture,
+    /// The screens' thread, with a window's next picture in hand.
+    ScreensPicture,
 }
 
 /// How many new slides have been put on the screens (counted by their thread).
@@ -546,7 +551,8 @@ pub fn new_slide() {
 
 /// Testing aid: SOFTPRESENTER_LOSE_GPU=<place>@<slides> (several with `;` between) really loses
 /// the graphics device, on the window's thread (`window`) or the screens' (`screens`), in its
-/// first drawing after that many new slides have been put on screen. The device is destroyed,
+/// first drawing after that many new slides have been put on screen; with `-picture` after the
+/// place, once that drawing has a window's next picture in hand. The device is destroyed,
 /// and the loss told at once on that thread, as the graphics library tells one it finds. In a
 /// test build with the feature `remove-device`, on DirectX 12, the system itself is asked to
 /// remove the device instead (`ID3D12Device5::RemoveDevice`), and the graphics library finds
@@ -576,6 +582,8 @@ fn asked(asked: &str) -> Option<Asked> {
             let place = match place.trim() {
                 "window" => Place::Window,
                 "screens" => Place::Screens,
+                "window-picture" => Place::WindowPicture,
+                "screens-picture" => Place::ScreensPicture,
                 _ => return None,
             };
             all.losses.push((place, slides.trim().parse().ok()?));

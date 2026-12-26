@@ -13836,6 +13836,22 @@ fn a_video_goes_on_after_the_window_loses_the_device() {
     );
 }
 
+/// A driver that restarts is mostly found by a drawing that has a window's next picture in hand.
+/// The graphics library takes no picture back from a lost device, and its Vulkan part panicked as
+/// the surface that still had it was let go: here on the screens' thread or the window's own.
+#[test]
+fn a_slide_comes_back_when_the_device_is_lost_with_a_screens_picture_in_hand() {
+    let name = "a_slide_comes_back_when_the_device_is_lost_with_a_screens_picture_in_hand";
+    the_same_things_come_back_after_a_lost_device(name, "screens-picture", ("", 1), false);
+}
+
+/// The same for the operator's window, whose surface is let go on the app's main thread.
+#[test]
+fn a_slide_comes_back_when_the_device_is_lost_with_the_windows_picture_in_hand() {
+    let name = "a_slide_comes_back_when_the_device_is_lost_with_the_windows_picture_in_hand";
+    the_same_things_come_back_after_a_lost_device(name, "window-picture", ("", 1), false);
+}
+
 /// The device made in a lost one's place is lost too, as the operator's window takes it up.
 #[test]
 fn a_slide_comes_back_when_the_new_device_is_lost_too() {

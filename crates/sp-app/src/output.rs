@@ -12071,6 +12071,10 @@ fn show_in_window_timed(
                 "Testing aid: the screens' thread panics here (Present), {picture}, as SOFTPRESENTER_OUTPUT_PANIC asks"
             );
         }
+        if given {
+            // Testing aid: SOFTPRESENTER_LOSE_GPU (see `graphics_lost::aid`).
+            crate::graphics_lost::aid(device, crate::graphics_lost::Place::ScreensPicture);
+        }
         let Some(next) = next else {
             target.configured = false;
             return Err(NotShown::SetUp);
