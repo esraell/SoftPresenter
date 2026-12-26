@@ -1365,9 +1365,98 @@ fn preview_too_soon(plays_video: bool, since_last: Duration) -> bool {
 /// people in the room look at. Never a picture that leaves the room: a screen sent over NDI or
 /// to a DeckLink output (`sent_out`), not even in a window it has as well, so that one picture
 /// serves both; nor an audience screen's picture made for a stage screen to show
-/// (`for_another`), which may itself be sent out.
+/// (`for_another`), which may itself be sent out. (A copy made of the window's own picture
+/// leaves the room too, and is made without the code: `CodeHeld`.)
 fn waiting_goes_on(stage: bool, window: bool, sent_out: bool, for_another: bool) -> bool {
     !stage && window && !sent_out && !for_another
+}
+
+/// What a picture of a screen holds of the room's code (the waiting screen's, which lets a phone
+/// run the screens). A window's picture may hold it (`waiting_goes_on`); a copy made of that
+/// picture leaves the room, so it is made without it: the phone pages' live preview in a
+/// screens-only copy (`Output::copy_preview_from`, [`PreviewPixels::small`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum CodeHeld {
+    #[default]
+    Nothing,
+    /// The corner card, inside this place: left, top, right and bottom in the picture's pixels.
+    Corner([u32; 4]),
+    /// The waiting screen whole: the picture has nothing of the show.
+    Whole,
+}
+
+impl CodeHeld {
+    /// What a picture `w` by `h` pixels holds that shows the waiting screen so. The card's
+    /// place is where the card is laid out (`sp_render::Waiting::corner_place`), outwards on
+    /// whole pixels.
+    fn of(shown: sp_render::WaitingShown<'_>, w: u32, h: u32) -> CodeHeld {
+        let place = match shown {
+            sp_render::WaitingShown::Whole(_) => return CodeHeld::Whole,
+            sp_render::WaitingShown::Corner(waiting) => waiting.corner_place(w, h),
+        };
+        // (A card with no place is not drawn. Should one ever be, the picture is covered whole.)
+        let Some([left, top, right, bottom]) = place else { return CodeHeld::Whole };
+        let within = |edge: f64, most: u32| edge.clamp(0.0, f64::from(most)) as u32;
+        CodeHeld::Corner([
+            within(left.floor(), w),
+            within(top.floor(), h),
+            within(right.ceil(), w),
+            within(bottom.ceil(), h),
+        ])
+    }
+
+    /// What a picture holds that may be either of two, or a mix of them: all that either holds.
+    /// (Two cards: the place that holds both.)
+    fn with(self, other: CodeHeld) -> CodeHeld {
+        match (self, other) {
+            (CodeHeld::Whole, _) | (_, CodeHeld::Whole) => CodeHeld::Whole,
+            (CodeHeld::Nothing, held) | (held, CodeHeld::Nothing) => held,
+            (CodeHeld::Corner([left, top, right, bottom]), CodeHeld::Corner(other)) => {
+                CodeHeld::Corner([left.min(other[0]), top.min(other[1]), right.max(other[2]), bottom.max(other[3])])
+            }
+        }
+    }
+}
+
+/// What the pictures kept for a window may hold of the room's code, so that a copy of the
+/// window's picture covers all of it, whichever of them the picture was made from:
+///
+/// - `built`: the pictures built since the window's last whole drawing. `Output::show_with`
+///   notes each as it lays it out: the scene painted, the new side of a fade, a slide kept over
+///   a video. A whole drawing builds them all anew and starts this over (`draw_now`).
+/// - `before`: the pictures from before that are still about: what a fade starts from (a step
+///   of it is a mix of both), and a picture that stays up because the next could not be shown.
+///   Let go when a fade's last picture, or any whole picture, is shown.
+///
+/// Whatever is in doubt stays: more is covered than need be, never less.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct CodeKept {
+    before: CodeHeld,
+    built: CodeHeld,
+}
+
+impl CodeKept {
+    /// All that the window's picture may hold.
+    fn all(self) -> CodeHeld {
+        self.before.with(self.built)
+    }
+}
+
+/// Where a place in a picture (`held`: left, top, right, bottom in its pixels) lies in a copy
+/// of the picture made into `place` (left, top, width, height) of another: left, top, width
+/// and height there, as the copy scales it, rounded outwards, with one of the picture's pixels
+/// more on every side, which a smooth copy mixes into its neighbours.
+fn covered_in(held: [u32; 4], picture: (u32, u32), [left, top, wide, tall]: [u32; 4]) -> [u32; 4] {
+    // One side: from where to where in the copy, of a side `length` long copied `copy` long.
+    let along = |from: u32, to: u32, length: u32, copy: u32| {
+        let (length, copy) = (u64::from(length.max(1)), u64::from(copy));
+        let to = ((u64::from(to) + 1) * copy).div_ceil(length).min(copy);
+        let from = (u64::from(from.saturating_sub(1)) * copy / length).min(to);
+        (from as u32, to as u32)
+    };
+    let (x0, x1) = along(held[0], held[2], picture.0, wide);
+    let (y0, y1) = along(held[1], held[3], picture.1, tall);
+    [left + x0, top + y0, x1 - x0, y1 - y0]
 }
 
 /// Whether two screens show the same picture at the same size: one screen, or two that both
@@ -1831,19 +1920,44 @@ pub struct PreviewPixels {
     size: (u32, u32),
     /// The screen's own width and height: the picture may be a still of another shape.
     screen: (u32, u32),
+    /// What the picture holds of the room's code, in the screen's pixels: the small copy is
+    /// made without it. (Carried beside the pixels, which are shared with the screen, not
+    /// copied.)
+    code: CodeHeld,
 }
 
 impl PreviewPixels {
     /// The picture made small enough for a preview of a size, the screen keeping its shape in
-    /// the middle, with black beside it where the two are not alike.
+    /// the middle, with black beside it where the two are not alike. Without the room's code:
+    /// black for the waiting screen whole (the show has nothing on), and black over the place
+    /// of its corner card.
     pub fn small(&self, into: (u32, u32)) -> Option<Vec<u8>> {
+        let black = || [0, 0, 0, 255].repeat(into.0 as usize * into.1 as usize);
+        if self.code == CodeHeld::Whole {
+            return Some(black());
+        }
         let [left, top, wide, tall] = place_inside(self.screen, into);
-        let small = scaled_down(self.pixels.bytes(), self.size, (wide, tall))?;
+        let mut small = scaled_down(self.pixels.bytes(), self.size, (wide, tall))?;
+        if let CodeHeld::Corner(held) = self.code {
+            // (A still of another size has each pixel from one place of the screen's: as much
+            // as a pixel of it more is covered on every side.)
+            let (by_x, by_y) = (self.screen.0.div_ceil(self.size.0.max(1)), self.screen.1.div_ceil(self.size.1.max(1)));
+            let held = [
+                held[0].saturating_sub(by_x),
+                held[1].saturating_sub(by_y),
+                held[2].saturating_add(by_x),
+                held[3].saturating_add(by_y),
+            ];
+            let [left, top, across, down] = covered_in(held, self.screen, [0, 0, wide, tall]);
+            for row in small.chunks_exact_mut(wide as usize * 4).skip(top as usize).take(down as usize) {
+                row[left as usize * 4..][..across as usize * 4].as_chunks_mut::<4>().0.fill([0, 0, 0, 255]);
+            }
+        }
         if (wide, tall) == into {
             return Some(small);
         }
         let row = into.0 as usize * 4;
-        let mut whole = [0, 0, 0, 255].repeat(into.0 as usize * into.1 as usize);
+        let mut whole = black();
         let below = whole.chunks_exact_mut(row).skip(top as usize);
         for (into, from) in below.zip(small.chunks_exact(wide as usize * 4)) {
             into[left as usize * 4..][..from.len()].copy_from_slice(from);
@@ -3158,6 +3272,8 @@ struct Target {
     shown: Option<vello::Scene>,
     /// A fade under way: the picture it started from and the one it ends at.
     fade: Option<Fade>,
+    /// What those pictures, and so the one in the texture, may hold of the room's code.
+    code: CodeKept,
     /// False when setting the window's surface up failed (the GPU too busy, say); it is tried
     /// again before each frame, and the window is skipped until it works.
     configured: bool,
@@ -6910,6 +7026,7 @@ impl Output {
             part: None,
             shown: None,
             fade: None,
+            code: CodeKept::default(),
             configured,
             trouble: crate::applog::Lasting::default(),
             debt: Debt::default(),
@@ -7064,6 +7181,7 @@ impl Output {
                 part,
                 shown: None,
                 fade: None,
+                code: CodeKept::default(),
                 configured: false,
                 trouble: crate::applog::Lasting::default(),
                 debt: Debt::default(),
@@ -7772,6 +7890,13 @@ impl Output {
         // Scrolling text moves on from when the slide was fully on screen.
         let time = Instant::now().checked_duration_since(self.slide_on).map_or(0.0, |since| since.as_secs_f32());
         let layers = screen.layers(frame, &content, time);
+        // What this picture holds of the room's code is noted for the screen's window, which
+        // may keep the picture (`CodeKept`).
+        if let Some(shown) = layers.waiting
+            && let Some(target) = self.targets.iter_mut().find(|target| target.id == id)
+        {
+            target.code.built = target.code.built.with(CodeHeld::of(shown, target.wide(), target.high()));
+        }
         let theme = &content.3;
         // A stage screen's screen pictures show those screens' own pictures of this moment.
         let pictures = self.screen_pictures(id, frame);
@@ -9896,6 +10021,13 @@ impl Output {
             {
                 continue;
             }
+            // What the window's pictures held of the room's code until now. A whole drawing
+            // builds them all anew, so what they hold is noted anew from here; any other may
+            // show a slide kept over a video since then, and keeps what was noted (`CodeKept`).
+            let code_before = std::mem::take(&mut self.targets[index].code);
+            if which != Which::All {
+                self.targets[index].code.built = code_before.built;
+            }
             let fades = self.window_fades(index, new_picture);
             // On a display's planes, a whole drawing that would show the very slide the screen
             // keeps over the video on its plane keeps that slide: nothing is painted, and no
@@ -9961,6 +10093,8 @@ impl Output {
             };
             match before {
                 Some(from) if fades => {
+                    // (Until the fade's last picture, the window's is a mix with the one before.)
+                    self.targets[index].code.before = code_before.all();
                     let see_through = self.see_through(id).is_some();
                     let kept = kept.or_else(|| self.take_steady_before(id, w, h));
                     // On a display's planes, a video that goes in the fade stays on its own
@@ -10012,6 +10146,10 @@ impl Output {
                         cut_noted = self.note_cut(index, asked_before);
                     }
                     self.targets[index].shown = if painted { Some(scene) } else { before };
+                    // (A picture not shown leaves the one before up, with what it held.)
+                    if !painted {
+                        self.targets[index].code.before = code_before.all();
+                    }
                 }
             }
         }
@@ -11520,11 +11658,17 @@ impl Output {
                     StepRoad::Planes => fade.clear_step(look, 1.0),
                     StepRoad::Kept => fade.over_ended().or_else(|| fade.plain(look, 1.0)),
                 };
+                // (The last picture has nothing of the one the fade started from, nor of what
+                // that held of the room's code: `CodeKept`. Not shown, the mix stays up.)
+                let code_before = std::mem::take(&mut self.targets[index].code.before);
                 let painted = match whole {
                     Some(whole) => self.present_draw(index, whole, Pace::Whole),
                     None => self.present(index, &fade.to, Pace::Whole),
                 }
                 .is_ok();
+                if !painted {
+                    self.targets[index].code.before = code_before;
+                }
                 let Fade { from, to, over, .. } = fade;
                 if painted && let Some(over) = over {
                     self.keep_steady(over.to);
@@ -11989,6 +12133,11 @@ impl Output {
     /// first), copied small into the preview's back texture on the GPU, which makes it the
     /// newest for the phone pages: a scaled blit, where painting the picture a second time for
     /// the preview held up the screens on a computer as slow as a Pi.
+    ///
+    /// The window's picture may hold the room's code, which lets a phone run the screens, and
+    /// the preview goes to every device let in: the copy is made without it (`CodeKept`). For
+    /// the waiting screen whole it is black, as the show has nothing on; the place of the
+    /// corner card is left black in the same pass, with nothing painted for it.
     fn copy_preview_from(&mut self, index: usize) {
         if self.preview_targets.len() < 2 {
             return;
@@ -12010,14 +12159,24 @@ impl Output {
         let mut encoder =
             self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("live preview copy") });
         let place = place_inside((from.width(), from.height()), (into.width(), into.height()));
-        if place == [0, 0, into.width(), into.height()] {
+        let code = self.targets[index].code.all();
+        if code == CodeHeld::Nothing && place == [0, 0, into.width(), into.height()] {
             let from = from.create_view(&wgpu::TextureViewDescriptor::default());
             blitter.copy(&self.device, &mut encoder, &from, &to);
         } else {
-            // A screen of another shape keeps its shape, with black beside it.
+            // A screen of another shape keeps its shape, with black beside it; and black is
+            // where the picture holds the room's code.
             let pass =
                 self.preview_place.get_or_insert_with(|| SolidPass::new(&self.device, into.format(), Solid::AsIs));
-            pass.draw_in(&self.device, &mut encoder, from, &to, place, false);
+            match code {
+                CodeHeld::Nothing => pass.draw_in(&self.device, &mut encoder, from, &to, place, false),
+                CodeHeld::Corner(held) => {
+                    let without = covered_in(held, (from.width(), from.height()), place);
+                    pass.draw_in_without(&self.device, &mut encoder, from, &to, place, without);
+                }
+                // (A part of no size: the picture is left black.)
+                CodeHeld::Whole => pass.draw_in(&self.device, &mut encoder, from, &to, [0; 4], false),
+            }
         }
         self.queue.submit([encoder.finish()]);
         self.held.since(Part::Paint, For::Preview, copying);
@@ -14725,6 +14884,7 @@ mod tests {
             part: None,
             shown: None,
             fade: None,
+            code: CodeKept::default(),
             configured: true,
             trouble: crate::applog::Lasting::default(),
             debt: Debt::default(),
@@ -16150,6 +16310,243 @@ mod tests {
             output.draw(true);
             assert!(lit(&output, 0) && output.targets[0].debt.owes(), "{shown}");
         }
+    }
+
+    /// The size of a room's screen in these tests: large enough for its code's modules.
+    const ROOM: (u32, u32) = (640, 360);
+
+    /// A room's waiting screen with a code to scan and, with `corner`, its card for a screen
+    /// that shows something.
+    fn room_waiting(corner: bool) -> Arc<sp_render::Waiting> {
+        let modules = 29;
+        let dark = (0..modules * modules).map(|at| at % 3 == 0 || at % 7 == 0 || at < 7).collect();
+        let (line, code) = ("Scan to run the screens".to_owned(), "K7M2-Q9XW".to_owned());
+        let card = sp_render::WaitingCorner { line, code };
+        Arc::new(sp_render::Waiting::new(sp_render::WaitingWords {
+            name: "Hall".to_owned(),
+            lamp: "Ready".to_owned(),
+            state: sp_render::WaitingState::Ready {
+                code: sp_render::WaitingCode::new(modules, dark).expect("a code"),
+                what_to_do: "Scan to run this screen".to_owned(),
+                address: "https://192.168.1.20:4316/join/K7M2-Q9XW".to_owned(),
+                wifi: "Your phone must be on the church Wi-Fi.".to_owned(),
+                warning: None,
+            },
+            last_modules: modules,
+            corner: corner.then(|| Box::new(card)),
+        }))
+    }
+
+    /// One room's screen with its waiting screen sent, nothing drawn yet; changes cut in.
+    fn room_output(test: &str) -> Option<Output> {
+        let (mut output, device) = with_no_screens(test)?;
+        let mut screen = screen_that_refuses(&device, "Hall", []);
+        (screen.config.width, screen.config.height) = ROOM;
+        screen.texture = target_texture(&device, ROOM.0, ROOM.1);
+        output.targets = vec![screen];
+        output.waiting = Some(room_waiting(true));
+        output.look = sp_model::Transition { seconds: 0.0, ..sp_model::Transition::default() };
+        Some(output)
+    }
+
+    /// The picture in the room's window.
+    fn in_window(output: &Output) -> Vec<u8> {
+        read_pixels(&output.device, &output.queue, &output.targets[0].texture).expect("read back")
+    }
+
+    /// The copy of the window's picture a screens-only copy makes for the phone pages, at half
+    /// its size: made as it is after each picture shown (`copy_preview_from`, asked for here,
+    /// since a test's copy is not screens-only), and read back.
+    fn copied_for_pages(output: &mut Output) -> Vec<u8> {
+        let device = output.device.clone();
+        output.preview_targets = (0..2).map(|_| target_texture(&device, ROOM.0 / 2, ROOM.1 / 2)).collect();
+        output.copy_preview_from(0);
+        let newest = output.live_preview.newest().0;
+        let copy = read_pixels(&output.device, &output.queue, &output.preview_targets[newest]).expect("read back");
+        // (Left with none, so the drawings paint no preview of their own, as in such a copy.)
+        output.preview_targets.clear();
+        copy
+    }
+
+    /// Whether a part of a picture `wide` pixels across (left, top, right, bottom, outwards) has
+    /// light pixels, and dark ones: a code has both, and so has the card around one.
+    fn light_and_dark(picture: &[u8], wide: u32, [left, top, right, bottom]: [f64; 4]) -> (bool, bool) {
+        let (mut light, mut dark) = (false, false);
+        for y in top.floor() as usize..bottom.ceil() as usize {
+            for x in left.floor() as usize..right.ceil() as usize {
+                let pixel = &picture[(y * wide as usize + x) * 4..][..3];
+                light |= pixel.iter().all(|part| *part > 200);
+                dark |= pixel.iter().all(|part| *part < 60);
+            }
+        }
+        (light, dark)
+    }
+
+    /// The window shows the slide's words with the room's card in its corner, and the copy for
+    /// the phone pages has the words and, where the card is, black alone.
+    fn assert_card_only_in_window(output: &mut Output, when: &str) {
+        let waiting = output.waiting.clone().expect("a waiting screen");
+        let card = sp_render::waiting_corner_laid(waiting.words(), ROOM.0, ROOM.1).expect("a corner card").card;
+        assert_eq!(light_and_dark(&in_window(output), ROOM.0, card), (true, true), "{when}: the card is on the screen");
+        let copy = copied_for_pages(output);
+        let (wide, in_copy) = (ROOM.0 as usize / 2, card.map(|edge| edge / 2.0));
+        let covered = |x: usize, y: usize| {
+            (in_copy[0].floor() as usize..in_copy[2].ceil() as usize).contains(&x)
+                && (in_copy[1].floor() as usize..in_copy[3].ceil() as usize).contains(&y)
+        };
+        let all = copy.as_chunks::<4>().0;
+        let pixels = || all.iter().enumerate().map(move |(at, pixel)| (at % wide, at / wide, *pixel));
+        let shown: Vec<_> = pixels().filter(|(x, y, pixel)| covered(*x, *y) && *pixel != [0, 0, 0, 255]).collect();
+        assert!(shown.is_empty(), "{when}: the copy has the card's place as {:?}", &shown[..shown.len().min(4)]);
+        let lit = |pixel: [u8; 4]| pixel[..3].iter().any(|part| *part > 60);
+        assert!(pixels().any(|(x, y, pixel)| !covered(x, y) && lit(pixel)), "{when}: the copy has the words");
+    }
+
+    /// In a screens-only copy the phone pages' live preview is a copy of the room's own window,
+    /// which may show the room's code: the code lets a phone run the screens, and the preview
+    /// goes to every device let in. The copy never has it. With the waiting screen up it is
+    /// black, as the show has nothing on; with the card in the corner of a slide it has the
+    /// slide, and black where the card is; a step of a fade from the waiting screen is black as
+    /// the waiting screen is, and the fade's last picture is the slide again.
+    #[test]
+    fn the_phone_pages_copy_of_a_rooms_window_never_has_the_rooms_code() {
+        let test = "the_phone_pages_copy_of_a_rooms_window_never_has_the_rooms_code";
+        let Some(mut output) = room_output(test) else { return };
+        let bare = Frame { slide: None, ..frame_with(&slide_saying("Grace")) };
+        let black = |copy: &[u8]| copy.as_chunks::<4>().0.iter().all(|pixel| *pixel == [0, 0, 0, 255]);
+        let waiting = output.waiting.clone().expect("a waiting screen");
+        let code = sp_render::waiting_laid(waiting.words(), ROOM.0, ROOM.1).code.expect("a code to scan");
+        // The waiting screen: the window has the code, and the copy is black.
+        output.frame = bare.clone();
+        output.draw(true);
+        assert_eq!(light_and_dark(&in_window(&output), ROOM.0, code), (true, true), "the code is on the screen");
+        assert!(black(&copied_for_pages(&mut output)), "the copy has the waiting screen");
+        // A slide cuts in, with the card in its corner.
+        output.frame = frame_with(&slide_saying("Grace"));
+        output.draw(true);
+        assert_card_only_in_window(&mut output, "a slide cut in");
+        // Cleared again, then the slide fades in: the fade's first step is still the waiting
+        // screen, all but, and its last picture the slide.
+        output.frame = bare;
+        output.draw(true);
+        assert!(black(&copied_for_pages(&mut output)), "cleared again, the copy has the waiting screen");
+        output.look = sp_model::Transition { seconds: 20.0, ..sp_model::Transition::default() };
+        output.frame = frame_with(&slide_saying("Grace"));
+        output.draw(true);
+        assert!(output.fading.is_some() && output.targets[0].fade.is_some(), "it fades");
+        assert_eq!(light_and_dark(&in_window(&output), ROOM.0, code), (true, true), "the step has the code still");
+        assert!(black(&copied_for_pages(&mut output)), "the copy of a step has the waiting screen");
+        output.fading = Some((Instant::now() - Duration::from_secs(30), output.look));
+        fade_to_its_end(&mut output);
+        assert_card_only_in_window(&mut output, "the slide faded in");
+    }
+
+    /// What a window's pictures may hold of the room's code is kept for as long as any of them
+    /// is about: through a fade, whose steps mix the picture before in; after a picture the
+    /// display refused, when the one before stays up; and it goes with them, so the copy for the
+    /// phone pages covers no more than the code once they are gone.
+    #[test]
+    fn what_a_windows_pictures_hold_of_the_rooms_code_goes_when_the_pictures_do() {
+        let test = "what_a_windows_pictures_hold_of_the_rooms_code_goes_when_the_pictures_do";
+        let Some(mut output) = room_output(test) else { return };
+        let slide = frame_with(&slide_saying("Grace"));
+        let bare = Frame { slide: None, ..slide.clone() };
+        let held = |output: &Output| output.targets[0].code.all();
+        let waiting = output.waiting.clone().expect("a waiting screen");
+        let card = CodeHeld::of(sp_render::WaitingShown::Corner(&waiting), ROOM.0, ROOM.1);
+        assert!(matches!(card, CodeHeld::Corner([left, top, right, bottom]) if left < right && top < bottom));
+        output.frame = bare.clone();
+        output.draw(true);
+        assert_eq!(held(&output), CodeHeld::Whole);
+        // Drawn again as it is, as after any message: still whole, and nothing left from before.
+        output.draw(false);
+        assert_eq!(output.targets[0].code, CodeKept { before: CodeHeld::Nothing, built: CodeHeld::Whole });
+        // A slide cuts in: the card alone.
+        output.frame = slide.clone();
+        output.draw(true);
+        assert_eq!(held(&output), card);
+        // The card goes (a phone holds the room again), as `OutputMsg::Waiting` takes it.
+        output.waiting = Some(room_waiting(false));
+        output.targets[0].shown = None;
+        output.draw(false);
+        assert_eq!(held(&output), CodeHeld::Nothing);
+        // It is back, and the screens are cleared by a fade: every step may hold the card of
+        // the picture before and the waiting screen it goes to, and the last one only that.
+        output.waiting = Some(waiting.clone());
+        output.targets[0].shown = None;
+        output.draw(false);
+        assert_eq!(held(&output), card);
+        output.look = sp_model::Transition { seconds: 20.0, ..sp_model::Transition::default() };
+        output.frame = bare.clone();
+        output.draw(true);
+        assert!(output.targets[0].fade.is_some(), "it fades");
+        assert_eq!(output.targets[0].code, CodeKept { before: card, built: CodeHeld::Whole });
+        // The slide comes back while that fade is under way: the new fade starts from a picture
+        // of it, so the waiting screen it was going to stays counted until this one has ended.
+        output.frame = slide.clone();
+        output.draw(true);
+        assert_eq!(output.targets[0].code, CodeKept { before: CodeHeld::Whole, built: card });
+        output.fading = Some((Instant::now() - Duration::from_secs(30), output.look));
+        fade_to_its_end(&mut output);
+        assert_eq!(output.targets[0].code, CodeKept { before: CodeHeld::Nothing, built: card });
+        // Cleared by a cut the display refuses: the slide stays up, so its card is counted with
+        // the waiting screen painted over it, until the picture owed is shown.
+        output.look = sp_model::Transition { seconds: 0.0, ..sp_model::Transition::default() };
+        output.targets[0].onto = Onto::Aid([Handed::Not(Why::Busy)].into());
+        output.frame = bare;
+        output.draw(true);
+        assert!(output.targets[0].debt.owes(), "refused");
+        assert_eq!(output.targets[0].code, CodeKept { before: card, built: CodeHeld::Whole });
+        assert!(pay(&mut output, Duration::from_secs(5)) >= 1 && output.targets[0].up_to_date(), "shown after all");
+        assert_eq!(output.targets[0].code, CodeKept { before: CodeHeld::Nothing, built: CodeHeld::Whole });
+    }
+
+    /// The copy for the phone pages made from a screen's pixels (a display's planes) leaves the
+    /// room's code out as the copy made on the GPU does: black for the waiting screen whole, and
+    /// black over the card's place, as the copy scales it, outwards, with a pixel more around.
+    #[test]
+    fn a_small_copy_of_a_screens_pixels_is_made_without_the_rooms_code() {
+        // A grey picture 16 x 8 with a white card in its last 4 x 2 pixels.
+        let (grey, white, black) = ([100, 100, 100, 255], [255; 4], [0, 0, 0, 255]);
+        let card = [12, 6, 16, 8];
+        let picture: Vec<u8> =
+            (0..8).flat_map(|y| (0..16).map(move |x| if x >= 12 && y >= 6 { white } else { grey })).flatten().collect();
+        let pixels = sp_render::Pixels::from_bytes(&picture, 16, 8).expect("a picture");
+        let small = |code: CodeHeld, into: (u32, u32)| {
+            let shown = PreviewPixels { pixels: pixels.clone(), size: (16, 8), screen: (16, 8), code };
+            let small = shown.small(into).expect("a small copy");
+            small.as_chunks::<4>().0.to_vec()
+        };
+        // Not told of it, the copy has the card: so the pixels below prove something.
+        assert!(small(CodeHeld::Nothing, (8, 4)).contains(&white));
+        assert_eq!(small(CodeHeld::Whole, (8, 4)), vec![black; 32], "the waiting screen: black");
+        // At half the size the card is the last 2 x 1 pixels; covered with a pixel more around.
+        assert_eq!(covered_in(card, (16, 8), [0, 0, 8, 4]), [5, 2, 3, 2]);
+        assert_eq!(covered_in([11, 5, 17, 9], (16, 8), [0, 0, 8, 4]), [5, 2, 3, 2], "nor past the copy's edges");
+        let covered = small(CodeHeld::Corner(card), (8, 4));
+        for (at, pixel) in covered.iter().enumerate() {
+            let in_place = at % 8 >= 5 && at / 8 >= 2;
+            assert_eq!(*pixel, if in_place { black } else { grey }, "pixel {} of row {}", at % 8, at / 8);
+        }
+        // In a preview of another shape the screen is in the middle, and so is what is covered.
+        assert_eq!(covered_in(card, (16, 8), [0, 2, 8, 4]), [5, 4, 3, 2]);
+        let boxed = small(CodeHeld::Corner(card), (8, 8));
+        for (at, pixel) in boxed.iter().enumerate() {
+            let (x, y) = (at % 8, at / 8);
+            let wanted = if !(2..6).contains(&y) || (x >= 5 && y >= 4) { black } else { grey };
+            assert_eq!(*pixel, wanted, "pixel {x} of row {y}");
+        }
+        // Never outside the copy, whatever place is said, and never less than the place.
+        assert_eq!(covered_in([0, 0, 16, 8], (16, 8), [0, 0, 8, 4]), [0, 0, 8, 4]);
+        assert_eq!(covered_in([900, 900, 999, 999], (16, 8), [0, 0, 8, 4]), [8, 4, 0, 0]);
+        assert_eq!(covered_in([3, 3, 4, 4], (16, 8), [0, 0, 160, 80]), [20, 20, 30, 30], "a larger copy");
+        // Two cards are covered by the place that holds both, and anything with the whole
+        // waiting screen is the whole.
+        let (one, other) = (CodeHeld::Corner([10, 6, 16, 8]), CodeHeld::Corner([12, 5, 15, 8]));
+        assert_eq!(one.with(other), CodeHeld::Corner([10, 5, 16, 8]));
+        assert_eq!((one.with(CodeHeld::Nothing), CodeHeld::Nothing.with(other)), (one, other));
+        assert_eq!(one.with(CodeHeld::Whole), CodeHeld::Whole);
+        assert_eq!(CodeHeld::Whole.with(CodeHeld::Nothing), CodeHeld::Whole);
     }
 
     /// A display that refuses for good while a video plays on another screen: the drawings made

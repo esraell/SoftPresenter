@@ -4769,6 +4769,19 @@ fn the_room_code_in_the_corner_is_painted_alike() {
     assert!(pixel(&on_processor, left + 4.0, middle)[0] > 200, "the card");
     let first = (laid.code[0] + laid.module / 2.0, laid.code[1] + laid.module / 2.0);
     assert!(pixel(&on_processor, first.0, first.1)[0] < 40, "the code");
+    // Nothing of the card is outside the place it is said to have: there the picture is the
+    // one without the card, to the bit.
+    let place = waiting.corner_place(w, h).expect("the card's place");
+    let [x0, y0] = [place[0].floor(), place[1].floor()].map(|at| at as usize);
+    let [x1, y1] = [place[2].ceil(), place[3].ceil()].map(|at| at as usize);
+    let no_card = sp_render::Layers { waiting: None, ..layers };
+    let bare = sp_render::build_layers(&mut fonts, &no_card, &theme, w, h).scene;
+    let (_, without) = both_ways(&bare, w, h, false);
+    let differs = |at: usize| on_processor[at * 4..][..4] != without[at * 4..][..4];
+    let in_place = |at: usize| (x0..x1).contains(&(at % w as usize)) && (y0..y1).contains(&(at / w as usize));
+    let pixels = w as usize * h as usize;
+    assert!((0..pixels).any(|at| in_place(at) && differs(at)), "the card is in its place");
+    assert!(!(0..pixels).any(|at| !in_place(at) && differs(at)), "and nowhere else");
     // The upper part alone, on clear: only the words and the card, the rest see-through.
     let over = sp_render::build_layer_parts(&mut fonts, &layers, &theme, w, h).over;
     let (gpu_over, processor_over) = both_ways(&over, w, h, true);

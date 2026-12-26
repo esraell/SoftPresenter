@@ -344,6 +344,7 @@ impl Output {
             part: None,
             shown: None,
             fade: None,
+            code: super::CodeKept::default(),
             configured: true,
             trouble: crate::applog::Lasting::default(),
             debt: super::Debt::default(),
@@ -1735,7 +1736,9 @@ impl Output {
         compose_still(&room.small, (w, h), slide.bytes(), screen, placed, video, &mut still);
         let (Ok(wide), Ok(tall)) = (u16::try_from(w), u16::try_from(h)) else { return };
         let Some(pixels) = sp_render::Pixels::from_bytes(&still, wide, tall) else { return };
-        self.live_preview.set_pixels(Some(PreviewPixels { pixels, size: (w, h), screen }));
+        // (The slide over the video may hold the room's code in its corner: `CodeKept`.)
+        let code = self.targets[index].code.all();
+        self.live_preview.set_pixels(Some(PreviewPixels { pixels, size: (w, h), screen, code }));
         self.previewed_at[0] = Instant::now();
         self.preview_debts[0] = super::Debt::default();
         let front = self.live_preview.newest().0;
@@ -1750,7 +1753,10 @@ impl Output {
         if !copies_preview() || !self.previewed(index) {
             return;
         }
-        self.live_preview.set_pixels(Some(PreviewPixels { pixels: pixels.clone(), size: (w, h), screen: (w, h) }));
+        // (With what the picture holds of the room's code, for the copy to leave out: `CodeKept`.)
+        let code = self.targets[index].code.all();
+        let shown = PreviewPixels { pixels: pixels.clone(), size: (w, h), screen: (w, h), code };
+        self.live_preview.set_pixels(Some(shown));
         self.previewed_at[0] = Instant::now();
         self.preview_debts[0] = super::Debt::default();
         let front = self.live_preview.newest().0;

@@ -229,7 +229,7 @@ impl SolidPass {
         picture: &wgpu::TextureView,
         target: &wgpu::TextureView,
     ) {
-        self.record(device, encoder, (picture, &self.sampler), target, None);
+        self.record(device, encoder, (picture, &self.sampler), target, None, None);
     }
 
     /// Records drawing `picture` into a part of `target` (left, top, width, height in its
@@ -248,7 +248,24 @@ impl SolidPass {
         let own_size = (picture.width(), picture.height()) == (part[2], part[3]);
         let sampler = if own_size { &self.exact } else { &self.sampler };
         let picture = picture.create_view(&wgpu::TextureViewDescriptor::default());
-        self.record(device, encoder, (&picture, sampler), target, Some((part, clear)));
+        self.record(device, encoder, (&picture, sampler), target, Some((part, clear)), None);
+    }
+
+    /// As [`SolidPass::draw_in`], with black over `without` too (left, top, width, height in the
+    /// target's pixels): nothing of the picture is drawn there, in the same pass.
+    pub fn draw_in_without(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        picture: &wgpu::Texture,
+        target: &wgpu::TextureView,
+        part: [u32; 4],
+        without: [u32; 4],
+    ) {
+        let own_size = (picture.width(), picture.height()) == (part[2], part[3]);
+        let sampler = if own_size { &self.exact } else { &self.sampler };
+        let picture = picture.create_view(&wgpu::TextureViewDescriptor::default());
+        self.record(device, encoder, (&picture, sampler), target, Some((part, false)), Some(without));
     }
 
     fn record(
@@ -258,6 +275,7 @@ impl SolidPass {
         (picture, sampler): (&wgpu::TextureView, &wgpu::Sampler),
         target: &wgpu::TextureView,
         part: Option<([u32; 4], bool)>,
+        without: Option<[u32; 4]>,
     ) {
         let around = if part.is_some_and(|(_, clear)| clear) { wgpu::Color::TRANSPARENT } else { wgpu::Color::BLACK };
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -281,15 +299,69 @@ impl SolidPass {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        if let Some(([left, top, wide, tall], _)) = part {
-            if wide == 0 || tall == 0 {
-                return;
-            }
-            pass.set_viewport(left as f32, top as f32, wide as f32, tall as f32, 0.0, 1.0);
-            pass.set_scissor_rect(left, top, wide, tall);
-        }
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &bind_group, &[]);
-        pass.draw(0..3, 0..1);
+        let Some(([left, top, wide, tall], _)) = part else {
+            pass.draw(0..3, 0..1);
+            return;
+        };
+        if wide == 0 || tall == 0 {
+            return;
+        }
+        // The picture fills the part, and is drawn only in the pieces of it that are wanted.
+        pass.set_viewport(left as f32, top as f32, wide as f32, tall as f32, 0.0, 1.0);
+        let pieces = pieces_around([left, top, wide, tall], without);
+        for [left, top, wide, tall] in pieces.into_iter().flatten() {
+            pass.set_scissor_rect(left, top, wide, tall);
+            pass.draw(0..3, 0..1);
+        }
+    }
+}
+
+/// The pieces of `part` that lie outside `without` (each left, top, width, height): all of the
+/// part when nothing is left out or it lies beside the part; else what is above it and below
+/// it, across the part, and what is left and right of it between those. None has no size.
+fn pieces_around(part: [u32; 4], without: Option<[u32; 4]>) -> [Option<[u32; 4]>; 4] {
+    let ends = |[left, top, wide, tall]: [u32; 4]| (left, top, left.saturating_add(wide), top.saturating_add(tall));
+    let (x0, y0, x1, y1) = ends(part);
+    let piece = |left: u32, top: u32, right: u32, bottom: u32| {
+        (left < right && top < bottom).then(|| [left, top, right - left, bottom - top])
+    };
+    let whole = [piece(x0, y0, x1, y1), None, None, None];
+    let Some((left, top, right, bottom)) = without.map(ends) else { return whole };
+    let (left, top, right, bottom) = (left.max(x0), top.max(y0), right.min(x1), bottom.min(y1));
+    if left >= right || top >= bottom {
+        return whole;
+    }
+    [piece(x0, y0, x1, top), piece(x0, bottom, x1, y1), piece(x0, top, left, bottom), piece(right, top, x1, bottom)]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pieces_around;
+
+    /// A picture drawn without a place in it is drawn in the pieces around that place: together
+    /// they are the part but for the place, and no two of them share a pixel.
+    #[test]
+    fn the_pieces_around_a_place_are_the_part_without_it() {
+        let part = [10, 20, 100, 50];
+        let whole = [Some(part), None, None, None];
+        assert_eq!(pieces_around(part, None), whole);
+        assert_eq!(pieces_around(part, Some([0, 0, 10, 20])), whole, "a place beside the part");
+        assert_eq!(pieces_around(part, Some([40, 30, 0, 9])), whole, "a place of no size");
+        assert_eq!(pieces_around([10, 20, 0, 50], None), [None; 4], "a part of no size");
+        assert_eq!(pieces_around(part, Some([0, 0, 500, 500])), [None; 4], "all of it left out");
+        // In a corner, in the middle, and over an edge.
+        for without in [[80, 50, 30, 20], [40, 30, 20, 10], [90, 60, 400, 400], [0, 0, 20, 30]] {
+            let pieces = pieces_around(part, Some(without));
+            let within = |[left, top, wide, tall]: [u32; 4], x: u32, y: u32| {
+                (left..left + wide).contains(&x) && (top..top + tall).contains(&y)
+            };
+            for (x, y) in (0..130).flat_map(|x| (0..90).map(move |y| (x, y))) {
+                let drawn = pieces.iter().flatten().filter(|piece| within(**piece, x, y)).count();
+                let wanted = within(part, x, y) && !within(without, x, y);
+                assert_eq!(drawn, usize::from(wanted), "{without:?} at {x}, {y}: {pieces:?}");
+            }
+        }
     }
 }

@@ -236,6 +236,14 @@ impl Waiting {
         })
     }
 
+    /// Where the corner card lies on a target `w` by `h` pixels, its rim with it (left, top,
+    /// right, bottom): [`Waiting::corner_scene`] draws nothing outside it. Worked out by what
+    /// lays the card out, with no text laid out. `None` without a corner card.
+    pub fn corner_place(&self, w: u32, h: u32) -> Option<[f64; 4]> {
+        let WaitingState::Ready { code, .. } = &self.words.state else { return None };
+        self.has_corner().then(|| corner_card(code.modules(), w, h).outer())
+    }
+
     /// A number no other waiting screen of this run has: two pictures with the same one show
     /// the same waiting screen.
     pub fn id(&self) -> u64 {
@@ -983,6 +991,51 @@ pub fn waiting_corner_laid(words: &WaitingWords, w: u32, h: u32) -> Option<Waiti
     compose_corner(words, w, h, &mut Fonts::bundled_only(), None)
 }
 
+/// The corner card's shapes on a target, in pixels: the unit, the card (left, top, right, bottom,
+/// inside its rim), where its code is drawn and how large, the space around the code, the width
+/// of the text beside it, the rim's width and the card's corners' radius.
+struct CornerCard {
+    unit: f64,
+    card: [f64; 4],
+    at: CodeAt,
+    code_size: f64,
+    pad: f64,
+    text_width: f64,
+    rim: f64,
+    radius: f64,
+}
+
+impl CornerCard {
+    /// The card with its rim: everything the corner card draws is inside.
+    fn outer(&self) -> [f64; 4] {
+        let [left, top, right, bottom] = self.card;
+        [left - self.rim, top - self.rim, right + self.rim, bottom + self.rim]
+    }
+}
+
+/// Where the corner card of a code `modules` across lies on a target `w` by `h` pixels: the one
+/// place that says so, for drawing it ([`compose_corner`]) and for whoever must know where it
+/// is ([`Waiting::corner_place`]).
+fn corner_card(modules: usize, w: u32, h: u32) -> CornerCard {
+    let (screen_w, screen_h) = (f64::from(w.max(1)), f64::from(h.max(1)));
+    // The unit as the whole screen has it: the height, or on a screen narrower than 4:3, three
+    // quarters of its width.
+    let unit = if screen_w * 3.0 >= screen_h * 4.0 { screen_h } else { screen_w * 3.0 / 4.0 };
+    let px = |part: f64| (part * unit).round();
+    // The code takes the card's height, whole pixels a module, four clear modules around it.
+    let height = px(CORNER_HEIGHT);
+    let module = (height / (modules + 8) as f64).floor().max(1.0);
+    let code_size = module * modules as f64;
+    let pad = ((height - code_size) / 2.0).floor();
+    let text_width = px(CORNER_TEXT);
+    let width = pad + code_size + pad + text_width + pad;
+    let right = screen_w - px(CORNER_MARGIN).max((CORNER_RIGHT * screen_w).round());
+    let bottom = screen_h - px(CORNER_MARGIN);
+    let card = [right - width, bottom - height, right, bottom];
+    let at = CodeAt { left: card[0] + pad, top: card[1] + pad, module };
+    CornerCard { unit, card, at, code_size, pad, text_width, rim: px(CORNER_RIM), radius: px(CORNER_RADIUS) }
+}
+
 /// Lays the corner card out and, with a scene, draws it (see the module's notes). `None`, and
 /// nothing drawn, without a corner card.
 fn compose_corner(
@@ -993,27 +1046,13 @@ fn compose_corner(
     mut scene: Option<&mut Scene>,
 ) -> Option<WaitingCornerLaid> {
     let (WaitingState::Ready { code, .. }, Some(corner)) = (&words.state, &words.corner) else { return None };
-    let (screen_w, screen_h) = (f64::from(w.max(1)), f64::from(h.max(1)));
-    // The unit as the whole screen has it: the height, or on a screen narrower than 4:3, three
-    // quarters of its width.
-    let unit = if screen_w * 3.0 >= screen_h * 4.0 { screen_h } else { screen_w * 3.0 / 4.0 };
+    let laid = corner_card(code.modules(), w, h);
+    let [left, top, right, bottom] = laid.outer();
+    let CornerCard { unit, card, at, code_size, pad, text_width, rim, radius } = laid;
     let px = |part: f64| (part * unit).round();
-    // The code takes the card's height, whole pixels a module, four clear modules around it.
-    let height = px(CORNER_HEIGHT);
-    let modules = code.modules();
-    let module = (height / (modules + 8) as f64).floor().max(1.0);
-    let code_size = module * modules as f64;
-    let pad = ((height - code_size) / 2.0).floor();
-    let text_width = px(CORNER_TEXT);
-    let width = pad + code_size + pad + text_width + pad;
-    let right = screen_w - px(CORNER_MARGIN).max((CORNER_RIGHT * screen_w).round());
-    let bottom = screen_h - px(CORNER_MARGIN);
-    let card = [right - width, bottom - height, right, bottom];
-    let at = CodeAt { left: card[0] + pad, top: card[1] + pad, module };
     let code_bottom = at.top + code_size;
     if let Some(scene) = scene.as_deref_mut() {
-        let (rim, radius) = (px(CORNER_RIM), px(CORNER_RADIUS));
-        let outer = RoundedRect::new(card[0] - rim, card[1] - rim, card[2] + rim, card[3] + rim, radius + rim);
+        let outer = RoundedRect::new(left, top, right, bottom, radius + rim);
         scene.fill(Fill::NonZero, Affine::IDENTITY, colour(BACKGROUND), None, &outer);
         let inner = RoundedRect::new(card[0], card[1], card[2], card[3], radius);
         scene.fill(Fill::NonZero, Affine::IDENTITY, colour(CARD), None, &inner);
@@ -1063,7 +1102,8 @@ fn compose_corner(
         },
         unit,
     ));
-    Some(WaitingCornerLaid { card, code: [at.left, at.top, at.left + code_size, code_bottom], module, texts })
+    let code = [at.left, at.top, at.left + code_size, code_bottom];
+    Some(WaitingCornerLaid { card, code, module: at.module, texts })
 }
 
 #[cfg(test)]
@@ -1208,6 +1248,34 @@ mod tests {
     fn on_card(part: WaitingPart) -> bool {
         use WaitingPart::{Address, Caption, Expiry, Figures, WhatToDo};
         matches!(part, WhatToDo | Address | Caption | Figures | Expiry)
+    }
+
+    /// The corner card's place is the card with its rim around it, on the screen, and its code
+    /// and its texts are inside it, at every size; a screen without the card has no place.
+    #[test]
+    fn the_corner_cards_place_holds_all_of_the_card() {
+        for (modules, (w, h)) in [29, 33].into_iter().flat_map(|modules| SIZES.map(|size| (modules, size))) {
+            let words = WaitingWords {
+                name: "Hall".to_owned(),
+                lamp: "Ready".to_owned(),
+                state: ready(&SAID[0], code(modules), None),
+                last_modules: modules,
+                corner: Some(Box::new(WaitingCorner {
+                    line: "Scan to run the screens".to_owned(),
+                    code: "K7M2-Q9XW".to_owned(),
+                })),
+            };
+            let waiting = Waiting::new(words.clone());
+            let place = waiting.corner_place(w, h).expect("the card's place");
+            let laid = waiting_corner_laid(&words, w, h).expect("a corner card");
+            let at = format!("{modules} modules at {w} x {h}: {place:?}, {laid:?}");
+            assert!(inside(place, [0.0, 0.0, f64::from(w), f64::from(h)]), "on the screen: {at}");
+            assert!(inside(laid.card, place) && place[0] < laid.card[0] && place[3] > laid.card[3], "{at}");
+            assert!(inside(laid.code, laid.card), "the code: {at}");
+            assert!(laid.texts.len() == 2 && laid.texts.iter().all(|text| inside(room(text), place)), "{at}");
+            let bare = Waiting::new(WaitingWords { corner: None, ..words });
+            assert_eq!(bare.corner_place(w, h), None);
+        }
     }
 
     #[test]

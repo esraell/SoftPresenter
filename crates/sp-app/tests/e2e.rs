@@ -25678,6 +25678,207 @@ fn a_screens_only_copys_live_preview_is_the_audience_windows_picture() {
     assert!(!stood_still(&quitted.log), "the copy's thread stood still{}", run.context());
 }
 
+/// A screens-only copy's audience window shows the room's code, which lets a phone run the
+/// screens: on the waiting screen while nothing is on, and on a card in the corner of what is
+/// on while a phone may join over it. The live preview there is a copy of that window's
+/// picture, and goes to every device let in, here one paired only to read. It never has the
+/// code: with the waiting screen up it is black, as the show has nothing on; with a red picture
+/// on and the card over it, it is the red picture with one black place where the card is.
+///
+/// What the screen itself shows is taken with SOFTPRESENTER_CAPTURE_OUTPUT each time, so the
+/// code is known to be up. The pictures the page was sent are saved in the test's folder.
+#[test]
+fn a_screens_only_copys_live_preview_never_has_the_rooms_code() {
+    const PASSWORD: &str = "a password for this test";
+    /// How long this computer may take over one thing waited for, drawing with its processor.
+    const WITHIN: Duration = Duration::from_secs(90);
+    let Some(run) = Run::new("a_screens_only_copys_live_preview_never_has_the_rooms_code") else { return };
+    // The first screen's own picture, taken once the file `when` is there.
+    let on_screen = |picture: &Path, when: &Path| {
+        std::fs::write(when, "").expect("the picture is taken from here on");
+        let mut shown = None;
+        wait_until(&run, "the picture of the screen", WITHIN, || {
+            shown = image::open(picture).ok();
+            shown.is_some()
+        });
+        shown.expect("the picture of the screen").to_rgb8()
+    };
+    // The colours looked for: the light of the code's card, the red picture, and black.
+    let light = |[r, g, b]: [u8; 3]| r > 200 && g > 200 && b > 200;
+    let red = |[r, g, b]: [u8; 3]| r > 150 && g < 90 && b < 90;
+    let black = |[r, g, b]: [u8; 3]| r < 70 && g < 70 && b < 70;
+    let red_in_the_middle =
+        |picture: &image::RgbImage| red(picture.get_pixel(picture.width() / 2, picture.height() / 2).0);
+    // The pixels of a picture whose colour `is` this, and the place around some (left, top,
+    // right, bottom, the last ones inside).
+    let pixels_that = |picture: &image::RgbImage, is: &dyn Fn([u8; 3]) -> bool| -> Vec<(u32, u32)> {
+        picture.enumerate_pixels().filter(|(_, _, pixel)| is(pixel.0)).map(|(x, y, _)| (x, y)).collect()
+    };
+    let around = |pixels: &[(u32, u32)]| {
+        pixels.iter().fold(None, |around: Option<[u32; 4]>, (x, y)| {
+            let [left, top, right, bottom] = around.unwrap_or([*x, *y, *x, *y]);
+            Some([left.min(*x), top.min(*y), right.max(*x), bottom.max(*y)])
+        })
+    };
+    let mut wrong: Vec<String> = Vec::new();
+
+    // The waiting screen, with a code to scan.
+    let (screen, when) = (run.file("the-waiting-screen.png"), run.file("the-waiting-screen-is-up"));
+    let copy = run.start_with(
+        &["--screens-only"],
+        &[
+            ("SOFTPRESENTER_CAPTURE_OUTPUT", &screen.to_string_lossy()),
+            ("SOFTPRESENTER_CAPTURE_OUTPUT_WHEN", &when.to_string_lossy()),
+        ],
+    );
+    assert!(run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
+    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    copy.ok(&["remote", "port", &port.to_string()]);
+    copy.ok(&["remote", "on"]);
+    let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
+    let page = remote::Page::new(port, certificate);
+    let origin = page.origin();
+    // The pictures of the live preview a page is sent: the first that `is` what is waited for,
+    // and those that follow it within two seconds.
+    let sent = |socket: &mut remote::Socket, what: &str, is: &dyn Fn(&image::RgbImage) -> bool| {
+        let began = Instant::now();
+        let mut seen: Vec<(Vec<u8>, image::RgbImage)> = Vec::new();
+        while seen.len() < 20 {
+            assert!(!seen.is_empty() || began.elapsed() < WITHIN, "the page was never sent {what}{}", run.context());
+            let Some(jpeg) = page.receive_preview(socket, Duration::from_secs(2)) else {
+                if seen.is_empty() {
+                    std::thread::sleep(Duration::from_millis(100));
+                    continue;
+                }
+                break;
+            };
+            let picture = image::load_from_memory(&jpeg).expect("a picture of the live preview").to_rgb8();
+            if !seen.is_empty() || is(&picture) {
+                seen.push((jpeg, picture));
+            }
+        }
+        seen
+    };
+    // Saves the last of the pictures a page was sent, and says where.
+    let saved = |pictures: &[(Vec<u8>, image::RgbImage)], name: &str, when: &str| {
+        let file = run.file(name);
+        std::fs::write(&file, &pictures.last().expect("a picture").0).expect("the picture saved");
+        println!("The live preview a page that only reads was sent {when}: {}", file.display());
+        file
+    };
+    copy.ok(&["remote", "room", "open"]);
+    wait_for_log(&run, 0, "The waiting screen: ready, a code to scan", WITHIN);
+    let shown = on_screen(&screen, &when);
+    let lights = shown.pixels().filter(|pixel| light(pixel.0)).count();
+    assert!(
+        lights > 10_000,
+        "the room's code isn't on the screen ({lights} light pixels in {}), so this proves nothing{}",
+        screen.display(),
+        run.context()
+    );
+    let reader = page.pair(copy.ok(&["remote", "pair", "--read"]).data["code"].as_str().expect("a code"), "Overlay");
+    let mut socket = page.socket_with_bearer(&reader);
+    page.send(&mut socket, serde_json::json!({"type": "hello", "preview": true}));
+    let pictures = sent(&mut socket, "a picture", &|_| true);
+    let file = saved(&pictures, "preview-with-the-waiting-screen-up.jpg", "with the waiting screen up");
+    let lit: usize =
+        pictures.iter().map(|(_, picture)| picture.pixels().filter(|pixel| !black(pixel.0)).count()).sum();
+    if lit > 0 {
+        wrong.push(format!("With the waiting screen up the preview isn't black: {lit} pixels of {}", file.display()));
+    }
+    drop(socket);
+    // A phone joins the room with the code, so the copy remembers a room phone. Started again,
+    // nobody holds the room: the code is on the waiting screen, and in a corner of anything on.
+    let url = copy.ok(&["remote", "room", "open"]).data["url"].as_str().expect("the address to join").to_owned();
+    let code = url.strip_prefix(&format!("https://127.0.0.1:{port}/join/")).expect("where it listens").to_owned();
+    let body = serde_json::json!({ "code": code }).to_string();
+    let joined = page.http("POST", "/api/join", &[("Origin", &origin), ("Content-Type", "application/json")], &body);
+    assert_eq!(joined.status, 200, "{}{}", joined.body, run.context());
+    copy.quit().assert_clean(&run);
+
+    // A red picture on, with the card in its corner.
+    let from = run.log().len();
+    let (screen, when) = (run.file("the-card-on-the-screen.png"), run.file("the-card-is-up"));
+    let copy = run.start_with(
+        &["--screens-only"],
+        &[
+            ("SOFTPRESENTER_CAPTURE_OUTPUT", &screen.to_string_lossy()),
+            ("SOFTPRESENTER_CAPTURE_OUTPUT_WHEN", &when.to_string_lossy()),
+        ],
+    );
+    let began = Instant::now();
+    while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+        assert!(began.elapsed() < Duration::from_secs(20), "nothing listens on {port}{}", run.context());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    copy.ok(&["remote", "room", "open"]);
+    wait_for_log(&run, from, ", and in a corner over what the screens show", WITHIN);
+    let picture = run.file("Red.png");
+    write_png(&picture, [255, 0, 0]);
+    copy.ok(&["media", "add", &picture.to_string_lossy()]);
+    copy.ok(&["media", "show", "Red"]);
+    // (The red picture is on the screen once the preview has it: the screen's picture is
+    // taken after that, and the pictures looked at are those sent after it was taken.)
+    let mut socket = page.socket_with_bearer(&reader);
+    page.send(&mut socket, serde_json::json!({"type": "hello", "preview": true}));
+    sent(&mut socket, "the red picture", &red_in_the_middle);
+    let shown = on_screen(&screen, &when);
+    let (w, h) = shown.dimensions();
+    let lights = pixels_that(&shown, &light);
+    assert!(
+        red_in_the_middle(&shown) && lights.len() > 5_000 && lights.iter().all(|(x, y)| *x > w / 2 && *y > h / 2),
+        "the red picture with the room's code in its lower right corner isn't on the screen ({} light pixels in {}), \
+         so this proves nothing{}",
+        lights.len(),
+        screen.display(),
+        run.context()
+    );
+    let mut socket = page.socket_with_bearer(&reader);
+    page.send(&mut socket, serde_json::json!({"type": "hello", "preview": true}));
+    let pictures = sent(&mut socket, "the red picture", &red_in_the_middle);
+    let file = saved(&pictures, "preview-with-the-card-up.jpg", "with a red picture on and the card over it");
+    for (_, picture) in &pictures {
+        // Where the screen is in the preview: around all that is red.
+        let reds = pixels_that(picture, &red);
+        let Some([left, top, right, bottom]) = around(&reds) else {
+            wrong.push(format!("With the card up the preview has nothing red: {}", file.display()));
+            continue;
+        };
+        let whole = u64::from(right - left + 1) * u64::from(bottom - top + 1);
+        if !red_in_the_middle(picture) || (reds.len() as u64) * 2 < whole {
+            wrong.push(format!("With the card up the preview hasn't the red picture: {}", file.display()));
+        }
+        // Nothing of the card's light, anywhere.
+        let pale = picture.pixels().filter(|pixel| pixel.0.iter().all(|part| *part > 120)).count();
+        if pale > 0 {
+            wrong.push(format!("With the card up the preview has {pale} light pixels: {}", file.display()));
+        }
+        // In the screen's lower right quarter, one black place: its inside is black all over.
+        let (across, down) = ((left + right) / 2, (top + bottom) / 2);
+        let mut covered = pixels_that(picture, &black);
+        covered.retain(|(x, y)| (across..=right).contains(x) && (down..=bottom).contains(y));
+        let Some(place) = around(&covered) else {
+            wrong.push(format!("With the card up the preview has no black place in its corner: {}", file.display()));
+            continue;
+        };
+        let size = u64::from(place[2] - place[0] + 1) * u64::from(place[3] - place[1] + 1);
+        let inside = |x: u32, y: u32| {
+            (place[0] + 2..=place[2].saturating_sub(2)).contains(&x)
+                && (place[1] + 2..=place[3].saturating_sub(2)).contains(&y)
+        };
+        let other = picture.enumerate_pixels().filter(|(x, y, pixel)| inside(*x, *y) && !black(pixel.0)).count();
+        if size * 50 < whole || other > 0 {
+            wrong.push(format!(
+                "With the card up the black place {place:?} of the preview is {size} pixels of {whole}, {other} of \
+                 them not black: {}",
+                file.display()
+            ));
+        }
+    }
+    copy.quit().assert_clean(&run);
+    assert!(wrong.is_empty(), "{}{}", wrong.join("\n"), run.context());
+}
+
 #[test]
 fn a_page_cannot_undo_while_a_song_is_edited_at_the_computer() {
     const PASSWORD: &str = "a password for this test";
