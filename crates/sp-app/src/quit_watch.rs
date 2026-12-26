@@ -13,9 +13,10 @@
 //!
 //! The watch ends the program without running those handlers ([`end_now`]), with the exit code it
 //! would have had. Two ends differ. Where a Mac or Linux can't start `sh`, the program ends by the
-//! signal SIGTERM, and that is what its exit code says. And on Windows the libraries are still told of
-//! the end, inside ExitProcess: one that stands still there before the system has stopped the other
-//! threads is cut off by one of them ([`WAY_OUT_WITHIN`]), one that does so after that is not helped.
+//! signal SIGTERM, and that is what its exit code says. And on Windows it is ended from outside, by
+//! the system's own taskkill, whose exit code is always 1: no way out from inside leaves the
+//! libraries' last work out (ExitProcess stops the other threads and then does it, so nothing could
+//! cut it short) but an abort, which Windows takes for a crash.
 //!
 //! Where no graphics card or chip draws, the letting go is slow and not stuck: it waits for the
 //! pictures already handed over, each up to a second's work for the processor. With no limit, every
@@ -37,9 +38,9 @@ pub const WITHIN: Duration = Duration::from_secs(8);
 /// How long the letting go may take where the graphics draw in software. A start made meanwhile may
 /// be turned away, and is told that SoftPresenter is still closing.
 const WITHIN_IN_SOFTWARE: Duration = Duration::from_secs(45);
-/// How long Windows' own way out may take ([`end_now`]).
+/// How long Windows' taskkill may take to end the program ([`end_now`]).
 #[cfg(windows)]
-const WAY_OUT_WITHIN: Duration = Duration::from_secs(5);
+const TASKKILL_WITHIN: Duration = Duration::from_secs(5);
 
 static IN_SOFTWARE: AtomicBool = AtomicBool::new(false);
 
@@ -291,34 +292,50 @@ fn hangs() -> Option<String> {
     crate::testing_aids::var("SOFTPRESENTER_LETTING_GO_HANGS")
 }
 
-/// Ends the program at once with this exit code, running no exit handler of any library where it can be
-/// helped: they are what stands still.
+/// Ends the program at once, running no exit handler of any library: they are what stands still.
 ///
-/// On a Mac and Linux the program becomes `sh`, which ends with that code: the system stops every other
-/// thread and closes the files, and none of the program's own code runs again. (`_exit` does the same,
-/// but only through `unsafe`.) Should `sh` not start, a SIGTERM ends the program as surely, and the exit
-/// code is then that signal's. On Windows it is the system's ExitProcess, which stops the other threads
-/// and then tells the libraries, so one of those can still hold the end up.
+/// On a Mac and Linux the program becomes `sh`, which ends with this exit code: the system stops every
+/// other thread and closes the files, and none of the program's own code runs again. (`_exit` does the
+/// same, but only through `unsafe`.) Should `sh` not start, a SIGTERM ends the program as surely, and
+/// the exit code is then that signal's.
+#[cfg(not(windows))]
 fn end_now(code: i32) -> ! {
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        let mut sh = std::process::Command::new("/bin/sh");
-        let failed = sh.args(["-c", "exit \"$0\"", &code.to_string()]).env_clear().exec();
-        applog::problem("quit", &format!("the program couldn't become sh ({failed}): ended by SIGTERM"));
-        // Twice: the first may only reach the app's own handler, which is there for one. Never
-        // `exit`, which waits for ever where the main thread stands still in it.
-        sp_winapi::stop_signal::end_by_it();
-        sp_winapi::stop_signal::end_by_it();
-    }
-    // Before it stops the other threads, ExitProcess waits for the lock the libraries are loaded under,
-    // which a driver may hold. This thread still runs then, and ends the program without them.
-    #[cfg(windows)]
-    let _ = std::thread::Builder::new().name("way out".to_owned()).spawn(|| {
-        std::thread::sleep(WAY_OUT_WITHIN);
-        std::process::abort();
-    });
+    use std::os::unix::process::CommandExt;
+    let mut sh = std::process::Command::new("/bin/sh");
+    let failed = sh.args(["-c", "exit \"$0\"", &code.to_string()]).env_clear().exec();
+    applog::problem("quit", &format!("the program couldn't become sh ({failed}): ended by SIGTERM"));
+    // Twice: the first may only reach the app's own handler, which is there for one. Never
+    // `exit`, which waits for ever where the main thread stands still in it.
+    sp_winapi::stop_signal::end_by_it();
+    sp_winapi::stop_signal::end_by_it();
     std::process::exit(code)
+}
+
+/// Ends the program at once, running no exit handler of any library: they are what stands still.
+///
+/// Windows' own taskkill ends it from outside (its TerminateProcess), with the exit code 1, whatever
+/// `_code` says: what Task Manager's End task gives too, and no crash to Windows or to the reports'
+/// watcher. Should it not start, or not have ended the program in [`TASKKILL_WITHIN`], an abort does,
+/// which Windows' event log then holds as an error.
+#[cfg(windows)]
+fn end_now(_code: i32) -> ! {
+    // Testing aid: SOFTPRESENTER_NO_TASKKILL=1 has it not start.
+    let asked = if crate::testing_aids::var("SOFTPRESENTER_NO_TASKKILL").is_some() {
+        Err(std::io::Error::other("Testing aid"))
+    } else {
+        let mut taskkill = crate::convert::windows_tool("taskkill.exe");
+        taskkill.args(["/F", "/PID", &std::process::id().to_string()]);
+        taskkill.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn()
+    };
+    let why = match asked {
+        Ok(_) => {
+            std::thread::sleep(TASKKILL_WITHIN);
+            format!("taskkill hasn't ended the program in {} s", TASKKILL_WITHIN.as_secs())
+        }
+        Err(e) => format!("taskkill couldn't be started ({e})"),
+    };
+    applog::problem("quit", &format!("{why}: it ends by an abort"));
+    std::process::abort()
 }
 
 #[cfg(test)]

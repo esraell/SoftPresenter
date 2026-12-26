@@ -147,7 +147,7 @@ impl Program {
 
 /// One of Windows' own programs, from its own folder, with no console window.
 #[cfg(windows)]
-fn windows_tool(name: &str) -> Command {
+pub(crate) fn windows_tool(name: &str) -> Command {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let root = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);

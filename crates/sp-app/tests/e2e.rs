@@ -3391,7 +3391,8 @@ fn a_crash_outside_rust_is_sent_as_the_system_wrote_it_down() {
 /// A driver that stands still for ever once everything is saved, where the graphics are let go or at the
 /// program's own end: the program ends all the same, its log says what it waited for, nothing saved is
 /// lost, however slow the disk, and the next start opens and speaks of no crash. (Testing aids:
-/// SOFTPRESENTER_LETTING_GO_HANGS, SOFTPRESENTER_SLOW_WRITES, SOFTPRESENTER_SLOW_FILES.)
+/// SOFTPRESENTER_LETTING_GO_HANGS, SOFTPRESENTER_SLOW_WRITES, SOFTPRESENTER_SLOW_FILES.) On Windows the
+/// system's taskkill ends it, and its exit code is 1.
 #[test]
 fn a_quit_ends_though_a_driver_stands_still_and_the_next_start_opens() {
     let name = "a_quit_ends_though_a_driver_stands_still_and_the_next_start_opens";
@@ -3426,7 +3427,7 @@ fn a_quit_ends_though_a_driver_stands_still_and_the_next_start_opens() {
         // Started while the one before still stands there.
         let mut next = run.launch(&[]);
         let status = copy.wait_exit(QUIT_WITHIN).unwrap_or_else(|| panic!("it never ended{}", run.context()));
-        assert!(status.success(), "the exit code stays: {status}{}", run.context());
+        assert_eq!(status.code(), Some(i32::from(cfg!(windows))), "its exit code: {status}{}", run.context());
         assert_eq!(watchers_of(app), 0, "its watcher went with it");
         wait_until(run, "the next start opens", START_WITHIN, || {
             assert!(next.ended().is_none(), "the next start was turned away: {}{}", next.stderr(), run.context());
@@ -3434,6 +3435,7 @@ fn a_quit_ends_though_a_driver_stands_still_and_the_next_start_opens() {
         });
         let log = run.log();
         assert!(log.contains(said), "{at}: the log says what it waited for{}", run.context());
+        assert!(!log.contains("it ends by an abort"), "{at}: taskkill ended it{}", run.context());
         assert!(!log.contains("ended without quitting"), "no crash is spoken of{}", run.context());
         assert!(run.sp(&["media"]).text.contains("Red"), "the picture is in the media bin{}", run.context());
         assert!(run.sp(&["menu", "Quit"]).ok, "menu Quit{}", run.context());
@@ -3441,6 +3443,26 @@ fn a_quit_ends_though_a_driver_stands_still_and_the_next_start_opens() {
         Quitted { status, log: run.log(), stderr: next.stderr() }.assert_clean(run);
     }
     assert!(crashes(&it).is_empty(), "no crash is reported{}", run.context());
+}
+
+/// The same on Windows with a taskkill that can't be started: an abort ends the program, nothing saved is
+/// lost, and the next start opens and speaks of no crash. (Testing aid: SOFTPRESENTER_NO_TASKKILL.)
+#[cfg(windows)]
+#[test]
+fn a_quit_that_stands_still_ends_even_where_windows_cannot_end_it_from_outside() {
+    let name = "a_quit_that_stands_still_ends_even_where_windows_cannot_end_it_from_outside";
+    let Some(run) = Run::new(name) else { return };
+    let copy = run.start(&[("SOFTPRESENTER_LETTING_GO_HANGS", "graphics"), ("SOFTPRESENTER_NO_TASKKILL", "1")]);
+    copy.ok(&["song", "new", "Kept at the end", "--words", "One\n\nTwo"]);
+    assert!(run.sp(&["menu", "Quit"]).ok, "menu Quit{}", run.context());
+    let ended = copy.wait_for_quit(QUIT_WITHIN);
+    assert_eq!(ended.status.code(), Some(0xC000_0409_u32 as i32), "{}", run.context());
+    assert!(ended.log.contains("couldn't be started (Testing aid): it ends by an abort"), "{}", run.context());
+    assert!(!run.data.join("running").exists(), "it left its running note behind{}", run.context());
+    let copy = run.start(&[]);
+    assert!(copy.ok(&["song", "text", "Kept at the end"]).text.contains("Two"), "saved{}", run.context());
+    assert!(!run.log().contains("ended without quitting"), "no crash is spoken of{}", run.context());
+    copy.quit().assert_clean(&run);
 }
 
 /// Makes a safety copy of the library as it is, as an update makes one (`safety_copy::make`), which a
@@ -3505,7 +3527,7 @@ fn a_copy_is_put_back_whole_though_a_driver_stands_still_and_the_next_start_has_
     // aid, so its note goes as its own watch ends it.)
     let quit = run.sp(&["menu", "Quit"]);
     wait_until(&run, "it quits too", QUIT_WITHIN, || !run.data.join("running").exists());
-    assert!(ended.status.success(), "the exit code stays: {}{}", ended.status, run.context());
+    assert_eq!(ended.status.code(), Some(i32::from(cfg!(windows))), "{}{}", ended.status, run.context());
     assert!(ended.log.contains("letting go of the graphics and the sound hasn't ended"), "{}", run.context());
     assert!(run.log().contains("\u{201c}Before the change\u{201d} was put back"), "{}", run.context());
     assert!(song_file_with(&run.data, before).is_some(), "the copy's song is back{}", run.context());
