@@ -11694,9 +11694,9 @@ function clicked(e) {
 // A press lasts until its click: what waits for it (flushRender) would else take the key away in between. A mouse's click comes with its release; a finger's or a pen's is an
 // event of its own, a moment later, and none comes after a long press: then the press is over CLICK_COMES after it lifts. A scroll or a drag cancels it at once, and so do a
 // menu and leaving the page, which can keep the release to themselves. Only the main button presses: another gives no click.
-// A finger held on a key for half a second is a long press to Chrome on Android: it says so with a contextmenu, and gives no click as the finger lifts. It is still that
-// press: let go on the key it began on, it gets its click from here (letGo), and one of the browser's own after that is the same press again. Where the long press opened a menu
-// of the page's, began a drag, or the finger went elsewhere, there is none.
+// A finger's click can't be counted on: Safari gives none when anything on the page was drawn anew between the touch and its release (measured on an iPhone), and Chrome on Android
+// none after half a second, a long press to it, of which it tells with a contextmenu. So let go on the key it began on, a finger gets its click from here (letGo), and the browser's
+// own for that press is called off, or swallowed if it comes all the same. Where the long press opened a menu of the page's, began a drag, or the finger went elsewhere, there is none.
 const CLICK_COMES = 400;
 // Presses on the list of slides, as the page may move it only when none is about to come (phFollow, below): one is down, which fingers are on it (one that scrolls is no press any more),
 // when the last one was over, when it began and how long after the one before it, that this one showed nothing and is made again, and when the page moved the list
@@ -11709,7 +11709,7 @@ const pointerGone = clicked => { let key = pointerEl && pointerEl.closest && poi
 document.addEventListener('pointerdown', e => { if (dragging) dragOver(); if (e.button > 0 || (pointerHeld && !lifted && e.pointerId !== pointerId && !e.isPrimary)) return; pointerId = e.pointerId; given = null; pressOf(e); const now = Date.now(); slidePress.on = !!(e.target.closest && e.target.closest('#slides')); if (slidePress.on) Object.assign(slidePress, { began: now, gap: slidePress.again ? slidePress.gap : now - slidePress.began, again: false }); pressed.early = now - slidePress.moved < PH_B_SHIFT; clearTimeout(lifted); clearTimeout(rests); lifted = 0; pointerHeld = pressHolds = true; pointerEl = e.target;
   rests = setTimeout(() => { pressHolds = false; flushRender(); }, PRESS_HOLDS); }, true);
 document.addEventListener('pointerup', e => { if (e.pointerId !== pointerId) return; if (pressed) pressed.up = e.timeStamp; clearTimeout(lifted); lifted = setTimeout(pointerGone, e.pointerType === 'touch' || e.pointerType === 'pen' ? CLICK_COMES : 0); }, true);
-document.addEventListener('click', e => { if (given && e !== given && e.detail && e.timeStamp - given.timeStamp < 1000) { e.stopImmediatePropagation(); return e.preventDefault(); } if (lifted && e.detail) pointerGone(true); }, true);      // before the click does anything: what it changes is drawn at once
+document.addEventListener('click', e => { if (given && e !== given && e.detail && e.timeStamp - given.timeStamp < 1000) { e.stopImmediatePropagation(); return e.preventDefault(); } if ((lifted || e === given) && e.detail) pointerGone(true); }, true);      // before the click does anything: what it changes is drawn at once
 // The end of a touch is told to what the finger came down on, which may be out of the page by then; and it can be lost: a finger that comes down alone, anywhere, is the only one there is.
 const fingerUp = e => { for (const t of e.changedTouches) slidePress.fingers.delete(t.identifier); if (!slidePress.fingers.size) slidePress.at = Date.now(); };
 document.addEventListener('touchstart', e => { if (e.touches.length === 1) slidePress.fingers.clear(); if (!e.target.closest || !e.target.closest('#slides')) return;
@@ -11717,11 +11717,27 @@ document.addEventListener('touchstart', e => { if (e.touches.length === 1) slide
 const pressEnds = () => { pressed = null; pointerGone(); };
 const byFinger = () => !!pressed && (pressed.by === 'touch' || pressed.by === 'pen');
 const longPress = e => { const el = e.target.closest && e.target.closest('[data-a]'); return !!el && byFinger() && pressed.a === el.dataset.a && pointerHeld && !lifted && e.button !== 2 && !e.target.closest('input, textarea, select'); };
-// (a finger's release is told to the key it pressed, wherever the finger is by then: so what is under it is asked for. One that began a drag and is let go where it was isn't told of the drag's end)
-const letGo = e => { if (dragging) dragOver(); if (e.pointerId !== pointerId || !pressed || !pressed.long) return; const at = document.elementFromPoint(e.clientX, e.clientY), el = at && at.closest('[data-a]');
-  if (el && el.dataset.a === pressed.a) { given = new MouseEvent('click', { bubbles: true, cancelable: true, view: window, detail: 1, clientX: e.clientX, clientY: e.clientY }); el.dispatchEvent(given); } };
-window.addEventListener('pointerup', letGo);      // after all that the release itself does, as a click is
-document.addEventListener('pointercancel', e => { if (e.pointerId === pointerId) pressEnds(); }, true); document.addEventListener('contextmenu', e => { if (longPress(e)) { pressed.long = true; return e.preventDefault(); } if (e.button === 2 && !pointerEl) pointerEl = e.target; pressEnds(); }, true);      // a right-click leaves the keyboard on a key too
+// Told by touch events: only they can call the browser's click off, with the mouse events and the keyboard's move that go before it; and they are told to what the finger came down on,
+// wherever it is by then, also once that is out of the page: so what is under the finger is asked for. What it presses is checked as with any click (clicked). Not a finger that has been off
+// the key, moved as far as no tap does (Next, Previous and Clear only have to be under it), or stops a list running on; and a field, a link or a switch of the browser's own is the browser's.
+const BROWSERS_OWN = 'input, textarea, select, label, summary, a[href], video, [contenteditable]';
+let scrolled = { at: 0, box: null }, tapped = { a: '', at: 0, n: 0 };
+document.addEventListener('scroll', e => { scrolled = { at: Date.now(), box: e.target }; }, { capture: true, passive: true });
+document.addEventListener('touchstart', e => { const el = e.target.closest && e.target.closest('[data-a]'), t = e.changedTouches[0];
+  if (e.touches.length !== 1 || !el || el.disabled || !byFinger() || !pointerHeld || lifted || pressed.a !== el.dataset.a || e.target.closest(BROWSERS_OWN) || (Date.now() - scrolled.at < BR_CLICK.run && scrolled.box.contains(el))) return;
+  pressed.touch = { id: t.identifier, x: t.clientX, y: t.clientY }; e.target.addEventListener('touchmove', letGo, { passive: true }); e.target.addEventListener('touchend', letGo, { passive: false }); }, { capture: true, passive: true });
+function letGo(e) {
+  const p = pressed, from = p && p.touch, t = from && [...e.changedTouches].find(t => t.identifier === from.id); if (!t) return;
+  const at = document.elementFromPoint(t.clientX, t.clientY), el = at && at.closest('[data-a]'), far = Math.hypot(t.clientX - from.x, t.clientY - from.y) > BR_CLICK.touch;
+  if (dragging || !el || el.dataset.a !== p.a || (far && !PRESS_STEPS.has(p.a.split(':')[0]))) { p.touch = null; return; }
+  if (e.type === 'touchmove') return;
+  p.touch = null; if (e.cancelable) e.preventDefault(); const now = Date.now(); tapped = { a: p.a, at: now, n: tapped.a === p.a && now - tapped.at < 400 ? tapped.n + 1 : 1 };
+  const mouse = type => new MouseEvent(type, { bubbles: true, cancelable: true, view: window, detail: tapped.n, clientX: t.clientX, clientY: t.clientY }), field = document.activeElement;
+  if (at.dispatchEvent(mouse('mousedown')) && field && field.matches('input, textarea, select, [contenteditable]')) field.blur();      // as the browser's own would, unless the page keeps the keyboard there
+  given = mouse('click'); at.dispatchEvent(given); if (tapped.n === 2) at.dispatchEvent(mouse('dblclick'));
+}
+window.addEventListener('pointerup', () => { if (!dragging) return; dragOver(); if (pressed) pressed.touch = null; });      // one that began a drag and is let go where it was isn't told of the drag's end
+document.addEventListener('pointercancel', e => { if (e.pointerId === pointerId) pressEnds(); }, true); document.addEventListener('contextmenu', e => { if (longPress(e)) return e.preventDefault(); if (e.button === 2 && !pointerEl) pointerEl = e.target; pressEnds(); }, true);      // a right-click leaves the keyboard on a key too
 document.addEventListener('visibilitychange', () => { if (document.hidden) { pressEnds(); slidePress.fingers.clear(); } }); window.addEventListener('blur', pointerGone);
 document.addEventListener('contextmenu', e => {
   const el = e.target.closest('[data-m]'); if (!el) return;

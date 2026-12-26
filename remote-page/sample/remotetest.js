@@ -9,6 +9,16 @@
   const stepped = async () => { await until(() => !REMOTE.stepping, 1000); await wait(100); };      // a Next whose change moves nothing on screen (the stand-in's, past the last slide) is done at the page's 500 ms backstop
   const click = s => { const e = typeof s === 'string' ? q(s.startsWith('[') || s.startsWith('#') || s.startsWith('.') ? s : `[data-a="${s}"]`) : s; if (!e) throw new Error('no element ' + s); e.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })); };
   const key = k => document.body.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+  // A finger's tap as an iPhone's Safari has it: pointerdown, touchstart, pointerup, touchend, each told to what it came down on; then the click, but none when anything on the page was
+  // drawn anew in between (`anew` does that), nor when touchend was answered with preventDefault. `by` slides the finger, `during` happens while it is down.
+  let touches = 700;
+  const iphone = async (el, { anew = true, by = [0, 0], during, late } = {}) => { el.scrollIntoView({ block: 'nearest' }); await wait(200); const b = el.getBoundingClientRect(), x = b.x + b.width / 2, y = b.y + Math.min(b.height / 2, 40), on = document.elementFromPoint(x, y), id = ++touches; if (!el.contains(on)) return 'covered';
+    const pointer = (type, dx = 0, dy = 0) => on.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, button: 0, pointerId: id, isPrimary: true, pointerType: 'touch', clientX: x + dx, clientY: y + dy })), point = (dx, dy) => ({ identifier: id, target: on, clientX: x + dx, clientY: y + dy });
+    const touch = (type, dx = 0, dy = 0) => { const e = Object.assign(new Event(type, { bubbles: true, cancelable: true }), { changedTouches: [point(dx, dy)], touches: type === 'touchend' ? [] : [point(dx, dy)] }); on.dispatchEvent(e); return e; };
+    let changed = false; const see = new MutationObserver(() => { changed = true; }); see.observe(document.body, { childList: true, subtree: true });
+    pointer('pointerdown'); touch('touchstart'); await wait(40); if (anew) { const i = document.createElement('i'); document.body.append(i); i.remove(); } if (during) await during(); if (by[0] || by[1]) { pointer('pointermove', ...by); touch('touchmove', ...by); } await wait(40);
+    see.takeRecords().length && (changed = true); see.disconnect(); pointer('pointerup', ...by); const off = touch('touchend', ...by).defaultPrevented; const far = Math.hypot(...by) > 16;
+    if (late || (!changed && !off && !far)) { await wait(late || 4); (document.elementFromPoint(x, y) || document.body).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1, clientX: x, clientY: y })); } await wait(80); return off ? 'called off' : ''; };
   const sentSince = i => REMOTE.sent.slice(i).map(a => a.join(' '));
   let refusals = 0; { const orig = window.refuse; window.refuse = (...x) => { refusals++; return orig(...x); }; }
   // A key held down: the press, then its repeats, then let go
@@ -428,8 +438,9 @@
     const under = ([x, y]) => document.elementFromPoint(x, y) || document.body, middle = el => { const r = el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; };
     // a finger's release is told to the key it pressed, wherever it is by then; one taken off the page meanwhile is told of nothing, and what stands there is
     const held = async (el, { by = 'touch', button = 0, long = true, mid, to, cancel, click: after } = {}) => { el.scrollIntoView({ block: 'nearest' }); await wait(20); const from = middle(el), i = REMOTE.sent.length, at = ([x, y], more) => ({ bubbles: true, cancelable: true, button, pointerId: 31, pointerType: by, clientX: x, clientY: y, ...more }), on = () => el.isConnected ? el : under(from);
-      el.dispatchEvent(new PointerEvent('pointerdown', at(from))); if (long) el.dispatchEvent(new PointerEvent('contextmenu', at(from))); if (mid) await mid(); const end = to ? to() : from;
-      on().dispatchEvent(new PointerEvent(cancel ? 'pointercancel' : 'pointerup', at(end))); if (after !== undefined) { await wait(after); under(end).dispatchEvent(new MouseEvent('click', at(end, { detail: 1 }))); } await wait(40);
+      const touch = (type, [x, y]) => by === 'touch' && el.dispatchEvent(Object.assign(new Event(type, { bubbles: true, cancelable: true }), { changedTouches: [{ identifier: 31, clientX: x, clientY: y }], touches: type === 'touchend' ? [] : [{}] }));
+      el.dispatchEvent(new PointerEvent('pointerdown', at(from))); touch('touchstart', from); if (long) el.dispatchEvent(new PointerEvent('contextmenu', at(from))); if (mid) await mid(); const end = to ? to() : from;
+      on().dispatchEvent(new PointerEvent(cancel ? 'pointercancel' : 'pointerup', at(end))); touch(cancel ? 'touchcancel' : 'touchend', end); if (after !== undefined) { await wait(after); under(end).dispatchEvent(new MouseEvent('click', at(end, { detail: 1 }))); } await wait(40);
       return sentSince(i).filter(x => /^(go|next|previous|clear)( |$)/.test(x)).join('|'); };
     const rest = async () => { app.up('A', 3); await stepped(); await wait(460); REMOTE.lastStep = 0; }, keys = [['Next', () => shown('[data-a="step:1"]'), x => /^next[^|]*$/.test(x)], ['Previous', () => shown('[data-a="step:-1"]'), x => /^previous[^|]*$/.test(x)], ['Clear', () => shown('[data-a^="clear:"]'), x => /^clear [^|]*$/.test(x)], ['a slide', () => tile(1), x => x === app.go('A', 2)]], tab = to => phone && click('phTab:' + to);
     for (const [name, el, right] of keys) { let sent; tab(name === 'Clear' ? 'live' : 'slides'); await wait(60); ok(`(${name} is there)`, !!el()); const other = () => name === 'a slide' ? tile(0) : name === 'Clear' ? all('[data-a^="clear:"]').find(e => e.getClientRects().length && e.dataset.a !== el().dataset.a) : tile(1);
@@ -641,6 +652,68 @@
       ok(`and after all of it (${lost()})`, !lost());
     } finally { Object.assign(state, had); state.audio.playing = playing; if (phone) click('phTab:' + (tab || PH_HOME)); draw(); await wait(60); }
   });
+  // Held for a second while the playlist changes and pictures come five times a second. A browser gives the click to the key only if what was pressed is still on the page.
+  await run('Next, Previous and Clear held while the page changes', () => atComputer(async app => {
+    const tab = state.phTab, phone = document.body.classList.contains('ph2') && matchMedia(PH_QUERY).matches, up = n => app.take({ live: { ...REMOTE.parts.live, live_item: 1, live: { id: app.sid('A'), kind: 'song', number: 1, song: 'A', slide: n, slides: 3, words: `A ${n}`, item: null, playlist: null } } });
+    app.put(['A', 'B']); await app.read('A'); await app.read('B'); let n = 0; const news = () => { n++; app.put(n % 2 ? ['A', 'B', 'C'] : ['A', 'B']); up(1 + n % 3); REMOTE.socket.picture(); };
+    const hold = async (sel, touch, off) => { const key = all(sel).find(e => e.getClientRects().length); if (!key) return 'no key'; const r = key.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2, on = document.elementFromPoint(x, y), i = REMOTE.sent.length, e = { bubbles: true, cancelable: true, button: 0, detail: 1, pointerId: 41, isPrimary: true, pointerType: touch ? 'touch' : 'mouse', clientX: x, clientY: y };
+      on.dispatchEvent(new PointerEvent('pointerdown', e)); const t = setInterval(news, 200); await wait(1000); const to = off ? document.body : on.isConnected ? on : document.elementFromPoint(x, y);
+      to.dispatchEvent(new PointerEvent('pointerup', e)); if (touch) await wait(60); if (off) document.body.dispatchEvent(new MouseEvent('click', e)); else if (on.isConnected) on.dispatchEvent(new MouseEvent('click', e)); await wait(150); clearInterval(t); await stepped(); REMOTE.lastStep = 0; return sentSince(i).filter(x => /^(next|previous|clear|go)\b/.test(x)).join('|'); };
+    const keys = phone ? [['remote', '.phr-next', /^next[^|]*$/], ['slides', '#mobilebar [data-a="step:1"]', /^next[^|]*$/], ['slides', '#mobilebar [data-a="step:-1"]', /^previous[^|]*$/], ['live', '.ph-clearall', /^clear all$/], ['live', '#phClr-slide', /^clear slide$/]]
+      : [[0, '#transport [data-a="step:1"]', /^next[^|]*$/], [0, '#transport [data-a="step:-1"]', /^previous[^|]*$/], [0, '#layers .clearall', /^clear all$/], [0, '#layers [data-a="clear:slide"]', /^clear slide$/]];
+    if (!phone) q('#transport').style.display = 'grid';      // on a touch screen they are there at this width too; these browsers have a mouse
+    try { for (const [at, sel, wants] of keys) { if (at) click('phTab:' + at); up(2); await wait(80); for (const touch of [true, false]) { const sent = await hold(sel, touch); ok(`${sel} held with ${touch ? 'a finger' : 'a mouse'} acts once (${sent})`, wants.test(sent)); } const sent = await hold(sel, true, true); ok(`${sel} left with the finger does nothing (${sent})`, !sent); }
+    } finally { q('#transport').style.display = ''; if (phone) click('phTab:' + (tab || PH_HOME)); }
+  }));
+  // What a phone's browser sends for a finger, in its order; an iPhone may leave the click out.
+  await run('Next, Previous and Clear by finger, with no click from the browser', () => atComputer(async app => {
+    const tab = state.phTab, phone = document.body.classList.contains('ph2') && matchMedia(PH_QUERY).matches, up = n => app.take({ live: { ...REMOTE.parts.live, live_item: 1, live: { id: app.sid('A'), kind: 'song', number: 1, song: 'A', slide: n, slides: 3, words: `A ${n}`, item: null, playlist: null } } });
+    app.put(['A', 'B']); await app.read('A'); await app.read('B'); let n = 0, id = 60;
+    const start = sel => { const key = all(sel).find(e => e.getClientRects().length), r = key.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2, on = document.elementFromPoint(x, y), f = { key, on, x, y, x0: x, y0: y, id: ++id }; send(f, 'pointerdown'); send(f, 'touchstart'); return f; };
+    const send = (f, type, more = {}) => { const point = { identifier: f.id, target: f.on, clientX: f.x, clientY: f.y }, e = type.startsWith('touch') ? Object.assign(new Event(type, { bubbles: true, cancelable: true }), { changedTouches: [point], touches: /start|move/.test(type) ? [point] : [], ...more }) : new (type === 'click' || type === 'contextmenu' ? MouseEvent : PointerEvent)(type, { bubbles: true, cancelable: true, button: 0, detail: type === 'click' ? 1 : 0, pointerId: f.id, isPrimary: true, pointerType: 'touch', clientX: f.x, clientY: f.y, ...more }); f.on.dispatchEvent(e); return e; };
+    const lift = f => { send(f, 'pointerup'); return send(f, 'touchend'); }, move = (f, dx, dy) => { f.x = f.x0 + dx; f.y = f.y0 + dy; send(f, 'pointermove'); send(f, 'touchmove'); };
+    const sent = async g => { REMOTE.lastStep = 0; await stepped(); const i = REMOTE.sent.length; await g(); await wait(60); await stepped(); return sentSince(i).filter(x => /^(next|previous|clear|go)\b/.test(x)).map(x => x.replace(/^(next|previous)\b.*/, '$1')).join('|'); };
+    const is = async (name, wants, g) => { const s = await sent(g); ok(`${name} (${s})`, s === wants); };
+    const keys = phone ? [['remote', '.phr-next', 'next'], ['slides', '#mobilebar [data-a="step:1"]', 'next'], ['slides', '#mobilebar [data-a="step:-1"]', 'previous'], ['live', '.ph-clearall', 'clear all'], ['live', '#phClr-slide', 'clear slide']]
+      : [[0, '#transport [data-a="step:1"]', 'next'], [0, '#transport [data-a="step:-1"]', 'previous'], [0, '#layers .clearall', 'clear all'], [0, '#layers [data-a="clear:slide"]', 'clear slide']];
+    if (!phone) q('#transport').style.display = 'grid';
+    try { for (const [at, sel, what] of keys) { if (at) click('phTab:' + at); up(2); await wait(80);
+        await is(`${sel} held a second while the page changes`, what, async () => { const f = start(sel), t = setInterval(() => { n++; app.put(n % 2 ? ['A', 'B', 'C'] : ['A', 'B']); up(1 + n % 3); REMOTE.socket.picture(); }, 200); await wait(1000); clearInterval(t); lift(f); });
+        // As measured on an iPhone: its click comes a few ms after the release, unless the page changed under the finger
+        for (const [how, changes] of [['with the page still', false], ['with the page drawn anew under it', true]]) await is(`${sel} tapped on an iPhone ${how}`, what, async () => { let changed = false; const see = new MutationObserver(() => { changed = true; }); see.observe(document.body, { childList: true, subtree: true });
+          const f = start(sel); await wait(60); if (changes) { n++; app.put(n % 2 ? ['A', 'B', 'C'] : ['A', 'B']); up(3); render(); } await wait(60); const off = lift(f).defaultPrevented; see.disconnect(); if (changes) ok('it was drawn anew', changed); if (!changed && !off) { await wait(4); send(f, 'click'); } });
+        await is(`${sel} tapped`, what, async () => { const f = start(sel); await wait(60); ok('and the browser’s click is called off', lift(f).defaultPrevented); });
+        await is(`${sel} held, then its pointer cancelled, as for a scroll or a drag`, '', async () => { const f = start(sel); await wait(30); send(f, 'pointercancel'); await wait(30); send(f, 'touchend'); });
+        await is(`${sel} held on Android, with its menu event`, what, async () => { const f = start(sel); await wait(30); ok('which opens nothing', send(f, 'contextmenu').defaultPrevented); lift(f); });
+        await is(`${sel} with a click coming late`, what, async () => { const f = start(sel); lift(f); await wait(350); send(f, 'click'); });
+        await is(`${sel} with the click first`, what, async () => { const f = start(sel); send(f, 'click'); send(f, 'pointerup'); send(f, 'touchend'); });
+        await is(`${sel} left and let go outside`, '', async () => { const f = start(sel); move(f, 0, -300); lift(f); });
+        await is(`${sel} left and come back`, '', async () => { const f = start(sel); move(f, 0, -300); move(f, 0, 0); lift(f); });
+        await is(`${sel} scrolled with the finger`, '', async () => { const f = start(sel); move(f, 0, 12); send(f, 'pointercancel'); send(f, 'touchend'); });
+        await is(`${sel} with the touch taken away`, '', async () => { const f = start(sel); send(f, 'pointercancel'); send(f, 'touchcancel'); });
+        await is(`${sel}: a second finger does nothing, the first acts`, what, async () => { const f = start(sel), g = { ...f, id: ++id }, both = { touches: [{}, {}] }; send(g, 'pointerdown', { isPrimary: false }); send(g, 'touchstart', both); send(g, 'pointerup', { isPrimary: false }); send(g, 'touchend'); lift(f); });
+        await is(`${sel} pressed by a screen reader right after a finger`, what + '|' + what, async () => { const f = start(sel); lift(f); await wait(120); await stepped(); f.on.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 0 })); }); }
+      const [at, next] = keys.find(k => k[2] === 'next'); if (at) click('phTab:' + at); await wait(60);
+      await is('Next that has nothing after it by the time it is let go', '', async () => { const f = start(next); f.key.disabled = true; lift(f); f.key.disabled = false; });
+      if (phone) { click('phTab:live'); await wait(60); await is('Clear under a finger that stops the running list', '', async () => { q('#phLive').parentElement.dispatchEvent(new Event('scroll')); lift(start('#phClr-slide')); }); click('phTab:' + at); await wait(60); }
+      await is('ten quick taps are ten steps', Array(10).fill('next').join('|'), async () => { for (let k = 0; k < 10; k++) { const f = start(next); await wait(50); lift(f); await wait(70); up(1 + k % 2); await until(() => !REMOTE.stepping, 600); } });
+    } finally { q('#transport').style.display = ''; if (phone) click('phTab:' + (tab || PH_HOME)); }
+  }));
+  await run('A finger’s tap counts when the page changes under it: slides, switches and menus', () => atComputer(async app => {
+    const was = state.phTab, phone = document.body.classList.contains('ph2') && matchMedia(PH_QUERY).matches, tile = n => q(`#slides [data-a="go:ru${app.uid('A')},${n}"]`), tab = to => phone && click('phTab:' + to);
+    app.put(['A', 'B']); await app.read('A'); await app.read('B'); tab('slides'); await wait(60); const song = app.songs.A;
+    try { for (const [how, o] of [['with the page still', { anew: false }], ['with the page drawn anew', {}], ['with the click coming late all the same', { late: 300 }]]) { const sent = await app.sends(() => iphone(tile(1), o)); ok(`a slide tapped ${how} (${sent})`, sent === app.go('A', 2)); await wait(1000); }
+      let sent = await app.sends(() => iphone(tile(1), { during: () => { app.put(['A', 'B', 'C']); render(); REMOTE.socket.picture(); } })); ok(`a slide tapped as the playlist grows below it (${sent})`, sent === app.go('A', 2)); await wait(1000);
+      sent = await app.sends(() => iphone(tile(1), { by: [40, 0] })); ok(`a finger drawn sideways over a slide shows nothing (${sent})`, !sent); await wait(500);
+      sent = await app.sends(() => iphone(tile(1), { by: [6, 4] })); ok(`one that wobbles shows it (${sent})`, sent === app.go('A', 2)); await wait(1000);
+      sent = await app.sends(() => iphone(tile(1), { during: async () => { app.songs.A = [{ ...song[1], words: 'Other words' }, ...song.slice(1).map((x, n) => ({ ...x, id: `new${n}`, words: `New ${n}` }))]; app.library(); await app.read('A'); await wait(PRESS_HOLDS); } })); ok(`a slide whose words are others by then isn’t shown (${sent})`, !sent); app.songs.A = song; app.library(); await app.read('A'); await wait(500);
+      const id = 'd1000000-0000-4000-8000-000000000000'; app.take({ messages: [{ id, name: 'Parking', text: 'Parking', showing: false, leaves_after: null, quick: false }] }); if (phone) { tab('live'); await wait(60); click('phSec:Messages'); } else click('tab:Messages'); await wait(80);
+      const key = () => all(`[data-a="message:${(DOC.messages[0] || {}).id}"]`).find(e => e.getClientRects().length); ok('(a message’s switch is there)', !!key()); if (key()) { sent = await app.sends(() => iphone(key())); ok(`a switch turns once (${sent})`, /^message (show|hide) [^|]+$/.test(sent)); } await wait(500);
+      let hits = 0; const open = () => openMenu([{ t: 'A row', f: () => { hits++; } }], 100, 200); open(); await iphone(q('#menu [data-a="menuPick:0"]')); ok(`a menu’s row does its thing once (${hits})`, hits === 1); closeMenu();
+      open(); await iphone(phone ? q('#mobilebar [data-a="step:1"]') : q('#layers [data-a="clear:props"]')); ok('and a tap elsewhere closes the menu', !state.menu); closeMenu();
+      const field = document.createElement('input'); field.dataset.a = 'noSuchKey'; field.style.cssText = 'position:fixed;left:100px;top:300px;width:120px;height:40px;z-index:99999'; document.body.append(field); ok('a field’s tap is left to the browser', await iphone(field) !== 'called off'); field.focus(); await iphone(phone ? q('#mobilebar [data-a="step:1"]') : q('#layers [data-a="clear:props"]')); ok('and a tap on a key puts the keyboard away, as a click does', document.activeElement !== field); field.remove();
+    } finally { if (phone) { if (state.phSec) click('phBack'); click('phTab:' + (was || PH_HOME)); } }
+  }));
   await run('The phone: Clear All waits on the Screen tab, away from Prev and Next', async () => {
     if (!(document.body.classList.contains('ph2') && matchMedia(PH_QUERY).matches)) return;      // the phone view only
     const seen = e => !!e && e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
@@ -947,6 +1020,10 @@
       await anew(); await wait(360); i = REMOTE.sent.length; await p.tap(12); ok(`and the next tap shows the verse (${sentSince(i).join('|')})`, ups(i).join('|') === putUp(12).split('|')[1]); await fresh(); }
     // a line over the verses goes away just before the finger lands
     { phBSay(phBR(), 'Why it wasn’t shown.'); phBRedraw(); await wait(360); phBR().why = ''; phBRedraw(); i = REMOTE.sent.length; await p.tap(9); ok('a tap right after the verses have moved shows nothing', !sentSince(i).length); await wait(400); await p.tap(9); ok('and a moment later it does', ups(i).join('|') === putUp(9).split('|')[1]); await fresh(); }
+  }));
+  await run('The phone’s Bible: a finger’s tap on a verse counts when the page changes under it', () => phoneBible(async p => {
+    p.answer = p.chapter; await p.look('John 3:1-20'); await wait(900); const shows = i => sentSince(i).filter(x => /--show/.test(x)).length;
+    for (const [how, o, wants] of [['drawn anew', {}, 1], ['still', { anew: false }, 1], ['drawn anew, the click late', { late: 300 }, 1], ['and the finger drawn sideways', { by: [40, 0] }, 0]]) { const i = REMOTE.sent.length, said = await iphone(p.key(3), o); await wait(120); ok(`the page ${how} (${said} · ${shows(i)})`, shows(i) === wants); await wait(1100); }
   }));
   await run('The phone’s Bible: with Show a slide with set to A Double-Click', () => phoneBible(async p => {
     p.answer = p.chapter; p.shown = () => ({ ok: true, text: '' }); await p.clicks('double'); await p.look('John 3'); await p.live(null); const fresh = () => wait(560);
@@ -1334,7 +1411,8 @@
     await place(14, 30); await p.verse(14, { after: 0 }); await p.up(14, { next: { kind: 'slide', title: 'John 3:1-20', group: 'John 3:15', words: 'For 15 / John 3:15' } }); await wait(80); ok(`one clicked there is whole too, with the line of what is next above it (${over(14)})`, !!q('#brSays .br-next') && over(14) <= 1);
   }));
   await run('The wide page’s Bible: a finger is given more room than a mouse', () => deskBible(async p => {
-    await p.look('John 3:16'); const finger = { pointerType: 'touch' }; let i = REMOTE.sent.length; await p.verse(12, { pointerType: 'mouse', moved: 10 }); ok('a mouse moved 10 px drags', !shown(i).length); await p.fresh();
+    await p.look('John 3:16'); await p.fresh(); for (const [how, o] of [['drawn anew', {}], ['still', { anew: false }]]) { const i = REMOTE.sent.length; await iphone(q('#brBody [data-a="brVerse:11"]'), o); ok(`a finger’s tap with the page ${how} (${sentSince(i).join('|')})`, shown(i).join('|') === putsUp(12)); await p.fresh(); }
+    const finger = { pointerType: 'touch' }; let i = REMOTE.sent.length; await p.verse(12, { pointerType: 'mouse', moved: 10 }); ok('a mouse moved 10 px drags', !shown(i).length); await p.fresh();
     for (const pointerType of ['touch', 'pen']) { i = REMOTE.sent.length; await p.verse(18, { pointerType, moved: 10 }); ok(`a tap that wobbles as much shows (${pointerType})`, shown(i).join('|') === putsUp(18)); await p.fresh(); }
     i = REMOTE.sent.length; await p.verse(12, { ...finger, moved: 30 }); ok('one that slides 30 px doesn’t', !shown(i).length); await p.fresh();
     await p.clicks('double'); i = REMOTE.sent.length; await p.verse(19, finger); ok('with a double-click set, the first tap rings', !shown(i).length && p.ring() === '19'); await p.fresh(); await p.verse(19, { ...finger, moved: 10 }); ok('and the second puts it up, wobble and all', shown(i).join('|') === putsUp(19)); await p.fresh();

@@ -491,23 +491,19 @@ impl Swapchain for NativeSwapchain {
             unsafe { device.shared.raw.destroy_fence(fence, None) }
         }
 
-        // We cannot take this by value, as the function returns `self`.
+        // SoftPresenter: as in wgpu's pull request 10230, those that a picture taken and not shown
+        // still shares are left as they are, where the published crate panics: once the device is
+        // lost, wgpu-core takes no picture back and lets it go only after this.
         for semaphore in self.acquire_semaphores.drain(..) {
-            let arc_removed = Arc::into_inner(semaphore).expect(
-                "Trying to destroy a SwapchainAcquireSemaphore that is still in use by a SurfaceTexture",
-            );
-            let mutex_removed = arc_removed.into_inner();
-
-            unsafe { mutex_removed.destroy(&device.shared.raw) };
+            if let Some(mutex_removed) = Arc::into_inner(semaphore) {
+                unsafe { mutex_removed.into_inner().destroy(&device.shared.raw) };
+            }
         }
 
         for semaphore in self.present_semaphores.drain(..) {
-            let arc_removed = Arc::into_inner(semaphore).expect(
-                "Trying to destroy a SwapchainPresentSemaphores that is still in use by a SurfaceTexture",
-            );
-            let mutex_removed = arc_removed.into_inner();
-
-            unsafe { mutex_removed.destroy(&device.shared.raw) };
+            if let Some(mutex_removed) = Arc::into_inner(semaphore) {
+                unsafe { mutex_removed.into_inner().destroy(&device.shared.raw) };
+            }
         }
     }
 
