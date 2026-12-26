@@ -12,11 +12,12 @@
 //!   the role chosen when the pairing was opened, with the name it gave itself cleaned and cut.
 //!   A pairing opened before every device was last forgotten lets nobody in, whenever its code
 //!   is typed.
-//! - A room phone is let in by scanning the room's code: 128 random bits that work once, and
-//!   only while nothing is on the audience screens (the server asks the app). It is kept in a
-//!   list of its own (which a build from before rooms drops), as Room whatever the file says;
-//!   the last phone to scan takes the place of the one before, and one not used for twelve
-//!   hours is forgotten.
+//! - A room phone is let in by scanning the room's code: eight random letters (about 40 bits)
+//!   that work once, safe only with the guard beside them ([`RoomGuard`]: ten wrong codes from
+//!   everywhere draw a new code and pause joining), and only while nothing is on the audience
+//!   screens (the server asks the app). It is kept in a list of its own (which a build from
+//!   before rooms drops), as Room whatever the file says; the last phone to scan takes the
+//!   place of the one before, and one not used for twelve hours is forgotten.
 //! - Forgetting a device forgets its token; a new password forgets every device.
 //! - Wrong passwords from an address are answered more and more slowly, then not at all for a
 //!   while; so are wrong passwords from everywhere together, past a limit a minute.
@@ -1141,9 +1142,12 @@ fn room_code() -> Result<String, String> {
 
 /// The room's code, drawn at the computer (`sp remote room open`) for a phone to scan: it works
 /// once, then a new one is drawn; it works only while nothing is on the audience screens (the
-/// server asks the app as the phone joins). It doesn't run out, nor close after wrong codes
-/// (anyone on the network could close it so): a code of 128 random bits isn't guessed, and the
-/// guard slows down whoever tries. Never copied, nor printed with it.
+/// server asks the app as the phone joins). It doesn't run out. It has eight letters of 31,
+/// about 40 random bits: too few to be safe alone, and safe only with [`RoomGuard`]. Ten wrong
+/// codes from everywhere draw a new code and refuse every join for half a minute
+/// ([`ROOM_WRONG_MOST`], [`ROOM_REFUSED_FOR`]), and an address with ten in a minute is refused
+/// for five ([`ROOM_ADDRESS_MOST`]), so whoever guesses has ten tries at each code. Never
+/// copied, nor printed with it.
 pub struct RoomCode {
     code: String,
     /// The store's [`Store::wiped`] when it was drawn.
