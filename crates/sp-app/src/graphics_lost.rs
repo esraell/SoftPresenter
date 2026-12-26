@@ -468,7 +468,7 @@ impl App {
             renderer.update_texture(&gpu.device, &gpu.queue, egui::TextureId::default(), &letters);
             let longest_side = gpu.device.limits().max_texture_dimension_2d;
             let window = surface.zip(config).map(|(surface, config)| {
-                let next = surface_setup::window_pictures(surface, came);
+                let next = surface_setup::window_pictures(surface, handle.adapter(), came);
                 // (A set-up refused because the window still has another surface is tried again.)
                 let set_up = surface_setup::SetUp::new(config, longest_side, Instant::now(), |config| {
                     for_real && surface_setup::set_up(&gpu.device, next.surface(), config)

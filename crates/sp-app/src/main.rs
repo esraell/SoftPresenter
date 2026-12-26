@@ -5834,7 +5834,8 @@ impl App {
                 });
                 // The window's pictures are asked for through this from here on (see
                 // `surface_setup`): on a Mac on a thread of the window's own.
-                let next = surface_setup::window_pictures(surface, window_picture_came(self.waker.clone()));
+                let next =
+                    surface_setup::window_pictures(surface, handle.adapter(), window_picture_came(self.waker.clone()));
                 start_steps::mark("window's surface configured");
                 let egui_state = egui_winit::State::new(
                     egui_ctx.clone(),

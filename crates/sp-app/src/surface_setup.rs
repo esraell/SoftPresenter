@@ -72,6 +72,11 @@
 //! as late but waited for on the window's thread it went on. What it is stuck in is not known,
 //! so no picture is left on its way there.
 //!
+//! Where DirectX 12 draws in software ([`warp`]), each drawing waits for as long as it takes, up
+//! to a second, as every drawing once did. Looked for briefly there, the graphics driver's queue
+//! came to stand still, and a quit waited for it without end: 3 of 5 quits of a test build, and
+//! none of 8 with the drawings waiting so (25 December 2026). Why is not known.
+//!
 //! On a Mac the picture is asked for on a thread of the window's own, as the screens' windows
 //! ask for theirs (`output::next_picture`). Metal's wait can't be made shorter: it has no limit
 //! but a whole second, and the graphics library switches even that off. On an Intel iMac the
@@ -738,8 +743,13 @@ const GIVEN_UP_AFTER: Duration = Duration::from_secs(1);
 /// The operator's window's pictures, asked for as this system has it ([`asks`]). `came` is
 /// called on the window's own thread, where it has one, when a picture a drawing stopped waiting
 /// for has come: it should only have the window drawn, and return. Without it nothing could
-/// wake the window for such a picture, so each drawing then asks itself.
-pub(crate) fn window_pictures(surface: wgpu::Surface<'static>, came: Option<Box<dyn Fn() + Send>>) -> WindowPictures {
+/// wake the window for such a picture, so each drawing then asks itself. How it asks goes by the
+/// `adapter` that draws: one that takes a lost one's place makes these anew.
+pub(crate) fn window_pictures(
+    surface: wgpu::Surface<'static>,
+    adapter: &wgpu::Adapter,
+    came: Option<Box<dyn Fn() + Send>>,
+) -> WindowPictures {
     let ask = |surface: &wgpu::Surface<'static>| {
         let asking = Instant::now();
         // Testing aids: SOFTPRESENTER_WINDOW_PICTURE_LATE (see `late_aid`) and
@@ -755,7 +765,15 @@ pub(crate) fn window_pictures(surface: wgpu::Surface<'static>, came: Option<Box<
         (got, asking.elapsed())
     };
     let surface = Arc::new(surface);
-    Pictures::new(match (asks(), came) {
+    let adapter = adapter.get_info();
+    let warp = cfg!(windows) && warp(adapter.backend, adapter.device_type);
+    let asks = asks(warp);
+    if warp {
+        let how = if asks == Asks::HereForAsLong { "as long as it takes, up to a second" } else { "as asked for" };
+        let words = format!("DirectX 12 draws in software: the operator's window waits for its next picture {how}.");
+        crate::applog::event("window", &words);
+    }
+    Pictures::new(match (asks, came) {
         (Asks::OnItsThread, Some(came)) => NextPicture::asking(surface, ask, came),
         (Asks::HereForAsLong, _) | (Asks::OnItsThread, None) => NextPicture::asked_here(surface, ask),
         (Asks::HereBriefly, _) => {
@@ -880,19 +898,24 @@ enum Asks {
     HereForAsLong,
 }
 
-/// How this copy asks: briefly on the window's thread, but on a Mac on a thread of the window's
-/// own (see the top of this file). SOFTPRESENTER_WINDOW_WAITS says otherwise, with no new build,
-/// to compare them on one computer: `1` for as long as it takes, which is the way back; `brief`;
-/// or `thread`, to try a Mac's way elsewhere. Read once as the app starts.
-fn asks() -> Asks {
-    static ASKS: std::sync::OnceLock<Asks> = std::sync::OnceLock::new();
-    *ASKS.get_or_init(|| {
-        asks_as_told(std::env::var("SOFTPRESENTER_WINDOW_WAITS").ok().as_deref(), cfg!(target_os = "macos"))
-    })
+/// Whether this is DirectX 12 drawing in software (Windows' WARP).
+fn warp(backend: wgpu::Backend, kind: wgpu::DeviceType) -> bool {
+    backend == wgpu::Backend::Dx12 && kind == wgpu::DeviceType::Cpu
 }
 
-fn asks_as_told(told: Option<&str>, mac: bool) -> Asks {
+/// How this copy asks: briefly on the window's thread, but on a Mac on a thread of the window's
+/// own, and with [`warp`] for as long as it takes (see the top of this file).
+/// SOFTPRESENTER_WINDOW_WAITS says otherwise, with no new build, to compare them on one computer:
+/// `1` for as long as it takes, which is the way back; `brief`; or `thread`, to try a Mac's way
+/// elsewhere.
+fn asks(warp: bool) -> Asks {
+    let told = std::env::var("SOFTPRESENTER_WINDOW_WAITS").ok();
+    asks_as_told(told.as_deref(), cfg!(target_os = "macos"), warp)
+}
+
+fn asks_as_told(told: Option<&str>, mac: bool, warp: bool) -> Asks {
     match told.map(|told| told.trim().to_ascii_lowercase()).as_deref() {
+        None | Some("") if warp => Asks::HereForAsLong,
         None | Some("") if mac => Asks::OnItsThread,
         Some("thread") => Asks::OnItsThread,
         None | Some("" | "brief") => Asks::HereBriefly,
@@ -1654,20 +1677,26 @@ mod tests {
         assert_eq!(window_wait(true, false, FIRST_WAIT), FIRST_WAIT);
     }
 
-    /// Nowhere does a drawing wait for as long as it takes unless that is asked for: a Mac asks on
-    /// a thread of the window's own, the others look briefly on the window's thread.
+    /// A drawing waits for as long as it takes only where DirectX 12 draws in software, or where
+    /// that is asked for: a Mac asks on a thread of the window's own, the others look briefly on
+    /// the window's thread.
     #[test]
-    fn no_window_waits_for_its_picture_as_long_as_it_takes_unless_that_is_asked_for() {
+    fn no_window_waits_for_its_picture_as_long_as_it_takes_but_in_software_or_asked_to() {
         for unsaid in [None, Some(""), Some(" ")] {
-            assert_eq!(asks_as_told(unsaid, true), Asks::OnItsThread);
-            assert_eq!(asks_as_told(unsaid, false), Asks::HereBriefly);
+            assert_eq!(asks_as_told(unsaid, true, false), Asks::OnItsThread);
+            assert_eq!(asks_as_told(unsaid, false, false), Asks::HereBriefly);
+            assert_eq!(asks_as_told(unsaid, false, true), Asks::HereForAsLong);
         }
-        for mac in [true, false] {
-            assert_eq!(asks_as_told(Some("1"), mac), Asks::HereForAsLong, "the way back");
-            assert_eq!(asks_as_told(Some("on"), mac), Asks::HereForAsLong);
-            assert_eq!(asks_as_told(Some("Brief"), mac), Asks::HereBriefly);
-            assert_eq!(asks_as_told(Some(" Thread "), mac), Asks::OnItsThread);
+        for (mac, warp) in [(true, false), (false, false), (false, true)] {
+            assert_eq!(asks_as_told(Some("1"), mac, warp), Asks::HereForAsLong, "the way back");
+            assert_eq!(asks_as_told(Some("on"), mac, warp), Asks::HereForAsLong);
+            assert_eq!(asks_as_told(Some("Brief"), mac, warp), Asks::HereBriefly);
+            assert_eq!(asks_as_told(Some(" Thread "), mac, warp), Asks::OnItsThread);
         }
+        use wgpu::{Backend, DeviceType};
+        assert!(warp(Backend::Dx12, DeviceType::Cpu));
+        assert!(!warp(Backend::Dx12, DeviceType::IntegratedGpu) && !warp(Backend::Dx12, DeviceType::DiscreteGpu));
+        assert!(!warp(Backend::Vulkan, DeviceType::Cpu), "Linux in software looks briefly");
     }
 
     /// Pictures asked for on a thread of the window's own, as a Mac's are: numbered, each coming

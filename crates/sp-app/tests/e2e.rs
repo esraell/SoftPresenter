@@ -4169,8 +4169,15 @@ fn a_window_that_is_not_shown_does_not_hold_up_sp() {
 
 /// How the operator's window's pictures are asked for in these tests: as each system does
 /// unasked (a Mac on a thread of the window's own, Windows and Linux briefly on the window's
-/// thread), and on a Mac the others' way too.
-const PICTURES_ASKED: &[&str] = if cfg!(target_os = "macos") { &["", "brief"] } else { &[""] };
+/// thread), and on a Mac the others' way too. Said on Windows, where a computer that draws in
+/// software waits for as long as it takes unasked (`surface_setup::warp`).
+const PICTURES_ASKED: &[&str] = if cfg!(target_os = "macos") {
+    &["", "brief"]
+} else if cfg!(windows) {
+    &["brief"]
+} else {
+    &[""]
+};
 
 /// A window resized while its pictures come late is still drawn, at its size, afterwards. Every
 /// picture of the operator's window comes 150 ms late (SOFTPRESENTER_WINDOW_PICTURE_LATE)
@@ -4392,12 +4399,18 @@ fn next_reaches_the_audience_at_once_while_the_window_cannot_draw() {
 /// two seconds after the start a picture asked for comes eight seconds late
 /// (SOFTPRESENTER_WINDOW_PICTURE_LATE), and the copy is told to quit a second into that wait. On
 /// a Mac the picture is on its way on a thread of the window's own then, which nothing may wait
-/// for: the copy must be gone long before the picture would have come.
+/// for: the copy must be gone long before the picture would have come. (Where Windows draws in
+/// software, the driver may come to stand still with pictures asked for briefly, which is why that
+/// isn't done there unasked: the copy then ends by its limit, `let_go`, and this is red.)
 #[test]
 fn quitting_does_not_wait_for_the_windows_picture_on_its_way() {
     let name = "quitting_does_not_wait_for_the_windows_picture_on_its_way";
     let Some(run) = Run::new(name) else { return };
-    let copy = run.start(&[("SOFTPRESENTER_WINDOW_PICTURE_LATE", "8000@2"), ("SOFTPRESENTER_STRESS", "1")]);
+    let copy = run.start(&[
+        ("SOFTPRESENTER_WINDOW_PICTURE_LATE", "8000@2"),
+        ("SOFTPRESENTER_STRESS", "1"),
+        ("SOFTPRESENTER_WINDOW_WAITS", PICTURES_ASKED[0]),
+    ]);
     std::thread::sleep(Duration::from_secs(3));
     let quitting = Instant::now();
     let quitted = copy.quit();
