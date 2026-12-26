@@ -655,11 +655,18 @@ function remoteFetchLibrary(name) {
 // pressed. First the open item, the one on screen and the rows in sight; the rest follow. One the app was too busy for is tried
 // again a little later; one the server refused for the rate is asked again later too, and says nothing.
 const READS_A_SECOND = 8, READS_AT_ONCE = 8, READ_AFTER_PRESS = 400, READ_WAIT_MOST = 2000, READ_REFUSED = 1500;      // a short service is read at once, as before: 8 in hand, 8 a second after them
-function remoteReadRank(id) {
-  const d = decks().find(x => x.song && x.song.id === id); if (!d) return 3;
-  if (d.key === state.openItem || (state.live && state.live.deck === d.key)) return 0;
-  const row = document.querySelector(`#left [data-a="openItem:${CSS.escape(d.key)}"]`), r = row && row.getClientRects().length ? row.getBoundingClientRect() : null;
-  return r && r.bottom > -innerHeight / 2 && r.top < innerHeight * 1.5 ? 1 : 2;
+// The place in the queue of the one to read next. The rows are looked up once for all of them: a service can have hundreds, and this runs for every read.
+function remoteReadNext() {
+  const waiting = new Set(REMOTE.queue.map(x => x.id)), rows = new Map(), ranks = new Map();
+  for (const row of document.querySelectorAll('#left [data-a^="openItem:"]')) { const key = row.dataset.a.slice(9); if (!rows.has(key)) rows.set(key, row); }
+  for (const d of decks()) {
+    if (!d.song || !waiting.has(d.song.id) || ranks.has(d.song.id)) continue;
+    if (d.key === state.openItem || (state.live && state.live.deck === d.key)) { ranks.set(d.song.id, 0); continue; }
+    const row = rows.get(d.key), r = row && row.getClientRects().length ? row.getBoundingClientRect() : null;
+    ranks.set(d.song.id, r && r.bottom > -innerHeight / 2 && r.top < innerHeight * 1.5 ? 1 : 2);
+  }
+  let at = 0, best = 9; REMOTE.queue.forEach((x, k) => { const rank = ranks.has(x.id) ? ranks.get(x.id) : 3; if (rank < best) { best = rank; at = k; } });
+  return at;
 }
 function remoteLoadVisible() {
   if (!REMOTE.on || REMOTE.status !== 'on') return;
@@ -669,7 +676,6 @@ function remoteLoadVisible() {
 function remotePump() {
   while (REMOTE.loading.size < 2 && REMOTE.queue.length) {
     const now = Date.now(); REMOTE.readLeft = Math.min(READS_AT_ONCE, (REMOTE.readLeft === undefined ? READS_AT_ONCE : REMOTE.readLeft) + (now - (REMOTE.readAt || now)) * READS_A_SECOND / 1000); REMOTE.readAt = now;
-    let at = 0, best = 9; for (let k = 0; k < REMOTE.queue.length && best; k++) { const rank = remoteReadRank(REMOTE.queue[k].id); if (rank < best) { best = rank; at = k; } }
     /* Presses come first, but not for ever: after READ_WAIT_MOST of waiting for them, one read goes out all the same (the open item
        first, then the rows in sight, then the rest), so steady quick pressing never leaves the list empty. One read can't use up the allowance. */
     let press = (REMOTE.pressedAt || 0) + READ_AFTER_PRESS - now;
@@ -677,7 +683,7 @@ function remotePump() {
     const wait = Math.max(REMOTE.readLeft >= 1 ? 0 : (1 - REMOTE.readLeft) * 1000 / READS_A_SECOND, press);
     if (wait > 0) { clearTimeout(REMOTE.pumpSoon); REMOTE.pumpSoon = setTimeout(remotePump, wait + 5); return; }
     REMOTE.readHeld = 0;
-    const job = REMOTE.queue.splice(at, 1)[0], so = byId(DOC.songs, job.id); if (!so || so.loaded) continue;
+    const job = REMOTE.queue.splice(remoteReadNext(), 1)[0], so = byId(DOC.songs, job.id); if (!so || so.loaded) continue;
     REMOTE.readLeft -= 1;
     REMOTE.loading.add(so.id); REMOTE.maxLoading = Math.max(REMOTE.maxLoading || 0, REMOTE.loading.size);
     const place = so.item, listed = REMOTE.listed, args = so.item ? ['slides', 'item', so.item] : so.appId ? ['slides', so.appId] : ['slides', so.num];
