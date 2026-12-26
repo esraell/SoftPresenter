@@ -25781,8 +25781,7 @@ fn a_screens_only_copys_live_preview_never_has_the_rooms_code() {
     page.send(&mut socket, serde_json::json!({"type": "hello", "preview": true}));
     let pictures = sent(&mut socket, "a picture", &|_| true);
     let file = saved(&pictures, "preview-with-the-waiting-screen-up.jpg", "with the waiting screen up");
-    let lit: usize =
-        pictures.iter().map(|(_, picture)| picture.pixels().filter(|pixel| !black(pixel.0)).count()).sum();
+    let lit: usize = pictures.iter().map(|(_, picture)| picture.pixels().filter(|pixel| !black(pixel.0)).count()).sum();
     if lit > 0 {
         wrong.push(format!("With the waiting screen up the preview isn't black: {lit} pixels of {}", file.display()));
     }
