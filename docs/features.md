@@ -144,7 +144,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   action: under what was clicked, or under the preview's readout when it was a key. It never
   goes in the list (the log keeps it).
 - Songs shown as a grid of slides, a words-only view or a table (number, group, words, notes),
-  in three sizes (View › Size, in the row over the media: Small, Medium and Large). Click a slide, or use the [keys](../README.md#keys), to put it on the
+  in three sizes (View › Size, in the row over the media: Small, Medium and Large). Click a slide, or use the [keys](keys.md), to put it on the
   audience screen. Set to A Double-Click (Settings › Keys' Show a slide with), a click on a slide
   of the song, passage or presentation on screen still puts it on, but a click on a slide of
   anything else only picks it for Enter, and a double-click (both clicks on that slide) puts it
@@ -1027,7 +1027,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   after Е, І and Ї after И, Ñ after N, a letter with an accent with the same letter without),
   **New Song** and **New Slides**, and a filter. The filter, the find box and `sp search` compare words folded:
   case, ё and е, accents and punctuation make no difference (jesus finds Jesús, еще finds ещё),
-  while й, ї, є, і and ґ stay letters of their own. The filter of a library and the find box look for
+  while й, ї, є, і and ґ stay letters of their own. In the find box, a hymn number (the number a
+  song's title starts with) lists that song first, then those whose numbers begin with it. The filter of a library and the find box look for
   every word typed, in any order, in a song's title and its words, over the end of a line too, and so
   do the pickers of one song (A Presentation, Fill from the Library, Real song), with a line of its words;
   the filter lists those found by their titles first, then those found by their words, whose line shows
