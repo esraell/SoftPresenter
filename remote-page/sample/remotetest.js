@@ -521,7 +521,13 @@
       { const next = q('#left .pn-line.pn-nxl'); ok('and the one marked Next, where the app names one', !next || next.getBoundingClientRect().bottom <= q('#mobilebar').getBoundingClientRect().top + 1); }
       finger(1); const at = box.scrollTop; app.up('A', 2); await wait(300); ok('with a finger down nothing moves', box.scrollTop === at && !inSight());
       finger(0); await wait(400); ok('nor right after it lifts: the next tap may be on its way', box.scrollTop === at);
-      await wait(1500); ok('a second and a half later the list has gone to the slide on screen', inSight());
+      await wait(2600); ok('a while later the list has gone to the slide on screen', inSight());
+      // Taps in a steady rhythm: the list waits twice the time between them, and a tap that comes just as it has moved shows nothing
+      for (const n of [1, 0, 1, 0]) { finger(n); await wait(n ? 60 : 1140); } { const at = box.scrollTop; app.up('A', 21); await wait(700); ok('two taps 1.2 seconds apart: 1.8 seconds after the last the list is still where it was', box.scrollTop === at); await wait(900); ok('and then it goes along', box.scrollTop !== at && inSight()); }
+      { const press = async () => { const l = all('#left .pn-line').find(e => { const r = e.getBoundingClientRect(); return !e.classList.contains('live') && r.top > box.getBoundingClientRect().top + 4 && document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)?.closest('.pn-line') === e; }), i = REMOTE.sent.length; if (!l) return 'no line'; await iphone(l, { late: 60 }); return sentSince(i).filter(x => /^go /.test(x)).join('|'); };
+        slidePress.moved = Date.now() + 5000; const early = await press(); slidePress.moved = 0; ok(`a slide pressed just as the list has moved under the finger does not go up (${early || 'nothing'})`, early === ''); await wait(500);
+        const then = await press(); ok(`and pressed again it does (${then})`, /^go --aim /.test(then)); await wait(500); app.up('A', 2); await wait(200); }
+      { const at = slidePress.moved; click('.mobilebar .nextbtn'); app.up('A', 23); await wait(250); ok('the list says when it moved by itself', slidePress.moved > at && inSight()); app.up('A', 2); await wait(250); }
       const line = all('#left .pn-line')[4], y = line.getBoundingClientRect().top, i = REMOTE.sent.length; click(line); await wait(150);
       ok('a tap on a slide shows that one, by its id', sentSince(i).some(x => x === `go --aim ${app.uid('A')} #${id(4)}`));
       { const now = all('#left .pn-line')[4]; ok('and it stays where the finger is', Math.abs(now.getBoundingClientRect().top - y) <= 2.5); }

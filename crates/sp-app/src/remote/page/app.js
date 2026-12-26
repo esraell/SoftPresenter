@@ -11726,7 +11726,7 @@ function clicked(e) {
   if (el.disabled) return;
   if (pressed && !samePress(pressed, el)) { pressed = null; return render(); }      // nothing goes up, and the next tap finds the page as it is
   const early = pressed && pressed.early, now = pressedNow(el); if (!now || now.el.disabled || (pressed && !samePress(pressed, now.el))) { pressed = null; return; }
-  if (early && now.el.closest('#slides') && PRESS_SHOWS.has(now.a.split(':')[0])) { pressed = null; Object.assign(slidePress, { gap: FOLLOW_MOST / 2, again: true }); return; }      // the page has just moved the list: the finger was on its way to what stood there (as with a verse: phBTap). The list then stays the longest, also after another try: how soon that comes is no rhythm
+  if (early && now.el.closest('#slides, #left') && PRESS_SHOWS.has(now.a.split(':')[0])) { pressed = null; Object.assign(slidePress, { gap: FOLLOW_MOST / 2, again: true }); return; }      // the page has just moved the list: the finger was on its way to what stood there (as with a verse: phBTap). The list then stays the longest, also after another try: how soon that comes is no rhythm
   act(now.a, now.el, e); pressed = null;
   flushRender();
 }
@@ -12297,7 +12297,7 @@ A.phView = ([v]) => phView(v);
 // How long: twice the time between the last two presses, so that it never moves just before the next tap of a steady rhythm. Two presses further apart than FOLLOW_APART are no
 // rhythm, or one so slow that the list has moved long before the next.
 const FOLLOW_LEAST = 1500, FOLLOW_MOST = 5000, FOLLOW_APART = 4000, FOLLOW_NEW = 2500;
-const followRest = () => slidePress.gap > FOLLOW_APART ? FOLLOW_NEW : Math.max(FOLLOW_LEAST, Math.min(FOLLOW_MOST, 2 * slidePress.gap));
+const followRest = (gap = slidePress.gap) => gap > FOLLOW_APART ? FOLLOW_NEW : Math.max(FOLLOW_LEAST, Math.min(FOLLOW_MOST, 2 * gap));
 const phTiles = () => { const all = [...document.querySelectorAll('#slides .slide[data-a^="go"]')], at = all.findIndex(e => e.classList.contains('live')); return { all, at, live: all[at], next: at >= 0 ? all[at + 1] : null, before: all[at - 1] }; };
 // The slide that went up since which the list waits, and where it stood: elsewhere by now, the list was scrolled, by hand or as an item was opened. (What is drawn anew above it leaves it there: placeAfter.)
 let follow = null, followLater = 0;
@@ -13313,11 +13313,12 @@ function phSvcMarks() {
 }
 
 // The list goes along with the screens: the lit slide and the one after it are brought into sight. Never under a finger: while one is down
-// nothing moves; after a scroll by hand the list is left alone for SVC_LEFT, after a tap for SVC_TAP (the next tap may be on its way to
-// what stands there), and Next or Previous bring it back at once.
-const SVC_LEFT = 5000, SVC_TAP = 1500;
-let svcTouch = 0, svcScroll = 0, svcMoved = 0, svcDown = 0, svcStep = 0, svcSeen = '', svcLater = 0;
-document.addEventListener('touchstart', e => { svcDown = (e.touches || []).length; svcTouch = Date.now(); }, { capture: true, passive: true });
+// nothing moves; after a scroll by hand the list is left alone for SVC_LEFT, after a tap as long as the list of slides is
+// (followRest: twice the time between the last two, the next may be on its way), and Next or Previous bring it back at once. A Show or a
+// slide pressed just after the page has moved the list puts nothing up: the finger was on its way to what stood there (`early`, in main.js).
+const SVC_LEFT = 5000;
+let svcTouch = 0, svcBegan = 0, svcGap = Infinity, svcScroll = 0, svcMoved = 0, svcDown = 0, svcStep = 0, svcSeen = '', svcLater = 0;
+document.addEventListener('touchstart', e => { svcDown = (e.touches || []).length; svcTouch = Date.now(); svcGap = svcTouch - svcBegan; svcBegan = svcTouch; }, { capture: true, passive: true });
 for (const how of ['touchend', 'touchcancel']) document.addEventListener(how, e => { svcDown = (e.touches || []).length; svcTouch = Date.now(); }, { capture: true, passive: true });
 document.addEventListener('scroll', e => { if (e.target === phSvcBox() && Date.now() - svcMoved > 250) svcScroll = Date.now(); }, { capture: true, passive: true });
 { const step0 = A.step; A.step = (...a) => { svcStep = Date.now(); return step0(...a); }; }
@@ -13325,18 +13326,19 @@ function phSvcFollow(late) {
   if (!phLinesHere() || state.phTab !== 'playlist') return;
   const lit = document.querySelector('#left .pn-line.live') || document.querySelector('#left .item.live > .rowbtn'), sig = lit ? lit.dataset.a : '';
   if (!late && sig === svcSeen) return; svcSeen = sig; clearTimeout(svcLater); if (!lit) return;
-  const stepped = Date.now() - svcStep < 2000, wait = svcDown ? SVC_TAP : stepped ? 0 : Math.max(svcScroll + SVC_LEFT, svcTouch + SVC_TAP) - Date.now();
+  const stepped = Date.now() - svcStep < 2000, wait = svcDown ? FOLLOW_LEAST : stepped ? 0 : Math.max(svcScroll + SVC_LEFT, svcTouch + followRest(svcGap)) - Date.now();
   if (wait > 0) { svcLater = setTimeout(() => phSvcFollow(true), wait + 30); return; }
   const box = phSvcBox(); if (!box) return;
   const b = box.getBoundingClientRect(), bottom = Math.min(b.bottom, ((($('phNow') || $('mobilebar')).getBoundingClientRect().top) || b.bottom)) - 8,      /* the card's top: sideways the bar itself is as high as the page */
      row = lit.closest('.item'), head = row ? row.querySelector('.rowbtn').offsetHeight + 8 : 0;
   const next = document.querySelector('#left .pn-line.pn-nxl') || lit, l = lit.getBoundingClientRect(), n = next.getBoundingClientRect();
   let by = 0; if (l.top < b.top + head) by = l.top - b.top - head; else if (n.bottom > bottom && n.top > l.top) by = Math.min(n.bottom - bottom, l.top - b.top - head); else if (l.bottom > bottom) by = Math.min(l.bottom - bottom, l.top - b.top - head);
-  if (Math.abs(by) > 1) { svcMoved = Date.now(); box.scrollTop += by; }
+  const was = box.scrollTop; if (Math.abs(by) > 1) { svcMoved = Date.now(); box.scrollTop += by; }
   // The list stops at a row's edge: a row cut by the top goes out of sight whole (or comes in whole, where the lit line would go with it)
   if (Math.abs(by) > 1) for (const e of box.querySelectorAll('.rowbtn, .pn-line')) { const r = e.getBoundingClientRect(); if (!r.height || r.bottom <= b.top + 1) continue; if (r.top >= b.top - 1) break;
     const need = Math.max(lit.getBoundingClientRect().bottom, next.getBoundingClientRect().bottom), into = b.top - r.top, down = r.bottom - b.top + 6, room = lit.getBoundingClientRect().top - b.top;
     box.scrollTop += need + into <= bottom || e === lit || room < down ? -into : down; break; }      /* in whole while the lit line and the next still fit under it */
+  if (Math.abs(box.scrollTop - was) > 1) slidePress.moved = Date.now();
 }
 
 addEventListener('resize', () => setTimeout(() => phSvcFollow(true), 350));      /* a phone turned: what is on screen comes back into sight */

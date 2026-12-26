@@ -49,7 +49,7 @@ function clicked(e) {
   if (el.disabled) return;
   if (pressed && !samePress(pressed, el)) { pressed = null; return render(); }      // nothing goes up, and the next tap finds the page as it is
   const early = pressed && pressed.early, now = pressedNow(el); if (!now || now.el.disabled || (pressed && !samePress(pressed, now.el))) { pressed = null; return; }
-  if (early && now.el.closest('#slides') && PRESS_SHOWS.has(now.a.split(':')[0])) { pressed = null; Object.assign(slidePress, { gap: FOLLOW_MOST / 2, again: true }); return; }      // the page has just moved the list: the finger was on its way to what stood there (as with a verse: phBTap). The list then stays the longest, also after another try: how soon that comes is no rhythm
+  if (early && now.el.closest('#slides, #left') && PRESS_SHOWS.has(now.a.split(':')[0])) { pressed = null; Object.assign(slidePress, { gap: FOLLOW_MOST / 2, again: true }); return; }      // the page has just moved the list: the finger was on its way to what stood there (as with a verse: phBTap). The list then stays the longest, also after another try: how soon that comes is no rhythm
   act(now.a, now.el, e); pressed = null;
   flushRender();
 }
@@ -620,7 +620,7 @@ A.phView = ([v]) => phView(v);
 // How long: twice the time between the last two presses, so that it never moves just before the next tap of a steady rhythm. Two presses further apart than FOLLOW_APART are no
 // rhythm, or one so slow that the list has moved long before the next.
 const FOLLOW_LEAST = 1500, FOLLOW_MOST = 5000, FOLLOW_APART = 4000, FOLLOW_NEW = 2500;
-const followRest = () => slidePress.gap > FOLLOW_APART ? FOLLOW_NEW : Math.max(FOLLOW_LEAST, Math.min(FOLLOW_MOST, 2 * slidePress.gap));
+const followRest = (gap = slidePress.gap) => gap > FOLLOW_APART ? FOLLOW_NEW : Math.max(FOLLOW_LEAST, Math.min(FOLLOW_MOST, 2 * gap));
 const phTiles = () => { const all = [...document.querySelectorAll('#slides .slide[data-a^="go"]')], at = all.findIndex(e => e.classList.contains('live')); return { all, at, live: all[at], next: at >= 0 ? all[at + 1] : null, before: all[at - 1] }; };
 // The slide that went up since which the list waits, and where it stood: elsewhere by now, the list was scrolled, by hand or as an item was opened. (What is drawn anew above it leaves it there: placeAfter.)
 let follow = null, followLater = 0;
