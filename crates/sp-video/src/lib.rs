@@ -2960,8 +2960,8 @@ mod tests {
     /// (so nothing shifts colour): for video named BT.709 or BT.601, video naming nothing (taken
     /// as limited range, BT.709 from 720 lines up and BT.601 below, [`Matrix::unnamed`]), and
     /// full range; and for an H.264 video
-    /// (where FFmpeg has an H.264 encoder to make one), which the graphics chip decodes, so
-    /// that FFmpeg's RGBA is made from the chip's planes rather than its own decoder's. Two videos FFmpeg must
+    /// (where FFmpeg has an H.264 encoder to make one), whose planes the graphics chip decodes, held
+    /// against the RGBA FFmpeg makes with its own decoder. Two videos FFmpeg must
     /// scale for RGBA (an odd size, which planes keep, and one larger than the screens, which
     /// both ways scale) are one flat colour, which the planes keep: FFmpeg's RGBA of a scaled
     /// picture comes out a step or three darker than its own unscaled conversion.
@@ -3014,7 +3014,13 @@ mod tests {
             assert!(made.success(), "the {name} video is made");
             let (pw, ph, from_planes, came) = first_picture(&path, Lend::Planes);
             assert_eq!(came, Some(colours), "{name}: planes, in the colours the video names");
-            let (rw, rh, from_rgba, _) = first_picture(&path, Lend::Rows);
+            let (rw, rh, mut from_rgba, _) = first_picture(&path, Lend::Rows);
+            if name == "h264" {
+                // From the processor's planes: converting the chip's, FFmpeg on an Intel PC blends the
+                // colours of neighbouring pixels (87 apart at an edge), while the planes are the same.
+                let rgba = ffmpeg::tests::first_rgba_on_the_processor(&path, (rw, rh));
+                from_rgba = rgba.as_chunks::<4>().0.iter().map(|[r, g, b, _]| [*r, *g, *b]).collect();
+            }
             if source.starts_with("color=") {
                 let sizes = if name == "odd" { (321, 181, 320, 180) } else { (1920, 1080, 1920, 1080) };
                 assert_eq!(

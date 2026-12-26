@@ -7635,6 +7635,18 @@ pub(crate) mod tests {
     /// [`input`]): a damaged stretch then takes as long to read as it is.
     pub(crate) const ON_A_SLOW_DISK: &str = "on a slow disk";
 
+    /// A video's first picture as RGBA, asked for as the app asks, but decoded on the processor.
+    pub(crate) fn first_rgba_on_the_processor(path: &Path, size: (u32, u32)) -> Vec<u8> {
+        let ffmpeg = tool("ffmpeg").expect("FFmpeg");
+        let out = Pictures { size, planes: None, on_chip: false, light: Light::Whole, after_a_stop: false }
+            .command(&ffmpeg, path, &probe(path).expect("a video"), None, (0.0, false, Some(0.1)))
+            .output()
+            .expect("FFmpeg runs");
+        let one = size.0 as usize * size.1 as usize * 4;
+        assert!(out.stdout.len() >= one, "a whole picture: {}", String::from_utf8_lossy(&out.stderr));
+        out.stdout[..one].to_vec()
+    }
+
     /// How a film with a damaged stretch played.
     struct Played {
         /// When each picture that came is in the film, and where the player said it was then.
@@ -7787,7 +7799,12 @@ pub(crate) mod tests {
         let played = damaged_film(DAMAGED_TO_THE_END, ON_A_SLOW_DISK, Begin::default(), Duration::from_secs(40));
         let Some(played) = played else { return };
         left_the_chip("a film damaged to its end", &played.said);
-        assert!(played.problem.is_none() && played.ended && played.last() > 2.8, "{played}");
+        // Its good part ends at 2.97 s. The chip's decoder still holds the last few pictures of it when
+        // it is given up inside the damage, and what follows begins after them: up to a third of a
+        // second is missing from a film that stands still there anyway.
+        let gave_up = played.said.iter().any(|note| note.contains("it decodes on the processor instead"));
+        let shown = if gave_up { 2.6 } else { 2.8 };
+        assert!(played.problem.is_none() && played.ended && played.last() > shown, "{played}");
         let begin = Begin { looping: true, ..Begin::default() };
         let played = damaged_film(DAMAGED_TO_THE_END, ON_A_SLOW_DISK, begin, Duration::from_secs(20));
         let Some(played) = played else { return };

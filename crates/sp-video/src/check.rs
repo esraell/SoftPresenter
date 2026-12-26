@@ -283,14 +283,20 @@ mod tests {
     #[test]
     fn a_video_whose_sound_only_ffmpeg_plays_is_not_said_to_be_silent() {
         let dir = folder("vorbis");
-        let what = "a_video_whose_sound_only_ffmpeg_plays_is_not_said_to_be_silent";
-        for name in ["vorbis.mp4", "vorbis.mov"] {
+        if crate::ffmpeg_program().is_none() {
+            crate::skipped("FFmpeg isn't on this computer: a video whose sound is Vorbis wasn't checked");
+            return;
+        }
+        // Made once and kept: FFmpeg 9 on Windows stops at the end of writing one with its own Vorbis
+        // encoder. (`ffmpeg -f lavfi -i testsrc2=s=64x36:r=30:d=3 -f lavfi -i sine=d=3 -c:v libx264
+        // -crf 40 -pix_fmt yuv420p -c:a vorbis -ac 2 -strict -2 -bitexact`, FFmpeg 8.1.)
+        let films: [(&str, &[u8]); 2] = [
+            ("vorbis.mp4", include_bytes!("../testdata/film-with-vorbis.mp4")),
+            ("vorbis.mov", include_bytes!("../testdata/film-with-vorbis.mov")),
+        ];
+        for (name, film) in films {
             let file = dir.join(name);
-            // (FFmpeg's own Vorbis encoder is called experimental, and makes stereo only.)
-            let sound = ["-c:a", "vorbis", "-ac", "2", "-strict", "-2"];
-            if !made(what, &file, &[&BARS[..], &TONE, &H264, &sound].concat()) {
-                return;
-            }
+            std::fs::write(&file, film).expect("the film is written");
             let answer = check_now(&file);
             assert_eq!(answer, Check { picture: Ok(Player::Ffmpeg), sound: Sound::Plays }, "{name}");
         }
