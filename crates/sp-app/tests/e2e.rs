@@ -8699,6 +8699,8 @@ fn next_goes_on_with_words_cleared_over_an_opened_picture() {
                 service.press(by, "previous", item);
                 service.assert_up(field(1), media, &what("back in it"));
             }
+            // A slow computer takes longer than 45 s over the rest, and lets a page go that hears nothing.
+            phone.take_in();
             cleared("1", "3", item, by_hand);
             assert_eq!(service.line().as_deref(), Some("Next: nothing \u{2014} Continuous is off"), "{}", what("off"));
             service.press(by, "next", item);
@@ -8706,11 +8708,13 @@ fn next_goes_on_with_words_cleared_over_an_opened_picture() {
             copy.ok(&["continuous", "on"]);
             service.press(by, "next", item);
             service.assert_up(Some(after), media, &what("from its last slide, on from the picture"));
+            phone.take_in();
             cleared("3", "1", item, by_hand);
             service.press(by, "previous", item);
             service.assert_up(Some(("Harbour Lamp", 2)), media, &what("from its first, back to the song before it"));
             copy.ok(&["playlist", "move", item, "to", "1"]);
             for (continuous, then) in [("off", None), ("on", Some(("Last Light", 1)))] {
+                phone.take_in();
                 copy.ok(&["continuous", continuous]);
                 cleared(below, "2", "1", by_hand);
                 service.press(by, "next", "1");
@@ -16897,6 +16901,12 @@ fn a_mixed_drop_imports_the_song_pdf_and_ordered_picture_slides_without_a_questi
     assert_eq!(names, ["Zebra", "Apple"]);
 }
 
+/// Whether the log says the window's thread was held up once the copy had started. A computer that
+/// draws in software takes a second or more to start, which waits on no window.
+fn stood_still(log: &str) -> bool {
+    log.lines().any(|line| line.contains("[stall]") && !line.contains("(inside: starting up)"))
+}
+
 /// Waits until `ready` holds, asking again every tenth of a second, for at most `within`.
 fn wait_until(run: &Run, what: &str, within: Duration, mut ready: impl FnMut() -> bool) {
     let began = Instant::now();
@@ -20724,6 +20734,8 @@ fn a_press_from_a_page_that_is_behind_never_throws_the_show_back() {
     let resume = serde_json::json!({"epoch": had["epoch"], "version": had["version"]});
     page.send(&mut again, serde_json::json!({"type": "hello", "resume": resume}));
     page.send(&mut again, press);
+    // Carried out, before another connection is asked what it did.
+    page.receive_type(&mut again, "reply");
     phone.catch_up();
     check("the same press again after the connection dropped", phone.shown(), "Beta 2");
     drop(again);
@@ -23962,7 +23974,7 @@ fn a_screens_only_copy_has_no_window_of_its_own_and_runs_the_show() {
     let quitted = copy.quit();
     quitted.assert_clean(&run);
     // Nothing waited on a window that is never drawn.
-    assert!(!quitted.log.contains("[stall]"), "the copy's thread stood still{}", run.context());
+    assert!(!stood_still(&quitted.log), "the copy's thread stood still{}", run.context());
 }
 
 /// A screens-only copy has no window, yet knows what is on its audience screens as any copy
@@ -24287,7 +24299,7 @@ fn a_screens_only_copys_live_preview_is_the_audience_windows_picture() {
     assert_eq!(picture.header("content-type"), Some("image/jpeg"), "{thumb}");
     let quitted = copy.quit();
     quitted.assert_clean(&run);
-    assert!(!quitted.log.contains("[stall]"), "the copy's thread stood still{}", run.context());
+    assert!(!stood_still(&quitted.log), "the copy's thread stood still{}", run.context());
 }
 
 #[test]

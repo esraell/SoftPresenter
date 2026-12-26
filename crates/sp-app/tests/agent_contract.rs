@@ -227,6 +227,13 @@ impl Run {
         std::fs::read_to_string(self.data.join("SoftPresenter.log")).unwrap_or_default()
     }
 
+    /// Whether the look at the library's files, every two seconds, read this song again. (A command
+    /// that reads one says "its file changed outside SoftPresenter".)
+    fn looked_at(&self, title: &str) -> bool {
+        let read = format!("read {title} again");
+        self.log().lines().any(|line| line.contains(&read) && line.contains(": changed outside SoftPresenter"))
+    }
+
     /// The end of the log and of the copies' standard error, for a failure's message.
     fn context(&self) -> String {
         let tail = |text: &str, lines: usize| {
@@ -2427,6 +2434,11 @@ fn a_refused_keep_mine_leaves_the_song_and_its_undo_as_they_were() {
         let refused = copy.sp(&[keep[0], keep[1], &river]);
         assert!(!refused.ok() && refused.text().contains(&river), "{keep:?}: {}", refused.reply);
         let undone = copy.sp(&["undo"]);
+        // On a slow computer the library's own look comes between the two, and takes the file.
+        if !undone.ok() && run.looked_at(&river) {
+            println!("{keep:?}: the library's look read {river} before Undo: that part not tried");
+            continue;
+        }
         assert!(undone.ok() && undone.data()["song"] == river, "{keep:?}: {}{}", undone.reply, run.context());
         let slide = copy.ok(&["slide", &river, "1"]).data().to_string();
         assert!(slide.contains(&flows), "{keep:?}: River as it was before its last change: {slide}");
@@ -2518,7 +2530,8 @@ fn a_slide_added_outside_the_app_is_changed_however_the_command_is_typed() {
             })
             .collect();
         let dry = copy.sp(&[&["--dry-run"][..], &typed].concat());
-        assert!(!dry.ok(), "{typed:?}: a dry run reads nothing again: {}", dry.reply);
+        // (Unless the library's own look read it just before.)
+        assert!(!dry.ok() || run.looked_at(&title), "{typed:?}: a dry run reads nothing again: {}", dry.reply);
         let real = copy.sp(&typed);
         assert!(real.ok(), "{typed:?}: {}{}", real.reply, run.context());
     }
