@@ -4408,6 +4408,7 @@ body.role-room [data-a="mode:settings"] { display: none !important; }
   body.ph2.pn #phLiveBack .ph-back { display: block; position: static; max-width: none; margin: 0 0 8px; }
 }
 /* a page with little height: a smaller picture */
+@media (max-width: 720px) and (max-width: 380px), (pointer: coarse) and (orientation: landscape) and (max-height: 500px) and (min-width: 501px) and (max-device-width: 500px) and (max-width: 380px), (pointer: coarse) and (orientation: landscape) and (max-height: 500px) and (max-device-height: 500px) and (max-width: 380px) { body.ph2.pn { --pn-pw: 160px; --pn-ph: 98px; } }
 @media (max-width: 720px) and (max-height: 600px), (pointer: coarse) and (orientation: landscape) and (max-height: 500px) and (min-width: 501px) and (max-device-width: 500px) and (max-height: 600px), (pointer: coarse) and (orientation: landscape) and (max-height: 500px) and (max-device-height: 500px) and (max-height: 600px) { body.ph2.pn { --pn-pw: 160px; --pn-ph: 90px; } body.ph2.pn .pn-clr { height: 44px; } body.ph2.pn .pn-up { gap: 2px; } }
 @media (pointer: coarse) and (orientation: landscape) and (max-height: 500px) and (min-width: 501px) and (max-device-width: 500px), (pointer: coarse) and (orientation: landscape) and (max-height: 500px) and (max-device-height: 500px) {
   /* Sideways: the places a column at the left, the keys one at the right (Next the largest, under the thumb; Clear All apart, at the top), the strip and the page between them */
@@ -4416,7 +4417,7 @@ body.role-room [data-a="mode:settings"] { display: none !important; }
   body.ph2.pn .mobilebar > * { pointer-events: auto; }
   body.ph2.pn > .top, body.ph2.pn .main, body.ph2.pn .pn-top { padding-left: var(--pn-l); padding-right: var(--pn-r); }
   body.ph2.pn .mobilebar > .ph-nav { grid-column: 1; grid-row: 1 / -1; height: auto; align-self: stretch; grid-template-columns: 1fr; grid-auto-rows: minmax(44px, 1fr); }
-  body.ph2.pn .mobilebar > .ph-nav button { height: auto; min-height: 44px; }
+  body.ph2.pn .mobilebar > .ph-nav button { height: auto; min-height: 44px; font-size: 14px; letter-spacing: -.01em; }
   body.ph2.pn .mobilebar > .tbtn { grid-column: 3; grid-row: 3; height: auto; } body.ph2.pn .mobilebar > .tbtn.clr { grid-column: 3; grid-row: 1; }
   body.ph2.pn .mobilebar > .tbtn.nextbtn { grid-column: 3; grid-row: 4; }
   body.ph2.pn .pn-nw { white-space: normal; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow-wrap: anywhere; } body.ph2.pn .pn-nw:empty { display: none; }

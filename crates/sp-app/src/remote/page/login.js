@@ -805,7 +805,24 @@ const REMOTE_WORDS = {
    },
    "Keep It Until Switched Back": "Beibehalten, bis zurückgeschaltet wird",
    "Show the screens in": "Bildschirme zeigen in",
-   "Pick a song on the left to see its slides.": "Wähle links ein Lied, um seine Folien zu sehen."
+   "Pick a song on the left to see its slides.": "Wähle links ein Lied, um seine Folien zu sehen.",
+   "Place in the video": "Stelle im Video",
+   "None": "Nichts",
+   "Change": "Wechseln",
+   "Turn Off": "Ausschalten",
+   "Turn On": "Einschalten",
+   "On": "Ein",
+   "After this song": "Nach diesem Lied",
+   "After this": "Danach",
+   "Start Over": "Von vorn",
+   "Paused": "Pausiert",
+   "Find a song": "Lied suchen",
+   "on screen": "live",
+   "All messages": "Alle Nachrichten",
+   "All timers": "Alle Timer",
+   "Sound On": "Ton an",
+   "Sound Off": "Ton aus",
+   "Add": "Hinzufügen"
   },
   "patterns": [
    {
@@ -1855,7 +1872,24 @@ const REMOTE_WORDS = {
    },
    "Keep It Until Switched Back": "Mantenerla hasta volver atrás",
    "Show the screens in": "Mostrar las pantallas en",
-   "Pick a song on the left to see its slides.": "Elige una canción a la izquierda para ver sus diapositivas."
+   "Pick a song on the left to see its slides.": "Elige una canción a la izquierda para ver sus diapositivas.",
+   "Place in the video": "Posición en el vídeo",
+   "None": "Nada",
+   "Change": "Cambiar",
+   "Turn Off": "Apagar",
+   "Turn On": "Encender",
+   "On": "Sí",
+   "After this song": "Después de esta canción",
+   "After this": "Después",
+   "Start Over": "Desde el inicio",
+   "Paused": "En pausa",
+   "Find a song": "Buscar una canción",
+   "on screen": "en pantalla",
+   "All messages": "Todos los mensajes",
+   "All timers": "Todos los temporizadores",
+   "Sound On": "Con sonido",
+   "Sound Off": "Sin sonido",
+   "Add": "Añadir"
   },
   "patterns": [
    {
@@ -2905,7 +2939,24 @@ const REMOTE_WORDS = {
    },
    "Keep It Until Switched Back": "Оставить до возврата",
    "Show the screens in": "Показывать экраны в варианте",
-   "Pick a song on the left to see its slides.": "Выберите песню слева, чтобы увидеть её слайды."
+   "Pick a song on the left to see its slides.": "Выберите песню слева, чтобы увидеть её слайды.",
+   "Place in the video": "Место в видео",
+   "None": "Ничего",
+   "Change": "Сменить",
+   "Turn Off": "Выключить",
+   "Turn On": "Включить",
+   "On": "Вкл",
+   "After this song": "После этой песни",
+   "After this": "После этого",
+   "Start Over": "С начала",
+   "Paused": "На паузе",
+   "Find a song": "Найти песню",
+   "on screen": "на экране",
+   "All messages": "Все сообщения",
+   "All timers": "Все таймеры",
+   "Sound On": "Включить звук",
+   "Sound Off": "Выключить звук",
+   "Add": "Добавить"
   },
   "patterns": [
    {
@@ -3955,7 +4006,24 @@ const REMOTE_WORDS = {
    },
    "Keep It Until Switched Back": "Залишити, доки не повернете назад",
    "Show the screens in": "Показувати екрани у версії",
-   "Pick a song on the left to see its slides.": "Виберіть пісню ліворуч, щоб побачити її слайди."
+   "Pick a song on the left to see its slides.": "Виберіть пісню ліворуч, щоб побачити її слайди.",
+   "Place in the video": "Місце у відео",
+   "None": "Нічого",
+   "Change": "Змінити",
+   "Turn Off": "Вимкнути",
+   "Turn On": "Увімкнути",
+   "On": "Увімк",
+   "After this song": "Після цієї пісні",
+   "After this": "Після цього",
+   "Start Over": "Спочатку",
+   "Paused": "На паузі",
+   "Find a song": "Знайти пісню",
+   "on screen": "на екрані",
+   "All messages": "Усі повідомлення",
+   "All timers": "Усі таймери",
+   "Sound On": "Увімкнути звук",
+   "Sound Off": "Вимкнути звук",
+   "Add": "Додати"
   },
   "patterns": [
    {
