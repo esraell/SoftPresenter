@@ -4226,14 +4226,15 @@ fn resized_while_late(name: &str, run: &Run, how: &str) {
          resized: {}, drawn after: {drew}",
         resized_at.is_some()
     ));
-    let software = draws_in_software(&copy);
+    // On Linux the answers come between two sizes, however slow the drawing is.
+    let software = draws_in_software(&copy) && !cfg!(target_os = "linux");
     let quitted = copy.quit();
     assert!(resized_at.is_some(), "the window was resized there and back twice within two minutes{}", run.context());
     // Not asserted on a Mac that asks on the window's thread: Metal's own wait for a picture (up
     // to a second, for a window that is covered, as a quiet copy's comes to be) can't be cut
     // short, and is not the 150 ms played here. Asked for on a thread of the window's own, as a
-    // Mac does unasked, that wait is the other thread's. Nor where the processor draws: answers wait
-    // behind the drawing itself.
+    // Mac does unasked, that wait is the other thread's. Nor on Windows where the processor draws:
+    // answers wait behind the drawing itself.
     if software {
         say_skipped(name, "the answers' times aren't judged where the processor draws");
     }
