@@ -774,8 +774,9 @@ fn repeat(
     image::RgbaImage::from_raw(wide, high, all).unwrap_or_default()
 }
 
-/// The part of the whole slide's gradient that is behind a box, as the box's own.
-fn part_of_gradient(from: Rgba, gradient: Gradient, frame: SlideRect) -> Fill {
+/// The part of the whole slide's gradient that is behind an object, as the object's own, which turns
+/// and is mirrored with it.
+fn part_of_gradient(from: Rgba, gradient: Gradient, object: &Object, frame: SlideRect) -> Fill {
     let whole = sp_model::WHOLE_SLIDE;
     let away = [frame.x + frame.w / 2.0 - whole.x - whole.w / 2.0, frame.y + frame.h / 2.0 - whole.y - whole.h / 2.0];
     let at = |share: f32| {
@@ -789,12 +790,18 @@ fn part_of_gradient(from: Rgba, gradient: Gradient, frame: SlideRect) -> Fill {
         let share = away[0].hypot(away[1]) / (whole.w.max(whole.h) / 2.0);
         return if most { Fill::Gradient(from, gradient) } else { Fill::Solid(at(share)) };
     }
+    let angle = gradient.angle - object.rotation;
+    let angle = if object.flip_h { 180.0 - angle } else { angle };
+    let angle = if object.flip_v { -angle } else { angle }.rem_euclid(360.0);
+    let half = |angle: f32, w: f32, h: f32| {
+        let (down, across) = angle.to_radians().sin_cos();
+        (w * across.abs() + h * down.abs()) / 2.0
+    };
     let (down, across) = gradient.angle.to_radians().sin_cos();
-    let half = |w: f32, h: f32| (w * across.abs() + h * down.abs()) / 2.0;
-    let all = half(whole.w, whole.h);
-    let (middle, own) = (away[0] * across + away[1] * down, half(frame.w, frame.h));
+    let all = half(gradient.angle, whole.w, whole.h);
+    let (middle, own) = (away[0] * across + away[1] * down, half(angle, frame.w, frame.h));
     let share = |place: f32| (place + all) / (2.0 * all);
-    Fill::Gradient(at(share(middle - own)), Gradient { to: at(share(middle + own)), ..gradient })
+    Fill::Gradient(at(share(middle - own)), Gradient { to: at(share(middle + own)), angle, ..gradient })
 }
 
 /// All of a picture, as it is.
@@ -1442,6 +1449,9 @@ struct SlideCx<'a, 'p> {
     group_fill: Option<Fill>,
     /// What fills the slide's background, for the shapes filled with the same (`useBgFill`).
     behind: Option<Fill>,
+    /// The objects, by their place among `objects`, whose gradient is still the whole background's:
+    /// each gets its part of it where it comes to stand.
+    as_behind: HashSet<usize>,
     /// The steps of its outlines so far (see [`Amounts::steps`]).
     steps: Cell<usize>,
     /// How much further than their shape the words of some objects are turned, by the object's
@@ -1861,6 +1871,21 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             if let ObjectKind::Text { style, .. } = &mut object.kind {
                 style.shadow_look.as_mut().map(set);
             }
+        }
+    }
+
+    /// Gives what is filled with the background the part of its gradient behind it, now that
+    /// everything stands as it will.
+    fn take_parts_of_background(&mut self) {
+        let Some(Fill::Gradient(from, gradient)) = self.behind else { return };
+        for at in self.as_behind.drain() {
+            let Some(object) = self.objects.get_mut(at) else { continue };
+            let Some(frame) = object.frame else { continue };
+            (object.fill, object.gradient) = match part_of_gradient(from, gradient, object, frame) {
+                Fill::Gradient(from, gradient) => (Some(from), Some(gradient)),
+                Fill::Solid(colour) => (Some(colour), None),
+                _ => continue,
+            };
         }
     }
 
@@ -2564,14 +2589,16 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         });
         if as_behind == Some(true) {
             look.fill = match &self.behind {
-                Some(Fill::Gradient(from, gradient)) => Some(part_of_gradient(*from, *gradient, frame)),
                 Some(Fill::Picture(..)) => {
                     self.flag(t("notices.pptx.shape_not_drawn", "a shape couldn't be drawn"));
+                    // (Its words don't cast its shadow: it has a fill, which we don't draw.)
+                    look.shadow = None;
                     Some(Fill::None)
                 }
                 other => other.clone(),
             };
         }
+        let first = self.objects.len();
         let name = name_of(shape);
         let drawn = match preset {
             "rect" | "flowChartProcess" => Some(Shape::Rectangle),
@@ -2723,6 +2750,9 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                 still = look.still;
             }
             self.put_shadowed(text, still);
+        }
+        if as_behind == Some(true) {
+            self.as_behind.extend((first..self.objects.len()).filter(|at| self.objects[*at].gradient.is_some()));
         }
     }
 
@@ -3123,6 +3153,7 @@ fn read_slides(reader: &Reader, most: usize, save: &mut Save<'_>) -> Option<Read
             in_diagram: false,
             group_fill: None,
             behind: None,
+            as_behind: HashSet::new(),
             steps: Cell::new(0),
             leaning: HashMap::new(),
             still: HashSet::new(),
@@ -3158,6 +3189,7 @@ fn read_slides(reader: &Reader, most: usize, save: &mut Save<'_>) -> Option<Read
             count_words(tree, 1, &mut cx.letters);
         }
         cx.keep_shadows_still();
+        cx.take_parts_of_background();
         for object in &cx.objects {
             if let ObjectKind::Text { text, .. } = &object.kind {
                 count_letters(text, -1, &mut cx.letters);
@@ -4687,14 +4719,15 @@ pub(crate) mod tests {
     #[test]
     fn a_shape_filled_with_the_background_has_the_part_of_it_that_is_behind() {
         let style = "<p:style><a:fillRef idx=\"1\"><a:srgbClr val=\"00FF00\"/></a:fillRef></p:style><p:txBody>";
-        let filled = |bg: &str, own: &str| {
-            // The lower half of the slide.
-            let shape = text_shape(
-                "Half",
-                "",
-                &format!("{}<a:prstGeom prst=\"rect\"/>{own}", xfrm(0, 2571750, 9144000, 2571750)),
-                "<a:p/>",
-            );
+        let placed = |bg: &str, own: &str, place: &str, group: Option<&str>| {
+            let shape = text_shape("Half", "", &format!("{place}<a:prstGeom prst=\"rect\"/>{own}"), "<a:p/>");
+            let shape = match group {
+                Some(turns) => format!(
+                    "<p:grpSp><p:nvGrpSpPr/><p:grpSpPr><a:xfrm {turns}><a:off x=\"0\" y=\"0\"/><a:ext cx=\"9144000\" cy=\"5143500\"/>\
+                     <a:chOff x=\"0\" y=\"0\"/><a:chExt cx=\"9144000\" cy=\"5143500\"/></a:xfrm></p:grpSpPr>{shape}</p:grpSp>"
+                ),
+                None => shape,
+            };
             let shape = shape.replace("<p:sp>", "<p:sp useBgFill=\"1\">").replace("<p:txBody>", style);
             let deck = one_slide(&shape);
             let mut parts = unzip_all(&deck);
@@ -4707,12 +4740,36 @@ pub(crate) mod tests {
             let object = read.slides[0].objects.iter().find(|object| object.name == "Half").unwrap().clone();
             (object.fill.unwrap(), object.gradient)
         };
+        // The lower half of the slide.
+        let half = xfrm(0, 2571750, 9144000, 2571750);
+        let filled = |bg: &str, own: &str| placed(bg, own, &half, None);
         assert_eq!(filled(RED_FILL, ""), (Rgba::rgb(255, 0, 0), None));
         let own = "<a:solidFill><a:srgbClr val=\"0000FF\"/></a:solidFill>";
         assert_eq!(filled(RED_FILL, own), (Rgba::rgb(0, 0, 255), None), "a fill of its own comes first");
         let down = "<a:gradFill><a:gsLst><a:gs pos=\"0\"><a:srgbClr val=\"000000\"/></a:gs><a:gs pos=\"100000\"><a:srgbClr val=\"C80000\"/></a:gs></a:gsLst><a:lin ang=\"5400000\"/></a:gradFill>";
         let (from, gradient) = filled(down, "");
         assert_eq!((from, gradient.unwrap().to), (Rgba::rgb(100, 0, 0), Rgba::rgb(200, 0, 0)));
+        // Turned or mirrored, by itself or with its group, it still has what is behind it: ours turns
+        // and is mirrored with the object, so it starts from the other end or runs across.
+        let ends = |place: &str, group: Option<&str>| {
+            let (from, gradient) = placed(down, "", place, group);
+            let gradient = gradient.unwrap();
+            (from.r, gradient.to.r, gradient.angle.round())
+        };
+        let turned = |turns: &str| half.replace("<a:xfrm>", &format!("<a:xfrm {turns}>"));
+        assert_eq!(ends(&half, None), (100, 200, 90.0));
+        assert_eq!(ends(&turned("flipV=\"1\""), None), (100, 200, 270.0));
+        assert_eq!(ends(&turned("flipH=\"1\""), None), (100, 200, 90.0));
+        assert_eq!(ends(&turned("rot=\"10800000\""), None), (100, 200, 270.0));
+        // A square in the middle, a fifth of the slide's height, turned to its side.
+        let square = xfrm(4057650, 2057400, 1028700, 1028700);
+        assert_eq!(ends(&square, None), (80, 120, 90.0));
+        assert_eq!(ends(&square.replace("<a:xfrm>", "<a:xfrm rot=\"5400000\">"), None), (80, 120, 0.0));
+        // The upper half in a group turned upside down stands below.
+        let upper = xfrm(0, 0, 9144000, 2571750);
+        assert_eq!(ends(&upper, None), (0, 100, 90.0));
+        assert_eq!(ends(&upper, Some("flipV=\"1\"")), (100, 200, 270.0));
+        assert_eq!(ends(&upper, Some("rot=\"10800000\"")), (100, 200, 270.0));
     }
 
     #[test]
