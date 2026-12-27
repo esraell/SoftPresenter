@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::f64::consts::{FRAC_PI_2, TAU};
 
 use roxmltree::Node;
-use sp_model::{LineEnd, LineEndForm, LineLook, Outline, OutlinePath, OutlineStep, PathFill};
+use sp_model::{LineEnd, LineEndForm, LineLook, Outline, OutlinePath, OutlineStep, PathFill, Shape};
 
 /// The most formulas of one shape.
 const MOST_FORMULAS: usize = 4096;
@@ -100,6 +100,36 @@ pub fn connector(geometry: Node, (w, h): (f64, f64)) -> Option<Outline> {
         pen.line((w, h));
     }
     Outline::new(vec![OutlinePath { steps: pen.steps, fill: PathFill::None, line: true }])
+}
+
+/// One of the editor's own shapes as an outline, for a picture to be cut to. `None` for a rectangle,
+/// round or not.
+pub fn of_shape(shape: Shape) -> Option<Outline> {
+    let mut pen = Pen::new((1.0, 1.0));
+    match shape {
+        Shape::Rectangle | Shape::RoundedRect => return None,
+        Shape::Ellipse => {
+            // As near a circle as four curves come.
+            const HOLD: f64 = 0.276_142_4;
+            let (near, far) = (0.5 - HOLD, 0.5 + HOLD);
+            pen.go((0.5, 0.0));
+            for [a, b, to] in [
+                [(far, 0.0), (1.0, near), (1.0, 0.5)],
+                [(1.0, far), (far, 1.0), (0.5, 1.0)],
+                [(near, 1.0), (0.0, far), (0.0, 0.5)],
+                [(0.0, near), (near, 0.0), (0.5, 0.0)],
+            ] {
+                pen.curve(a, b, to);
+            }
+        }
+        _ => {
+            for (at, corner) in shape.corners()?.into_iter().enumerate() {
+                if at == 0 { pen.go(corner) } else { pen.line(corner) }
+            }
+        }
+    }
+    pen.close();
+    Outline::new(vec![OutlinePath { steps: pen.steps, fill: PathFill::Own, line: true }])
 }
 
 /// The named shapes (`a:prstGeom`) [`named`] can draw.

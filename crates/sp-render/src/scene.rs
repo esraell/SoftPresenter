@@ -1261,6 +1261,13 @@ fn draw_objects(
         }
         // The object's outline: its shape, or the box a text object sits in.
         let (x, y, w, h) = (f64::from(rect.x), f64::from(rect.y), f64::from(rect.w), f64::from(rect.h));
+        // A shape's own outline is drawn in place of its form, path by path. A picture's is what it
+        // is cut to, if anything is filled in it.
+        let own = object.outline.as_ref().filter(|own| match object.kind {
+            ObjectKind::Shape { .. } => true,
+            ObjectKind::Image { .. } => own.paths().iter().any(|path| path.fill != PathFill::None),
+            _ => false,
+        });
         // A picture cut to a circle has the circle's square as its outline's bounds, so its
         // shadow, fill and outline go round with it.
         let (bounds, radius) = match &object.kind {
@@ -1273,7 +1280,8 @@ fn draw_objects(
                 (Rect::new(x, y, x + w, y + h), Some(f64::from(corner.max(0.0)).min(w.min(h) / 2.0)))
             }
             ObjectKind::Image { mask, corner, .. } => {
-                let (bounds, radius) = picture_outline(*mask, *corner, rect);
+                let mask = if own.is_some() { ImageMask::None } else { *mask };
+                let (bounds, radius) = picture_outline(mask, *corner, rect);
                 (bounds, Some(radius))
             }
             _ => (Rect::new(x, y, x + w, y + h), Some(0.0)),
@@ -1282,8 +1290,6 @@ fn draw_objects(
             ObjectKind::Shape { shape, corner } => shape_path(*shape, *corner, rect),
             _ => box_path(bounds, radius.unwrap_or_default()),
         };
-        // A shape's own outline is drawn in place of its form, path by path.
-        let own = object.outline.as_ref().filter(|_| matches!(object.kind, ObjectKind::Shape { .. }));
         if let Some(own) = own {
             draw_own_outline(scene, placed, object, own, bounds);
         } else if let Some(look) = object.shadow {
@@ -1331,7 +1337,13 @@ fn draw_objects(
             scene.stroke(&Stroke::new(f64::from(line.width)), placed, color(line.color), None, &outline);
         }
         if let ObjectKind::Image { file, fit, .. } = &object.kind {
+            if let Some(own) = own {
+                scene.push_clip_layer(Fill::EvenOdd, placed, &filled_path(own, bounds));
+            }
             draw_picture(scene, placed, file, *fit, rect, &outline);
+            if own.is_some() {
+                scene.pop_layer();
+            }
         }
         if let ObjectKind::Web { .. } = &object.kind {
             draw_web(scene, placed, object_web_url(object), rect, &outline);
@@ -1450,6 +1462,9 @@ fn draw_own_outline(scene: &mut Scene, placed: Affine, object: &Object, outline:
     let line = object.stroke.filter(|line| line.width > 0.0);
     let line_width = |path: &OutlinePath| line.filter(|_| path.line).map(|line| f64::from(line.width));
     let filled = |path: &OutlinePath| object.fill.is_some() && path.fill != PathFill::None;
+    // (A picture fills its outline too, and so casts the shadow of all of it.)
+    let picture = matches!(object.kind, ObjectKind::Image { .. });
+    let casts = |path: &OutlinePath| filled(path) || (picture && path.fill != PathFill::None);
     let shadow = object.shadow.filter(|look| shadow_alpha(*look) > 0.0);
     let drawn: Vec<_> = outline.paths().iter().map(|path| (path, own_path(&path.steps, bounds))).collect();
     // Its dashes, or an unbroken line when they would take the scene past its most.
@@ -1499,13 +1514,13 @@ fn draw_own_outline(scene: &mut Scene, placed: Affine, object: &Object, outline:
         for (width, layer_alpha) in shadow_layers(std_dev, alpha, alpha, count).take(count - 1) {
             for (path, drawn, _) in &paths {
                 let round = Stroke::new(width + line_width(path).unwrap_or(0.0)).with_join(Join::Round);
-                if filled(path) || line_width(path).is_some() {
+                if casts(path) || line_width(path).is_some() {
                     scene.stroke(&round, shadowed, ink.multiply_alpha(layer_alpha), None, drawn);
                 }
             }
         }
         for (path, drawn, lined) in &paths {
-            if filled(path) {
+            if casts(path) {
                 scene.fill(Fill::EvenOdd, shadowed, ink, None, drawn);
             }
             if line_width(path).is_some() {
@@ -1529,6 +1544,13 @@ fn draw_own_outline(scene: &mut Scene, placed: Affine, object: &Object, outline:
             draw_line(scene, placed, color(line.color), drawn, lined);
         }
     }
+}
+
+/// What an outline fills, as the one path a picture is cut to. (Where two of its paths lie over
+/// each other is a hole.)
+fn filled_path(outline: &sp_model::Outline, bounds: Rect) -> BezPath {
+    let filled = outline.paths().iter().filter(|path| path.fill != PathFill::None);
+    filled.flat_map(|path| own_path(&path.steps, bounds)).collect()
 }
 
 /// An open line ends where it ends, not half its width further on.
@@ -3513,6 +3535,44 @@ mod tests {
         let (whole, circle) = (curves(ImageMask::None), curves(ImageMask::Circle));
         assert_eq!(whole, 0, "a picture's place is straight lines");
         assert!(circle >= 8, "the circle's fill and clip are curves: {circle}");
+    }
+
+    /// One cut to an outline shows only inside it, not in its holes, and casts its shadow, whatever
+    /// its mask says; one whose outline fills nothing is shown whole.
+    #[test]
+    fn a_picture_is_cut_to_an_outline_of_its_own() {
+        use OutlineStep::{Close, Line, Move};
+        const RED: [u8; 3] = [230, 30, 30];
+        const BLACK: [u8; 3] = [0, 0, 0];
+        let file = "cut-to-an-outline-test.png";
+        crate::show_picture(file, Picture::from_rgba(2, 2, [230, 30, 30, 255].repeat(4)).unwrap());
+        // A triangle with a square hole.
+        let steps = |fill| {
+            let hole = [Move([0.1, 0.4]), Line([0.3, 0.4]), Line([0.3, 0.6]), Line([0.1, 0.6]), Close];
+            let steps = [Move([0.0, 0.0]), Line([1.0, 0.5]), Line([0.0, 1.0]), Close].into_iter().chain(hole).collect();
+            vec![OutlinePath { steps, fill, line: true }]
+        };
+        let picture = |object: &mut Object| {
+            object.fill = None;
+            object.kind = ObjectKind::image(file.to_owned(), None, ImageFit::Stretch);
+            object.kind.set_image_mask(ImageMask::Circle, None);
+        };
+        let at = painted_outline(steps(PathFill::Own), picture);
+        assert_eq!((at(110, 150), at(400, 300)), (RED, RED), "inside, where the circle would not reach");
+        assert_eq!((at(690, 110), at(690, 490), at(220, 300)), (BLACK, BLACK, BLACK), "outside, and its hole");
+        let cast = painted_outline(steps(PathFill::Own), |object| {
+            picture(object);
+            let color = Rgba::rgb(0, 0, 255);
+            object.shadow = Some(sp_model::Shadow { color, opacity: 1.0, angle: 0.0, offset: 700.0, blur: 0.0 });
+        });
+        assert_eq!((cast(400, 300), cast(1100, 300)), (RED, [0, 0, 255]), "its shadow is as it is");
+        assert_eq!((cast(1390, 110), cast(920, 300)), (BLACK, BLACK));
+        let whole = painted_outline(steps(PathFill::None), |object| {
+            picture(object);
+            object.kind.set_image_mask(ImageMask::None, None);
+        });
+        assert_eq!((whole(690, 110), whole(220, 300)), (RED, RED));
+        crate::forget_picture(file);
     }
 
     #[test]

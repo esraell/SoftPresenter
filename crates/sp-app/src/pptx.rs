@@ -1462,6 +1462,45 @@ fn corner_of(geometry: Option<Node>) -> f32 {
     (set.unwrap_or(16_667.0) / 100_000.0).clamp(0.0, f64::from(Shape::CORNER_MOST)) as f32
 }
 
+/// The form of a shape, or of the placeholder it stands in for when it has none itself.
+fn form_of<'a, 'i>(chain: &[Node<'a, 'i>]) -> Option<Node<'a, 'i>> {
+    chain
+        .iter()
+        .find_map(|n| child(*n, "spPr")?.children().find(|c| matches!(c.tag_name().name(), "prstGeom" | "custGeom")))
+}
+
+/// Whether an effect lays colours over all of the shape's picture, which we don't draw.
+fn is_coloured_over(chain: &[Node]) -> bool {
+    let effects = chain.iter().find_map(|n| child(child(*n, "spPr")?, "effectLst"));
+    effects.is_some_and(|effects| child(effects, "fillOverlay").is_some())
+}
+
+/// What a form is drawn as: itself, where it has an outline of its own or by its name, or one of
+/// the editor's shapes. Neither is a form we don't draw.
+fn drawn_as<'a, 'i>(form: Option<Node<'a, 'i>>) -> (Option<Node<'a, 'i>>, Option<Shape>) {
+    let preset = form.and_then(|form| form.attribute("prst")).unwrap_or("rect");
+    // (A star without a number is ours: how the usual one looks was not seen.)
+    let adjusted = |name: &str| form.is_some_and(|form| crate::pptx_outline::is_adjusted(form, name, 50_000.0));
+    let custom = form.filter(|form| match preset {
+        _ if is(*form, "custGeom") => !is_whole_box(*form),
+        "star5" => crate::pptx_outline::is_adjusted(*form, "adj", -1.0),
+        _ => crate::pptx_outline::NAMED.contains(&preset),
+    });
+    let shape = match preset {
+        "rect" | "flowChartProcess" => Some(Shape::Rectangle),
+        "roundRect" => Some(Shape::RoundedRect),
+        "ellipse" | "flowChartConnector" => Some(Shape::Ellipse),
+        // (One with its tip to a side is marked.)
+        "triangle" if !adjusted("adj") => Some(Shape::Triangle),
+        "rtTriangle" => Some(Shape::RightTriangle),
+        "diamond" => Some(Shape::Rhombus),
+        "star5" => Some(Shape::Star),
+        "leftRightArrow" if !adjusted("adj1") && !adjusted("adj2") => Some(Shape::DoubleArrow),
+        _ => None,
+    };
+    (custom, shape.filter(|_| custom.is_none()))
+}
+
 /// The shape a picture is cut to, where the slide has it: a circle, or rounded corners.
 fn cut_to(preset: &str, corner: Option<f32>, frame: SlideRect) -> Option<ImageMask> {
     let square = (frame.w - frame.h).abs() <= frame.w.max(frame.h) * 0.02;
@@ -2504,12 +2543,41 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         let look = self.look(&[shape], false);
         // (Ours is the shadow of the whole box, which one with clear parts doesn't fill.)
         (object.stroke, object.shadow) = (look.stroke, look.shadow.filter(|_| solid));
-        let cut = chain.iter().find_map(|n| child(*n, "spPr").and_then(|p| child(p, "prstGeom")));
-        if let Some(preset) = cut.and_then(|cut| cut.attribute("prst")) {
-            let corner = (preset == "roundRect").then(|| corner_of(cut));
-            object.kind.set_image_mask(cut_to(preset, corner, rect).unwrap_or(ImageMask::None), corner);
+        if !self.cut_picture(&mut object, form_of(&chain), rect, (boxed[2], boxed[3])) {
+            self.flag(t("notices.pptx.picture_not_cut", "a picture isn't cut to its shape"));
         }
+        self.flag_coloured_over(&chain);
         self.put_shadowed(object, look.still);
+    }
+
+    fn flag_coloured_over(&mut self, chain: &[Node]) {
+        if is_coloured_over(chain) {
+            self.flag(t("notices.pptx.picture_colours", "the colours over a picture didn't come in"));
+        }
+    }
+
+    /// Cuts a picture to a form, for a box of this size in the file's own units: to one of the masks
+    /// a picture has, else to an outline. False where it can't be, and the picture stays whole.
+    fn cut_picture(&self, object: &mut Object, form: Option<Node>, frame: SlideRect, size: (f64, f64)) -> bool {
+        let (custom, drawn) = drawn_as(form);
+        let preset = form.and_then(|form| form.attribute("prst")).unwrap_or("rect");
+        let corner = (preset == "roundRect").then(|| corner_of(form));
+        if let Some(mask) = cut_to(preset, corner, frame) {
+            object.kind.set_image_mask(mask, corner);
+            return true;
+        }
+        if drawn == Some(Shape::Rectangle) {
+            return true;
+        }
+        // (One in several parts is filled with the picture part by part, which we don't do.)
+        let parts = |outline: &sp_model::Outline| {
+            outline.paths().iter().filter(|path| path.fill != sp_model::PathFill::None).count()
+        };
+        object.outline = custom
+            .and_then(|form| self.own_outline(form, size))
+            .or_else(|| crate::pptx_outline::of_shape(drawn?))
+            .filter(|outline| parts(outline) == 1);
+        object.outline.is_some()
     }
 
     /// An outline a shape has of its own (`custGeom`) or by its name, for a shape of this size in the file's own
@@ -2627,18 +2695,9 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         let rotation = own_xfrm.map_or(0.0, turn_of);
         let flip_h = own_xfrm.and_then(|x| flag(x, "flipH")) == Some(true);
         let flip_v = own_xfrm.and_then(|x| flag(x, "flipV")) == Some(true);
-        // Its own form, or that of the placeholder it stands in for when it has none itself.
-        let form = chain.iter().find_map(|n| {
-            child(*n, "spPr")?.children().find(|c| matches!(c.tag_name().name(), "prstGeom" | "custGeom"))
-        });
+        let form = form_of(&chain);
         let preset = form.and_then(|form| form.attribute("prst")).unwrap_or("rect");
-        // (A star without a number is ours: how the usual one looks was not seen.)
-        let adjusted = |name: &str| form.is_some_and(|form| crate::pptx_outline::is_adjusted(form, name, 50_000.0));
-        let custom = form.filter(|form| match preset {
-            _ if is(*form, "custGeom") => !is_whole_box(*form),
-            "star5" => crate::pptx_outline::is_adjusted(*form, "adj", -1.0),
-            _ => crate::pptx_outline::NAMED.contains(&preset),
-        });
+        let (custom, drawn) = drawn_as(form);
         let corner = (preset == "roundRect").then(|| corner_of(form));
         let text_box = key.is_some()
             || child(shape, "nvSpPr").and_then(|n| child(n, "cNvSpPr")).and_then(|c| flag(c, "txBox")) == Some(true);
@@ -2660,19 +2719,6 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         }
         let first = self.objects.len();
         let name = name_of(shape);
-        let drawn = match preset {
-            "rect" | "flowChartProcess" => Some(Shape::Rectangle),
-            "roundRect" => Some(Shape::RoundedRect),
-            "ellipse" | "flowChartConnector" => Some(Shape::Ellipse),
-            // (One with its tip to a side is marked.)
-            "triangle" if !adjusted("adj") => Some(Shape::Triangle),
-            "rtTriangle" => Some(Shape::RightTriangle),
-            "diamond" => Some(Shape::Rhombus),
-            "star5" => Some(Shape::Star),
-            "leftRightArrow" if !adjusted("adj1") && !adjusted("adj2") => Some(Shape::DoubleArrow),
-            _ => None,
-        }
-        .filter(|_| custom.is_none());
         let split = |look: &Look| match &look.fill {
             Some(Fill::Solid(c)) => (Some(*c), None),
             Some(Fill::Gradient(from, g)) => (Some(*from), Some(*g)),
@@ -2701,13 +2747,15 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                     filled = true;
                     object.stroke = look.stroke;
                     object.shadow = look.shadow.filter(|_| solid);
-                    let cut = cut_to(preset, corner, frame);
-                    object.kind.set_image_mask(cut.unwrap_or(ImageMask::None), corner);
+                    let cut = self.cut_picture(&mut object, form, frame, (boxed[2], boxed[3]));
+                    self.flag_coloured_over(&chain);
+                    let line = self.line_look(&chain, object.stroke.as_ref());
+                    object.outline = object.outline.take().map(|outline| outline.with_look(line));
                     object.rotation = rotation;
                     object.flip_h = flip_h;
                     object.flip_v = flip_v;
                     self.put_shadowed(object, look.still);
-                    if drawn != Some(Shape::Rectangle) && cut.is_none() {
+                    if !cut {
                         self.flag(t("notices.pptx.shape_not_drawn", "a shape couldn't be drawn"));
                     }
                 }
@@ -5562,6 +5610,51 @@ pub(crate) mod tests {
         // One that can't be worked out stays named.
         let broken = outlined(&place, RED_FILL, "").replace("x=\"100\"", "x=\"nobody\"");
         assert_eq!(check_of(&one_slide(&broken)), ["a shape couldn't be drawn"]);
+    }
+
+    #[test]
+    fn a_picture_is_cut_to_the_form_the_file_gives_it() {
+        let place = xfrm(1000000, 1000000, 2000000, 1000000);
+        let read = |shape: &str| {
+            let deck = frame(
+                &[(String::new(), slide("", "", shape), vec![("rId2", "image", "../media/image1.png")])],
+                vec![("ppt/media/image1.png".to_owned(), picture_bytes())],
+            );
+            let read = read(&deck, "Deck.pptx", 300, &mut numbered_saver(), &on).unwrap();
+            let picture = |o: &&Object| matches!(o.kind, ObjectKind::Image { .. });
+            let object = read.slides[0].objects.iter().find(picture).expect("a picture").clone();
+            (object, read.check.into_iter().flat_map(|(_, said)| said).collect::<Vec<String>>())
+        };
+        let fill = "<a:blip r:embed=\"rId2\"/><a:stretch><a:fillRect/></a:stretch>";
+        let pic = |form: &str| {
+            let head = "<p:nvPicPr><p:cNvPr id=\"4\" name=\"Face\"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>";
+            read(&format!("<p:pic>{head}<p:blipFill>{fill}</p:blipFill><p:spPr>{place}{form}</p:spPr></p:pic>"))
+        };
+        let named = |name: &str| pic(&format!("<a:prstGeom prst=\"{name}\"><a:avLst/></a:prstGeom>"));
+        let steps = |object: &Object| object.outline.as_ref().map(|outline| outline.paths()[0].steps.len());
+        // A form drawn by hand, for a picture and for a shape filled with one.
+        let flag = outlined(&place, &format!("<a:blipFill>{fill}</a:blipFill>"), "");
+        let form = &flag[flag.find("<a:custGeom>").unwrap()..flag.find("<a:blipFill>").unwrap()];
+        for (object, check) in [pic(form), read(&flag)] {
+            assert_eq!((steps(&object), check), (Some(4), vec![]));
+            assert_eq!(object.kind.image_mask(), Some((ImageMask::None, 0.0)));
+        }
+        // By their names: an ellipse that isn't a circle, one of the editor's shapes, one of ours.
+        for (name, long) in [("ellipse", 6), ("diamond", 5), ("hexagon", 7)] {
+            let (object, check) = named(name);
+            assert_eq!((steps(&object), check), (Some(long), vec![]), "{name}");
+        }
+        // A box is not cut, and what we don't draw is said.
+        for (name, said) in [("rect", vec![]), ("cloud", vec!["a picture isn't cut to its shape".to_owned()])] {
+            let (object, check) = named(name);
+            assert_eq!((steps(&object), check), (None, said), "{name}");
+        }
+        let broken = pic(&form.replace("x=\"100\"", "x=\"nobody\""));
+        assert_eq!((steps(&broken.0), broken.1.len()), (None, 1));
+        // One in two parts isn't cut either: each part would hold the whole picture.
+        let path = &form[form.find("<a:path ").unwrap()..form.find("</a:pathLst>").unwrap()];
+        let (twice, check) = pic(&form.replace(path, &path.repeat(2)));
+        assert_eq!((steps(&twice), check.len()), (None, 1));
     }
 
     #[test]

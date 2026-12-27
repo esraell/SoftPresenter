@@ -673,7 +673,26 @@ fn unsaid() -> Vec<Case> {
             "B2a",
             "shape filled with a picture",
             &["OnThePicture"],
-            sp(32, "Filled", &at(), &form("ellipse"), pictured, &plain("OnThePicture")),
+            sp(32, "Filled", &at(), &form("diamond"), pictured, &plain("OnThePicture")),
+            Came::In,
+        )
+        .links(green)
+        .look(|seen| {
+            lost_unless(seen.pictures().iter().any(|(_, c)| *c == GREEN), "the picture in the shape")?;
+            wrong_unless(seen.pictures().iter().any(|(o, _)| o.outline.is_some()), "the picture has its corners")
+        }),
+        Case::new(
+            "B2d",
+            "shape filled with a picture under other colours",
+            &[],
+            sp(
+                32,
+                "Filled",
+                &at(),
+                &form("diamond"),
+                &format!("{pictured}<a:effectLst><a:fillOverlay blend=\"mult\">{RED}</a:fillOverlay></a:effectLst>"),
+                "",
+            ),
             Came::Marked,
         )
         .links(green)
@@ -1003,11 +1022,10 @@ fn looks() -> Vec<Case> {
                 let cut = |o: &Object| matches!(&o.kind, ObjectKind::Image { mask, .. } if *mask != sp_model::ImageMask::None);
                 wrong_unless(seen.pictures().iter().any(|(o, _)| cut(o)), "the picture has its corners")
             }),
-        Case::new("C10d", "picture cut to an oval", &[], picture(24, "rId2", "", &form("ellipse")).replace("cx=\"2000000\"", "cx=\"3000000\""), Came::Wrong)
+        Case::new("C10d", "picture cut to an oval", &[], picture(24, "rId2", "", &form("ellipse")).replace("cx=\"2000000\"", "cx=\"3000000\""), Came::In)
             .links(green)
             .look(|seen| {
-                let cut = |o: &Object| matches!(&o.kind, ObjectKind::Image { mask, .. } if *mask != sp_model::ImageMask::None);
-                wrong_unless(seen.pictures().iter().any(|(o, _)| cut(o)), "the picture has its corners")
+                wrong_unless(seen.pictures().iter().any(|(o, _)| o.outline.is_some()), "the picture has its corners")
             }),
         Case::new("C11", "gradient of three colours", &[], shape_with(three), Came::Wrong)
             .look(|seen| {
@@ -1630,7 +1648,7 @@ const SAID: &[(&str, &str)] = &[
     ("A6b", "embedded sound or video didn't come in"),
     ("B1a", "an equation came in as its picture"),
     ("B1b", "an equation came in as its picture"),
-    ("B2a", "a shape couldn't be drawn"),
+    ("B2d", "the colours over a picture didn't come in"),
     ("B6a", "an embedded object came in as its picture"),
     ("B6b", "something couldn't come in"),
     ("B6c", "something couldn't come in, some words couldn't come in"),

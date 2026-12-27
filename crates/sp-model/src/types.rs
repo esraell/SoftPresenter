@@ -774,7 +774,9 @@ pub struct Object {
     pub stroke: Option<StrokeLook>,
     /// For a shape: the outline it has in place of its own (its `shape`), if it was given one. A
     /// version from before outlines leaves this unread and draws the `shape`, so that is the one
-    /// most like it. An outline that can't be read is none, and the rest of the song opens.
+    /// most like it. For a picture: what it is cut to, in place of its `mask`; such a version
+    /// shows the whole picture. An outline that can't be read is none, and the rest of the song
+    /// opens.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::Outline::lenient")]
     pub outline: Option<crate::Outline>,
     /// A shadow behind the object's box or shape. `None` draws none.
