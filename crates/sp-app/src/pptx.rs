@@ -2808,6 +2808,8 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         // Each run with letters in it: where it starts in the words (counting characters, line
         // breaks included), how long it is, and its look.
         let mut runs: Vec<(usize, usize, Level)> = Vec::new();
+        // The paragraphs without words, with the line break after each, and how high they are.
+        let mut empties: Vec<(std::ops::Range<usize>, f64)> = Vec::new();
         let mut pos = 0usize;
         let (mut dots, mut numbers, mut counted) = (0, 0, 0);
         let mut equations = false;
@@ -2836,6 +2838,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             }
             let mut line = String::new();
             let mut lined: Vec<String> = Vec::new();
+            let start = pos;
             for element in paragraph_parts(paragraph) {
                 match element.tag_name().name() {
                     "r" | "fld" | "m" => {
@@ -2896,22 +2899,16 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                 };
                 spaced += each(level.before) + each(level.after);
                 spaced_n += 1;
+            } else {
+                let mut empty = level;
+                if let Some(end) = child(paragraph, "endParaRPr") {
+                    empty.overlay_run(end, &colours, theme);
+                }
+                empties.push((start..pos, empty.size.unwrap_or(18.0)));
             }
             lines.extend(lined);
         }
         let first = first?;
-        // Blank lines at either end say nothing.
-        while lines.last().is_some_and(|l| l.trim().is_empty()) {
-            lines.pop();
-        }
-        let start = lines.iter().position(|l| !l.trim().is_empty()).unwrap_or(0);
-        let skipped: usize = lines[..start].iter().map(|l| l.chars().count() + 1).sum();
-        let words = lines[start..].join("\n");
-        if !counts.add(|now| &mut now.text, words.len()) {
-            return None;
-        }
-        let dominant = kinds.iter().max_by_key(|(_, n)| *n).map(|(k, _)| k.clone()).unwrap_or_else(|| first.clone());
-
         // The box: insets, anchor and fitting, from the shape or what it inherits.
         let mut inset = [91_440.0, 45_720.0, 91_440.0, 45_720.0];
         let (mut anchor, mut fit, mut scale) = (None, None::<&str>, 1.0);
@@ -2932,6 +2929,17 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                 scale = num(f, "fontScale").map_or(1.0, |s| s / 100_000.0);
             }
         }
+
+        // Empty lines above the words move them down, and those below move them up where the words
+        // stand in the middle or at the bottom. Elsewhere those say nothing.
+        while !matches!(anchor, Some("ctr" | "b")) && lines.last().is_some_and(|l| l.trim().is_empty()) {
+            lines.pop();
+        }
+        let words = lines.join("\n");
+        if !counts.add(|now| &mut now.text, words.len()) {
+            return None;
+        }
+        let dominant = kinds.iter().max_by_key(|(_, n)| *n).map(|(k, _)| k.clone()).unwrap_or_else(|| first.clone());
 
         let size = dominant.size.unwrap_or(18.0) * scale;
         let line_height = match first.line {
@@ -2992,8 +3000,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         };
         let spans: Vec<sp_model::TextSpan> = runs
             .iter()
-            .filter_map(|(from, long, run)| {
-                let from = from.checked_sub(skipped)?;
+            .map(|(from, long, run)| {
                 let run_size = g.points(run.size.unwrap_or(18.0) * scale).max(1.0);
                 let own = sp_model::SpanStyle {
                     font_family: Some(face(run)).filter(|f| *f != face(&dominant)).flatten(),
@@ -3010,8 +3017,13 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                         || (run.gradient != dominant.gradient))
                         .then(|| run.colour.unwrap_or(Rgba::BLACK)),
                 };
-                Some(sp_model::TextSpan::new(from, from + long, own))
+                sp_model::TextSpan::new(*from, from + long, own)
             })
+            .chain(empties.into_iter().filter_map(|(at, size)| {
+                let size = g.points(size * scale).max(1.0);
+                let own = sp_model::SpanStyle { size: Some(size), ..Default::default() };
+                ((size - box_size).abs() > 0.5).then(|| sp_model::TextSpan::new(at.start, at.end, own))
+            }))
             .collect();
         let spans = sp_model::TextSpan::normalize(spans, words.chars().count());
         let mut object = base_object("Text", frame);
@@ -4791,6 +4803,37 @@ pub(crate) mod tests {
         };
         assert_eq!(casts("<p:sp>"), (true, false), "without a fill the words cast it");
         assert_eq!(casts("<p:sp useBgFill=\"1\">"), (false, true));
+    }
+
+    /// They move the words, as high as the file says they are.
+    #[test]
+    fn empty_lines_above_and_below_the_words_are_kept_where_they_move_them() {
+        let words = |anchor: &str, body: &str| {
+            let shape = text_shape("T", "", &xfrm(0, 0, 4000000, 2000000), body);
+            let shape = shape.replace("<a:bodyPr/>", &format!("<a:bodyPr{anchor}/>"));
+            let read = read(&one_slide(&shape), "L.pptx", 300, &mut numbered_saver(), &on).unwrap();
+            let ObjectKind::Text { text, spans, .. } = read.slides[0].objects[1].kind.clone() else {
+                panic!("no words")
+            };
+            let small =
+                spans.iter().map(|span| (span.start, span.end, span.style.size.map(f32::round))).collect::<Vec<_>>();
+            (text, small)
+        };
+        let line = "<a:p><a:r><a:rPr sz=\"3200\"/><a:t>Grace</a:t></a:r></a:p>";
+        let empty = "<a:p><a:endParaRPr sz=\"3200\"/></a:p>";
+        let body = format!("{empty}{line}{empty}{empty}");
+        assert_eq!(words("", &body), ("\nGrace".to_owned(), vec![]));
+        assert_eq!(words(" anchor=\"t\"", &body).0, "\nGrace");
+        assert_eq!(words(" anchor=\"ctr\"", &body).0, "\nGrace\n\n");
+        assert_eq!(words(" anchor=\"b\"", &body).0, "\nGrace\n\n");
+        // A lower one between two lines is as low as that.
+        let low = "<a:p><a:endParaRPr sz=\"1000\"/></a:p>";
+        let size = (10.0 * 12700.0 * 1920.0 / 9144000.0_f32).round();
+        assert_eq!(words("", &format!("{line}{low}{line}")), ("Grace\n\nGrace".to_owned(), vec![(6, 7, Some(size))]));
+        // Without words there is no box of words, however many empty lines.
+        let none = text_shape("T", "", &xfrm(0, 0, 4000000, 2000000), &empty.repeat(3));
+        let read = read(&one_slide(&none), "L.pptx", 300, &mut numbered_saver(), &on).unwrap();
+        assert_eq!(read.slides[0].objects.len(), 1);
     }
 
     #[test]
