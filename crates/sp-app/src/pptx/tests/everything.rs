@@ -689,7 +689,7 @@ fn unsaid() -> Vec<Case> {
             "fill taken from the group",
             &["GroupFillWords"],
             group("", RED, &left_in_group("<a:grpFill/>", "GroupFillWords")),
-            Came::Lost,
+            Came::In,
         )
         .look(|seen| lost_unless(seen.filled(red()), "the shape's fill")),
         Case::new(
@@ -697,10 +697,10 @@ fn unsaid() -> Vec<Case> {
             "shape with a gradient outline",
             &[],
             sp(32, "Outlined", &at(), &form("rect"), &format!("<a:noFill/><a:ln w=\"38100\">{gradient}</a:ln>"), ""),
-            Came::Lost,
+            Came::In,
         )
         .look(|seen| lost_unless(seen.slide.objects.iter().any(|o| o.stroke.is_some()), "the outline")),
-        Case::new("B3c", "line with a gradient", &[], connector(gradient), Came::Lost)
+        Case::new("B3c", "line with a gradient", &[], connector(gradient), Came::In)
             .look(|seen| lost_unless(seen.slide.objects.iter().any(|o| o.name == "Line"), "the line")),
         Case::new("B3d", "plain line", &[], connector(RED), Came::In)
             .look(|seen| lost_unless(seen.slide.objects.iter().any(|o| o.name == "Line"), "the line")),
@@ -731,7 +731,7 @@ fn unsaid() -> Vec<Case> {
             "group turned a quarter",
             &["TurnedGroup"],
             group("rot=\"5400000\"", "", &left_in_group(RED, "TurnedGroup")),
-            Came::Wrong,
+            Came::In,
         )
         .look(|seen| {
             // What was on the left of the group is now at its top, in its middle.
@@ -747,7 +747,7 @@ fn unsaid() -> Vec<Case> {
             "group mirrored",
             &["MirroredGroup"],
             group("flipH=\"1\"", "", &left_in_group(RED, "MirroredGroup")),
-            Came::Wrong,
+            Came::In,
         )
         .look(|seen| {
             let unit = 1920.0 / 9_144_000.0;
@@ -766,7 +766,7 @@ fn unsaid() -> Vec<Case> {
         "background picture of the theme",
         &["OnThemePicture"],
         words(&plain("OnThemePicture")),
-        Came::Marked,
+        Came::In,
     )
     .look(blue_behind);
     plain_link.background = background;
@@ -775,7 +775,7 @@ fn unsaid() -> Vec<Case> {
         "the same, the slide has a picture with the same id",
         &["OnThemeSame"],
         words(&plain("OnThemeSame")),
-        Came::Wrong,
+        Came::In,
     )
     .links(&[("rId1", "image", "../media/green.png")])
     .look(blue_behind);
@@ -796,7 +796,7 @@ fn unsaid() -> Vec<Case> {
         .look(|seen| lost_unless(!seen.pictures().is_empty(), "the ink")),
     );
     all.push(
-        Case::new("B6b", "ink alone", &[], ink.to_owned(), Came::Lost)
+        Case::new("B6b", "ink alone", &[], ink.to_owned(), Came::Marked)
             .links(ink_links)
             .look(|seen| lost_unless(seen.slide.objects.len() > 2, "the ink")),
     );
@@ -809,7 +809,7 @@ fn unsaid() -> Vec<Case> {
             at(),
             plain("FromTheFuture")
         ),
-        Came::Lost,
+        Came::Marked,
     ));
     let mut animated = Case::new(
         "B7",
@@ -817,7 +817,7 @@ fn unsaid() -> Vec<Case> {
         &["ShownFirst", "ShownAfter"],
         text_box(10, 1_500_000, "<a:bodyPr/>", &plain("ShownFirst"))
             + &text_box(11, 1_500_000, "<a:bodyPr/>", &plain("ShownAfter")),
-        Came::Wrong,
+        Came::Marked,
     )
     .look(|_| Err(Wrong("both show at once, on top of each other")));
     animated.after = replaced(10, 11);
@@ -827,7 +827,7 @@ fn unsaid() -> Vec<Case> {
         "words in a box that has no place",
         &["NoPlaceWords"],
         sp(35, "No place", "", &form("rect"), RED, &plain("NoPlaceWords")),
-        Came::Lost,
+        Came::Marked,
     ));
     all.push(
         Case::new(
@@ -837,7 +837,7 @@ fn unsaid() -> Vec<Case> {
             picture(36, "rId2", "", "")
                 .replace(&xfrm(1_000_000, 1_500_000, 2_000_000, 2_000_000), "")
                 .replace("<p:nvPr/>", "<p:nvPr><p:ph type=\"pic\" idx=\"77\"/></p:nvPr>"),
-            Came::Lost,
+            Came::Marked,
         )
         .links(green)
         .look(|seen| lost_unless(!seen.pictures().is_empty(), "the picture")),
@@ -930,7 +930,7 @@ fn looks() -> Vec<Case> {
             });
             wrong_unless(spans > 0, "they are as large and as high as the rest")
         }),
-        Case::new("C4", "words turned by their box (vert)", &["UpwardWords"], text_box(10, 1_500_000, "<a:bodyPr vert=\"vert270\"/>", &plain("UpwardWords")), Came::Wrong)
+        Case::new("C4", "words turned by their box (vert)", &["UpwardWords"], text_box(10, 1_500_000, "<a:bodyPr vert=\"vert270\"/>", &plain("UpwardWords")), Came::In)
             .look(|seen| wrong_unless(seen.with("UpwardWords").is_some_and(|o| o.rotation != 0.0), "the words lie flat")),
         Case::new(
             "C5",
@@ -940,7 +940,7 @@ fn looks() -> Vec<Case> {
             Came::Wrong,
         )
         .look(|seen| wrong_unless(seen.with("ColumnOne").map(|o| o.id) != seen.with("ColumnTwo").map(|o| o.id), "one column")),
-        Case::new("C6", "a tab between words", &["BeforeTab", "AfterTab"], words(&plain("BeforeTab\tAfterTab")), Came::Wrong)
+        Case::new("C6", "a tab between words", &["BeforeTab", "AfterTab"], words(&plain("BeforeTab\tAfterTab")), Came::In)
             .look(|seen| {
                 // A tab itself has no letter in the slide's font: it is drawn as an empty box.
                 let words = seen.words();
@@ -961,7 +961,7 @@ fn looks() -> Vec<Case> {
             .look(|seen| wrong_unless(seen.style("GradientWords").is_some_and(|s| s.gradient.is_some()), "the words are black")),
         Case::new("C9e", "small capitals", &["SmallCapitals"], run("cap=\"small\"", "", "SmallCapitals"), Came::Wrong)
             .look(|seen| wrong_unless(seen.style("SmallCapitals").and_then(|s| s.caps) != Some(Caps::None), "plain letters")),
-        Case::new("C10a", "half see-through picture", &[], picture(24, "rId2", "<a:alphaModFix amt=\"50000\"/>", &form("rect")), Came::Wrong)
+        Case::new("C10a", "half see-through picture", &[], picture(24, "rId2", "<a:alphaModFix amt=\"50000\"/>", &form("rect")), Came::In)
             .links(green)
             .look(|seen| wrong_unless(seen.pictures().iter().any(|(o, _)| o.opacity < 0.9), "the picture is solid")),
         Case::new("C10b", "picture made grey", &[], picture(24, "rId2", "<a:grayscl/>", &form("rect")), Came::Wrong)
@@ -1326,7 +1326,7 @@ fn whole_files() -> Vec<Whole> {
     };
     let sized = |id, word, size| deck(id, word, How { size, ..How::wide() });
     let mut all = vec![
-        of("D1", "strict file", "strict.pptx", zipped(&strict), &["StrictWords"], Came::Lost),
+        of("D1", "strict file", "strict.pptx", zipped(&strict), &["StrictWords"], Came::In),
         of("D2a", "links from the root of the file", "rooted.pptx", zipped(&rooted), &["RootedWords"], Came::In),
         of("D2b", "parts that start with a byte order mark", "bom.pptx", zipped(&marked), &["MarkedOrder"], Came::In),
         of("D2c", "slide written in UTF-16", "utf16.pptx", zipped(&wide_letters), &["WideLetters"], Came::Marked),
@@ -1338,7 +1338,7 @@ fn whole_files() -> Vec<Whole> {
             &["OtherCase"],
             Came::Marked,
         ),
-        of("D4", "file with a password", "locked.pptx", locked, &[], Came::Wrong),
+        of("D4", "file with a password", "locked.pptx", locked, &[], Came::Marked),
         of(
             "D5a",
             "sections",
@@ -1373,7 +1373,7 @@ fn whole_files() -> Vec<Whole> {
                 "<a:p><a:r><a:t>NoteOver</a:t></a:r><a:br/><a:r><a:t>NoteUnder</a:t></a:r></a:p>",
             )),
             &["BrokenNotes"],
-            Came::Wrong,
+            Came::In,
         ),
         of(
             "D5e",
