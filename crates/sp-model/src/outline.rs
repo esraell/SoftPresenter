@@ -130,7 +130,12 @@ impl LineLook {
 pub struct Outline {
     paths: Arc<[OutlinePath]>,
     look: Option<Arc<LineLook>>,
+    /// The fill of the object it is of, only while that is written or read (see [`crate::Object`]).
+    colour: Option<Box<Colour>>,
 }
+
+/// An object's fill and gradient.
+type Colour = (Option<crate::Rgba>, Option<crate::Gradient>);
 
 impl PartialEq for Outline {
     fn eq(&self, other: &Outline) -> bool {
@@ -212,7 +217,17 @@ impl Outline {
                 return None;
             }
         }
-        (!sound.is_empty()).then(|| Outline { paths: sound.into(), look: None })
+        (!sound.is_empty()).then(|| Outline { paths: sound.into(), look: None, colour: None })
+    }
+
+    /// The outline as it is written, with the fill of its object.
+    pub(crate) fn written_with(self, colour: Colour) -> Outline {
+        Outline { colour: Some(Box::new(colour)), ..self }
+    }
+
+    /// The fill it was read with, which is its object's.
+    pub(crate) fn take_colour(&mut self) -> Option<Colour> {
+        self.colour.take().map(|colour| *colour)
     }
 
     /// Reads an object's outline from a file. One that isn't sound, or that only a newer version
@@ -221,7 +236,14 @@ impl Outline {
         let raw = serde_json::Value::deserialize(from)?;
         let paths = raw.get("paths").and_then(serde_json::Value::as_array);
         let outline = paths.and_then(|paths| Outline::sound(paths.iter().map(read_path), |v| v));
-        Ok(outline.map(|outline| outline.with_look(raw.get("look").map(read_look).unwrap_or_default())))
+        let fill = raw.get("fill").and_then(|fill| crate::Rgba::deserialize(fill).ok());
+        let gradient = raw.get("gradient").and_then(|gradient| crate::Gradient::deserialize(gradient).ok());
+        let colour = (fill, gradient.filter(|gradient| gradient.angle.is_finite()));
+        let look = raw.get("look").map(read_look).unwrap_or_default();
+        Ok(outline.map(|outline| Outline {
+            colour: (colour != (None, None)).then(|| Box::new(colour)),
+            ..outline.with_look(look)
+        }))
     }
 }
 
@@ -246,9 +268,14 @@ impl Serialize for Outline {
             paths: Vec<SavedPath>,
             #[serde(skip_serializing_if = "Option::is_none")]
             look: Option<&'a LineLook>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            fill: Option<crate::Rgba>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            gradient: Option<crate::Gradient>,
         }
         let saved = |path: &OutlinePath| SavedPath { path: write_steps(&path.steps), fill: path.fill, line: path.line };
-        Saved { paths: self.paths.iter().map(saved).collect(), look: self.look() }.serialize(into)
+        let (fill, gradient) = self.colour.as_deref().copied().unwrap_or_default();
+        Saved { paths: self.paths.iter().map(saved).collect(), look: self.look(), fill, gradient }.serialize(into)
     }
 }
 
@@ -437,6 +464,50 @@ mod tests {
         let read = read(r#"{"paths":[{"path":"M0 0L1 1","fill":"sparkling","line":"wavy","glow":3}],"future":1}"#);
         assert_eq!(read.outline, Outline::new(vec![path(&[Move([0.0, 0.0]), Line([1.0, 1.0])])]));
         assert_eq!(read.kind, ObjectKind::Shape { shape: Shape::Rectangle, corner: None });
+    }
+
+    /// What a version from before outlines sees of an object, and what comes back.
+    #[test]
+    fn the_fill_of_an_object_with_an_outline_is_written_with_the_outline() {
+        let mut flag = Object::shape(Shape::Rectangle);
+        flag.outline = Outline::new(vec![path(&[Move([0.0, 0.0]), Line([1.0, 0.5]), Line([0.0, 1.0]), Close])]);
+        let (red, blue) = (crate::Rgba::rgb(200, 0, 0), crate::Rgba::rgb(0, 0, 200));
+        let gradient = crate::Gradient { kind: crate::GradientKind::Linear, to: blue, angle: 45.0 };
+        let read = |saved: &serde_json::Value| serde_json::from_value::<Object>(saved.clone()).unwrap();
+        for (fill, gradient) in [(Some(red), Some(gradient)), (Some(red), None), (None, Some(gradient)), (None, None)] {
+            (flag.fill, flag.gradient) = (fill, gradient);
+            let saved = serde_json::to_value(&flag).unwrap();
+            assert!(saved.get("fill").is_none() && saved.get("gradient").is_none(), "{saved}");
+            assert_eq!(saved["outline"].get("fill").is_some(), fill.is_some());
+            let back = read(&saved);
+            assert_eq!(back, flag);
+            assert_eq!(serde_json::to_string(&back).unwrap(), serde_json::to_string(&flag).unwrap(), "the same text");
+        }
+        (flag.fill, flag.gradient) = (Some(red), Some(gradient));
+        let saved = serde_json::to_value(&flag).unwrap();
+        // A fill of its own as well: chosen in the older version, it counts, and alone.
+        let mut chosen = saved.clone();
+        chosen["fill"] = serde_json::to_value(blue).unwrap();
+        let back = read(&chosen);
+        assert_eq!((back.fill, back.gradient, &back.outline), (Some(blue), None, &flag.outline));
+        // A damaged outline leaves no filled box.
+        let mut damaged = saved.clone();
+        damaged["outline"]["paths"] = "none".into();
+        let back = read(&damaged);
+        assert_eq!((back.fill, back.gradient, back.outline), (None, None, None));
+        // A damaged colour is none, and the outline stays.
+        for (field, wrong) in [("fill", "red"), ("gradient", "up")] {
+            let mut damaged = saved.clone();
+            damaged["outline"][field] = wrong.into();
+            let back = read(&damaged);
+            assert_eq!((back.fill.is_some(), back.gradient.is_some()), (field != "fill", field != "gradient"));
+            assert_eq!(back.outline, flag.outline);
+        }
+        // Without an outline a fill is written where it always was.
+        flag.outline = None;
+        let saved = serde_json::to_value(&flag).unwrap();
+        assert!(saved.get("fill").is_some() && saved.get("gradient").is_some());
+        assert_eq!(read(&saved), flag);
     }
 
     #[test]

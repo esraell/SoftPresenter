@@ -1327,6 +1327,39 @@ fn what_was_cleared_in_the_older_version_stays_cleared() {
     assert_eq!(value(&library, SONG), expected, "the links and the round picture only");
 }
 
+/// An outline comes back with the colour written beside it, but not over a colour or another shape
+/// chosen in the older version.
+#[test]
+fn an_outline_comes_back_with_its_colour_but_not_over_what_was_chosen_since() {
+    let library = library("outlined");
+    let mut song = all_filled().swap_remove(0).1;
+    let bar = |song: &mut Value| song.pointer_mut(&format!("{SLIDE}/objects/1")).unwrap().take();
+    let mut was: sp_model::Object = serde_json::from_value(bar(&mut song.clone())).unwrap();
+    was.fill = Some(sp_model::Rgba::rgb(200, 0, 0));
+    song.pointer_mut(SLIDE).unwrap()["objects"][1] = serde_json::to_value(&was).unwrap();
+    let green = json!({"r": 0, "g": 200, "b": 0, "a": 255});
+    let came_back = |change: &dyn Fn(&mut Value)| -> sp_model::Object {
+        put(&library, SONG, &song.to_string());
+        went(&library, "1.2.0", "1.1.0", NOW);
+        let mut older = song.clone();
+        let object = &mut older.pointer_mut(SLIDE).unwrap()["objects"][1];
+        assert!(object.get("fill").is_none(), "the older version sees no fill");
+        object.as_object_mut().unwrap().remove("outline");
+        change(object);
+        put(&library, SONG, &older.to_string());
+        at_start(&library, "1.2.0", Some("1.1.0"), NOW + DAY, &free);
+        serde_json::from_value(bar(&mut value(&library, SONG))).unwrap()
+    };
+    assert_eq!(came_back(&|_| {}), was);
+    let coloured = came_back(&|bar| bar["fill"] = green.clone());
+    assert_eq!((coloured.fill, &coloured.outline), (Some(sp_model::Rgba::rgb(0, 200, 0)), &was.outline));
+    let star = came_back(&|bar| {
+        bar["shape"] = json!("star");
+        bar["fill"] = green.clone();
+    });
+    assert_eq!((star.outline, star.fill), (None, Some(sp_model::Rgba::rgb(0, 200, 0))));
+}
+
 /// Gone back from 1.2 to 1.1, which knows 1.1's own fields: one cleared there stays cleared. And
 /// gone back again from there, to 1.0.2: 1.1 finds the rest of its own, and 1.2 after it clears
 /// nothing and brings nothing of 1.1's back.

@@ -1197,6 +1197,10 @@ impl Added {
             Holder::MediaItem => file == MEDIA && list == "entries" && same("path"),
             Holder::Passage => file == SERVICES && list == "items" && same("lookup") && same("numbering"),
             Holder::HistoryEntry => file == BIBLE_HISTORY && list.is_empty() && same("passage") && same("numbering"),
+            // (An outline stands in for the shape it was given: not for one chosen since.)
+            Holder::Object if self.field == "outline" => {
+                list == "objects" && ["kind", "shape", "corner"].into_iter().all(same)
+            }
             Holder::Object => list == "objects" && same("kind"),
             Holder::ObjectOf(kind) => {
                 list == "objects" && same("kind") && was.get("kind").and_then(Value::as_str) == Some(kind)

@@ -735,7 +735,10 @@ fn is_full(value: &f32) -> bool {
 ///
 /// The theme decides where an object goes and how it looks unless the object says otherwise:
 /// each field here that is `None` means "as the theme has it".
+///
+/// In a file, the fill of one with an outline is written with the outline (see its [`Serialize`]).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
 pub struct Object {
     pub id: Uuid,
     /// The name shown in the editor's object list.
@@ -804,6 +807,36 @@ pub struct Object {
     pub shown_paragraphs: Option<usize>,
     #[serde(flatten)]
     pub kind: ObjectKind,
+}
+
+/// The fill of an object with an outline is written beside the outline, not as the object's own: a
+/// version from before outlines draws the object's whole box, and filled it could cover the slide's
+/// words. There it has its line at the most.
+impl Serialize for Object {
+    fn serialize<S: serde::Serializer>(&self, into: S) -> Result<S::Ok, S::Error> {
+        if self.outline.is_none() || (self.fill.is_none() && self.gradient.is_none()) {
+            return Object::serialize(self, into);
+        }
+        let mut written = self.clone();
+        let colour = (written.fill.take(), written.gradient.take());
+        written.outline = written.outline.map(|outline| outline.written_with(colour));
+        Object::serialize(&written, into)
+    }
+}
+
+/// A fill of its own is the newer hand, one chosen in a version from before outlines, and counts
+/// before the one beside its outline. An outline that can't be read has none to give.
+impl<'de> Deserialize<'de> for Object {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Object, D::Error> {
+        let mut object = Object::deserialize(from)?;
+        if let Some(colour) = object.outline.as_mut().and_then(crate::Outline::take_colour)
+            && object.fill.is_none()
+            && object.gradient.is_none()
+        {
+            (object.fill, object.gradient) = colour;
+        }
+        Ok(object)
+    }
 }
 
 impl Object {
