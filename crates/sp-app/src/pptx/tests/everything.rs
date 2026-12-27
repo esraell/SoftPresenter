@@ -863,6 +863,7 @@ fn looks() -> Vec<Case> {
     let shape_with =
         |look: &str| sp(37, "Look", &xfrm(1_000_000, 1_500_000, 3_000_000, 1_500_000), &form("rect"), look, "");
     let three = "<a:gradFill><a:gsLst><a:gs pos=\"0\"><a:srgbClr val=\"CC2222\"/></a:gs><a:gs pos=\"50000\"><a:srgbClr val=\"22CC22\"/></a:gs><a:gs pos=\"100000\"><a:srgbClr val=\"2222CC\"/></a:gs></a:gsLst><a:lin ang=\"0\" scaled=\"0\"/></a:gradFill>";
+    let two_colours = three.replace("<a:gs pos=\"50000\"><a:srgbClr val=\"22CC22\"/></a:gs>", "");
     let shadow = "<a:effectLst><a:outerShdw blurRad=\"50800\" dist=\"38100\" dir=\"2700000\"><a:srgbClr val=\"000000\"/></a:outerShdw></a:effectLst>";
     let green: &[(&str, &str, &str)] = &[("rId2", "image", "../media/green.png")];
     fn named<'a>(seen: &'a Seen, name: &str) -> Option<&'a Object> {
@@ -956,27 +957,35 @@ fn looks() -> Vec<Case> {
                 let apart = !words.contains("BeforeTabAfterTab");
                 wrong_unless(apart && !words.contains('\t'), "the tab shows as an empty box")
             }),
-        Case::new("C7", "space between letters", &["SpacedLetters"], run("spc=\"600\"", "", "SpacedLetters"), Came::Wrong)
+        Case::new("C7", "space between letters", &["SpacedLetters"], run("spc=\"600\"", "", "SpacedLetters"), Came::In)
             .look(|seen| wrong_unless(seen.style("SpacedLetters").and_then(|s| s.letter_spacing).is_some_and(|s| s > 0.0), "no space between the letters")),
         Case::new("C8", "highlighted words", &["MarkedWords"], run("", "<a:highlight><a:srgbClr val=\"FFFF00\"/></a:highlight>", "MarkedWords"), Came::Wrong)
             .look(|seen| wrong_unless(seen.style("MarkedWords").is_some_and(|s| s.line_fill.is_some()), "no colour behind the words")),
-        Case::new("C9a", "words with a shadow", &["ShadowWords"], run("", shadow, "ShadowWords"), Came::Wrong)
+        Case::new("C9a", "words with a shadow", &["ShadowWords"], run("", shadow, "ShadowWords"), Came::In)
             .look(|seen| wrong_unless(seen.style("ShadowWords").and_then(|s| s.shadow) == Some(true), "no shadow")),
-        Case::new("C9b", "words with an outline", &["OutlineWords"], run("", &format!("<a:ln w=\"12700\">{RED}</a:ln>"), "OutlineWords"), Came::Wrong)
+        Case::new("C9b", "words with an outline", &["OutlineWords"], run("", &format!("<a:ln w=\"12700\">{RED}</a:ln>"), "OutlineWords"), Came::In)
             .look(|seen| wrong_unless(seen.style("OutlineWords").and_then(|s| s.outline_width).is_some_and(|w| w > 0.0), "no outline")),
-        Case::new("C9c", "shape with a shadow", &[], shape_with(&format!("{RED}{shadow}")), Came::Wrong)
+        Case::new("C9c", "shape with a shadow", &[], shape_with(&format!("{RED}{shadow}")), Came::In)
             .look(|seen| wrong_unless(named(seen, "Look").is_some_and(|o| o.shadow.is_some()), "no shadow")),
-        Case::new("C9d", "words in a gradient", &["GradientWords"], run("", three, "GradientWords"), Came::Wrong)
+        Case::new("C9f", "words in a gradient of three colours", &["ThreeColours"], run("", three, "ThreeColours"), Came::Wrong)
+            .look(|_| wrong_unless(false, "the colour in the middle is gone")),
+        Case::new("C9d", "words in a gradient", &["GradientWords"], run("", &two_colours, "GradientWords"), Came::In)
             .look(|seen| wrong_unless(seen.style("GradientWords").is_some_and(|s| s.gradient.is_some()), "the words are black")),
         Case::new("C9e", "small capitals", &["SmallCapitals"], run("cap=\"small\"", "", "SmallCapitals"), Came::Wrong)
-            .look(|seen| wrong_unless(seen.style("SmallCapitals").and_then(|s| s.caps) != Some(Caps::None), "plain letters")),
+            .look(|_| wrong_unless(false, "capitals of the full size")),
         Case::new("C10a", "half see-through picture", &[], picture(24, "rId2", "<a:alphaModFix amt=\"50000\"/>", &form("rect")), Came::In)
             .links(green)
             .look(|seen| wrong_unless(seen.pictures().iter().any(|(o, _)| (o.opacity - 0.5).abs() < 0.01), "the picture isn't half see-through")),
         Case::new("C10b", "picture made grey", &[], picture(24, "rId2", "<a:grayscl/>", &form("rect")), Came::Wrong)
             .links(green)
             .look(|seen| wrong_unless(seen.pictures().iter().any(|(_, [r, g, b])| r == g && g == b), "the picture keeps its colours")),
-        Case::new("C10c", "picture cut to an oval", &[], picture(24, "rId2", "", &form("ellipse")), Came::Wrong)
+        Case::new("C10c", "picture cut to a circle", &[], picture(24, "rId2", "", &form("ellipse")), Came::In)
+            .links(green)
+            .look(|seen| {
+                let cut = |o: &Object| matches!(&o.kind, ObjectKind::Image { mask, .. } if *mask != sp_model::ImageMask::None);
+                wrong_unless(seen.pictures().iter().any(|(o, _)| cut(o)), "the picture has its corners")
+            }),
+        Case::new("C10d", "picture cut to an oval", &[], picture(24, "rId2", "", &form("ellipse")).replace("cx=\"2000000\"", "cx=\"3000000\""), Came::Wrong)
             .links(green)
             .look(|seen| {
                 let cut = |o: &Object| matches!(&o.kind, ObjectKind::Image { mask, .. } if *mask != sp_model::ImageMask::None);

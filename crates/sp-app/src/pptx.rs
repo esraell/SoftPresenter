@@ -31,8 +31,8 @@ use crate::picture_reading::{Bounds, stored_size};
 use roxmltree::{Document, Node, NodeId};
 use sp_model::bounded_zip::{ZipLimits, ZipRefusal};
 use sp_model::{
-    Align, Caps, Gradient, GradientKind, ImageFit, ListStyle, Object, ObjectKind, Rgba, Scaling, Shape, Slide,
-    SlideRect, StrokeLook, TextStyle, VAlign,
+    Align, Caps, Gradient, GradientKind, ImageFit, ImageMask, ListStyle, Object, ObjectKind, Rgba, Scaling, Shadow,
+    Shape, Slide, SlideRect, StrokeLook, TextStyle, VAlign,
 };
 
 /// The largest `.pptx` read.
@@ -531,6 +531,10 @@ impl Colours<'_> {
                     let (h, s) = if is(change, "hueOff") { ((h + turn).rem_euclid(1.0), s) } else { (h, s + v) };
                     colour = from_hsl(h, s.clamp(0.0, 1.0), l, colour.a);
                 }
+                "satMod" => {
+                    let (h, s, l) = to_hsl(colour);
+                    colour = from_hsl(h, (s * v).clamp(0.0, 1.0), l, colour.a);
+                }
                 "alpha" => colour.a = (v.clamp(0.0, 1.0) * 255.0).round() as u8,
                 "tint" => {
                     let mix = |c: u8| (f64::from(c) * v + 255.0 * (1.0 - v)).round() as u8;
@@ -700,18 +704,30 @@ fn repeat(
     };
     let columns: Vec<_> = (0..wide).map(|x| along(x, 0)).collect();
     let rows: Vec<_> = (0..high).map(|y| along(y, 1)).collect();
-    image::RgbaImage::from_fn(wide, high, |x, y| {
-        let ((left, right, over), (top, bottom, down)) = (columns[x as usize], rows[y as usize]);
-        let four = [(left, top), (right, top), (left, bottom), (right, bottom)].map(|(x, y)| one.get_pixel(x, y).0);
-        let mixed: [f32; 4] = std::array::from_fn(|part| {
-            let [a, b, c, d] = four.map(|dot| f32::from(dot[part]));
-            let (above, below) = (a + (b - a) * over, c + (d - c) * over);
-            above + (below - above) * down
-        });
-        let whole = if clear && mixed[3] > 0.0 { 255.0 / mixed[3] } else { 1.0 };
-        let [r, g, b, solid] = mixed;
-        image::Rgba([r * whole, g * whole, b * whole, solid].map(|part| part.round() as u8))
-    })
+    // (Written out dot by dot: it is done two million times for a whole slide.)
+    let dots = one.as_raw();
+    let mut all = Vec::with_capacity(wide as usize * high as usize * 4);
+    for &(top, bottom, down) in &rows {
+        let (top, bottom) = (top as usize * whole[0] as usize, bottom as usize * whole[0] as usize);
+        for &(left, right, over) in &columns {
+            let (left, right) = (left as usize, right as usize);
+            let mut mixed = [0.0_f32; 4];
+            for (part, mixed) in mixed.iter_mut().enumerate() {
+                let at = |place: usize| f32::from(dots[place * 4 + part]);
+                let above = at(top + left) + (at(top + right) - at(top + left)) * over;
+                let below = at(bottom + left) + (at(bottom + right) - at(bottom + left)) * over;
+                *mixed = above + (below - above) * down;
+            }
+            if clear && mixed[3] > 0.0 {
+                let weight = 255.0 / mixed[3];
+                for colour in &mut mixed[..3] {
+                    *colour *= weight;
+                }
+            }
+            all.extend(mixed.map(|part| part.round() as u8));
+        }
+    }
+    image::RgbaImage::from_raw(wide, high, all).unwrap_or_default()
 }
 
 /// All of a picture, as it is.
@@ -795,6 +811,49 @@ struct Level {
     colour: Option<Rgba>,
     font: Option<String>,
     caps: Option<Caps>,
+    /// Room between letters, in points.
+    apart: Option<f64>,
+    /// The line around the letters, if any: its width in EMU and its colour.
+    outline: Option<Option<(f64, Rgba)>>,
+    shadow: Option<Option<Cast>>,
+    /// What `colour` runs to, for words in a gradient.
+    gradient: Option<Gradient>,
+}
+
+/// The longest a shadow falls and blurs, the widest line around letters and the least and most
+/// room between them: what can be set by hand here.
+const MOST_SHADOW: f32 = 200.0;
+const WIDEST_OUTLINE: f32 = 60.0;
+const ROOM_BETWEEN: std::ops::RangeInclusive<f32> = -50.0..=200.0;
+
+/// A shadow as a file gives it, its lengths in EMU.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Cast {
+    colour: Rgba,
+    /// Clockwise from the right, in degrees.
+    turn: f64,
+    away: f64,
+    blur: f64,
+    /// It falls the same way however the shape is turned.
+    still: bool,
+}
+
+/// What an effect list (`effectLst`) casts: `None` when there is no such list, and
+/// `Some(None)` for one without a shadow, which takes away what was inherited.
+fn cast_of(holder: Node, colours: &Colours) -> Option<Option<Cast>> {
+    let list = child(holder, "effectLst")?;
+    Some(child(list, "outerShdw").and_then(|shadow| {
+        let of = |name: &str| num(shadow, name).unwrap_or(0.0);
+        let colour = colours.inside(shadow)?;
+        let (turn, away) = ((of("dir") / 60_000.0).rem_euclid(360.0), of("dist").max(0.0));
+        // (One pressed flat or slanted along the floor is a shape we don't draw.)
+        let whole = |name: &str| num(shadow, name).is_none_or(|share| (50_000.0..=150_000.0).contains(&share));
+        if !whole("sx") || !whole("sy") || of("kx") != 0.0 || of("ky") != 0.0 {
+            return None;
+        }
+        let still = flag(shadow, "rotWithShape") == Some(false);
+        Some(Cast { colour, turn, away, blur: of("blurRad").max(0.0), still })
+    }))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -856,13 +915,31 @@ impl Level {
         }
         if let Some(c) = node.attribute("cap") {
             self.caps = Some(match c {
-                "all" => Caps::AllCaps,
+                // (Small capitals are capitals too, a little smaller.)
+                "all" | "small" => Caps::AllCaps,
                 _ => Caps::None,
             });
         }
+        self.apart = num(node, "spc").map(|hundredths| hundredths / 100.0).or(self.apart);
+        self.shadow = cast_of(node, colours).or(self.shadow);
         for element in node.children().filter(Node::is_element) {
             match element.tag_name().name() {
-                "solidFill" => self.colour = colours.inside(element).or(self.colour),
+                "solidFill" => {
+                    self.colour = colours.inside(element).or(self.colour);
+                    self.gradient = None;
+                }
+                "gradFill" => match read_fill_element(element, colours) {
+                    Some(Fill::Gradient(from, to)) => (self.colour, self.gradient) = (Some(from), Some(to)),
+                    Some(Fill::Solid(colour)) => (self.colour, self.gradient) = (Some(colour), None),
+                    _ => {}
+                },
+                "ln" => {
+                    let width = num(element, "w").unwrap_or(9525.0);
+                    self.outline = Some(match read_fill(element, colours) {
+                        Some(Fill::Solid(colour) | Fill::Gradient(colour, _)) => Some((width, colour)),
+                        _ => None,
+                    });
+                }
                 "latin" => {
                     self.font = match font_in(element) {
                         Some("+mj-lt") => Some(theme.major.clone()),
@@ -1029,6 +1106,16 @@ impl Geometry {
 
     fn points(&self, points: f64) -> f32 {
         self.units(points * EMU_PER_POINT)
+    }
+
+    fn shadow(&self, cast: Cast) -> Shadow {
+        Shadow {
+            color: Rgba { a: 255, ..cast.colour },
+            opacity: f32::from(cast.colour.a) / 255.0,
+            angle: (360.0 - cast.turn).rem_euclid(360.0) as f32,
+            offset: self.units(cast.away).min(MOST_SHADOW),
+            blur: self.units(cast.blur).min(MOST_SHADOW),
+        }
     }
 }
 
@@ -1217,6 +1304,26 @@ fn base_object(name: &str, frame: SlideRect) -> Object {
     Object { name: name.to_owned(), frame: Some(frame), fill: None, ..Object::shape(Shape::Rectangle) }
 }
 
+/// How round a rounded rectangle's corners are, as a share of its shorter side.
+fn corner_of(geometry: Option<Node>) -> f32 {
+    let set = geometry
+        .and_then(|g| child(g, "avLst"))
+        .and_then(|list| children(list, "gd").next())
+        .and_then(|guide| guide.attribute("fmla")?.trim().strip_prefix("val ")?.trim().parse::<f64>().ok())
+        .filter(|share| share.is_finite());
+    (set.unwrap_or(16_667.0) / 100_000.0).clamp(0.0, f64::from(Shape::CORNER_MOST)) as f32
+}
+
+/// The shape a picture is cut to, where the slide has it: a circle, or rounded corners.
+fn cut_to(preset: &str, corner: Option<f32>, frame: SlideRect) -> Option<ImageMask> {
+    let square = (frame.w - frame.h).abs() <= frame.w.max(frame.h) * 0.02;
+    match preset {
+        "ellipse" | "flowChartConnector" if square => Some(ImageMask::Circle),
+        "roundRect" if corner.is_some() => Some(ImageMask::Rounded),
+        _ => None,
+    }
+}
+
 /// A picture kept: its name, and the bytes of its file.
 type Kept = (String, u64);
 /// What was kept of one picture, by the part of it shown (`None` when it can't be kept).
@@ -1242,6 +1349,8 @@ struct SlideCx<'a, 'p> {
     /// How much further than their shape the words of some objects are turned, by the object's
     /// place among `objects`: a mirrored group turns the shapes in it the other way, not these.
     leaning: HashMap<usize, f32>,
+    /// Which of the objects have a shadow that falls the same way however they are turned.
+    still: HashSet<usize>,
     /// The letters of what was read, less those seen in a picture drawn in its stead.
     letters: Letters,
 }
@@ -1268,6 +1377,44 @@ fn style_of(key: &PlaceholderKey) -> Style {
 struct Look {
     fill: Option<Fill>,
     stroke: Option<StrokeLook>,
+    shadow: Option<Shadow>,
+    /// Its shadow falls the same way however it is turned.
+    still: bool,
+}
+
+impl Look {
+    /// The shadow of what it is filled with, as strong as that is solid. What has no fill casts
+    /// none here: ours is that of the whole box.
+    fn shadow_of_fill(&self) -> Option<Shadow> {
+        let solid = match self.fill.as_ref()? {
+            Fill::Solid(colour) => colour.a,
+            Fill::Gradient(from, to) => from.a.min(to.to.a),
+            _ => return None,
+        };
+        let cast = self.shadow.filter(|_| solid > 0)?;
+        Some(Shadow { opacity: cast.opacity * f32::from(solid) / 255.0, ..cast })
+    }
+}
+
+/// Whether a picture's file can have no clear dots: a JPEG, or a PNG that has no room for them.
+fn has_no_clear_dots(bytes: &[u8]) -> bool {
+    if bytes.starts_with(b"\xff\xd8") {
+        return true;
+    }
+    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") || !matches!(bytes.get(25), Some(0 | 2 | 3)) {
+        return false;
+    }
+    // A plain one may still name clear colours, before its data begins.
+    let mut at = 8;
+    for _ in 0..100 {
+        let Some(head) = bytes.get(at..at + 8) else { return false };
+        match &head[4..] {
+            b"tRNS" => return false,
+            b"IDAT" => return true,
+            _ => at += 12 + u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize,
+        }
+    }
+    false
 }
 
 /// What [`frame_kind`] says (or "something"), as a slide's reason to be checked says it, in the
@@ -1563,12 +1710,41 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         }
     }
 
+    /// Puts an object with this look's shadow on the slide.
+    fn put_shadowed(&mut self, object: Object, still: bool) {
+        if still {
+            self.still.insert(self.objects.len());
+        }
+        self.put(object);
+    }
+
+    /// Turns the shadows that fall one way whatever the shape does back to that way. Ours turn
+    /// and are mirrored with their object, which by now stands as it will.
+    fn keep_shadows_still(&mut self) {
+        for (at, object) in self.objects.iter_mut().enumerate() {
+            if !self.still.contains(&at) {
+                continue;
+            }
+            let (turn, over, down) = (object.rotation, object.flip_h, object.flip_v);
+            let set = |cast: &mut Shadow| {
+                let angle = cast.angle + turn;
+                let angle = if over { 180.0 - angle } else { angle };
+                cast.angle = if down { -angle } else { angle }.rem_euclid(360.0);
+            };
+            object.shadow.as_mut().map(set);
+            if let ObjectKind::Text { style, .. } = &mut object.kind {
+                style.shadow_look.as_mut().map(set);
+            }
+        }
+    }
+
     /// Puts an object on the slide.
     fn put(&mut self, object: Object) {
         // (A place that is no number would be saved as nothing, and the whole file refused for it
         // at the next start. One so far away would be none once its group turns it.)
         if object.frame.is_some_and(|f| ![f.x, f.y, f.w, f.h].iter().all(|side| side.abs() <= 1e9)) {
             self.leaning.remove(&self.objects.len());
+            self.still.remove(&self.objects.len());
             self.flag(&could_not_come_in("something"));
             return;
         }
@@ -1742,7 +1918,21 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         read_fill_element(style, &colours).or_else(|| placeholder.map(Fill::Solid))
     }
 
-    /// A shape's fill and line.
+    /// The theme's own style number `idx` (from 1) of a kind: `fillStyleLst`, `lnStyleLst`…
+    fn theme_style<T>(&self, list: &str, idx: f64, read: impl Fn(Node) -> Option<T>) -> Option<T> {
+        // (Few of each: only so many are looked through, as every shape may ask.)
+        let within =
+            |node: Node<'_, '_>, name: &str| node.children().take(MOST_LEVELS).find(|n| is(*n, name)).map(|n| n.id());
+        let theme = self.reader.theme(&self.theme.path)?;
+        let elements = theme.get_node(within(theme.root_element(), "themeElements")?)?;
+        let formats = theme.get_node(within(elements, "fmtScheme")?)?;
+        let list = theme.get_node(within(formats, list)?)?;
+        let at = (idx as usize).checked_sub(1).filter(|at| *at < MOST_LEVELS)?;
+        let style = list.children().take(MOST_LEVELS).filter(Node::is_element).nth(at)?;
+        self.reader.counts.add(|now| &mut now.again, style.descendants().len()).then(|| read(style))?
+    }
+
+    /// A shape's fill, line and shadow.
     fn look(&self, chain: &[Node], uses_style: bool) -> Look {
         let colours = self.colours();
         let fill = chain.iter().filter_map(|n| child(*n, "spPr")).find_map(|p| {
@@ -1752,25 +1942,45 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         let style = chain.first().and_then(|n| child(*n, "style")).filter(|_| uses_style);
         let fill = fill.or_else(|| {
             let reference = child(style?, "fillRef")?;
-            (num(reference, "idx")? > 0.0).then(|| colours.inside(reference).map(Fill::Solid))?
+            let idx = num(reference, "idx").filter(|idx| *idx > 0.0)?;
+            let colour = colours.inside(reference);
+            let own = Colours { placeholder: colour, ..self.colours() };
+            let drawn = self.theme_style("fillStyleLst", idx, |style| read_fill_element(style, &own));
+            // (A picture there is the theme's own, which few have: its colour is taken.)
+            drawn.filter(|fill| !matches!(fill, Fill::Picture(..) | Fill::None)).or(colour.map(Fill::Solid))
         });
         let line = chain.iter().filter_map(|n| child(*n, "spPr")).find_map(|p| child(p, "ln"));
-        let from_style = |wide: f64| {
+        let from_style = |wide: Option<f64>| {
             let reference = child(style?, "lnRef")?;
-            (num(reference, "idx")? > 0.0).then(|| colours.inside(reference).map(|c| (wide, c)))?
+            let idx = num(reference, "idx").filter(|idx| *idx > 0.0)?;
+            let own = || self.theme_style("lnStyleLst", idx, |style| num(style, "w"));
+            colours.inside(reference).map(|colour| (wide.or_else(own).unwrap_or(9525.0), colour))
         };
         let stroke = match line {
             Some(line) => {
-                let width = num(line, "w").unwrap_or(9525.0);
+                let width = num(line, "w");
                 match read_fill(line, &colours) {
-                    Some(Fill::Solid(colour) | Fill::Gradient(colour, _)) => Some((width, colour)),
+                    Some(Fill::Solid(colour) | Fill::Gradient(colour, _)) => Some((width.unwrap_or(9525.0), colour)),
                     Some(_) => None,
                     None => from_style(width),
                 }
             }
-            None => from_style(9525.0),
+            None => from_style(None),
         };
-        Look { fill, stroke: stroke.map(|(w, color)| StrokeLook { width: self.geometry.units(w).max(1.0), color }) }
+        let cast = chain.iter().filter_map(|n| child(*n, "spPr")).find_map(|p| cast_of(p, &colours));
+        let cast = cast.or_else(|| {
+            let reference = child(style?, "effectRef")?;
+            let own = Colours { placeholder: colours.inside(reference), ..self.colours() };
+            self.theme_style("effectStyleLst", num(reference, "idx")?, |style| cast_of(style, &own))
+        });
+        let cast = cast.flatten();
+        let shadow = cast.map(|cast| self.geometry.shadow(cast));
+        Look {
+            fill,
+            stroke: stroke.map(|(w, color)| StrokeLook { width: self.geometry.units(w).max(1.0), color }),
+            shadow,
+            still: cast.is_some_and(|cast| cast.still),
+        }
     }
 
     /// The shapes in a shape tree, in order, put through `place` (a group's change of
@@ -1981,7 +2191,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         let shape = format!("<sp><txBody><bodyPr><normAutofit/></bodyPr>{paragraphs}</txBody></sp>");
         let rect = self.geometry.rect(place.apply(boxed));
         let text = parse(&shape).and_then(|shape| self.text(&[shape.root_element()], None, parts, rect));
-        let Some(mut text) = text else { return false };
+        let Some((mut text, _)) = text else { return false };
         text.name = name;
         self.put(text);
         self.flag(t("notices.pptx.diagram_words", "a diagram came in as its words only"));
@@ -2044,6 +2254,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             return;
         }
         let name = name_of(shape);
+        let solid = path.as_ref().and_then(|p| self.reader.package.media.get(p)).is_some_and(|b| has_no_clear_dots(b));
         let Some(mut object) = path.and_then(|p| self.picture_object(&name, rect, &p, how)) else {
             self.flag(t("notices.pptx.picture_unread", "a picture couldn't be read"));
             return;
@@ -2053,8 +2264,15 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             object.flip_h = flag(own, "flipH") == Some(true);
             object.flip_v = flag(own, "flipV") == Some(true);
         }
-        object.stroke = self.look(&[shape], false).stroke;
-        self.put(object);
+        let look = self.look(&[shape], false);
+        // (Ours is the shadow of the whole box, which one with clear parts doesn't fill.)
+        (object.stroke, object.shadow) = (look.stroke, look.shadow.filter(|_| solid));
+        let cut = chain.iter().find_map(|n| child(*n, "spPr").and_then(|p| child(p, "prstGeom")));
+        if let Some(preset) = cut.and_then(|cut| cut.attribute("prst")) {
+            let corner = (preset == "roundRect").then(|| corner_of(cut));
+            object.kind.set_image_mask(cut_to(preset, corner, rect).unwrap_or(ImageMask::None), corner);
+        }
+        self.put_shadowed(object, look.still);
     }
 
     /// A connector or line: a thin box, turned.
@@ -2107,6 +2325,8 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             .unwrap_or("rect");
         let custom = chain.iter().find_map(|n| child(*n, "spPr").and_then(|p| child(p, "custGeom")));
         let custom = custom.is_some_and(|outline| !is_whole_box(outline));
+        let corner = (preset == "roundRect")
+            .then(|| corner_of(chain.iter().find_map(|n| child(*n, "spPr").and_then(|p| child(p, "prstGeom")))));
         let text_box = key.is_some()
             || child(shape, "nvSpPr").and_then(|n| child(n, "cNvSpPr")).and_then(|c| flag(c, "txBox")) == Some(true);
         let look = self.look(&chain, key.is_none());
@@ -2147,15 +2367,19 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                 })
                 .filter(|_| !own);
             let path = from.map_or(parts.rels, |base| &base.rels).get(id);
+            let solid = path.and_then(|(_, p)| self.reader.package.media.get(p)).is_some_and(|b| has_no_clear_dots(b));
             match path.and_then(|(_, path)| self.picture_object(&name, frame, path, *shown)) {
                 Some(mut object) => {
                     filled = true;
                     object.stroke = look.stroke;
+                    object.shadow = look.shadow.filter(|_| solid);
+                    let cut = cut_to(preset, corner, frame);
+                    object.kind.set_image_mask(cut.unwrap_or(ImageMask::None), corner);
                     object.rotation = rotation;
                     object.flip_h = flip_h;
                     object.flip_v = flip_v;
-                    self.put(object);
-                    if drawn != Some(Shape::Rectangle) {
+                    self.put_shadowed(object, look.still);
+                    if drawn != Some(Shape::Rectangle) && cut.is_none() {
                         self.flag(t("notices.pptx.shape_not_drawn", "a shape couldn't be drawn"));
                     }
                 }
@@ -2174,11 +2398,12 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                     let mut object = base_object(&name, frame);
                     (object.fill, object.gradient) = split(&look);
                     object.stroke = look.stroke;
+                    object.shadow = look.shadow_of_fill();
                     object.rotation = rotation;
                     object.flip_h = flip_h;
                     object.flip_v = flip_v;
-                    object.kind = ObjectKind::Shape { shape: kind, corner: None };
-                    self.put(object);
+                    object.kind = ObjectKind::Shape { shape: kind, corner };
+                    self.put_shadowed(object, look.still);
                 }
                 None => self.flag(t("notices.pptx.shape_not_drawn", "a shape couldn't be drawn")),
             }
@@ -2209,7 +2434,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             let (mx, my) = (words_in.x + words_in.w / 2.0, words_in.y + words_in.h / 2.0);
             SlideRect { x: mx - words_in.h / 2.0, y: my - words_in.w / 2.0, w: words_in.h, h: words_in.w }
         };
-        if let Some(mut text) = self.text(&chain, key.as_ref(), parts, words_in) {
+        if let Some((mut text, words_still)) = self.text(&chain, key.as_ref(), parts, words_in) {
             if let ObjectKind::Text { style, .. } = &mut text.kind
                 && let Some([left, top, right, bottom]) = style.margins
                 && side != 0.0
@@ -2224,8 +2449,9 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                 let mut object = base_object(&name, frame);
                 (object.fill, object.gradient) = (box_fill.take(), box_gradient.take());
                 object.stroke = box_stroke.take();
+                object.shadow = look.shadow_of_fill();
                 (object.rotation, object.flip_h, object.flip_v) = (rotation, flip_h, flip_v);
-                self.put(object);
+                self.put_shadowed(object, look.still);
             }
             text.name = name;
             text.rotation = words_turn;
@@ -2235,7 +2461,20 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             if leaning != 0.0 {
                 self.leaning.insert(self.objects.len(), leaning);
             }
-            self.put(text);
+            let mut still = words_still;
+            if box_fill.is_some() {
+                text.shadow = look.shadow_of_fill();
+                still = if text.shadow.is_some() { look.still } else { words_still };
+            } else if let Some(cast) =
+                look.shadow.filter(|_| look.fill.as_ref().is_none_or(|fill| matches!(fill, Fill::None)))
+                && let ObjectKind::Text { style, .. } = &mut text.kind
+                && style.shadow != Some(true)
+            {
+                // What has no fill casts the shadow of its words.
+                (style.shadow, style.shadow_look) = (Some(true), Some(cast));
+                still = look.still;
+            }
+            self.put_shadowed(text, still);
         }
     }
 
@@ -2246,7 +2485,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         key: Option<&PlaceholderKey>,
         parts: &Parts,
         frame: SlideRect,
-    ) -> Option<Object> {
+    ) -> Option<(Object, bool)> {
         let body = child(chain[0], "txBody")?;
         // The weakest style first: the deck's, the master's for this kind of text, then the
         // master's, layout's and shape's own list styles.
@@ -2272,11 +2511,16 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         }
         let theme = self.theme;
         let colours = Colours { theme, map: &self.map, placeholder: None };
-        let font_ref = key
-            .is_none()
-            .then(|| child(chain[0], "style").and_then(|s| child(s, "fontRef")))
-            .flatten()
-            .and_then(|r| colours.inside(r));
+        let reference = child(chain[0], "style").filter(|_| key.is_none()).and_then(|s| child(s, "fontRef"));
+        let font_ref = reference.and_then(|r| colours.inside(r));
+        // Which of the theme's two typefaces, where the shape's own list names none.
+        let own_face = child(body, "lstStyle").is_some_and(|list| list.descendants().any(|n| is(n, "latin")));
+        let face_ref = match reference.filter(|_| !own_face).and_then(|r| r.attribute("idx")) {
+            Some("major") => Some(&theme.major),
+            Some("minor") => Some(&theme.minor),
+            _ => None,
+        }
+        .filter(|face| !face.is_empty());
 
         let mut lines: Vec<String> = Vec::new();
         let mut levels: [Option<Level>; 9] = Default::default();
@@ -2296,7 +2540,10 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             let at = properties.and_then(|p| num(p, "lvl")).unwrap_or(0.0).clamp(0.0, 8.0) as usize;
             let mut level = levels[at].get_or_insert_with(|| level_from(&containers, at, &colours, theme)).clone();
             if font_ref.is_some() {
-                level.colour = font_ref;
+                (level.colour, level.gradient) = (font_ref, None);
+            }
+            if let Some(face) = face_ref {
+                level.font = Some(face.clone());
             }
             if let Some(properties) = properties {
                 level.overlay_paragraph(properties, &colours, theme);
@@ -2419,8 +2666,14 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             italic: Some(dominant.italic == Some(true)),
             fill: Some(dominant.colour.unwrap_or(Rgba::BLACK)),
             align: Some(first.align.unwrap_or(Align::Left)),
-            outline_width: Some(0.0),
-            shadow: Some(false),
+            // (Half of it lies over the letter there. Ours lies wholly outside.)
+            outline_width: Some(
+                dominant.outline.flatten().map_or(0.0, |(width, _)| (g.units(width) / 2.0).min(WIDEST_OUTLINE)),
+            ),
+            outline_color: dominant.outline.flatten().map(|(_, colour)| colour),
+            shadow: Some(dominant.shadow.flatten().is_some()),
+            shadow_look: dominant.shadow.flatten().map(|cast| g.shadow(cast)),
+            gradient: dominant.gradient,
             valign: Some(match anchor {
                 Some("ctr") => VAlign::Middle,
                 Some("b") => VAlign::Bottom,
@@ -2431,7 +2684,9 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             strike: Some(dominant.strike == Some(true)),
             scaling: Some(if fit == Some("normAutofit") { Scaling::TextDown } else { Scaling::None }),
             line_height: Some(line_height),
-            letter_spacing: Some(0.0),
+            letter_spacing: Some(
+                g.points(dominant.apart.unwrap_or(0.0) * scale).clamp(*ROOM_BETWEEN.start(), *ROOM_BETWEEN.end()),
+            ),
             margins: Some([g.units(inset[0]), g.units(inset[1]), g.units(inset[2]), g.units(inset[3])]),
             list: Some(if counted > 0 && dots * 2 > counted {
                 ListStyle::Bullets
@@ -2465,7 +2720,8 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                         .then_some(run.underline == Some(true)),
                     strike: ((run.strike == Some(true)) != (dominant.strike == Some(true)))
                         .then_some(run.strike == Some(true)),
-                    fill: (run.colour.unwrap_or(Rgba::BLACK) != dominant.colour.unwrap_or(Rgba::BLACK))
+                    fill: (run.colour.unwrap_or(Rgba::BLACK) != dominant.colour.unwrap_or(Rgba::BLACK)
+                        || (run.gradient != dominant.gradient))
                         .then(|| run.colour.unwrap_or(Rgba::BLACK)),
                 };
                 Some(sp_model::TextSpan::new(from, from + long, own))
@@ -2477,13 +2733,13 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         if equations {
             self.flag(t("notices.pptx.equation_plain", "an equation came in as plain letters"));
         }
-        Some(object)
+        Some((object, dominant.shadow.flatten().is_some_and(|cast| cast.still)))
     }
 }
 
 /// What tells one run's look from another's: size, bold, italic, underline, strike, colour,
-/// typeface and capitals.
-type LookKey = (Option<u64>, [Option<bool>; 4], Option<[u8; 4]>, Option<String>, Option<bool>);
+/// typeface, capitals, and what few have.
+type LookKey = (Option<u64>, [Option<bool>; 4], Option<[u8; 4]>, Option<String>, Option<bool>, Option<String>);
 
 impl Level {
     fn look_key(&self) -> LookKey {
@@ -2494,6 +2750,10 @@ impl Level {
             self.colour.map(|c| [c.r, c.g, c.b, c.a]),
             self.font.clone(),
             self.caps.map(|caps| caps == Caps::AllCaps),
+            {
+                let rare = (self.apart.filter(|room| *room != 0.0), self.outline.flatten(), self.shadow.flatten());
+                (rare != (None, None, None) || self.gradient.is_some()).then(|| format!("{rare:?} {:?}", self.gradient))
+            },
         )
     }
 }
@@ -2607,6 +2867,7 @@ fn read_slides(reader: &Reader, most: usize, save: &mut Save<'_>) -> Option<Read
             in_diagram: false,
             group_fill: None,
             leaning: HashMap::new(),
+            still: HashSet::new(),
             letters: Letters::default(),
         };
 
@@ -2636,6 +2897,7 @@ fn read_slides(reader: &Reader, most: usize, save: &mut Save<'_>) -> Option<Read
             cx.shapes(tree, &parts, IDENTITY, true, 0);
             count_words(tree, 1, &mut cx.letters);
         }
+        cx.keep_shadows_still();
         for object in &cx.objects {
             if let ObjectKind::Text { text, .. } = &object.kind {
                 count_letters(text, -1, &mut cx.letters);
@@ -3764,6 +4026,7 @@ pub(crate) mod tests {
     fn a_slide_of_numbers_past_all_reason_can_be_saved_and_read_again() {
         let words = "<a:p><a:r><a:t>Words</a:t></a:r></a:p>";
         let red = "<a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill>";
+        let black = "<a:srgbClr val=\"000000\"/>";
         let place = xfrm(0, 0, 2000000, 800000);
         let turned = place.replace("<a:xfrm>", "<a:xfrm rot=\"1e300\">");
         let form = "<a:prstGeom prst=\"rect\"/>";
@@ -3782,6 +4045,22 @@ pub(crate) mod tests {
         let nested = group_of("", "0", "1e12", "1e-12", &group_of("", "0", "1e12", "1e-12", &over));
         let shapes = [
             text_shape("A", "", &format!("{turned}{form}{red}"), words),
+            text_shape(
+                "R",
+                "",
+                &format!(
+                    "{place}<a:prstGeom prst=\"roundRect\"><a:avLst><a:gd name=\"adj\" fmla=\"val nan\"/></a:avLst></a:prstGeom>{red}"
+                ),
+                "<a:p/>",
+            ),
+            text_shape(
+                "S",
+                "",
+                &format!(
+                    "{place}{form}{red}<a:effectLst><a:outerShdw blurRad=\"1e300\" dist=\"1e12\" dir=\"1e300\">{black}</a:outerShdw></a:effectLst>"
+                ),
+                words,
+            ),
             text_shape("B", "", &format!("{place}{form}{red}<a:ln w=\"1e300\">{red}</a:ln>"), words),
             text_shape("C", "", &format!("{place}{form}{sweep}"), words),
             text_shape("D", "", &place, words)
@@ -3943,6 +4222,242 @@ pub(crate) mod tests {
         assert_eq!(refused(&locked), "Locked.pptx isn't a .pptx file (it isn't a zip).");
         locked.extend("EncryptedPackage".encode_utf16().flat_map(u16::to_le_bytes));
         assert_eq!(refused(&locked), "Locked.pptx has a password. Save a copy without one, then import that.");
+    }
+
+    #[test]
+    fn letters_keep_their_room_their_shadow_their_line_and_their_gradient() {
+        let shadow = "<a:effectLst><a:outerShdw blurRad=\"63500\" dist=\"25400\" dir=\"2700000\"><a:srgbClr val=\"112233\"><a:alpha val=\"40000\"/></a:srgbClr></a:outerShdw></a:effectLst>";
+        let look = format!(
+            "<a:rPr sz=\"2000\" spc=\"300\" cap=\"small\"><a:ln w=\"12700\"><a:solidFill><a:srgbClr val=\"00FF00\"/></a:solidFill></a:ln>\
+             <a:gradFill><a:gsLst><a:gs pos=\"0\"><a:srgbClr val=\"FF0000\"/></a:gs><a:gs pos=\"100000\"><a:srgbClr val=\"0000FF\"/></a:gs></a:gsLst><a:lin ang=\"0\"/></a:gradFill>{shadow}</a:rPr>"
+        );
+        let place = xfrm(0, 0, 4000000, 800000);
+        let rich = text_shape("T", "", &place, &format!("<a:p><a:r>{look}<a:t>Glory</a:t></a:r></a:p>"));
+        let plain = text_shape("T", "", &place, "<a:p><a:r><a:t>Glory</a:t></a:r></a:p>");
+        // A shadow on a box of no fill is its words' own; on a filled one it is the box's.
+        let of_box = text_shape("T", "", &(place.clone() + shadow), "<a:p><a:r><a:t>Glory</a:t></a:r></a:p>");
+        let fill = "<a:solidFill><a:srgbClr val=\"FFFFFF\"/></a:solidFill>";
+        let filled = text_shape("T", "", &(place + fill + shadow), "<a:p><a:r><a:t>Glory</a:t></a:r></a:p>");
+        let deck = one_slide(&(rich + &plain + &of_box + &filled));
+        let read = read(&deck, "Look.pptx", 300, &mut numbered_saver(), &on).unwrap();
+        let [_, rich, plain, of_box, filled, on_it] = &read.slides[0].objects[..] else {
+            panic!("{:?}", read.slides[0].objects)
+        };
+        let point = 1920.0 / 9_144_000.0 * 12_700.0;
+        let near = |a: Option<f32>, points: f32| (a.unwrap() - points * point as f32).abs() < 0.01;
+        let style = text_of(rich).1;
+        assert!(near(style.letter_spacing, 3.0) && near(style.outline_width, 0.5), "{style:?}");
+        assert_eq!((style.outline_color, style.caps), (Some(Rgba::rgb(0, 255, 0)), Some(Caps::AllCaps)));
+        assert_eq!((style.fill, style.gradient.unwrap().to), (Some(Rgba::rgb(255, 0, 0)), Rgba::rgb(0, 0, 255)));
+        let cast = style.shadow_look.unwrap();
+        assert_eq!(
+            (style.shadow, cast.color, cast.angle),
+            (Some(true), Rgba::rgb(0x11, 0x22, 0x33), 315.0),
+            "down and right"
+        );
+        assert!(near(Some(cast.offset), 2.0) && near(Some(cast.blur), 5.0) && (cast.opacity - 0.4).abs() < 0.01);
+        let style = text_of(plain).1;
+        assert_eq!((style.shadow, style.letter_spacing, style.outline_width), (Some(false), Some(0.0), Some(0.0)));
+        assert_eq!((text_of(of_box).1.shadow_look, of_box.shadow), (Some(cast), None));
+        assert_eq!((text_of(on_it).1.shadow, on_it.shadow, filled.shadow), (Some(false), None, Some(cast)));
+    }
+
+    /// The one shape of a slide, with a shadow down and to the right that says `more` of itself.
+    fn cast_by(attrs: &str, look: &str, more: &str) -> Vec<Object> {
+        let cast = format!(
+            "<a:effectLst><a:outerShdw dist=\"25400\" dir=\"2700000\" {more}><a:srgbClr val=\"000000\"/></a:outerShdw></a:effectLst>"
+        );
+        let place = xfrm(0, 0, 2000000, 1000000).replace("<a:xfrm>", &format!("<a:xfrm{attrs}>"));
+        let shape = format!(
+            "<p:sp><p:nvSpPr><p:cNvPr id=\"4\" name=\"S\"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>{place}<a:prstGeom prst=\"rect\"/>{look}{cast}</p:spPr></p:sp>"
+        );
+        let mut read = read(&one_slide(&shape), "S.pptx", 300, &mut numbered_saver(), &on).unwrap();
+        read.slides.remove(0).objects.split_off(1)
+    }
+
+    const RED_FILL: &str = "<a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill>";
+
+    #[test]
+    fn only_what_is_filled_casts_a_shadow_and_no_stronger_than_it_is_solid() {
+        let line = "<a:ln w=\"25400\"><a:solidFill><a:srgbClr val=\"0000FF\"/></a:solidFill></a:ln>";
+        let hollow = cast_by("", &format!("<a:noFill/>{line}"), "");
+        assert!(hollow[0].stroke.is_some() && hollow[0].shadow.is_none(), "it would fill the box with dark");
+        let of = |alpha: &str| {
+            RED_FILL.replace("/></a:solidFill>", &format!("><a:alpha val=\"{alpha}\"/></a:srgbClr></a:solidFill>"))
+        };
+        let strength = |alpha: &str| cast_by("", &of(alpha), "")[0].shadow.map(|cast| cast.opacity);
+        assert!((strength("100000").unwrap() - 1.0).abs() < 0.01 && (strength("50000").unwrap() - 0.5).abs() < 0.01);
+        assert_eq!(strength("0"), None);
+        assert!(cast_by("", RED_FILL, "sy=\"20000\" kx=\"1200000\"")[0].shadow.is_none(), "one along the floor");
+    }
+
+    #[test]
+    fn a_picture_with_clear_parts_casts_no_shadow_and_a_solid_one_does() {
+        let png = |colour: png::ColorType, data: &[u8], clear: Option<&[u8]>| {
+            let mut out = Vec::new();
+            let mut encoder = png::Encoder::new(&mut out, 2, 2);
+            encoder.set_color(colour);
+            encoder.set_depth(png::BitDepth::Eight);
+            if let Some(clear) = clear {
+                encoder.set_trns(clear.to_vec());
+            }
+            encoder.write_header().unwrap().write_image_data(data).unwrap();
+            out
+        };
+        let casts = |bytes: Vec<u8>| {
+            let shadow =
+                "<a:effectLst><a:outerShdw dist=\"25400\"><a:srgbClr val=\"000000\"/></a:outerShdw></a:effectLst>";
+            let picture = format!(
+                "<p:pic><p:nvPicPr><p:cNvPr id=\"6\" name=\"P\"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed=\"rId2\"/></p:blipFill><p:spPr>{}{shadow}</p:spPr></p:pic>",
+                xfrm(0, 0, 1000000, 1000000)
+            );
+            let deck = frame(
+                &[(String::new(), slide("", "", &picture), vec![("rId2", "image", "../media/image1.png")])],
+                vec![("ppt/media/image1.png".to_owned(), bytes)],
+            );
+            let read = read(&deck, "P.pptx", 300, &mut numbered_saver(), &on).unwrap();
+            read.slides[0].objects.iter().any(|object| object.shadow.is_some())
+        };
+        assert!(casts(png(png::ColorType::Rgb, &[200; 12], None)));
+        assert!(!casts(png(png::ColorType::Rgba, &[200; 16], None)));
+        assert!(!casts(png(png::ColorType::Rgb, &[200; 12], Some(&[0, 200, 0, 200, 0, 200]))), "one colour is clear");
+        assert!(!has_no_clear_dots(b"\x89PNG\r\n\x1a\n") && has_no_clear_dots(b"\xff\xd8\xff"));
+    }
+
+    #[test]
+    fn a_shadow_that_stays_falls_the_same_way_on_a_turned_shape() {
+        let angle = |attrs: &str, more: &str| cast_by(attrs, RED_FILL, more)[0].shadow.unwrap().angle;
+        let still = "rotWithShape=\"0\"";
+        assert_eq!((angle("", still), angle(" rot=\"5400000\"", "")), (315.0, 315.0));
+        // Turned a quarter to the right, ours is set a quarter to the left to fall as it did.
+        assert_eq!(angle(" rot=\"5400000\"", still), 45.0);
+        assert_eq!((angle(" flipH=\"1\"", still), angle(" flipV=\"1\"", still)), (225.0, 45.0));
+        // Mirrored first and then turned: 180 less (315 and 90).
+        assert_eq!(angle(" rot=\"5400000\" flipH=\"1\"", still), 135.0);
+    }
+
+    #[test]
+    fn a_shadow_that_stays_does_so_in_a_mirrored_group_and_on_words_down_a_side() {
+        let cast = "<a:effectLst><a:outerShdw dist=\"25400\" dir=\"2700000\" rotWithShape=\"0\"><a:srgbClr val=\"000000\"/></a:outerShdw></a:effectLst>";
+        let look = format!("{}<a:prstGeom prst=\"rect\"/>{RED_FILL}{cast}", xfrm(0, 0, 1000000, 500000));
+        let too_far = group("", "", &text_shape("Far", "", &look, "<a:p/>").replace("x=\"0\"", "x=\"1e11\""))
+            .replace("<a:chExt cx=\"2000000\"", "<a:chExt cx=\"1\"");
+        let plain = text_shape("Plain", "", &look, "<a:p/>");
+        let down = text_shape("Down", "", &look, "<a:p><a:r><a:t>Down</a:t></a:r></a:p>");
+        let down = down.replace("name=\"Down\"/><p:cNvSpPr/>", "name=\"Down\"/><p:cNvSpPr txBox=\"1\"/>");
+        let down = down.replace("<a:bodyPr/>", "<a:bodyPr vert=\"vert\"/>");
+        assert!(down.contains("txBox") && down.contains("vert="));
+        let read = read(
+            &one_slide(&group(" flipH=\"1\"", "", &(too_far + &plain + &down))),
+            "G.pptx",
+            300,
+            &mut numbered_saver(),
+            &on,
+        )
+        .unwrap();
+        let [_, plain, down] = &read.slides[0].objects[..] else { panic!("{:?}", read.slides[0].objects) };
+        assert_eq!((plain.flip_h, plain.shadow.unwrap().angle), (true, 225.0));
+        assert_eq!((down.rotation, down.shadow.unwrap().angle), (90.0, 45.0));
+    }
+
+    #[test]
+    fn a_shape_has_the_typeface_its_style_names() {
+        let face = |idx: &str, own: &str| {
+            let shape = text_shape("T", "", &xfrm(0, 0, 4000000, 800000), "<a:p><a:r><a:t>Glory</a:t></a:r></a:p>");
+            let style = format!("<p:style><a:fontRef idx=\"{idx}\"/></p:style><p:txBody>");
+            let shape = shape.replace("<p:txBody>", &style).replace("<a:bodyPr/>", &format!("<a:bodyPr/>{own}"));
+            let read = read(&one_slide(&shape), "F.pptx", 300, &mut numbered_saver(), &on).unwrap();
+            text_of(&read.slides[0].objects[1]).1.font_family.clone()
+        };
+        assert_eq!((face("major", "").as_deref(), face("minor", "").as_deref()), (Some("Georgia"), Some("Verdana")));
+        let own =
+            "<a:lstStyle><a:lvl1pPr><a:defRPr><a:latin typeface=\"Courier\"/></a:defRPr></a:lvl1pPr></a:lstStyle>";
+        assert_eq!(face("major", own).as_deref(), Some("Courier"));
+    }
+
+    #[test]
+    fn one_letters_own_look_is_not_the_whole_boxes() {
+        let look = "<a:rPr spc=\"600\"><a:effectLst><a:outerShdw><a:srgbClr val=\"000000\"/></a:outerShdw></a:effectLst></a:rPr>";
+        let run = |look: &str, words: &str| format!("<a:r>{look}<a:t>{words}</a:t></a:r>");
+        let style = |runs: String| {
+            let shape = text_shape("T", "", &xfrm(0, 0, 4000000, 800000), &format!("<a:p>{runs}</a:p>"));
+            let read = read(&one_slide(&shape), "L.pptx", 300, &mut numbered_saver(), &on).unwrap();
+            text_of(&read.slides[0].objects[1]).1.clone()
+        };
+        let one = style(run(look, "O") + &run("", "come all ye faithful"));
+        assert_eq!((one.shadow, one.letter_spacing), (Some(false), Some(0.0)));
+        let most = style(run("", "O") + &run(look, "come all ye faithful"));
+        assert!(most.shadow == Some(true) && most.letter_spacing.unwrap() > 1.0, "{most:?}");
+    }
+
+    #[test]
+    fn an_empty_list_of_effects_takes_the_themes_shadow_away_and_style_nought_has_none() {
+        let theme = "<a:fmtScheme name=\"x\"><a:effectStyleLst><a:effectStyle><a:effectLst><a:outerShdw dist=\"12700\"><a:srgbClr val=\"000000\"/></a:outerShdw></a:effectLst></a:effectStyle></a:effectStyleLst>";
+        let casts = |own: &str, idx: &str| {
+            let shape = format!(
+                "<p:sp><p:nvSpPr><p:cNvPr id=\"4\" name=\"S\"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>{}<a:prstGeom prst=\"rect\"/>{RED_FILL}{own}</p:spPr>\
+                 <p:style><a:effectRef idx=\"{idx}\"><a:srgbClr val=\"000000\"/></a:effectRef></p:style></p:sp>",
+                xfrm(0, 0, 1000000, 1000000)
+            );
+            let deck = one_slide(&shape);
+            let had = unzip_all(&deck).into_iter().find(|(name, _)| name == "ppt/theme/theme1.xml").unwrap().1;
+            let had = String::from_utf8(had).unwrap();
+            assert!(had.contains("<a:fmtScheme name=\"x\">"));
+            let deck = with_part(&deck, "ppt/theme/theme1.xml", &had.replace("<a:fmtScheme name=\"x\">", theme));
+            read(&deck, "E.pptx", 300, &mut numbered_saver(), &on).unwrap().slides[0].objects[1].shadow.is_some()
+        };
+        assert!(casts("", "1"));
+        assert!(!casts("<a:effectLst/>", "1") && !casts("", "0") && !casts("", "9"));
+    }
+
+    #[test]
+    fn a_shape_takes_its_look_from_the_themes_own_styles_and_keeps_its_corners() {
+        let shape = |preset: &str, more: &str| {
+            format!(
+                "<p:sp><p:nvSpPr><p:cNvPr id=\"4\" name=\"S\"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>{}{preset}</p:spPr>\
+                 <p:style><a:lnRef idx=\"2\"><a:srgbClr val=\"00FF00\"/></a:lnRef><a:fillRef idx=\"2\"><a:srgbClr val=\"800000\"/></a:fillRef>\
+                 <a:effectRef idx=\"1\"><a:srgbClr val=\"000000\"/></a:effectRef></p:style>{more}</p:sp>",
+                xfrm(0, 0, 1000000, 1000000)
+            )
+        };
+        let picture = |preset: &str| {
+            format!(
+                "<p:pic><p:nvPicPr><p:cNvPr id=\"6\" name=\"P\"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed=\"rId2\"/></p:blipFill><p:spPr>{}{preset}</p:spPr></p:pic>",
+                xfrm(0, 0, 1000000, 1000000)
+            )
+        };
+        let round =
+            "<a:prstGeom prst=\"roundRect\"><a:avLst><a:gd name=\"adj\" fmla=\"val 25000\"/></a:avLst></a:prstGeom>";
+        let shapes = shape("<a:prstGeom prst=\"roundRect\"/>", "")
+            + &shape(round, "")
+            + &picture(round)
+            + &picture("<a:prstGeom prst=\"ellipse\"/>");
+        let deck = frame(
+            &[(String::new(), slide("", "", &shapes), vec![("rId2", "image", "../media/image1.png")])],
+            vec![("ppt/media/image1.png".to_owned(), picture_bytes())],
+        );
+        let styles = "<a:fmtScheme name=\"x\"><a:fillStyleLst><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill>\
+             <a:gradFill><a:gsLst><a:gs pos=\"0\"><a:schemeClr val=\"phClr\"/></a:gs><a:gs pos=\"100000\"><a:schemeClr val=\"phClr\"><a:lumMod val=\"50000\"/></a:schemeClr></a:gs></a:gsLst></a:gradFill></a:fillStyleLst>\
+             <a:lnStyleLst><a:ln w=\"6350\"/><a:ln w=\"25400\"/></a:lnStyleLst><a:effectStyleLst><a:effectStyle><a:effectLst>\
+             <a:outerShdw dist=\"12700\" dir=\"5400000\"><a:schemeClr val=\"phClr\"/></a:outerShdw></a:effectLst></a:effectStyle></a:effectStyleLst>";
+        let theme = unzip_all(&deck).into_iter().find(|(name, _)| name == "ppt/theme/theme1.xml").unwrap().1;
+        let theme = String::from_utf8(theme).unwrap().replace("<a:fmtScheme name=\"x\">", styles);
+        let read =
+            read(&with_part(&deck, "ppt/theme/theme1.xml", &theme), "S.pptx", 300, &mut numbered_saver(), &on).unwrap();
+        let [_, usual, set, rounded, circle] = &read.slides[0].objects[..] else {
+            panic!("{:?}", read.slides[0].objects)
+        };
+        assert_eq!((usual.fill, usual.gradient.unwrap().to), (Some(Rgba::rgb(128, 0, 0)), Rgba::rgb(64, 0, 0)));
+        assert!(
+            (usual.stroke.unwrap().width - 25_400.0 * 1920.0 / 9_144_000.0).abs() < 0.01,
+            "the theme's second line"
+        );
+        assert_eq!(usual.shadow.map(|cast| cast.angle), Some(270.0), "straight down");
+        let corner =
+            |object: &Object| object.kind.corner().or(object.kind.image_mask().map(|(_, corner)| corner)).unwrap();
+        assert!((corner(usual) - 0.16667).abs() < 0.0001 && corner(set) == 0.25 && corner(rounded) == 0.25);
+        assert_eq!(rounded.kind.image_mask().unwrap().0, ImageMask::Rounded);
+        assert_eq!(circle.kind.image_mask().unwrap().0, ImageMask::Circle);
     }
 
     #[test]
