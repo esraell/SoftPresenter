@@ -42,6 +42,16 @@ impl Handle {
         Handle::Left,
     ];
 
+    /// The handles a frame has. A line lies in a box of no height: it has one at each end, which make
+    /// it longer or shorter, and its middle is there to move it by.
+    pub fn of(frame: SlideRect) -> impl Iterator<Item = Handle> {
+        let (flat, thin) = (frame.h <= 0.0, frame.w <= 0.0);
+        Handle::ALL.into_iter().filter(move |handle| {
+            !(flat && (handle.moves_top() || handle.moves_bottom()))
+                && !(thin && (handle.moves_left() || handle.moves_right()))
+        })
+    }
+
     /// Where the handle sits on a frame, in slide units.
     pub fn position(self, frame: SlideRect) -> (f32, f32) {
         let (left, right, mid_x) = (frame.x, frame.x + frame.w, frame.x + frame.w / 2.0);
@@ -83,10 +93,7 @@ pub fn handle_at(frame: SlideRect, point: (f32, f32), reach: f32) -> Option<Hand
         let (x, y) = handle.position(frame);
         (point.0 - x).abs().max((point.1 - y).abs())
     };
-    Handle::ALL
-        .into_iter()
-        .filter(|handle| distance(handle) <= reach)
-        .min_by(|a, b| distance(a).total_cmp(&distance(b)))
+    Handle::of(frame).filter(|handle| distance(handle) <= reach).min_by(|a, b| distance(a).total_cmp(&distance(b)))
 }
 
 /// A frame moved by a distance.
@@ -145,16 +152,28 @@ fn is_text(object: &Object) -> bool {
     matches!(object.kind, ObjectKind::Text { .. }) && !object.is_linked_text()
 }
 
-/// The topmost object under a point, in slide units.
-pub fn object_at(slide: &Slide, theme: &Theme, point: (f32, f32)) -> Option<Uuid> {
-    // Clicks pass through objects that are hidden or locked to whatever is behind them.
-    slide
-        .objects
-        .iter()
-        .rev()
-        .filter(|o| !o.hidden && !o.locked)
-        .find(|o| contains(object_frame(slide, o, theme), o.rotation, point))
-        .map(|o| o.id)
+/// The topmost object under a point, in slide units, or where there is none, the topmost within
+/// `reach` of it: a thin line is hard to hit.
+pub fn object_at(slide: &Slide, theme: &Theme, point: (f32, f32), reach: f32) -> Option<Uuid> {
+    let hit = |reach: f32| {
+        // Clicks pass through objects that are hidden or locked to whatever is behind them.
+        let there = slide.objects.iter().rev().filter(|o| !o.hidden && !o.locked);
+        there
+            .map(|o| {
+                let frame = object_frame(slide, o, theme);
+                // A line in a box of no height (or width) is as thick as it is drawn.
+                let line = if frame.w <= 0.0 || frame.h <= 0.0 { o.stroke.map_or(0.0, |line| line.width) } else { 0.0 };
+                (o, grown(frame, reach + line / 2.0))
+            })
+            .find(|(o, frame)| contains(*frame, o.rotation, point))
+            .map(|(o, _)| o.id)
+    };
+    hit(0.0).or_else(|| hit(reach))
+}
+
+/// A frame larger by this much on every side.
+fn grown(frame: SlideRect, by: f32) -> SlideRect {
+    SlideRect { x: frame.x - by, y: frame.y - by, w: frame.w + 2.0 * by, h: frame.h + 2.0 * by }
 }
 
 /// A line across the slide that a dragged object is lined up with.
@@ -1474,8 +1493,9 @@ impl EditDraft {
                 object.frame = Some(SlideRect {
                     x: frame.x + moved_by.0,
                     y: frame.y + moved_by.1,
-                    w: (frame.w + moved_by.2).max(MIN_SIDE),
-                    h: (frame.h + moved_by.3).max(MIN_SIDE),
+                    // (A line is thinner, and stays so while it is moved.)
+                    w: (frame.w + moved_by.2).max(MIN_SIDE.min(frame.w)),
+                    h: (frame.h + moved_by.3).max(MIN_SIDE.min(frame.h)),
                 });
             }
             if let (Some(look_before), Some(look_after)) = (&look_before, &look_after)
@@ -1838,7 +1858,8 @@ impl EditDraft {
                 return;
             }
         }
-        let hit = object_at(&self.slide, theme, point);
+        // (A handle is there to be caught, an object also to be clicked beside.)
+        let hit = object_at(&self.slide, theme, point, handle_reach / 2.0);
         // A press on empty slide starts dragging out a rectangle. With Shift or Command held
         // what is already selected is kept, and the rectangle adds to it.
         if hit.is_none() {
@@ -2579,6 +2600,64 @@ mod tests {
         assert_eq!(handle_at(F, (300.0, 350.0), 6.0), None);
     }
 
+    /// A dashed line, or one with an arrowhead, is an outline in a box of no height.
+    #[test]
+    fn a_line_in_a_box_of_no_height_is_clicked_moved_and_made_longer() {
+        use sp_model::{Outline, OutlinePath, OutlineStep, PathFill, StrokeLook};
+        let theme = Theme::builtin();
+        let flat = |turned: f32| {
+            let mut d = draft();
+            let mut line = Object::shape(sp_model::Shape::Rectangle);
+            let steps = vec![OutlineStep::Move([0.0, 0.0]), OutlineStep::Line([1.0, 0.0])];
+            line.outline = Outline::new(vec![OutlinePath { steps, fill: PathFill::None, line: true }]);
+            line.fill = None;
+            line.stroke = Some(StrokeLook { width: 6.0, color: sp_model::Rgba::WHITE });
+            line.frame = Some(SlideRect { x: 400.0, y: 1000.0, w: 400.0, h: 0.0 });
+            line.rotation = turned;
+            let id = line.id;
+            d.slide.objects = vec![line];
+            (d, id)
+        };
+        let (mut d, id) = flat(0.0);
+        assert_eq!(object_at(&d.slide, &theme, (600.0, 1002.0), 0.0), Some(id), "on it, as thick as it is drawn");
+        assert_eq!(object_at(&d.slide, &theme, (600.0, 1006.0), 0.0), None);
+        assert_eq!(object_at(&d.slide, &theme, (600.0, 1006.0), 5.0), Some(id), "beside it");
+        // Beside it, but on a box behind it: the box.
+        let mut behind = Object::shape(sp_model::Shape::Rectangle);
+        behind.frame = Some(SlideRect { x: 0.0, y: 900.0, w: 1000.0, h: 180.0 });
+        let box_id = behind.id;
+        d.slide.objects.insert(0, behind);
+        assert_eq!(object_at(&d.slide, &theme, (600.0, 1006.0), 5.0), Some(box_id));
+        assert_eq!(object_at(&d.slide, &theme, (600.0, 1002.0), 5.0), Some(id));
+        d.slide.objects.remove(0);
+        // Turned upright.
+        let (upright, id) = flat(90.0);
+        assert_eq!(object_at(&upright.slide, &theme, (602.0, 1150.0), 0.0), Some(id));
+        assert_eq!(object_at(&upright.slide, &theme, (602.0, 1250.0), 0.0), None);
+
+        let frame = |d: &EditDraft| d.slide.objects[0].frame.unwrap();
+        // Dragged by its middle it moves, also when it is selected; it stays flat.
+        for _ in 0..2 {
+            let y = frame(&d).y;
+            d.press(&theme, (600.0, y), 10.0, false);
+            assert!(matches!(d.drag, Some(Drag::Move { .. })), "{:?}", d.drag);
+            d.drag_to((600.0, y + 30.0), false, false);
+            d.release();
+            assert_eq!(frame(&d), SlideRect { x: 400.0, y: y + 30.0, w: 400.0, h: 0.0 });
+        }
+        // By an end it gets longer, with its shape kept or not, and snapping to lines or not.
+        for (keep, snap) in [(false, false), (true, false), (true, true)] {
+            let from = frame(&d);
+            d.press(&theme, (from.x + from.w, from.y), 10.0, false);
+            assert!(matches!(d.drag, Some(Drag::Resize { handle: Handle::Right, .. })), "{:?}", d.drag);
+            d.drag_to((from.x + from.w + 37.0, from.y + 50.0), keep, snap);
+            d.release();
+            let now = frame(&d);
+            assert_eq!((now.x, now.y, now.h), (from.x, from.y, 0.0));
+            assert!(now.w > from.w && now.w.is_finite());
+        }
+    }
+
     #[test]
     fn a_press_just_outside_a_selected_box_on_its_handle_resizes_it() {
         let mut d = draft();
@@ -3162,11 +3241,11 @@ mod tests {
         let mut d = draft();
         let theme = Theme::builtin();
         let (main, translation) = (d.slide.objects[0].id, d.slide.objects[1].id);
-        assert_eq!(object_at(&d.slide, &theme, (960.0, 300.0)), Some(main));
+        assert_eq!(object_at(&d.slide, &theme, (960.0, 300.0), 0.0), Some(main));
         d.slide.objects[0].locked = true;
-        assert_eq!(object_at(&d.slide, &theme, (960.0, 300.0)), None);
+        assert_eq!(object_at(&d.slide, &theme, (960.0, 300.0), 0.0), None);
         d.slide.objects[1].hidden = true;
-        assert_eq!(object_at(&d.slide, &theme, (960.0, 700.0)), None);
+        assert_eq!(object_at(&d.slide, &theme, (960.0, 700.0), 0.0), None);
         let _ = translation;
     }
 
@@ -3196,12 +3275,12 @@ mod tests {
         let mut d = draft();
         let main = d.slide.objects[0].id;
         let translation = d.slide.objects[1].id;
-        assert_eq!(object_at(&d.slide, &theme, (960.0, 300.0)), Some(main));
-        assert_eq!(object_at(&d.slide, &theme, (960.0, 700.0)), Some(translation));
-        assert_eq!(object_at(&d.slide, &theme, (5.0, 5.0)), None);
+        assert_eq!(object_at(&d.slide, &theme, (960.0, 300.0), 0.0), Some(main));
+        assert_eq!(object_at(&d.slide, &theme, (960.0, 700.0), 0.0), Some(translation));
+        assert_eq!(object_at(&d.slide, &theme, (5.0, 5.0), 0.0), None);
         // Where two overlap, the one drawn last is on top.
         d.slide.objects[1].frame = Some(SlideRect { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 });
-        assert_eq!(object_at(&d.slide, &theme, (960.0, 300.0)), Some(translation));
+        assert_eq!(object_at(&d.slide, &theme, (960.0, 300.0), 0.0), Some(translation));
     }
 
     #[test]

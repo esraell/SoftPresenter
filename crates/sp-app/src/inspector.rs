@@ -2579,6 +2579,8 @@ fn box_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
         let lock_wide = 12.0;
         let each = mini_width(room - lock_wide - BETWEEN, 4);
         let shape = frame.w / frame.h.max(1.0);
+        // A line is thinner than a box may be made, and showing its measures mustn't change them.
+        let (least_w, least_h) = (MIN_SIDE.min(frame.w), MIN_SIDE.min(frame.h));
         mini_named(
             ui,
             (
@@ -2611,7 +2613,7 @@ fn box_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
             (each, t("quickhelp.inspector.width", "How wide the box is, in the slide\u{2019}s pixels.")),
             &wide,
             &mut edited.w,
-            |d| d.range(MIN_SIDE..=10_000.0),
+            |d| d.range(least_w..=10_000.0),
         );
         let lock = ui
             .add_sized(
@@ -2628,9 +2630,9 @@ fn box_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
             (each, t("quickhelp.inspector.height", "How tall the box is, in the slide\u{2019}s pixels.")),
             &high,
             &mut edited.h,
-            |d| d.range(MIN_SIDE..=10_000.0),
+            |d| d.range(least_h..=10_000.0),
         );
-        if *lock_shape {
+        if *lock_shape && frame.w > 0.0 && frame.h > 0.0 {
             if edited.w != frame.w {
                 edited.h = (edited.w / shape).max(MIN_SIDE);
             } else if edited.h != frame.h {

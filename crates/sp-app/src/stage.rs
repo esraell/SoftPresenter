@@ -1691,7 +1691,7 @@ Band: clock=TIME/None | timer=Some("TIMER")/None | stage-message=Some("Wrap up")
         );
         let place = object(&layout, CLOCK).frame.unwrap();
         draft.slide.objects.iter_mut().find(|o| o.id == clock).unwrap().locked = true;
-        assert_ne!(crate::editor::object_at(&draft.slide, &theme, (place.x + 5.0, place.y + 5.0)), Some(clock));
+        assert_ne!(crate::editor::object_at(&draft.slide, &theme, (place.x + 5.0, place.y + 5.0), 0.0), Some(clock));
         // Deleting every clock takes its box too, so an older version shows none either.
         draft.slide.objects.retain(|o| o.role != Some(Role(CLOCK.to_owned())));
         let layout = with_slide(&layout, &draft.slide);

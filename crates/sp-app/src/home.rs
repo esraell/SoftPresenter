@@ -7248,7 +7248,7 @@ fn edit_view(
                 // it), so what the menu does is done to what was clicked, not to the slide or
                 // template behind it.
                 if response.secondary_clicked() {
-                    let hit = crate::editor::object_at(&draft.slide, theme, point);
+                    let hit = crate::editor::object_at(&draft.slide, theme, point, HANDLE_REACH / 2.0 / scale);
                     if !hit.is_some_and(|id| draft.is_selected(id)) {
                         draft.select_only(hit);
                     }
@@ -7359,7 +7359,7 @@ fn edit_view(
                 }
                 ui.painter().add(egui::Shape::closed_line(corners, stroke));
                 if selected && draft.also.is_empty() && object.rotation == 0.0 && draft.typing != Some(object.id) {
-                    for handle in crate::editor::Handle::ALL {
+                    for handle in crate::editor::Handle::of(frame) {
                         let (x, y) = handle.position(frame);
                         let at = slide.min + vec2(x, y) * scale;
                         let knob = Rect::from_center_size(at, vec2(HANDLE * 2.0, HANDLE * 2.0));
