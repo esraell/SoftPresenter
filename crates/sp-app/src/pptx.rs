@@ -2428,7 +2428,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         self.put_shadowed(object, look.still);
     }
 
-    /// An outline a shape has of its own (`custGeom`), for a shape of this size in the file's own
+    /// An outline a shape has of its own (`custGeom`) or by its name, for a shape of this size in the file's own
     /// units. `None` when it can't be drawn, or the slide or the deck has had too many.
     fn own_outline(&self, form: Node, size: (f64, f64)) -> Option<sp_model::Outline> {
         let counts = self.reader.counts;
@@ -2437,7 +2437,8 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         if !counts.add(|now| &mut now.again, form.descendants().len() + FORMULA_NODES * formulas) {
             return None;
         }
-        let outline = crate::pptx_outline::custom(form, size)?;
+        let read = if is(form, "custGeom") { crate::pptx_outline::custom } else { crate::pptx_outline::named };
+        let outline = read(form, size)?;
         let steps: usize = outline.paths().iter().map(|path| path.steps.len() + PATH_STEPS).sum();
         let (on_slide, in_deck) = (self.steps.get() + steps, counts.now.get().steps + steps);
         if on_slide > MOST_SLIDE_STEPS || in_deck > counts.most.steps {
@@ -2538,7 +2539,9 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             child(*n, "spPr")?.children().find(|c| matches!(c.tag_name().name(), "prstGeom" | "custGeom"))
         });
         let preset = form.and_then(|form| form.attribute("prst")).unwrap_or("rect");
-        let custom = form.filter(|form| is(*form, "custGeom") && !is_whole_box(*form));
+        let custom = form.filter(|form| {
+            if is(*form, "custGeom") { !is_whole_box(*form) } else { crate::pptx_outline::NAMED.contains(&preset) }
+        });
         let corner = (preset == "roundRect").then(|| corner_of(form));
         let text_box = key.is_some()
             || child(shape, "nvSpPr").and_then(|n| child(n, "cNvSpPr")).and_then(|c| flag(c, "txBox")) == Some(true);
@@ -2565,7 +2568,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             "triangle" => Some(Shape::Triangle),
             "rtTriangle" => Some(Shape::RightTriangle),
             "diamond" => Some(Shape::Rhombus),
-            "pentagon" | "hexagon" | "octagon" => Some(Shape::Polygon),
+            "pentagon" => Some(Shape::Polygon),
             "star5" => Some(Shape::Star),
             "rightArrow" => Some(Shape::Arrow),
             "leftRightArrow" => Some(Shape::DoubleArrow),
@@ -5345,6 +5348,31 @@ pub(crate) mod tests {
             read_counted(&one_slide(&shape), MOST, &on).1.again
         };
         assert_eq!(again(200) - again(100), 100 * (1 + FORMULA_NODES));
+    }
+
+    /// The named shapes we have an outline for, as they stand, turned and mirrored.
+    #[test]
+    fn named_shapes_are_drawn_turned_and_mirrored() {
+        let set = |values: &[(&str, i64)]| -> String {
+            values.iter().map(|(name, value)| format!("<a:gd fmla=\"val {value}\" name=\"{name}\"/>")).collect()
+        };
+        for (form, values) in [("hexagon", String::new()), ("octagon", set(&[("adj", 40_000)]))] {
+            let come = |more: &str| {
+                let place = xfrm(1000000, 1000000, 2000000, 2000000).replace("<a:xfrm>", &format!("<a:xfrm {more}>"));
+                let shape = format!(
+                    "<p:sp><p:nvSpPr><p:cNvPr id=\"4\" name=\"Flag\"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>{place}\
+                     <a:prstGeom prst=\"{form}\"><a:avLst>{values}</a:avLst></a:prstGeom>{RED_FILL}</p:spPr></p:sp>"
+                );
+                let read = read_counted(&one_slide(&shape), MOST, &on).0.unwrap();
+                assert!(read.check.is_empty(), "{form}: {:?}", read.check);
+                let [flag] = all_outlined(&read)[..] else { panic!("{form}") };
+                flag.clone()
+            };
+            let (plain, turned, mirrored) = (come(""), come("rot=\"5400000\""), come("flipH=\"1\""));
+            assert_eq!((plain.rotation, plain.flip_h, plain.fill), (0.0, false, Some(Rgba::rgb(255, 0, 0))), "{form}");
+            assert_eq!((turned.rotation, turned.flip_h, &turned.outline), (90.0, false, &plain.outline), "{form}");
+            assert_eq!((mirrored.rotation, mirrored.flip_h, &mirrored.outline), (0.0, true, &plain.outline), "{form}");
+        }
     }
 
     /// Formulas count in the shape's own units, whatever size a group shows it at.

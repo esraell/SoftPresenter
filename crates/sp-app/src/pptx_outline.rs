@@ -28,7 +28,8 @@ pub fn custom(geometry: Node, (w, h): (f64, f64)) -> Option<Outline> {
         return None;
     }
     let mut values = Values::new(w, h);
-    let formulas = ["avLst", "gdLst"].into_iter().flat_map(|list| parts(geometry, list)).filter(|gd| named(*gd, "gd"));
+    let formulas =
+        ["avLst", "gdLst"].into_iter().flat_map(|list| parts(geometry, list)).filter(|gd| named_element(*gd, "gd"));
     for (n, formula) in formulas.enumerate() {
         if n == MOST_FORMULAS {
             return None;
@@ -41,7 +42,7 @@ pub fn custom(geometry: Node, (w, h): (f64, f64)) -> Option<Outline> {
     }
     let mut steps = 0;
     let mut paths = Vec::new();
-    for path in parts(geometry, "pathLst").filter(|path| named(*path, "path")) {
+    for path in parts(geometry, "pathLst").filter(|path| named_element(*path, "path")) {
         let drawn = path_of(path, &values, (w, h), Outline::MOST_STEPS - steps)?;
         steps += drawn.steps.len();
         paths.push(drawn);
@@ -64,7 +65,7 @@ pub fn connector(geometry: Node, (w, h): (f64, f64)) -> Option<Outline> {
         _ => return None,
     };
     let turn = |name: &str| {
-        let set = parts(geometry, "avLst").filter(|gd| named(*gd, "gd")).take(16);
+        let set = parts(geometry, "avLst").filter(|gd| named_element(*gd, "gd")).take(16);
         let formula = set.filter(|gd| gd.attribute("name") == Some(name)).find_map(|gd| gd.attribute("fmla"));
         let value = formula.and_then(|formula| formula.trim().strip_prefix("val")?.trim().parse::<f64>().ok());
         value.filter(|value| value.is_finite()).map_or(0.5, |value| value / 100_000.0)
@@ -101,10 +102,71 @@ pub fn connector(geometry: Node, (w, h): (f64, f64)) -> Option<Outline> {
     Outline::new(vec![OutlinePath { steps: pen.steps, fill: PathFill::None, line: true }])
 }
 
+/// The named shapes (`a:prstGeom`) [`named`] can draw.
+pub const NAMED: [&str; 2] = ["hexagon", "octagon"];
+
+/// The outline of one of [`NAMED`] on a shape of this width and height. What each adjustment means,
+/// and what it is where the file doesn't say, was measured on the pictures of their first slide that
+/// public test decks hold, made by the program that made the deck; which deck, and what was
+/// measured, stands at each. `None` for what those don't show.
+pub fn named(geometry: Node, (w, h): (f64, f64)) -> Option<Outline> {
+    if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
+        return None;
+    }
+    let short = w.min(h);
+    let given = |name, usual| given(geometry, name, usual);
+    let share = |name, usual| given(name, usual).map(|value| value / 100_000.0);
+    let mut pen = Pen::new((w, h));
+    match geometry.attribute("prst")? {
+        // How far its upper and lower sides are cut at each end, of the shorter side. tdf149697 (2110154
+        // by 1955409, none given): 0.25; tdf131553 (3086352 by 2657856, 25000): 0.24. `vf` is how high
+        // it is: with the usual 115470 it fills its box, others were not seen. One higher than wide
+        // was not seen either: that it is the shorter side there too is taken from the other shapes.
+        "hexagon" => {
+            if given("vf", Some(115_470.0))? != 115_470.0 {
+                return None;
+            }
+            let cut = share("adj", Some(25_000.0))?.max(0.0) * short;
+            let cut = cut.min(w / 2.0);
+            pen.go((0.0, h / 2.0));
+            for to in [(cut, 0.0), (w - cut, 0.0), (w, h / 2.0), (w - cut, h), (cut, h)] {
+                pen.line(to);
+            }
+        }
+        // How far each corner is cut, both ways, of the shorter side. PPTWithAttachments (4321175 by
+        // 433388, 29287): 0.29 of its height both ways. Where the file gives none it is that number:
+        // the one that makes a regular one.
+        "octagon" => {
+            let cut = share("adj", Some(29_287.0))?.clamp(0.0, 0.5) * short;
+            pen.go((0.0, cut));
+            let below = [(w, h - cut), (w - cut, h), (cut, h), (0.0, h - cut)];
+            for to in [(cut, 0.0), (w - cut, 0.0), (w, cut)].into_iter().chain(below) {
+                pen.line(to);
+            }
+        }
+        _ => return None,
+    }
+    pen.close();
+    Outline::new(vec![OutlinePath { steps: pen.steps, fill: PathFill::Own, line: true }])
+}
+
+/// An adjustment of a named shape, or `usual` where the file gives none. One that can't be read has
+/// no value.
+fn given(geometry: Node, name: &str, usual: Option<f64>) -> Option<f64> {
+    let set = parts(geometry, "avLst").filter(|gd| named_element(*gd, "gd")).take(16);
+    match set.into_iter().find(|gd| gd.attribute("name") == Some(name)) {
+        None => usual,
+        Some(gd) => {
+            let value = gd.attribute("fmla")?.trim().strip_prefix("val")?.trim().parse::<f64>().ok();
+            value.filter(|value| value.is_finite())
+        }
+    }
+}
+
 /// How a line (`a:ln`) is dashed, and what it begins and ends with. `thin`: how many times its width
 /// goes into 2 points, at least 1. The ends of a thinner line are as large as those of a line that wide.
 pub fn line_look(line: Node, thin: f32) -> LineLook {
-    let child = |name: &str| line.children().find(|child| named(*child, name));
+    let child = |name: &str| line.children().find(|child| named_element(*child, name));
     // Lengths drawn and left out, in widths of the line: as the standard's text describes each kind
     // (20.1.10, written from memory of it).
     let known: &[f32] = match child("prstDash").and_then(|dash| dash.attribute("val")) {
@@ -124,7 +186,7 @@ pub fn line_look(line: Node, thin: f32) -> LineLook {
     if dashes.is_empty() {
         // A pattern of its own: each stop a length drawn and one left out, in thousandths of a
         // hundredth.
-        let stops = parts(line, "custDash").filter(|stop| named(*stop, "ds")).take(LineLook::MOST_DASHES / 2);
+        let stops = parts(line, "custDash").filter(|stop| named_element(*stop, "ds")).take(LineLook::MOST_DASHES / 2);
         let length = |stop: Node, name: &str| stop.attribute(name).and_then(share_of).unwrap_or(0.0) as f32;
         dashes = stops.flat_map(|stop| [length(stop, "d"), length(stop, "sp")]).collect();
     }
@@ -163,13 +225,13 @@ fn share_of(text: &str) -> Option<f64> {
     share.is_finite().then_some(share)
 }
 
-fn named(node: Node, name: &str) -> bool {
+fn named_element(node: Node, name: &str) -> bool {
     node.is_element() && node.tag_name().name() == name
 }
 
 /// The elements in the first `list` of a node.
 fn parts<'a, 'i>(node: Node<'a, 'i>, list: &'a str) -> impl Iterator<Item = Node<'a, 'i>> {
-    let list = node.children().find(|child| named(*child, list));
+    let list = node.children().find(|child| named_element(*child, list));
     list.into_iter().flat_map(|list| list.children()).filter(Node::is_element)
 }
 
@@ -304,7 +366,7 @@ fn path_of(path: Node, values: &Values, (w, h): (f64, f64), room: usize) -> Opti
     for step in path.children().filter(Node::is_element) {
         let mut points = step
             .children()
-            .filter(|child| named(*child, "pt"))
+            .filter(|child| named_element(*child, "pt"))
             .map(|point| Some((values.attribute(point, "x")?, values.attribute(point, "y")?)));
         let mut point = || points.next().flatten();
         match step.tag_name().name() {
@@ -440,6 +502,61 @@ mod tests {
         let mut values = Values::new(200.0, 100.0);
         values.set("adj", "val 50000");
         values.work_out(formula)
+    }
+
+    /// A named shape's points where its steps end, with these adjustments.
+    fn named_ends(name: &str, set: &[(&str, f64)], size: (f64, f64)) -> Option<Vec<[f32; 2]>> {
+        let set: String = set.iter().map(|(n, v)| format!(r#"<a:gd name="{n}" fmla="val {v}"/>"#)).collect();
+        let text = format!(r#"<a:prstGeom xmlns:a="urn:a" prst="{name}"><a:avLst>{set}</a:avLst></a:prstGeom>"#);
+        let read = named(roxmltree::Document::parse(&text).unwrap().root_element(), size)?;
+        let [path] = read.paths() else { panic!("one path") };
+        assert!(path.line && path.fill == PathFill::Own);
+        let end = |step: &OutlineStep| match *step {
+            Move(to) | Line(to) | Curve(_, _, to) => Some(to),
+            Close => None,
+        };
+        Some(path.steps.iter().filter_map(end).collect())
+    }
+
+    fn about(found: &[[f32; 2]], expected: &[[f32; 2]]) {
+        let near = |(a, b): (&[f32; 2], &[f32; 2])| (a[0] - b[0]).abs() < 2e-3 && (a[1] - b[1]).abs() < 2e-3;
+        assert!(found.len() == expected.len() && found.iter().zip(expected).all(near), "{found:?}, not {expected:?}");
+    }
+
+    /// In a box of 200 by 100, whose shorter side is 100.
+    #[test]
+    fn named_shapes_as_they_usually_are_and_adjusted() {
+        let wide = (200.0, 100.0);
+        let six = |cut: f32| [[0.0, 0.5], [cut, 0.0], [1.0 - cut, 0.0], [1.0, 0.5], [1.0 - cut, 1.0], [cut, 1.0]];
+        about(&named_ends("hexagon", &[], wide).unwrap(), &six(0.125));
+        about(&named_ends("hexagon", &[("adj", 40_000.0), ("vf", 115_470.0)], wide).unwrap(), &six(0.2));
+        assert_eq!(named_ends("hexagon", &[("vf", 100_000.0)], wide), None, "none like it was seen");
+        let eight = |x: f32, y: f32| {
+            let above = [[0.0, y], [x, 0.0], [1.0 - x, 0.0], [1.0, y]];
+            [above, [[1.0, 1.0 - y], [1.0 - x, 1.0], [x, 1.0], [0.0, 1.0 - y]]].concat()
+        };
+        about(&named_ends("octagon", &[], wide).unwrap(), &eight(0.146_4, 0.292_9));
+        about(&named_ends("octagon", &[("adj", 50_000.0)], wide).unwrap(), &eight(0.25, 0.5));
+    }
+
+    /// Whatever numbers a file gives, a named shape is an outline or none.
+    #[test]
+    fn named_shapes_take_any_numbers() {
+        let numbers = [-1e300, -5e9, -1.0, 0.0, 1.0, 50_000.0, 21_600_000.0, 1e9, 1e300];
+        for name in NAMED {
+            for size in [(0.0, 5.0), (5.0, 0.0), (1e-300, 1.0), (1.0, 1e300), (1e12, 1e12), (f64::NAN, 1.0)] {
+                for a in numbers {
+                    for b in numbers {
+                        let set = [("adj", a), ("adj1", a), ("adj2", b), ("adj3", b), ("adj4", a), ("adj5", b)];
+                        let ends = named_ends(name, &set, size).unwrap_or_default();
+                        assert!(
+                            ends.iter().flatten().all(|v| v.is_finite() && v.abs() < 100.0),
+                            "{name} {size:?} {set:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     const TRIANGLE: &str = r#"<a:moveTo><a:pt x="0" y="0"/></a:moveTo><a:lnTo><a:pt x="r" y="vc"/></a:lnTo>
