@@ -69,6 +69,12 @@ Var DeleteDataBox
 
 Page custom ReadyPage ReadyPageLeave
 !insertmacro MUI_PAGE_INSTFILES
+; The picture beside the last page (make-finish-pictures.sh); FinishPicture puts the one for the
+; screen's scaling in its place.
+!define MUI_WELCOMEFINISHPAGE_BITMAP "${__FILEDIR__}/finish-100.bmp"
+!define MUI_PAGE_CUSTOMFUNCTION_PRE FinishPicture
+!define MUI_FINISHPAGE_TITLE "$(T_DONE)"
+!define MUI_FINISHPAGE_TEXT "$(T_DONE_TEXT)"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\SoftPresenter.exe"
 !define MUI_FINISHPAGE_RUN_TEXT "$(T_RUN)"
 !insertmacro MUI_PAGE_FINISH
@@ -101,8 +107,6 @@ LangString MUI_TEXT_INSTALLING_SUBTITLE ${LANG_RUSSIAN} "Подождите, и�
 LangString MUI_TEXT_INSTALLING_SUBTITLE ${LANG_UKRAINIAN} "Зачекайте, поки триває встановлення SoftPresenter."
 LangString MUI_TEXT_ABORTWARNING ${LANG_GERMAN} "Möchtest du die Installation von SoftPresenter wirklich abbrechen?"
 LangString MUI_TEXT_ABORTWARNING ${LANG_SPANISH} "¿Seguro que quieres salir de la instalación de SoftPresenter?"
-LangString MUI_TEXT_FINISH_INFO_TEXT ${LANG_GERMAN} "SoftPresenter wurde auf deinem Computer installiert.$\r$\n$\r$\nWähle Fertigstellen, um dieses Fenster zu schließen."
-LangString MUI_TEXT_FINISH_INFO_TEXT ${LANG_SPANISH} "SoftPresenter se ha instalado en tu ordenador.$\r$\n$\r$\nElige Terminar para cerrar esta ventana."
 LangString MUI_UNTEXT_UNINSTALLING_SUBTITLE ${LANG_GERMAN} "Einen Moment, SoftPresenter wird entfernt."
 LangString MUI_UNTEXT_UNINSTALLING_SUBTITLE ${LANG_SPANISH} "Espera mientras se desinstala SoftPresenter."
 LangString MUI_UNTEXT_UNINSTALLING_SUBTITLE ${LANG_RUSSIAN} "Подождите, идёт удаление SoftPresenter."
@@ -152,6 +156,16 @@ LangString T_WEBVIEW2_FAILED ${LANG_SPANISH} "No se pudo instalar Microsoft Edge
 LangString T_WEBVIEW2_FAILED ${LANG_GERMAN} "Microsoft Edge WebView2 konnte nicht installiert werden. SoftPresenter funktioniert ohne, aber Webseiten auf Folien erscheinen erst, wenn es installiert ist."
 LangString T_WEBVIEW2_FAILED ${LANG_RUSSIAN} "Не удалось установить Microsoft Edge WebView2. SoftPresenter работает и без него, но веб-страницы на слайдах не будут показываться, пока он не установлен."
 LangString T_WEBVIEW2_FAILED ${LANG_UKRAINIAN} "Не вдалося встановити Microsoft Edge WebView2. SoftPresenter працює й без нього, але вебсторінки на слайдах не показуватимуться, доки його не встановлено."
+LangString T_DONE ${LANG_ENGLISH} "SoftPresenter is installed"
+LangString T_DONE ${LANG_SPANISH} "SoftPresenter está instalado"
+LangString T_DONE ${LANG_GERMAN} "SoftPresenter ist installiert"
+LangString T_DONE ${LANG_RUSSIAN} "SoftPresenter установлен"
+LangString T_DONE ${LANG_UKRAINIAN} "SoftPresenter встановлено"
+LangString T_DONE_TEXT ${LANG_ENGLISH} "Open it to set up your languages, songs and screens."
+LangString T_DONE_TEXT ${LANG_SPANISH} "Ábrelo para configurar tus idiomas, canciones y pantallas."
+LangString T_DONE_TEXT ${LANG_GERMAN} "Öffne es, um deine Sprachen, Lieder und Bildschirme einzurichten."
+LangString T_DONE_TEXT ${LANG_RUSSIAN} "Откройте его, чтобы настроить языки, песни и экраны."
+LangString T_DONE_TEXT ${LANG_UKRAINIAN} "Відкрийте його, щоб налаштувати мови, пісні та екрани."
 LangString T_RUN ${LANG_ENGLISH} "Open SoftPresenter"
 LangString T_RUN ${LANG_SPANISH} "Abrir SoftPresenter"
 LangString T_RUN ${LANG_GERMAN} "SoftPresenter öffnen"
@@ -277,6 +291,19 @@ Function .onInit
   ${GetOptions} $0 "/NODESKTOP" $1
   ${IfNot} ${Errors}
     StrCpy $AddDesktop ${BST_UNCHECKED}
+  ${EndIf}
+FunctionEnd
+
+Function FinishPicture
+  System::Call 'user32::GetDC(p 0) p .r0'
+  System::Call 'gdi32::GetDeviceCaps(p r0, i 90) i .r1' ; dots an inch: 96 at 100 %
+  System::Call 'user32::ReleaseDC(p 0, p r0)'
+  ${If} $1 > 144
+    File "/oname=$PLUGINSDIR\modern-wizard.bmp" "${__FILEDIR__}/finish-200.bmp"
+  ${ElseIf} $1 > 120
+    File "/oname=$PLUGINSDIR\modern-wizard.bmp" "${__FILEDIR__}/finish-150.bmp"
+  ${ElseIf} $1 > 96
+    File "/oname=$PLUGINSDIR\modern-wizard.bmp" "${__FILEDIR__}/finish-125.bmp"
   ${EndIf}
 FunctionEnd
 
