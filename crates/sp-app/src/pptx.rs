@@ -2598,6 +2598,13 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                     object.flip_h = flip_h;
                     object.flip_v = flip_v;
                     object.kind = ObjectKind::Shape { shape: kind, corner };
+                    // (An older version fills the whole box: not for an outline that has only a line.)
+                    let filled = |outline: &sp_model::Outline| {
+                        outline.paths().iter().any(|path| path.fill != sp_model::PathFill::None)
+                    };
+                    if outline.as_ref().is_some_and(|outline| !filled(outline)) {
+                        (object.fill, object.gradient) = (None, None);
+                    }
                     object.outline = outline;
                     self.put_shadowed(object, look.still);
                 }
@@ -5119,6 +5126,12 @@ pub(crate) mod tests {
         assert_eq!((flag.fill, flag.rotation, flag.flip_h), (Some(Rgba::rgb(255, 0, 0)), 90.0, true));
         assert_eq!(flag.kind, ObjectKind::Shape { shape: Shape::Rectangle, corner: None });
         assert_eq!(flag.outline.as_ref().unwrap().paths()[0].steps.len(), 4);
+        // One that is only a line has no fill either, which an older version would fill its box with.
+        let line = outlined(&place, &format!("{RED_FILL}<a:ln w=\"12700\">{RED_FILL}</a:ln>"), "")
+            .replace("<a:path ", "<a:path fill=\"none\" ");
+        let read = read_counted(&one_slide(&line), MOST, &on).0.unwrap();
+        let [line] = all_outlined(&read)[..] else { panic!("one shape") };
+        assert_eq!((line.fill, line.stroke.is_some()), (None, true));
         // One that can't be worked out stays named.
         let broken = outlined(&place, RED_FILL, "").replace("x=\"100\"", "x=\"nobody\"");
         assert_eq!(check_of(&one_slide(&broken)), ["a shape couldn't be drawn"]);
@@ -5191,6 +5204,8 @@ pub(crate) mod tests {
         let bent = line("flipV=\"1\"", "bentConnector3", arrow);
         let outline = bent.outline.unwrap();
         assert_eq!((outline.paths()[0].steps.len(), bent.flip_v, bent.rotation), (4, true, 0.0));
+        // An older version draws the box it stands in: its line only, over nothing.
+        assert_eq!((bent.fill, bent.gradient.is_none(), bent.stroke.unwrap().color), (None, true, red));
         assert!(outline.look().unwrap().end.is_some() && bent.frame.unwrap().h > 100.0);
     }
 
