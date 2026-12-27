@@ -2244,7 +2244,8 @@ mod tests {
         // (More than 5 MiB, the most up to 1.1.0.)
         let (small, large) = (song("Harbour Lights", 10), song("Tables", 1_000_000));
         let said = write(export(vec![small.clone(), large.clone()])).unwrap();
-        assert!(said.ends_with(" SoftPresenter 1.1.0 and older can't open \u{201c}Tables\u{201d}."), "{said}");
+        // (On Linux a word on ejecting a stick may follow.)
+        assert!(said.contains(" SoftPresenter 1.1.0 and older can't open \u{201c}Tables\u{201d}."), "{said}");
         let opened = open(&pack, &dir.0.join("staging")).unwrap();
         assert_eq!((opened.songs, opened.ignored), (vec![small.clone(), large], vec![]), "both are read again");
         assert!(!write(export(vec![small.clone()])).unwrap().contains("1.1.0"), "not said of a small one");
