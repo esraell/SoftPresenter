@@ -2816,6 +2816,13 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                 still = look.still;
             }
             self.put_shadowed(text, still);
+        } else if box_fill.is_some() || box_stroke.is_some() {
+            // Without words there is still the box.
+            let mut object = base_object(&name, frame);
+            (object.fill, object.gradient, object.stroke) = (box_fill, box_gradient, box_stroke);
+            object.shadow = look.shadow_of_fill();
+            (object.rotation, object.flip_h, object.flip_v) = (rotation, flip_h, flip_v);
+            self.put_shadowed(object, look.still);
         }
         if as_behind == Some(true) {
             self.as_behind.extend((first..self.objects.len()).filter(|at| self.objects[*at].gradient.is_some()));
@@ -4962,6 +4969,23 @@ pub(crate) mod tests {
         let [under, words] = &filled[..] else { panic!("two") };
         assert!(same(under.frame.unwrap(), was) && under.fill.is_some() && words.fill.is_none());
         assert_eq!(come(&place, none, "l", "Amen", &format!("<a:prstGeom prst=\"rect\"/>{RED_FILL}")).len(), 1);
+    }
+
+    #[test]
+    fn a_filled_box_without_words_is_there() {
+        let come = |ph: &str, look: &str| {
+            let shape = text_shape("Empty", ph, &format!("{}{look}", xfrm(0, 0, 4000000, 2000000)), "<a:p/>");
+            let shape = shape.replace("<p:cNvSpPr/>", "<p:cNvSpPr txBox=\"1\"/>");
+            let read = read(&one_slide(&shape), "E.pptx", 300, &mut numbered_saver(), &on).unwrap();
+            assert!(read.check.is_empty(), "{:?}", read.check);
+            read.slides[0].objects[1..].to_vec()
+        };
+        for ph in ["", "<p:ph type=\"body\" idx=\"1\"/>"] {
+            let filled = come(ph, RED_FILL);
+            let [only] = &filled[..] else { panic!("{ph}: {}", filled.len()) };
+            assert!(matches!(only.kind, ObjectKind::Shape { .. }) && only.fill == Some(Rgba::rgb(255, 0, 0)));
+            assert!(come(ph, "").is_empty(), "nothing to see, nothing there");
+        }
     }
 
     #[test]
