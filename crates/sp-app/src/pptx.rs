@@ -2719,10 +2719,26 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         let text_box = key.is_some()
             || child(shape, "nvSpPr").and_then(|n| child(n, "cNvSpPr")).and_then(|c| flag(c, "txBox")) == Some(true);
         let mut look = self.look(&chain, key.is_none());
-        let as_behind = chain.iter().find_map(|n| {
+        let mut as_behind = chain.iter().find_map(|n| {
             let own = child(*n, "spPr").and_then(|p| read_fill(p, &self.colours())).map(|_| false);
             own.or_else(|| flag(*n, "useBgFill").filter(|as_behind| *as_behind))
         });
+        // One left empty on the slide shows only what the slide itself gives it. (A blank typed in it, or
+        // a second line, is something in it.)
+        let typed = |n: Node| match n.tag_name().name() {
+            "t" => n.text().is_some_and(|text| !text.is_empty()),
+            name => matches!(name, "br" | "fld"),
+        };
+        let paragraphs = child(shape, "txBody").map_or(0, |body| children(body, "p").count());
+        if key.is_some() && paragraphs < 2 && !shape.descendants().any(typed) {
+            let own = child(shape, "spPr");
+            if own.and_then(|p| read_fill(p, &self.colours())).is_none() && flag(shape, "useBgFill") != Some(true) {
+                (look.fill, as_behind) = (None, None);
+            }
+            if own.and_then(|p| child(p, "ln")).is_none() {
+                look.stroke = None;
+            }
+        }
         if as_behind == Some(true) {
             look.fill = match &self.behind {
                 Some(Fill::Picture(..)) => {
@@ -2733,17 +2749,6 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                 }
                 other => other.clone(),
             };
-        }
-        // One left empty on the slide shows only what the slide itself gives it.
-        let letters = |n: Node| is(n, "t") && n.text().is_some_and(|text| !text.trim().is_empty());
-        if key.is_some() && !shape.descendants().any(letters) {
-            let own = child(shape, "spPr");
-            if own.and_then(|p| read_fill(p, &self.colours())).is_none() && flag(shape, "useBgFill") != Some(true) {
-                look.fill = None;
-            }
-            if own.and_then(|p| child(p, "ln")).is_none() {
-                look.stroke = None;
-            }
         }
         let first = self.objects.len();
         let name = name_of(shape);
@@ -5188,9 +5193,13 @@ pub(crate) mod tests {
             let read = read(&deck, "E.pptx", 300, &mut numbered_saver(), &on).unwrap();
             read.slides[0].objects[1..].to_vec()
         };
-        assert!(on_layout("<a:p/>").is_empty());
-        let filled = on_layout("<a:p><a:r><a:t>Amen</a:t></a:r></a:p>");
-        assert!(filled[0].fill == Some(Rgba::rgb(255, 0, 0)) && filled[0].stroke.is_some());
+        assert!(on_layout("<a:p/>").is_empty() && on_layout("<a:p><a:endParaRPr/></a:p>").is_empty());
+        for something in ["<a:p><a:r><a:t>Amen</a:t></a:r></a:p>", "<a:p><a:r><a:t> </a:t></a:r></a:p>", "<a:p/><a:p/>"]
+        {
+            let filled = on_layout(something);
+            assert_eq!(filled.len(), 1, "{something}");
+            assert!(filled[0].fill == Some(Rgba::rgb(255, 0, 0)) && filled[0].stroke.is_some(), "{something}");
+        }
     }
 
     #[test]

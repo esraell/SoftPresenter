@@ -553,7 +553,7 @@ impl<'p> Reader<'p> {
     }
 
     /// Leaves out the empty lines above and below words that are made smaller to fit their box, when
-    /// they don't all fit it at their size: the lines would take room from the words.
+    /// they don't all fit it at about their size: the lines would take room from the words.
     pub(super) fn leave_out_lines_that_only_shrink(&self, object: &mut Object) {
         let ObjectKind::Text { text, spans, style } = &object.kind else { return };
         if style.scaling != Some(Scaling::TextDown) {
@@ -561,7 +561,8 @@ impl<'p> Reader<'p> {
         }
         let Some((kept, its_spans)) = without_lines_around(text, spans) else { return };
         let fits = |fonts: &mut sp_render::Fonts, words: &sp_render::MeasuredWords| {
-            sp_render::words_fit_at(fonts, words, words.size)
+            // (PowerPoint fills the box to its edge, and another typeface is a little higher.)
+            sp_render::words_fit_at(fonts, words, words.size * sp_render::SHRINK_STEP * sp_render::SHRINK_STEP)
         };
         if self.measured(object, Scaling::None, fits) != Some(true)
             && let ObjectKind::Text { text, spans, .. } = &mut object.kind
