@@ -1329,14 +1329,14 @@ fn whole_files() -> Vec<Whole> {
         of("D1", "strict file", "strict.pptx", zipped(&strict), &["StrictWords"], Came::In),
         of("D2a", "links from the root of the file", "rooted.pptx", zipped(&rooted), &["RootedWords"], Came::In),
         of("D2b", "parts that start with a byte order mark", "bom.pptx", zipped(&marked), &["MarkedOrder"], Came::In),
-        of("D2c", "slide written in UTF-16", "utf16.pptx", zipped(&wide_letters), &["WideLetters"], Came::Marked),
+        of("D2c", "slide written in UTF-16", "utf16.pptx", zipped(&wide_letters), &["WideLetters"], Came::In),
         of(
             "D2d",
             "part named in other capitals than its link",
             "capitals.pptx",
             zipped(&other_case),
             &["OtherCase"],
-            Came::Marked,
+            Came::In,
         ),
         of("D4", "file with a password", "locked.pptx", locked, &[], Came::Marked),
         of(
