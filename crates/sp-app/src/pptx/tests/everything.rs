@@ -561,7 +561,8 @@ fn left_out() -> Vec<Case> {
     ] {
         let shape = sp(31, what, &xfrm(1_000_000, 1_500_000, 3_000_000, 1_500_000), &form(preset), RED, &plain(word));
         all.push(
-            Case::new(id, what, &[word], shape, Came::Marked).look(|seen| lost_unless(seen.filled(red()), "the shape")),
+            Case::new(id, what, &[word], shape, if id == "A4c" { Came::In } else { Came::Marked })
+                .look(|seen| lost_unless(seen.filled(red()), "the shape")),
         );
     }
     for (id, what, link, today) in [
@@ -1617,7 +1618,6 @@ const SAID: &[(&str, &str)] = &[
     ("A3c", "a chart couldn't come in"),
     ("A3d", "a chart came in as its picture"),
     ("A4b", "a shape couldn't be drawn"),
-    ("A4c", "a shape couldn't be drawn"),
     ("A4d", "a shape couldn't be drawn"),
     ("A4e", "a shape couldn't be drawn"),
     ("A4f", "a shape couldn't be drawn"),

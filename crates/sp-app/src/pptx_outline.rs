@@ -103,7 +103,18 @@ pub fn connector(geometry: Node, (w, h): (f64, f64)) -> Option<Outline> {
 }
 
 /// The named shapes (`a:prstGeom`) [`named`] can draw.
-pub const NAMED: [&str; 5] = ["hexagon", "octagon", "rightArrow", "pentagon", "star5"];
+pub const NAMED: [&str; 10] = [
+    "hexagon",
+    "octagon",
+    "rightArrow",
+    "pentagon",
+    "star5",
+    "downArrow",
+    "donut",
+    "pie",
+    "round2SameRect",
+    "circularArrow",
+];
 
 /// The outline of one of [`NAMED`] on a shape of this width and height. What each adjustment means,
 /// and what it is where the file doesn't say, was measured on the pictures of their first slide that
@@ -176,6 +187,87 @@ pub fn named(geometry: Node, (w, h): (f64, f64)) -> Option<Outline> {
             for n in (1..10).filter(|n| star || n % 2 == 0) {
                 pen.line(point(n));
             }
+        }
+        // How wide its shaft is, of the width, and how long its head, of the shorter side.
+        // tdf128206 (2916621 by 3594538): 0.52 of the width and 0.50 of it; tdf125551 (448902 by
+        // 287297): a head of half the height, so the shorter side it is. That the first is the
+        // shaft: a right arrow's of 70000 in tdf132302 is 0.70 of its height.
+        "downArrow" => {
+            let shaft = share("adj1", Some(50_000.0))?.clamp(0.0, 1.0) * w;
+            let neck = h - (share("adj2", Some(50_000.0))?.max(0.0) * short).min(h);
+            let (left, right) = ((w - shaft) / 2.0, (w + shaft) / 2.0);
+            pen.go((left, 0.0));
+            for to in [(right, 0.0), (right, neck), (w, neck), (w / 2.0, h), (0.0, neck), (left, neck)] {
+                pen.line(to);
+            }
+        }
+        // How thick its ring is, of the shorter side, the same all round.
+        // Scene3d_material_highlight (1440000 by 2160000, seen aslant): 0.26, at its sides as above.
+        "donut" => {
+            let ring = share("adj", Some(25_000.0))?.clamp(0.0, 0.5) * short;
+            for inside in [0.0, ring] {
+                let radii = (w / 2.0 - inside, h / 2.0 - inside);
+                pen.go((w - inside, h / 2.0));
+                pen.arc(radii, 0.0, TURN);
+                pen.close();
+            }
+            return Outline::new(vec![OutlinePath { steps: pen.steps, fill: PathFill::Own, line: true }]);
+        }
+        // From one angle clockwise to the other, as they are seen, also in a box that isn't square:
+        // tdf149918 (4320000 by 2880000, from 339 to 90 degrees), and the four of
+        // tdf149551_SmartArt_Pie and bnc862510_5. None shows one whose angles the file leaves out.
+        "pie" => {
+            let (from, to) = (given("adj1", None)? % TURN, given("adj2", None)? % TURN);
+            let sweep = (to - from).rem_euclid(TURN);
+            if sweep == 0.0 {
+                return None;
+            }
+            let begin = on_circle(from, (w / 2.0, h / 2.0));
+            pen.go((w / 2.0, h / 2.0));
+            pen.line((w / 2.0 * (1.0 + begin.cos()), h / 2.0 * (1.0 + begin.sin())));
+            pen.arc((w / 2.0, h / 2.0), from, sweep);
+        }
+        // The radius of its two upper corners, and of the lower two, of the shorter side.
+        // n862510_2 (3779520 by 5225490, none given): 0.167 above and square below;
+        // smartart-rotation2 (2387600 by 2980266, 10500 and 0): 0.102, square below.
+        "round2SameRect" => {
+            let radius = |name, usual| Some(share(name, Some(usual))?.clamp(0.0, 0.5) * short);
+            let (above, below) = (radius("adj1", 16_667.0)?, radius("adj2", 0.0)?);
+            let quarter = TURN / 4.0;
+            pen.go((0.0, above));
+            pen.arc((above, above), 2.0 * quarter, quarter);
+            pen.line((w - above, 0.0));
+            pen.arc((above, above), 3.0 * quarter, quarter);
+            pen.line((w, h - below));
+            pen.arc((below, below), 0.0, quarter);
+            pen.line((below, h));
+            pen.arc((below, below), quarter, quarter);
+        }
+        // In shares of the side of its box: how thick it is (adj1) and half how wide its head is
+        // (adj5), which touches the box; and the angles where it starts (adj4), where its head begins
+        // (adj3), and how much further its tip is (adj2). The two of tdf149551_SmartArt_Gear, with
+        // all six measures left free, come within 0.004 of the side and, but for the head of one,
+        // half a degree. Those are square and give all five. One up to a tenth off square is drawn
+        // stretched to its box: if the real one stays round, that is a twentieth off at the edge.
+        "circularArrow" if (w - h).abs() <= short / 10.0 => {
+            pen = Pen::new((short, short));
+            let (thick, half) = (share("adj1", None)? * short, share("adj5", None)? * short);
+            let (start, neck, tip) = (given("adj4", None)? % TURN, given("adj3", None)? % TURN, given("adj2", None)?);
+            let (middle, sweep) = (short / 2.0 - half, (neck - start).rem_euclid(TURN));
+            if !(thick > 0.0 && thick / 2.0 <= half && half < middle && tip > 0.0 && tip < TURN / 4.0 && sweep > 0.0) {
+                return None;
+            }
+            let on = |radius: f64, angle: f64| {
+                let (sin, cos) = (angle / TURN * TAU).sin_cos();
+                (short / 2.0 + radius * cos, short / 2.0 + radius * sin)
+            };
+            let (outer, inner) = (middle + thick / 2.0, middle - thick / 2.0);
+            pen.go(on(outer, start));
+            pen.arc((outer, outer), start, sweep);
+            for to in [on(middle + half, neck), on(middle, neck + tip), on(middle - half, neck), on(inner, neck)] {
+                pen.line(to);
+            }
+            pen.arc((inner, inner), neck, -sweep);
         }
         _ => return None,
     }
@@ -590,6 +682,52 @@ mod tests {
         about(&star[5..6], &[[0.5, 0.682_4]]);
         assert_eq!(named_ends("star5", &[], wide), None, "nothing shows how far in its points usually are");
         assert_eq!(named_ends("pentagon", &[("hf", 90_000.0)], wide), None);
+        let arrow = |left: f32, neck: f32| {
+            let right = 1.0 - left;
+            [[left, 0.0], [right, 0.0], [right, neck], [1.0, neck], [0.5, 1.0], [0.0, neck], [left, neck]]
+        };
+        about(&named_ends("downArrow", &[], wide).unwrap(), &arrow(0.25, 0.5));
+        about(&named_ends("downArrow", &[("adj1", 60_000.0), ("adj2", 20_000.0)], wide).unwrap(), &arrow(0.2, 0.8));
+
+        let ring = |x: f32, y: f32| {
+            let round = |x: f32, y: f32| [[1.0 - x, 0.5], [0.5, 1.0 - y], [x, 0.5], [0.5, y], [1.0 - x, 0.5]];
+            [round(0.0, 0.0), round(x, y)].concat()
+        };
+        about(&named_ends("donut", &[], wide).unwrap(), &ring(0.125, 0.25));
+        about(&named_ends("donut", &[("adj", 1853.0)], wide).unwrap(), &ring(0.009_265, 0.018_53));
+
+        let rounded = |(ax, ay): (f32, f32), (bx, by): (f32, f32)| {
+            let above = [[0.0, ay], [ax, 0.0], [1.0 - ax, 0.0], [1.0, ay]];
+            [above, [[1.0, 1.0 - by], [1.0 - bx, 1.0], [bx, 1.0], [0.0, 1.0 - by]]].concat()
+        };
+        about(&named_ends("round2SameRect", &[], wide).unwrap(), &rounded((0.083_33, 0.166_67), (0.0, 0.0)));
+        let both = [("adj1", 50_000.0), ("adj2", 10_000.0)];
+        about(&named_ends("round2SameRect", &both, wide).unwrap(), &rounded((0.25, 0.5), (0.05, 0.1)));
+
+        // A quarter below, and one from 45 degrees as it is seen, which isn't halfway along the arc.
+        let quarter = [("adj1", 0.0), ("adj2", 5_400_000.0)];
+        about(&named_ends("pie", &quarter, wide).unwrap(), &[[0.5, 0.5], [1.0, 0.5], [0.5, 1.0]]);
+        let part = [("adj1", 2_700_000.0), ("adj2", 5_400_000.0)];
+        about(&named_ends("pie", &part, wide).unwrap(), &[[0.5, 0.5], [0.723_6, 0.947_2], [0.5, 1.0]]);
+        assert_eq!(named_ends("pie", &[], wide), None, "nothing shows what its angles usually are");
+
+        let all =
+            [("adj1", 4687.0), ("adj2", 299_029.0), ("adj3", 2_500_236.0), ("adj4", 15_896_029.0), ("adj5", 5469.0)];
+        let square = (100.0, 100.0);
+        let round = named_ends("circularArrow", &all, square).unwrap();
+        about(&round[..1], &[[0.458_6, 0.033_1]]);
+        // Its head: out to half the side, the tip, and in.
+        let at = round.iter().position(|to| (to[0] - 0.873_5).abs() < 2e-3).unwrap();
+        about(&round[at..at + 3], &[[0.873_5, 0.832_4], [0.805_7, 0.823_8], [0.791_8, 0.759_7]]);
+        let mut wider = all;
+        wider[4].1 = 10_000.0;
+        let wider = named_ends("circularArrow", &wider, square).unwrap();
+        about(&wider[at..=at], &[[0.873_5, 0.832_4]]);
+        about(&wider[at + 2..at + 3], &[[0.724_1, 0.699_5]]);
+        about(&named_ends("circularArrow", &all, (109.0, 100.0)).unwrap(), &round);
+        assert_eq!(named_ends("circularArrow", &all, wide), None, "only square ones were seen");
+        assert_eq!(named_ends("circularArrow", &all[..4], square), None);
+        assert_eq!(named_ends("snip2DiagRect", &[], wide), None);
     }
 
     /// Whatever numbers a file gives, a named shape is an outline or none.

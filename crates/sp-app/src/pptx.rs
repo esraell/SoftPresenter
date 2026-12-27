@@ -5411,12 +5411,18 @@ pub(crate) mod tests {
         let set = |values: &[(&str, i64)]| -> String {
             values.iter().map(|(name, value)| format!("<a:gd fmla=\"val {value}\" name=\"{name}\"/>")).collect()
         };
+        let gear = [("adj1", 9476), ("adj2", 684_307), ("adj3", 7_667_577), ("adj4", 2_502_551), ("adj5", 11_055)];
         for (form, values) in [
             ("hexagon", String::new()),
             ("octagon", set(&[("adj", 40_000)])),
             ("rightArrow", set(&[("adj1", 60_000)])),
             ("pentagon", String::new()),
             ("star5", set(&[("adj", 11_728), ("hf", 105_146), ("vf", 110_557)])),
+            ("downArrow", String::new()),
+            ("donut", set(&[("adj", 1853)])),
+            ("pie", set(&[("adj1", 10_792_838), ("adj2", 16_200_000)])),
+            ("round2SameRect", set(&[("adj1", 50_000), ("adj2", 0)])),
+            ("circularArrow", set(&gear)),
         ] {
             let come = |more: &str| {
                 let place = xfrm(1000000, 1000000, 2000000, 2000000).replace("<a:xfrm>", &format!("<a:xfrm {more}>"));
