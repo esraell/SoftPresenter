@@ -1576,6 +1576,15 @@ impl Look {
             Fill::Gradient(from, to) => from.a.min(to.to.a),
             _ => return None,
         };
+        self.shadow_of(solid)
+    }
+
+    /// The shadow of its line, for what is only that.
+    fn shadow_of_line(&self) -> Option<Shadow> {
+        self.shadow_of(self.stroke?.color.a)
+    }
+
+    fn shadow_of(&self, solid: u8) -> Option<Shadow> {
         let cast = self.shadow.filter(|_| solid > 0)?;
         Some(Shadow { opacity: cast.opacity * f32::from(solid) / 255.0, ..cast })
     }
@@ -2535,7 +2544,8 @@ impl<'a, 'p> SlideCx<'a, 'p> {
     fn line(&mut self, shape: Node, place: Place) {
         let Some(xfrm) = xfrm_of(shape) else { return };
         let Some(boxed) = box_of(xfrm) else { return };
-        let Look { stroke: Some(stroke), shadow, still, .. } = self.look(&[shape], true) else { return };
+        let own = self.look(&[shape], true);
+        let (Some(stroke), shadow, still) = (own.stroke, own.shadow_of_line(), own.still) else { return };
         let area = self.geometry.rect(place.apply(boxed));
         let (flip_h, flip_v) = (flag(xfrm, "flipH") == Some(true), flag(xfrm, "flipV") == Some(true));
         let look = self.line_look(&[shape], Some(&stroke));
@@ -2582,14 +2592,14 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             let across = sp_model::OutlinePath { steps, fill: sp_model::PathFill::None, line: true };
             object.stroke = Some(stroke);
             object.outline = sp_model::Outline::new(vec![across]).map(|outline| outline.with_look(look));
-            // Ours is turned to run along the line, which its shadow isn't: it falls as from the
-            // shape, mirrored as that is. (One that stays is turned back later, by all of it.)
-            object.shadow = shadow.map(|cast| {
-                let over = if flip_h { 180.0 - cast.angle } else { cast.angle };
-                let down = if flip_v { -over } else { over };
-                Shadow { angle: if still { cast.angle } else { (down + angle as f32).rem_euclid(360.0) }, ..cast }
-            });
         }
+        // Ours is turned to run along the line, which its shadow isn't: it falls as from the shape,
+        // mirrored as that is. (One that stays is turned back later, by all of it.)
+        object.shadow = shadow.map(|cast| {
+            let over = if flip_h { 180.0 - cast.angle } else { cast.angle };
+            let down = if flip_v { -over } else { over };
+            Shadow { angle: if still { cast.angle } else { (down + angle as f32).rem_euclid(360.0) }, ..cast }
+        });
         object.rotation = (angle as f32 + turn_of(xfrm)) % 360.0;
         self.put_shadowed(object, still);
     }
@@ -2738,7 +2748,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                     }
                     // (Without a fill, an outline of its own casts that of its line, not of its box.)
                     if outline.is_some() && object.fill.is_none() {
-                        object.shadow = look.shadow;
+                        object.shadow = look.shadow_of_line();
                     }
                     object.outline = outline;
                     self.put_shadowed(object, look.still);
@@ -5908,13 +5918,13 @@ pub(crate) mod tests {
     /// A line of the theme's width has ends to match, and casts its shadow as the shape would.
     #[test]
     fn a_line_with_ends_has_the_themes_width_and_its_shadow_falls_as_the_file_says() {
-        let line = |form: &str, turns: &str, more: &str, idx: u32| {
+        let line_with = |end: &str, alpha: u32, form: &str, turns: &str, more: &str, idx: u32| {
             let place = xfrm(1000000, 1000000, 1000000, 1000000).replace("<a:xfrm>", &format!("<a:xfrm {turns}>"));
             let shape = format!(
                 "<p:cxnSp><p:nvCxnSpPr><p:cNvPr id=\"4\" name=\"Line\"/><p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr><p:spPr>{place}\
-                 <a:prstGeom prst=\"{form}\"/><a:ln><a:tailEnd type=\"triangle\"/></a:ln>\
+                 <a:prstGeom prst=\"{form}\"/><a:ln>{end}</a:ln>\
                  <a:effectLst><a:outerShdw dist=\"25400\" dir=\"5400000\" {more}><a:srgbClr val=\"000000\"/></a:outerShdw></a:effectLst></p:spPr>\
-                 <p:style><a:lnRef idx=\"{idx}\"><a:srgbClr val=\"00FF00\"/></a:lnRef></p:style></p:cxnSp>"
+                 <p:style><a:lnRef idx=\"{idx}\"><a:srgbClr val=\"00FF00\"><a:alpha val=\"{alpha}\"/></a:srgbClr></a:lnRef></p:style></p:cxnSp>"
             );
             let deck = one_slide(&shape);
             let theme = unzip_all(&deck).into_iter().find(|(name, _)| name == "ppt/theme/theme1.xml").unwrap().1;
@@ -5925,6 +5935,8 @@ pub(crate) mod tests {
             let read = read_counted(&with_part(&deck, "ppt/theme/theme1.xml", &theme), MOST, &on).0.unwrap();
             read.slides[0].objects.iter().find(|object| object.name == "Line").unwrap().clone()
         };
+        let arrow = "<a:tailEnd type=\"triangle\"/>";
+        let line = |form: &str, turns: &str, more: &str, idx: u32| line_with(arrow, 100_000, form, turns, more, idx);
         let sizes = |idx: u32| {
             let line = line("straightConnector1", "", "", idx);
             let end = line.outline.unwrap().look().unwrap().end.unwrap();
@@ -5934,13 +5946,15 @@ pub(crate) mod tests {
         assert!((wide / thin - 4.0).abs() < 0.01 && (thin_end / wide_end - 2.0).abs() < 0.01, "{thin_end} {wide_end}");
         // Straight down on the slide, whichever way the line runs: ours is turned with its line.
         let falls = |form: &str, turns: &str, more: &str| {
-            let line = line(form, turns, more, 1);
+            // ("line": a plain one, which is a thin box.)
+            let line = line_with(if form == "line" { "" } else { arrow }, 100_000, form, turns, more, 1);
+            assert_eq!(line.outline.is_none(), form == "line");
             let fall = line.shadow.unwrap().angle;
             let fall = if line.flip_v { -fall } else { fall };
             let fall = if line.flip_h { 180.0 - fall } else { fall };
             (fall - line.rotation).rem_euclid(360.0).round() % 360.0
         };
-        for form in ["straightConnector1", "bentConnector3"] {
+        for form in ["straightConnector1", "bentConnector3", "line"] {
             for still in ["", "rotWithShape=\"0\""] {
                 assert_eq!(falls(form, "", still), 270.0, "{form}");
                 assert_eq!(falls(form, "flipH=\"1\"", still), 270.0, "{form}");
@@ -5949,6 +5963,12 @@ pub(crate) mod tests {
             assert_eq!(falls(form, "rot=\"5400000\"", ""), 180.0, "{form}");
             assert_eq!(falls(form, "flipV=\"1\"", ""), 90.0, "{form}");
             assert_eq!(falls(form, "rot=\"5400000\" flipV=\"1\"", "rotWithShape=\"0\""), 270.0, "{form}");
+        }
+        // No stronger than the line is solid.
+        for (end, form) in [("", "line"), (arrow, "line"), (arrow, "bentConnector3")] {
+            let strength = |alpha: u32| line_with(end, alpha, form, "", "", 1).shadow.map(|cast| cast.opacity);
+            assert!((strength(100_000).unwrap() - 1.0).abs() < 0.01 && (strength(50_000).unwrap() - 0.5).abs() < 0.01);
+            assert_eq!(strength(0), None);
         }
     }
 
