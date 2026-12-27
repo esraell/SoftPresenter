@@ -381,7 +381,7 @@ static THIS_RUN: LazyLock<String> = LazyLock::new(|| format!("{}_", Uuid::new_v4
 
 /// Deletes the folders in `converting` that an earlier run left when it was cut short, except
 /// those a job in `jobs` still draws from. `this_run`: what this run's own start with. When a job
-/// can't be read, nothing is deleted. A link is never followed, and nothing else is touched.
+/// can't be read or understood, nothing is deleted. A link is never followed, and nothing else is touched.
 fn clear_converting(converting: &Path, jobs: &Path, this_run: &str) {
     if !std::fs::symlink_metadata(converting).is_ok_and(|at| at.is_dir()) {
         return;
@@ -416,7 +416,9 @@ fn still_drawn_from(folder: &Path) -> std::io::Result<HashSet<OsString>> {
             Err(e) if gone(&e) => continue,
             written => written?,
         };
-        if let Ok(Job { pending: Pending::Pdf { path, then_delete, .. }, .. }) = serde_json::from_slice(&written) {
+        // One not understood may need any of them.
+        let job: Job = serde_json::from_slice(&written)?;
+        if let Pending::Pdf { path, then_delete, .. } = job.pending {
             let folders = [then_delete.as_deref(), path.parent()];
             needed.extend(folders.into_iter().flatten().filter_map(Path::file_name).map(ToOwned::to_owned));
         }
@@ -480,7 +482,8 @@ impl Job {
     }
 }
 
-/// The jobs an earlier run left in `folder`, each with its file, oldest first by name.
+/// The jobs an earlier run left in `folder`, each with its file, oldest first by name. A damaged
+/// file is deleted; one that is whole but not understood is a newer version's, and waits for it.
 fn left_jobs(folder: &Path) -> Vec<(PathBuf, Job)> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(folder)
         .into_iter()
@@ -493,11 +496,13 @@ fn left_jobs(folder: &Path) -> Vec<(PathBuf, Job)> {
     files
         .into_iter()
         .filter_map(|file| {
-            let job = serde_json::from_slice::<Job>(&std::fs::read(&file).ok()?).ok();
-            match job {
-                Some(job) => Some((file, job)),
-                None => {
-                    let _ = std::fs::remove_file(&file);
+            let written = std::fs::read(&file).ok()?;
+            match serde_json::from_slice::<Job>(&written) {
+                Ok(job) => Some((file, job)),
+                Err(_) => {
+                    if serde_json::from_slice::<serde_json::Value>(&written).is_err() {
+                        let _ = std::fs::remove_file(&file);
+                    }
                     None
                 }
             }
@@ -1351,6 +1356,28 @@ mod tests {
         }
         #[cfg(unix)]
         assert!(link.join("a").is_file() && elsewhere.join("a").is_file(), "no link is followed");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A newer version's job may need any folder: it waits for that version, and so do the folders.
+    /// A damaged one goes.
+    #[test]
+    fn a_newer_versions_job_and_what_it_may_draw_from_are_left_alone() {
+        let folder = temp("newer");
+        let (converting, jobs) = (folder.join("Converting"), folder.join("jobs"));
+        let work = converting.join(Uuid::new_v4().to_string());
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&jobs).unwrap();
+        let newer = jobs.join("newer.json");
+        std::fs::write(&newer, br#"{"key":"a","name":"a","pending":{"Film":{"from":"b"}}}"#).unwrap();
+        std::fs::write(jobs.join("damaged.json"), b"{\"key\":").unwrap();
+        assert!(left_jobs(&jobs).is_empty());
+        assert!(newer.is_file() && !jobs.join("damaged.json").exists());
+        clear_converting(&converting, &jobs, "this run");
+        assert!(work.is_dir());
+        std::fs::remove_file(&newer).unwrap();
+        clear_converting(&converting, &jobs, "this run");
+        assert!(!work.exists());
         let _ = std::fs::remove_dir_all(&folder);
     }
 
