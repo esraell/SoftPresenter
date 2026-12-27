@@ -575,7 +575,7 @@ impl<'p> Reader<'p> {
         }
     }
 
-    /// Words that all fit their box at their size, with a long line broken, keep that size. Ours would be
+    /// Words that all fit their box at their size or nearly, with a long line broken, keep it. Ours would be
     /// made smaller, to keep the line on one row as a song's is. (One but a little too long is: it may be
     /// on one row there, in nearly the same typeface.)
     pub(super) fn keep_the_size_of_words_that_fit(&self, object: &mut Object) {
@@ -583,17 +583,20 @@ impl<'p> Reader<'p> {
         if style.scaling != Some(Scaling::TextDown) {
             return;
         }
-        let breaks_and_fits = |fonts: &mut sp_render::Fonts, words: &sp_render::MeasuredWords| {
-            let [left, _, right, _] = words.look.margins;
+        let one_row_costs_much = |fonts: &mut sp_render::Fonts, words: &sp_render::MeasuredWords| {
+            let [left, _, right, _] = words.look.margins.map(|margin| margin.max(0.0));
             let room = (words.rect.w - left - right).max(1.0);
             let line = sp_render::longest_line(fonts, words);
-            (line * NEARLY_ONE_ROW > room && line * NEVER_ONE_ROW < room)
-                && sp_render::words_fit_at(fonts, words, words.size)
+            line * NEARLY_ONE_ROW > room && line * NEVER_ONE_ROW < room
         };
-        if self.measured(object, Scaling::None, breaks_and_fits) == Some(true)
-            && let ObjectKind::Text { style, .. } = &mut object.kind
+        // (PowerPoint fills the box to its edge, and another typeface is a little higher.)
+        if self.measured(object, Scaling::None, one_row_costs_much) == Some(true)
+            && let Some(Some(share)) = self.share_that_fits(object, NEARLY_ONE_ROW)
         {
-            style.scaling = Some(Scaling::None);
+            make_smaller(object, share);
+            if let ObjectKind::Text { style, .. } = &mut object.kind {
+                style.scaling = Some(Scaling::None);
+            }
         }
     }
 

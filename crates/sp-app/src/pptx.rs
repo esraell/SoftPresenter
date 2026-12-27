@@ -5156,9 +5156,9 @@ pub(crate) mod tests {
             let read = read(&one_slide(&shape), "K.pptx", 300, &mut numbered_saver(), &on).unwrap();
             let object = read.slides[0].objects.last().unwrap().clone();
             let slide = Slide::new(vec![object.clone()]);
-            let (mut fonts, mut size) = (sp_render::Fonts::new(), 0.0);
+            let (mut fonts, mut size, size_there) = (sp_render::Fonts::new(), 0.0, 32.0 * 1080.0 / 405.0);
             sp_render::measure_words(&mut fonts, &slide, &sp_model::Theme::builtin(), &mut |_, words| {
-                size = words.size / words.look.size;
+                size = words.size / size_there;
                 true
             });
             let ObjectKind::Text { style, .. } = object.kind else { panic!("words") };
@@ -5168,6 +5168,10 @@ pub(crate) mod tests {
         let one_row = (300..1900).step_by(4).map(|wide| wide as f32).find(|wide| come(*wide, 1100000).1 > 0.99);
         let line = one_row.expect("a width it fits") - 38.4;
         assert_eq!(come(line * 0.8 + 38.4, 4000000), (Some(Scaling::None), 1.0), "broken, at its size");
+        // One that lacks a hair for that is a hair smaller, and never as small as on one row.
+        let enough = (1100000..3000000).step_by(10000).find(|high| come(line * 0.8 + 38.4, *high).1 == 1.0);
+        let (scaling, size) = come(line * 0.8 + 38.4, enough.expect("a height it fits") - 20000);
+        assert!(scaling == Some(Scaling::None) && size > 0.9 && size < 1.0, "a hair too high: {size}");
         let (scaling, size) = come(line * 0.8 + 38.4, 1100000);
         assert!(scaling == Some(Scaling::TextDown) && size < 0.9, "no room for the broken line: {size}");
         assert_eq!(come(line * 0.5 + 38.4, 4000000), (Some(Scaling::TextDown), 1.0), "broken either way");
