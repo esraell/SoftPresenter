@@ -335,18 +335,22 @@ impl App {
         let mut pictures: Vec<_> =
             files.iter().filter(|(route, _)| *route == Route::Picture).map(|(_, path)| path.clone()).collect();
         // The presentations a program on this computer draws, which takes a while.
-        let (mut drawing, mut decks) = (Vec::new(), 0_usize);
+        let (mut drawing, mut drawn_as, mut decks) = (Vec::new(), Vec::new(), 0_usize);
         for (route, path) in files {
             let entry = match route {
                 Route::Bible => Entry::Bible(path),
                 Route::Video => Entry::Video(path),
                 Route::Picture | Route::Presentation | Route::Slides => {
                     let Some(source) = batch.how.source(&route, &path, &mut pictures) else { continue };
-                    if matches!(source, deck::Source::Presentation { mode: deck::ImportAs::Pictures, .. }) {
-                        drawing.push(crate::as_pictures::pictures_title(&source.name()));
-                    }
+                    let drawn = matches!(source, deck::Source::Presentation { mode: deck::ImportAs::Pictures, .. })
+                        .then(|| crate::as_pictures::pictures_title(&source.name()));
                     decks += 1;
-                    self.prepare_import_deck(source, batch.how.theme)
+                    let entry = self.prepare_import_deck(source, batch.how.theme);
+                    if let (Some(title), Entry::Pending { key, .. }) = (drawn, &entry) {
+                        drawing.push(title);
+                        drawn_as.push(key.clone());
+                    }
+                    entry
                 }
                 // Its own playlist, and what comes of songs here already (`open_pack`).
                 Route::Pack => {
@@ -373,13 +377,7 @@ impl App {
         }
         // A name typed is one presentation's.
         batch.how.name = batch.how.name.take().filter(|_| decks == 1);
-        if !drawing.is_empty() {
-            self.say_file_import(Ok(crate::i18n::tf(
-                "notices.import.making_slides",
-                "Making slides from {names}\u{2026}",
-                &[("names", &deck::listed(&drawing))],
-            )));
-        }
+        self.say_making_slides(&deck::listed(&drawing), drawn_as);
         self.file_imports.push(batch);
         self.finish_file_imports();
     }

@@ -315,6 +315,14 @@ impl Notices {
         self.push(Kind::Info, text.into(), None, Vec::new());
     }
 
+    /// Slides are being made: an entry of its own, whatever else says the same, until they are there
+    /// ([`Notices::settle`] with what it gives).
+    pub fn making_slides(&mut self, text: String) -> Waiting {
+        let about = Waiting::MakingSlides(self.next + 1);
+        self.push_entry(Kind::Info, text, Some(about), Vec::new(), false, None);
+        about
+    }
+
     /// Nothing went wrong, but something needs a look: in the list, counted, with an amber
     /// lamp.
     pub fn warning(&mut self, text: impl Into<String>) {
@@ -1772,6 +1780,26 @@ mod tests {
         notices.refuse("Look a passage up first.");
         notices.info("Saved.");
         assert_ne!(before.drawn(notices.shown()), notices.shown());
+    }
+
+    /// Two imports of files of one name each say that slides are being made, and one that is done
+    /// takes its own notice with it, seen or not.
+    #[test]
+    fn slides_being_made_have_a_notice_each_which_goes_with_them() {
+        let mut notices = Notices::default();
+        let words = "Making slides from Harvest\u{2026}";
+        notices.info(words);
+        let made = [(); 2].map(|()| notices.making_slides(words.to_owned()));
+        notices.info("Saved.");
+        let listed = |notices: &Notices| -> Vec<Option<Waiting>> {
+            notices.list.iter().filter(|notice| notice.text == words).map(|notice| notice.about).collect()
+        };
+        assert_eq!(listed(&notices), [Some(made[1]), Some(made[0]), None]);
+        notices.mark_seen();
+        notices.settle(made[0]);
+        assert_eq!(listed(&notices), [Some(made[1]), None]);
+        notices.settle(made[1]);
+        assert_eq!((listed(&notices), notices.list.len()), (vec![None], 2));
     }
 
     #[test]

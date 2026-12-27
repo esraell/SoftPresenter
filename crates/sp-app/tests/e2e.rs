@@ -31241,6 +31241,53 @@ fn an_import_waiting_for_slides_leaves_out_a_song_deleted_and_says_that_its_play
     copy.quit().assert_clean(&run);
 }
 
+/// The notice that slides are being made is there while they are, and goes with its own import, not
+/// another's: from `sp` and from the Import key, and also when nothing came of it.
+#[test]
+fn the_notice_that_slides_are_being_made_goes_with_its_own_import() {
+    let Some(run) = Run::new("the_notice_that_slides_are_being_made_goes_with_its_own_import") else { return };
+    // What "the app" draws, looked through on a slow drive.
+    let drawn = run.file("Drawn");
+    std::fs::create_dir_all(&drawn).expect("a folder of pictures");
+    write_png(&drawn.join("One.png"), [220, 20, 20]);
+    let [talk, hymn, broken] = ["Talk.key", "Hymn.key", "Broken.key"].map(|name| run.file(name));
+    for file in [&talk, &hymn, &broken] {
+        std::fs::write(file, "a presentation").expect("a file");
+    }
+    let copy = run.start(&[
+        ("SOFTPRESENTER_SLOW_FILES", "3000"),
+        ("SOFTPRESENTER_PRETEND_PICTURE_APPS", &drawn.to_string_lossy()),
+        ("SOFTPRESENTER_IMPORT_FILES", &hymn.to_string_lossy()),
+        ("SOFTPRESENTER_IMPORT_PANIC", "Broken.key"),
+    ]);
+    let says = |name: &str| {
+        let words = format!("Making slides from {name}");
+        notices_said(&copy).iter().any(|text| text.starts_with(&words))
+    };
+    let come = |name: &str| titles(&copy).iter().any(|title| title.starts_with(name));
+    let failed = || copy.ok(&["notices"]).text.matches("Something went wrong while reading Broken.key").count();
+    copy.ok(&["song", "import", &talk.to_string_lossy()]);
+    assert!(says("Talk"), "{:?}{}", notices_said(&copy), run.context());
+    // One that comes to nothing meanwhile takes its own with it only.
+    copy.ok(&["song", "import", &broken.to_string_lossy()]);
+    wait_for(&run, "it is said that it failed", &|| failed() == 1);
+    let said = notices_said(&copy);
+    assert!(!come("Talk"), "its slides are still being made{}", run.context());
+    let making: Vec<_> = said.iter().filter(|text| text.starts_with("Making slides")).collect();
+    assert!(matches!(making[..], [text] if text.contains("Talk")), "{said:?}{}", run.context());
+    wait_for(&run, "the slides are in", &|| come("Talk"));
+    assert!(!says(""), "{:?}{}", notices_said(&copy), run.context());
+    // From the window's Import key.
+    copy.ok(&["menu", "Import"]);
+    wait_for(&run, "it is said", &|| says("Hymn"));
+    wait_for(&run, "the pictures are in", &|| come("Hymn"));
+    assert!(!says(""), "{:?}{}", notices_said(&copy), run.context());
+    let quitted = copy.quit();
+    assert!(quitted.status.success(), "the copy exited with {}{}", quitted.status, run.context());
+    // The one panic is the testing aid's.
+    assert_eq!(quitted.log.matches("[crash]").count(), 1, "{}", quitted.log);
+}
+
 /// A copy whose files are slow, and a hand in its editors (SOFTPRESENTER_PUT_WHEN).
 struct SlowFiles<'a> {
     copy: Copy<'a>,

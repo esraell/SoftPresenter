@@ -927,6 +927,8 @@ pub struct Decks {
     fills_tx: Sender<Fill>,
     fills_rx: Receiver<Fill>,
     busy: Vec<PathBuf>,
+    /// Those of them not laid out yet.
+    laying_out: Vec<PathBuf>,
     /// Tells the presentation files being read to stop ([`Decks::stop_reading`]).
     stop: Arc<AtomicBool>,
 }
@@ -935,7 +937,7 @@ impl Default for Decks {
     fn default() -> Self {
         let (tx, rx) = channel();
         let (fills_tx, fills_rx) = channel();
-        Decks { tx, rx, fills_tx, fills_rx, busy: Vec::new(), stop: Arc::default() }
+        Decks { tx, rx, fills_tx, fills_rx, busy: Vec::new(), laying_out: Vec::new(), stop: Arc::default() }
     }
 }
 
@@ -943,6 +945,11 @@ impl Decks {
     /// True while a deck for `path` is already being laid out or drawn.
     pub fn is_busy(&self, path: &Path) -> bool {
         self.busy.iter().any(|busy| busy.as_path() == path)
+    }
+
+    /// True until a deck for `path` is laid out, or came to nothing ([`Decks::finished`] gave it).
+    pub fn is_laying_out(&self, path: &Path) -> bool {
+        self.laying_out.iter().any(|laying| laying.as_path() == path)
     }
 
     /// Starts making a deck, drawn with `theme` (`None`: the main theme); `wake` is called when
@@ -994,7 +1001,9 @@ impl Decks {
             }
         };
         let started = std::thread::Builder::new().name("making slides".to_owned()).spawn(work).is_ok();
-        if !started {
+        if started {
+            self.laying_out.push(path);
+        } else {
             self.busy.retain(|busy| *busy != path);
         }
         started
@@ -1049,6 +1058,7 @@ impl Decks {
     pub fn finished(&mut self) -> Vec<Made> {
         let done: Vec<Made> = self.rx.try_iter().collect();
         for (path, made) in &done {
+            self.laying_out.retain(|laying| laying != path);
             // A deck that came to nothing is over; one laid out is still filling in, and is
             // over when its fill says so.
             if made.is_err() {
@@ -1074,6 +1084,29 @@ impl Decks {
 mod tests {
     use super::*;
     use sp_model::ObjectKind;
+
+    /// A deck is being laid out until it is handed over, also when nothing came of it.
+    #[test]
+    fn a_deck_is_being_laid_out_until_it_is_taken() {
+        let (mut decks, gone) = (Decks::default(), PathBuf::from("/nowhere/Gone.pptx"));
+        let source = Source::Presentation { path: gone, mode: ImportAs::Slides };
+        let keys = ["one", "two"].map(PathBuf::from);
+        assert!(!decks.is_laying_out(&keys[0]));
+        for key in &keys {
+            assert!(decks.start_as(key.clone(), source.clone(), None, || {}));
+            assert!(decks.is_laying_out(key));
+        }
+        let mut came = Vec::new();
+        while came.len() < 2 {
+            let taken = decks.finished();
+            for (key, made) in &taken {
+                assert!(made.is_err() && !decks.is_laying_out(key), "{}", key.display());
+            }
+            came.extend(taken);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!keys.iter().any(|key| decks.is_laying_out(key)));
+    }
 
     /// Slides to check bring their file along, for the notice's key; slides that all came in whole
     /// don't, nor does anything that is pictures already.

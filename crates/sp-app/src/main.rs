@@ -2623,6 +2623,8 @@ struct Imported {
     problems: Vec<String>,
     /// Presentations being made into slides.
     decks: Vec<String>,
+    /// What [`App::decks`] makes them under.
+    deck_keys: Vec<PathBuf>,
     /// For a command: their jobs.
     deck_jobs: Vec<u64>,
     /// What each song pack opened brought in (or that it is being opened).
@@ -5327,6 +5329,8 @@ struct App {
     voxlive_item_from: Option<(Vec<voxlive::Screen>, Arc<sp_model::Presentation>)>,
     /// PDFs and folders of pictures being made into slides, each on a thread of its own.
     decks: deck::Decks,
+    /// The notices that say so, each with the decks it names ([`App::say_making_slides`]).
+    making_slides: Vec<(outside::Waiting, Vec<PathBuf>)>,
     /// Whether the decks an earlier run left unfinished have been taken up (once, at the start).
     decks_resumed: bool,
     /// The playlist each deck being made goes into too (it was dropped on it), by its file.
@@ -13855,6 +13859,7 @@ impl App {
             | outside::Waiting::AsWritten(_)
             | outside::Waiting::AsPictures(_)
             | outside::Waiting::Import(_)
+            | outside::Waiting::MakingSlides(_)
             | outside::Waiting::Pack(_)
             | outside::Waiting::LookInPack(_)
             | outside::Waiting::Playlist(_)
@@ -14368,6 +14373,7 @@ impl App {
                 | outside::Waiting::AsWritten(_)
                 | outside::Waiting::AsPictures(_)
                 | outside::Waiting::Import(_)
+                | outside::Waiting::MakingSlides(_)
                 | outside::Waiting::Pack(_)
                 | outside::Waiting::LookInPack(_)
                 | outside::Waiting::Playlist(_)
@@ -15187,6 +15193,7 @@ impl App {
                     deck::ImportAs::Slides => {
                         let source = deck::Source::Presentation { path: path.clone(), mode: deck::ImportAs::Slides };
                         done.decks.push(source.name());
+                        done.deck_keys.push(source.key());
                         done.deck_jobs.extend(self.start_deck_to(source, &deck_to));
                     }
                     deck::ImportAs::Pictures => match convert::draws(path) {
@@ -15198,6 +15205,7 @@ impl App {
                                 "{name} (as pictures)",
                                 &[("name", &source.name())],
                             ));
+                            done.deck_keys.push(source.key());
                             done.deck_jobs.extend(self.start_deck_to(source, &deck_to));
                         }
                         false => done.problems.push(convert::none_installed(path)),
@@ -15207,6 +15215,7 @@ impl App {
                 let deck_to = next_deck_to();
                 let source = deck::Source::File(path.clone());
                 done.decks.push(source.name());
+                done.deck_keys.push(source.key());
                 done.deck_jobs.extend(self.start_deck_to(source, &deck_to));
             } else {
                 songs.push(path.clone());
@@ -15749,8 +15758,8 @@ impl App {
     }
 
     /// Says in the notices what an import did (trouble when a file couldn't be read, else information:
-    /// files read are out of sight), and returns the words.
-    fn say_imported(&mut self, done: &mut Imported) -> String {
+    /// files read are out of sight).
+    fn say_imported(&mut self, done: &mut Imported) {
         for problem in &done.problems {
             let logged = applog::file_kind::noted(problem, done.kinds.get(problem).map(String::as_str));
             applog::event("songs", &format!("not imported: {logged}"));
@@ -15863,13 +15872,7 @@ impl App {
         if let Some(name) = done.library.as_ref().filter(|_| done.titles.is_empty() && !done.landed.is_empty()) {
             words.push(crate::i18n::tf("notices.import.to_library", "Put into the library {name}.", &[("name", name)]));
         }
-        if !done.decks.is_empty() {
-            words.push(crate::i18n::tf(
-                "notices.import.making_slides",
-                "Making slides from {names}\u{2026}",
-                &[("names", &done.decks.join(", "))],
-            ));
-        }
+        self.say_making_slides(&done.decks.join(", "), std::mem::take(&mut done.deck_keys));
         let text = words.join(" ");
         if let Some(running) = self.running.as_mut() {
             let kind = if done.problems.iter().any(|problem| !problem.ends_with(already())) {
@@ -15880,10 +15883,33 @@ impl App {
             let songs = self.show.presentations();
             let came = done.came.iter().filter_map(|at| songs.get(*at).map(|song| (song.id, song.title.clone())));
             let came = came.collect();
-            done.notice = running.home_state.notices.imported(kind, text.clone(), &done.as_written, None, came, None);
+            done.notice = running.home_state.notices.imported(kind, text, &done.as_written, None, came, None);
             running.home_window.request_redraw();
         }
-        text
+    }
+
+    /// Says in the notices that slides are being made from `names`. The notice goes once none of these
+    /// `decks` is being laid out any more, whatever came of them, and no other notice with it.
+    fn say_making_slides(&mut self, names: &str, decks: Vec<PathBuf>) {
+        let Some(running) = self.running.as_mut().filter(|_| decks.iter().any(|deck| self.decks.is_busy(deck))) else {
+            return;
+        };
+        let text =
+            crate::i18n::tf("notices.import.making_slides", "Making slides from {names}\u{2026}", &[("names", names)]);
+        self.making_slides.push((running.home_state.notices.making_slides(text), decks));
+        running.home_window.request_redraw();
+    }
+
+    /// Takes out of the notices that slides are being made, where they are there now; `all`: the app
+    /// quits, and none are being made any more.
+    fn settle_making_slides(&mut self, all: bool) {
+        for (about, decks) in std::mem::take(&mut self.making_slides) {
+            if !all && decks.iter().any(|deck| self.decks.is_laying_out(deck)) {
+                self.making_slides.push((about, decks));
+            } else {
+                self.with_state(|state| state.notices.settle(about));
+            }
+        }
     }
 
     /// As [`App::start_deck`], with the playlist the presentation goes into too, once made, if
@@ -16063,6 +16089,7 @@ impl App {
             self.prune_deck_drops();
         }
         self.finish_file_imports();
+        self.settle_making_slides(false);
         for filled in filled {
             match filled {
                 deck::Fill::Page { slide, file } => {
@@ -23862,6 +23889,7 @@ fn main() -> ExitCode {
         catalog_slots,
         voxlive_item_from: None,
         decks: deck::Decks::default(),
+        making_slides: Vec::new(),
         decks_resumed: false,
         decks_to: HashMap::new(),
         file_imports: Vec::new(),

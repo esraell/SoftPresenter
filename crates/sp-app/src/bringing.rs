@@ -359,6 +359,7 @@ impl App {
         }
         lost.extend(self.stop_coming_in());
         lost.extend(self.stop_file_imports());
+        self.settle_making_slides(true);
         lost
     }
 

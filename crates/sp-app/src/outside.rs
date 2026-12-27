@@ -303,6 +303,8 @@ pub enum Waiting {
     AsPictures(u64),
     /// The notice that songs are still being read, with its Stop (by the work's number, `bringing`).
     Import(u64),
+    /// The notice that slides are being made, gone once they are (by the notice's number).
+    MakingSlides(u64),
     /// A song pack opened, before anything of it comes in (by its job).
     Pack(u64),
     /// That question answered with its window, where what is in the pack is seen first.
