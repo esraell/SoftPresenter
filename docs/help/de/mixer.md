@@ -2,7 +2,7 @@
 
 Das Mischpult nimmt nur eine Steuerverbindung an. Solange SoftPresenter sie hat, bekommt kein anderes Programm sie. Schalte deshalb zuerst die Verbindung zum Mischpult in jedem anderen Programm aus, das es benutzt.
 
-1. Öffne **Einstellungen › Integrationen › Mischpult**.
+1. Öffne **Einstellungen › Integrationen › Allen & Heath CQ**.
 2. Gib die IP-Adresse des Mischpults ein und klicke auf **Verbinden**.
 3. Unter **Kanäle** erscheinen die Kanäle mit Stummschaltung und Pegel.
 

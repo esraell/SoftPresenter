@@ -151,11 +151,11 @@ impl Gear {
         let mixer = self.mixer.take_never_here().then(|| match rules {
             true => t(
                 "notices.mixer.not_here_rules",
-                "This library has a mixer set up, but nobody has connected to it at this computer, so SoftPresenter leaves it alone here. To connect to it from this computer too, open Settings › Integrations › Mixer, check the address and connect. The rule that opens and closes microphones with the cameras is off here too: look at its cameras, then turn on Mixer automations there. What SoftPresenter may send is off here until you allow it, and what you change stays on this computer.",
+                "This library has a mixer set up, but nobody has connected to it at this computer, so SoftPresenter leaves it alone here. To connect to it from this computer too, open Settings › Integrations › Allen & Heath CQ, check the address and connect. The rule that opens and closes microphones with the cameras is off here too: look at its cameras, then turn on Mixer automations there. What SoftPresenter may send is off here until you allow it, and what you change stays on this computer.",
             ),
             false => t(
                 "notices.mixer.not_here",
-                "This library has a mixer set up, but nobody has connected to it at this computer, so SoftPresenter leaves it alone here. To connect to it from this computer too, open Settings › Integrations › Mixer, check the address and connect. What SoftPresenter may send is off here until you allow it, and what you change stays on this computer.",
+                "This library has a mixer set up, but nobody has connected to it at this computer, so SoftPresenter leaves it alone here. To connect to it from this computer too, open Settings › Integrations › Allen & Heath CQ, check the address and connect. What SoftPresenter may send is off here until you allow it, and what you change stays on this computer.",
             ),
         });
         let atem = self.atem.take_never_here().then(|| {

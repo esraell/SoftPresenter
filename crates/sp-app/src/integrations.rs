@@ -202,7 +202,6 @@ fn list(
     let open = t("integrations.open", "Open");
     let songbooks_offered = songbooks.is_some();
     let songbooks_state = songbooks.as_deref().map(crate::songbooks::state_words);
-    let mixer_initials = Mark::initials_of(studio_pages::mixer_name());
     let services = [
         Service {
             mark: Mark::Logo(Logo::WorshipLeaderApp),
@@ -260,8 +259,8 @@ fn list(
             soon: false,
         },
         Service {
-            mark: Mark::Initials(&mixer_initials),
-            name: studio_pages::mixer_name(),
+            mark: Mark::Initials("CQ"),
+            name: studio_pages::CQ,
             about: studio_pages::mixer_about(),
             state: studio_pages::mixer_state(gear),
             key: if gear.mixer.address.is_empty() { connect } else { open },
@@ -3242,7 +3241,7 @@ mod tests {
             let ctx = crate::studio::tests::styled();
             let mut services = Services::default();
             let listed = drawn(&ctx, &mut services, 740.0, vec![]);
-            for words in ["ATEM", "Mixer", "Stream Deck", "NONE PLUGGED IN"] {
+            for words in ["ATEM", "Allen & Heath CQ", "Stream Deck", "NONE PLUGGED IN"] {
                 assert!(has(&listed, words), "{words}: {listed:?}");
             }
             let mut connected = studio_gear("integrations-studio");
@@ -3251,7 +3250,7 @@ mod tests {
             assert_eq!(listed.iter().filter(|(said, _)| said == "CONNECTED").count(), 2, "{listed:?}");
             for (name, page, on_it) in [
                 ("ATEM", Page::Atem, "What SoftPresenter may do"),
-                ("Mixer", Page::Mixer, "Mics follow the camera"),
+                ("Allen & Heath CQ", Page::Mixer, "Mics follow the camera"),
                 ("Stream Deck", Page::Deck, "Brightness"),
             ] {
                 let mut services = Services::default();
@@ -3267,6 +3266,25 @@ mod tests {
                 assert_eq!(services.gear.open, None, "{name}: back to the list");
             }
         });
+    }
+
+    /// The mixer's card and page are named after the one that works, in every language, and the page
+    /// says which models do where the address is typed.
+    #[test]
+    fn the_mixer_is_named_after_the_one_that_works() {
+        for language in crate::i18n::Language::ALL {
+            crate::i18n::with_language(language, || {
+                let ctx = crate::studio::tests::styled();
+                let listed = drawn(&ctx, &mut Services::default(), 490.0, vec![]);
+                assert!(has(&listed, "Allen & Heath CQ"), "{language:?}: {listed:?}");
+                let mut page = studio_page(crate::studio_cards::Page::Mixer);
+                let shown = drawn(&ctx, &mut page, 490.0, vec![]);
+                assert!(has(&shown, "Allen & Heath CQ"), "{language:?}: {shown:?}");
+                for model in ["CQ-12T", "CQ-18T", "CQ-20B"] {
+                    assert!(shown.iter().any(|(said, _)| said.contains(model)), "{language:?} {model}: {shown:?}");
+                }
+            });
+        }
     }
 
     /// The pages change nothing themselves: a switch asks for the command that turns it, in

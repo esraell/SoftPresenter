@@ -160,7 +160,7 @@ impl Refused {
             }
             Refused::SwitchedOff(_) => t(
                 "integrations.mixer.refused.switched_off",
-                "Not sent: this kind of mixer step is turned off in Settings › Integrations › Mixer.",
+                "Not sent: this kind of mixer step is turned off in Settings › Integrations › Allen & Heath CQ.",
             )
             .to_owned(),
             Refused::NotArmed => {

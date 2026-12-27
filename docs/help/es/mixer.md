@@ -2,7 +2,7 @@
 
 La mesa admite una sola conexión de control. Mientras la tiene SoftPresenter, ningún otro programa puede usarla, así que primero desactiva la conexión con la mesa en cualquier otro programa que la use.
 
-1. Abre **Ajustes › Integraciones › Mesa de mezclas**.
+1. Abre **Ajustes › Integraciones › Allen & Heath CQ**.
 2. Escribe la dirección IP de la mesa y pulsa **Conectar**.
 3. En **Canales** aparecen los canales, con sus silencios y niveles.
 

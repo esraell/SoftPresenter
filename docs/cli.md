@@ -2377,7 +2377,7 @@ never a soft key or a scene, which may change them at the desk. Starting or stop
 stream, running one of its macros and stopping its recording ask the person in SoftPresenter's
 window each time an assistant sends one.
 
-Settings › Integrations has a card for each (ATEM, Mixer), and their pages send these same
+Settings › Integrations has a card for each (ATEM, Allen & Heath CQ), and their pages send these same
 commands: the address and the connection, what SoftPresenter may do, the level ceiling, and the
 follow rule's rows. The ATEM's page sends nothing to the switcher but its connection and
 `atem allow` / `atem forbid`.

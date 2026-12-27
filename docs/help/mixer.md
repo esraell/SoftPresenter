@@ -2,7 +2,7 @@
 
 The mixer takes one control connection. While SoftPresenter has it, no other program can, so first switch off the mixer's connection in any other program that uses it.
 
-1. Open **Settings › Integrations › Mixer**.
+1. Open **Settings › Integrations › Allen & Heath CQ**.
 2. Type the mixer's IP address and press **Connect**.
 3. The channels show under **Channels**, with their mutes and levels.
 

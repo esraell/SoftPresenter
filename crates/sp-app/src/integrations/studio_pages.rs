@@ -18,10 +18,9 @@ use crate::{atem, mixer};
 pub(super) const ATEM: &str = "ATEM";
 pub(super) const DECK: &str = "Stream Deck";
 
-/// The mixer's name on its card and page.
-pub(super) fn mixer_name() -> &'static str {
-    t("integrations.mixer.name", "Mixer")
-}
+/// The mixer's name on its card and page: the only one that works, so a product's name, the same
+/// in every language.
+pub(super) const CQ: &str = "Allen & Heath CQ";
 
 pub(super) fn atem_about() -> &'static str {
     t(
@@ -31,7 +30,7 @@ pub(super) fn atem_about() -> &'static str {
 }
 
 pub(super) fn mixer_about() -> &'static str {
-    t("integrations.mixer.about.line", "An Allen & Heath CQ sound mixer: its channels, and mics that follow the camera")
+    t("integrations.mixer.about.line", "Sound mixer: its channels, and mics that follow the camera")
 }
 
 pub(super) fn deck_about() -> &'static str {
@@ -500,13 +499,11 @@ fn db_typed(db: f32) -> String {
     if db.fract() == 0.0 { format!("{db:.0}") } else { format!("{db:.1}") }
 }
 
-/// Settings › Integrations › Mixer: the connection (its status says who holds the desk), its
+/// Settings › Integrations › Allen & Heath CQ: the connection (its status says who holds the desk), its
 /// channels as last read, what SoftPresenter may send with the level ceiling, and the mics that
 /// follow the camera.
 fn mixer_page(ui: &mut egui::Ui, view: &mut View) {
-    let name = mixer_name();
-    let initials = Mark::initials_of(name);
-    if page_head(ui, Mark::Initials(&initials), name, mixer_state(view), mixer_about()) {
+    if page_head(ui, Mark::Initials("CQ"), CQ, mixer_state(view), mixer_about()) {
         close(view);
         return;
     }
@@ -542,7 +539,7 @@ fn mixer_page(ui: &mut egui::Ui, view: &mut View) {
             t("integrations.mixer.address", "Address"),
             t(
                 "integrations.mixer.address.note",
-                "The mixer\u{2019}s IP address. It takes one control connection: while SoftPresenter holds it, another program can\u{2019}t.",
+                "The mixer\u{2019}s IP address. Works with the CQ-12T, CQ-18T and CQ-20B. The mixer takes one control connection: while SoftPresenter holds it, another program can\u{2019}t.",
             ),
             typed,
             (false, "192.168.10.150"),

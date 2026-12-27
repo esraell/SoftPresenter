@@ -5173,7 +5173,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   fill and key, and whether the graphics are on air; `sp atem` also says what is on program and
   preview. The switcher is only read until a kind of action (a cut, a keyer, a macro, the stream)
   is allowed there or with `sp atem allow`.
-- **An Allen & Heath CQ.** Settings › Integrations › Mixer holds the desk's one control
+- **An Allen & Heath CQ** (CQ-12T, CQ-18T or CQ-20B). Settings › Integrations › Allen & Heath CQ holds the desk's one control
   connection, so no other program can use it meanwhile, and shows the channels' mutes and levels.
   Nothing is sent until its kind is allowed, and never a level above the ceiling (0 dB unless
   changed).
