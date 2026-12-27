@@ -83,7 +83,8 @@ struct Amounts {
     shapes: usize,
     /// The objects they became.
     objects: usize,
-    /// The steps (lines and curves) of the outlines some of those have of their own.
+    /// The steps (lines and curves) of the outlines some of those have of their own, and
+    /// [`PATH_STEPS`] for each path. Past the most the shape is marked and the rest comes in.
     steps: usize,
     /// Runs of letters, each with its look.
     runs: usize,
@@ -114,7 +115,7 @@ const MOST: Amounts = Amounts {
     again: 200_000_000,
     shapes: 2_000_000,
     objects: 200_000,
-    steps: 1_000_000,
+    steps: 150_000,
     runs: 1_000_000,
     text: 64 * 1024 * 1024,
     cut: 5_000,
@@ -122,6 +123,18 @@ const MOST: Amounts = Amounts {
     cut_size: 8 * 1024 * 1024 * 1024,
     measured: 5_000_000,
 };
+
+/// A path of an outline counts as this many steps besides its own: what is written round it is as
+/// long. A step is then at most some 66 letters in the song's file (a curve of six numbers of ten
+/// letters), and all of a deck's 10 MB of the 16 MiB a song file may be when it is opened.
+const PATH_STEPS: usize = 3;
+
+/// The most of these on one slide. They are drawn again each time the slide is, and in each pass of
+/// a shadow, and the slide is to fit in the 1 MiB of a room's message.
+const MOST_SLIDE_STEPS: usize = 15_000;
+
+/// Working out a formula, against looking at a node.
+const FORMULA_NODES: usize = 10;
 
 /// Why a deck stops being read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1202,6 +1215,21 @@ impl Place {
     }
 }
 
+/// Whether a shape's own form is a line or a connector.
+fn is_line(shape: Node) -> bool {
+    let form = child(shape, "spPr").and_then(|p| child(p, "prstGeom")).and_then(|form| form.attribute("prst"));
+    form.is_some_and(|name| {
+        matches!(name, "line" | "straightConnector1")
+            || name.starts_with("bentConnector")
+            || name.starts_with("curvedConnector")
+    })
+}
+
+fn has_words(shape: Node) -> bool {
+    let words = child(shape, "txBody").into_iter().flat_map(|body| body.descendants());
+    words.filter(|n| is(*n, "t")).any(|n| n.text().is_some_and(|text| !text.trim().is_empty()))
+}
+
 /// An `xfrm`'s turn, in degrees.
 fn turn_of(xfrm: Node) -> f32 {
     (num(xfrm, "rot").unwrap_or(0.0) / 60_000.0) as f32
@@ -1414,6 +1442,8 @@ struct SlideCx<'a, 'p> {
     group_fill: Option<Fill>,
     /// What fills the slide's background, for the shapes filled with the same (`useBgFill`).
     behind: Option<Fill>,
+    /// The steps of its outlines so far (see [`Amounts::steps`]).
+    steps: Cell<usize>,
     /// How much further than their shape the words of some objects are turned, by the object's
     /// place among `objects`: a mirrored group turns the shapes in it the other way, not these.
     leaning: HashMap<usize, f32>,
@@ -2399,15 +2429,21 @@ impl<'a, 'p> SlideCx<'a, 'p> {
     }
 
     /// An outline a shape has of its own (`custGeom`), for a shape of this size in the file's own
-    /// units. `None` when it can't be drawn, or the deck has had too many.
+    /// units. `None` when it can't be drawn, or the slide or the deck has had too many.
     fn own_outline(&self, form: Node, size: (f64, f64)) -> Option<sp_model::Outline> {
         let counts = self.reader.counts;
         // (A placeholder's is the layout's, read again for each slide's.)
-        if !counts.add(|now| &mut now.again, form.descendants().len()) {
+        let formulas = form.descendants().filter(|n| is(*n, "gd")).count();
+        if !counts.add(|now| &mut now.again, form.descendants().len() + FORMULA_NODES * formulas) {
             return None;
         }
         let outline = crate::pptx_outline::custom(form, size)?;
-        let steps = outline.paths().iter().map(|path| path.steps.len()).sum();
+        let steps: usize = outline.paths().iter().map(|path| path.steps.len() + PATH_STEPS).sum();
+        let (on_slide, in_deck) = (self.steps.get() + steps, counts.now.get().steps + steps);
+        if on_slide > MOST_SLIDE_STEPS || in_deck > counts.most.steps {
+            return None;
+        }
+        self.steps.set(on_slide);
         counts.add(|now| &mut now.steps, steps).then_some(outline)
     }
 
@@ -2421,9 +2457,9 @@ impl<'a, 'p> SlideCx<'a, 'p> {
     /// straight line.
     fn line(&mut self, shape: Node, place: Place) {
         let Some(xfrm) = xfrm_of(shape) else { return };
-        let Some(boxed) = box_of(xfrm).map(|b| place.apply(b)) else { return };
+        let Some(boxed) = box_of(xfrm) else { return };
         let Some(stroke) = self.look(&[shape], true).stroke else { return };
-        let area = self.geometry.rect(boxed);
+        let area = self.geometry.rect(place.apply(boxed));
         let (flip_h, flip_v) = (flag(xfrm, "flipH") == Some(true), flag(xfrm, "flipV") == Some(true));
         let look = self.line_look(&[shape]);
         let form = child(shape, "spPr").and_then(|p| child(p, "prstGeom"));
@@ -2478,6 +2514,11 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         if number_or_date(shape) {
             return;
         }
+        // A line may be written as a shape. (With words it is one.)
+        if key.is_none() && is_line(shape) && !has_words(shape) {
+            self.line(shape, place);
+            return;
+        }
         // The shape, then the layout's and the master's for the same placeholder.
         let mut chain = vec![shape];
         if let Some(key) = &key
@@ -2491,18 +2532,13 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         let rotation = own_xfrm.map_or(0.0, turn_of);
         let flip_h = own_xfrm.and_then(|x| flag(x, "flipH")) == Some(true);
         let flip_v = own_xfrm.and_then(|x| flag(x, "flipV")) == Some(true);
-        let preset = chain
-            .iter()
-            .find_map(|n| child(*n, "spPr").and_then(|p| child(p, "prstGeom")))
-            .and_then(|g| g.attribute("prst"))
-            .unwrap_or("rect");
-        // Its own outline, or that of the placeholder it stands in for when it has no form itself.
+        // Its own form, or that of the placeholder it stands in for when it has none itself.
         let form = chain.iter().find_map(|n| {
             child(*n, "spPr")?.children().find(|c| matches!(c.tag_name().name(), "prstGeom" | "custGeom"))
         });
+        let preset = form.and_then(|form| form.attribute("prst")).unwrap_or("rect");
         let custom = form.filter(|form| is(*form, "custGeom") && !is_whole_box(*form));
-        let corner = (preset == "roundRect")
-            .then(|| corner_of(chain.iter().find_map(|n| child(*n, "spPr").and_then(|p| child(p, "prstGeom")))));
+        let corner = (preset == "roundRect").then(|| corner_of(form));
         let text_box = key.is_some()
             || child(shape, "nvSpPr").and_then(|n| child(n, "cNvSpPr")).and_then(|c| flag(c, "txBox")) == Some(true);
         let mut look = self.look(&chain, key.is_none());
@@ -2584,7 +2620,10 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         if filled {
             // The picture has the shape's outline too.
         } else if text_box && outline.is_none() && (drawn == Some(Shape::Rectangle) || drawn.is_none()) {
-            // A box: its fill and line go on the text itself.
+            // A box: its fill and line go on the text itself. (Of another form, that is seen.)
+            if visible && drawn.is_none() {
+                self.flag(t("notices.pptx.shape_not_drawn", "a shape couldn't be drawn"));
+            }
             (box_fill, box_gradient) = split(&look);
             box_stroke = look.stroke;
         } else if visible {
@@ -2598,7 +2637,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                     object.flip_h = flip_h;
                     object.flip_v = flip_v;
                     object.kind = ObjectKind::Shape { shape: kind, corner };
-                    // (An older version fills the whole box: not for an outline that has only a line.)
+                    // (What is only a line has no fill to choose in the editor.)
                     let filled = |outline: &sp_model::Outline| {
                         outline.paths().iter().any(|path| path.fill != sp_model::PathFill::None)
                     };
@@ -3065,6 +3104,7 @@ fn read_slides(reader: &Reader, most: usize, save: &mut Save<'_>) -> Option<Read
             in_diagram: false,
             group_fill: None,
             behind: None,
+            steps: Cell::new(0),
             leaning: HashMap::new(),
             still: HashSet::new(),
             cell_look: None,
@@ -5210,14 +5250,168 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_steps_of_all_outlines_of_a_deck_are_counted() {
-        let shapes = outlined(&xfrm(0, 0, 900, 900), RED_FILL, "").repeat(50);
-        let slides: Vec<TestSlide> = (0..2).map(|_| (String::new(), slide("", "", &shapes), vec![])).collect();
-        let deck = frame(&slides, vec![]);
-        let (read, held) = read_counted(&deck, MOST, &on);
-        assert_eq!((all_outlined(&read.unwrap()).len(), held.steps), (100, 400));
-        assert!(read_counted(&deck, Amounts { steps: 400, ..MOST }, &on).0.is_ok());
-        assert_eq!(read_counted(&deck, Amounts { steps: 399, ..MOST }, &on).0.unwrap_err(), TOO_MUCH);
+    fn a_shape_past_the_steps_of_a_deck_or_a_slide_is_marked_and_the_rest_comes_in() {
+        const EACH: usize = 4 + PATH_STEPS;
+        let named = ["a shape couldn't be drawn"];
+        let of = |shapes: &str| {
+            let slides: Vec<TestSlide> = (0..2).map(|_| (String::new(), slide("", "", shapes), vec![])).collect();
+            frame(&slides, vec![])
+        };
+        let flag = outlined(&xfrm(0, 0, 900, 900), RED_FILL, "");
+        let deck = of(&flag.repeat(50));
+        let (all, held) = read_counted(&deck, MOST, &on);
+        let all = all.unwrap();
+        assert_eq!((all_outlined(&all).len(), held.steps, all.check.len()), (100, 100 * EACH, 0));
+        let within = |steps: usize| read_counted(&deck, Amounts { steps, ..MOST }, &on).0.unwrap();
+        assert!(within(100 * EACH).check.is_empty());
+        let short = within(100 * EACH - 1);
+        assert_eq!((all_outlined(&short).len(), short.slides.len()), (99, 2));
+        assert_eq!(short.check, [(2, named.map(str::to_owned).to_vec())]);
+        // One slide's own: the next slide has all of its room again.
+        let words = text_shape("T", "", &xfrm(0, 0, 900, 900), "<a:p><a:r><a:t>Grace</a:t></a:r></a:p>");
+        let room = MOST_SLIDE_STEPS / EACH;
+        let read = read_counted(&of(&(flag.repeat(room + 5) + &words)), MOST, &on).0.unwrap();
+        assert_eq!(all_outlined(&read).len(), 2 * room);
+        assert_eq!(read.check.iter().map(|(slide, _)| *slide).collect::<Vec<_>>(), [1, 2]);
+        assert!(read.slides.iter().all(|slide| text_of(slide.objects.last().unwrap()).0 == "Grace"));
+    }
+
+    /// A deck of as many steps as one may have, each as long as one is written: it is saved as any
+    /// song is, and opened again.
+    #[test]
+    fn a_deck_of_the_most_steps_is_saved_and_opened_again() {
+        // (Points a thousand boxes away have the longest numbers.)
+        let point = |n: usize| format!("<a:pt x=\"-{0}\" y=\"-{0}\"/>", 123_456_789 + n % 97);
+        let curves = 7_490;
+        let steps: String = (0..curves).map(|n| format!("<a:cubicBezTo>{0}{0}{0}</a:cubicBezTo>", point(n))).collect();
+        let shape = format!(
+            "<p:sp><p:nvSpPr><p:cNvPr id=\"4\" name=\"Leaf\"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>{}\
+             <a:custGeom><a:pathLst><a:path w=\"100000\" h=\"100000\"><a:moveTo>{}</a:moveTo>{steps}</a:path></a:pathLst></a:custGeom>\
+             {RED_FILL}</p:spPr></p:sp>",
+            xfrm(0, 0, 900, 900),
+            point(0)
+        );
+        let once = one_slide(&shape.repeat(2));
+        // The same slide until the deck has no room for another.
+        let shown = MOST.steps / (2 * curves);
+        let ids: String = (0..shown).map(|n| format!("<p:sldId id=\"{}\" r:id=\"rId2\"/>", 256 + n)).collect();
+        let many = with_part(
+            &once,
+            "ppt/presentation.xml",
+            &format!(
+                "<p:presentation {NS}><p:sldIdLst>{ids}</p:sldIdLst><p:sldSz cx=\"12192000\" cy=\"6858000\"/></p:presentation>"
+            ),
+        );
+        let (read, held) = read_counted(&many, MOST, &on);
+        let read = read.unwrap();
+        assert!(read.check.is_empty() && held.steps > MOST.steps - MOST_SLIDE_STEPS, "{held:?} {:?}", read.check);
+        let one = serde_json::to_string(&read.slides[0]).unwrap().len();
+        assert!(one > 900_000 && one <= 1024 * 1024, "a slide in a room's message: {one}");
+        let song = crate::deck::presentation("Deck".to_owned(), read.slides);
+        let folder = std::env::temp_dir().join(format!("sp-most-steps-{}", sp_model::Uuid::new_v4()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("Deck.json");
+        std::fs::write(&file, sp_model::to_library_json(&song)).unwrap();
+        let size = std::fs::metadata(&file).unwrap().len();
+        assert!((9_000_000..11_000_000).contains(&size), "{size}: with room left for the deck's words");
+        let ((text, _), ()) = crate::load::read_text(&file, |_| ()).unwrap_or_else(|_| panic!("it isn't opened"));
+        assert_eq!(sp_model::from_json(&text).unwrap(), song);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn the_formulas_of_an_outline_are_counted_as_work() {
+        let place = xfrm(0, 0, 900, 900);
+        let again = |formulas: usize| {
+            let list =
+                format!("<a:custGeom><a:gdLst>{}</a:gdLst>", "<a:gd name=\"a\" fmla=\"val 1\"/>".repeat(formulas));
+            let shape = outlined(&place, RED_FILL, "").replace("<a:custGeom>", &list);
+            read_counted(&one_slide(&shape), MOST, &on).1.again
+        };
+        assert_eq!(again(200) - again(100), 100 * (1 + FORMULA_NODES));
+    }
+
+    /// Formulas count in the shape's own units, whatever size a group shows it at.
+    #[test]
+    fn an_outline_in_a_group_is_worked_out_at_its_own_size() {
+        let path = "<a:moveTo><a:pt x=\"l\" y=\"t\"/></a:moveTo><a:lnTo><a:pt x=\"900\" y=\"t\"/></a:lnTo>\
+                    <a:lnTo><a:pt x=\"l\" y=\"b\"/></a:lnTo>";
+        let shape = outlined(&xfrm(0, 0, 1800, 900), RED_FILL, "");
+        let (before, rest) = shape.split_once("<a:path w=").unwrap();
+        let shape = format!("{before}<a:path>{path}{}", &rest[rest.find("<a:close/>").unwrap()..]);
+        let group = format!(
+            "<p:grpSp><p:nvGrpSpPr><p:cNvPr id=\"9\" name=\"Group\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr>\
+             <a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"3600000\" cy=\"900000\"/><a:chOff x=\"0\" y=\"0\"/>\
+             <a:chExt cx=\"1800\" cy=\"900\"/></a:xfrm></p:grpSpPr>{shape}</p:grpSp>"
+        );
+        let read = read_counted(&one_slide(&group), MOST, &on).0.unwrap();
+        let [flag] = all_outlined(&read)[..] else { panic!("one shape") };
+        let steps = &flag.outline.as_ref().unwrap().paths()[0].steps;
+        assert_eq!(steps[1], sp_model::OutlineStep::Line([0.5, 0.0]), "halfway along the shape's own 1800");
+    }
+
+    /// The form and the words of a shape, and what is named of its slide.
+    #[test]
+    fn a_shapes_own_form_counts_and_one_not_drawn_is_named_when_it_is_seen() {
+        let place = xfrm(1000000, 1000000, 2000000, 1000000);
+        let ph = "<p:ph type=\"body\" idx=\"7\"/>";
+        let shape = |more: &str, form: &str, look: &str| {
+            format!(
+                "<p:sp><p:nvSpPr><p:cNvPr id=\"4\" name=\"Flag\"/><p:cNvSpPr/><p:nvPr>{more}</p:nvPr></p:nvSpPr><p:spPr>{place}{form}{look}</p:spPr>\
+                 <p:txBody><a:bodyPr/><a:p><a:r><a:t>Grace</a:t></a:r></a:p></p:txBody></p:sp>"
+            )
+        };
+        // The layout's is an ellipse; the shape's own outline is just its box.
+        let whole = "<a:custGeom><a:pathLst><a:path w=\"4\" h=\"2\"><a:moveTo><a:pt x=\"0\" y=\"0\"/></a:moveTo>\
+                     <a:lnTo><a:pt x=\"4\" y=\"0\"/></a:lnTo><a:lnTo><a:pt x=\"4\" y=\"2\"/></a:lnTo>\
+                     <a:lnTo><a:pt x=\"0\" y=\"2\"/></a:lnTo><a:close/></a:path></a:pathLst></a:custGeom>";
+        let layout = slide("", "", &shape(ph, "<a:prstGeom prst=\"ellipse\"/>", ""))
+            .replace("p:sld ", "p:sldLayout ")
+            .replace("</p:sld>", "</p:sldLayout>");
+        let came = |form: &str| {
+            let deck = with_part(&one_slide(&shape(ph, form, RED_FILL)), "ppt/slideLayouts/slideLayout1.xml", &layout);
+            let read = read_counted(&deck, MOST, &on).0.unwrap();
+            assert!(read.check.is_empty(), "{:?}", read.check);
+            read.slides[0]
+                .objects
+                .iter()
+                .filter(|o| matches!(o.kind, ObjectKind::Shape { shape: Shape::Ellipse, .. }))
+                .count()
+        };
+        assert_eq!((came(""), came(whole)), (1, 0));
+        // A placeholder of a form that isn't drawn: seen by its fill, or not at all.
+        let named = ["a shape couldn't be drawn"];
+        let broken = "<a:custGeom><a:pathLst><a:path><a:moveTo><a:pt x=\"nobody\" y=\"0\"/></a:moveTo></a:path></a:pathLst></a:custGeom>";
+        for form in ["<a:prstGeom prst=\"cloud\"/>", broken] {
+            assert_eq!(check_of(&one_slide(&shape(ph, form, RED_FILL))), named, "{form}");
+            let read = read_counted(&one_slide(&shape(ph, form, "<a:noFill/>")), MOST, &on).0.unwrap();
+            assert!(read.check.is_empty(), "{form}: {:?}", read.check);
+        }
+    }
+
+    #[test]
+    fn a_line_written_as_a_shape_is_a_line() {
+        let place = xfrm(1000000, 1000000, 2000000, 1000000);
+        let line = format!("<a:ln w=\"25400\">{RED_FILL}<a:tailEnd type=\"triangle\"/></a:ln>");
+        let of = |kind: &str, nv: &str, form: &str, words: &str| {
+            let shape = format!(
+                "<p:{kind}><p:nv{nv}><p:cNvPr id=\"4\" name=\"Line\"/><p:cNv{nv}/><p:nvPr/></p:nv{nv}><p:spPr>{place}\
+                 <a:prstGeom prst=\"{form}\"/>{line}</p:spPr>{words}</p:{kind}>"
+            );
+            let read = read_counted(&one_slide(&shape), MOST, &on).0.unwrap();
+            assert_eq!(read.check.is_empty(), !words.contains("Grace"), "{form}: {:?}", read.check);
+            let line = read.slides[0].objects.iter().find(|object| object.name == "Line").unwrap().clone();
+            (line.frame, line.rotation, line.outline, line.stroke, line.fill)
+        };
+        let empty = "<p:txBody><a:bodyPr/><a:p><a:endParaRPr/></a:p></p:txBody>";
+        for form in ["line", "straightConnector1", "bentConnector3", "curvedConnector3"] {
+            let connector = of("cxnSp", "CxnSpPr", form, "");
+            assert!(connector.2.is_some(), "{form}");
+            assert_eq!(of("sp", "SpPr", form, ""), connector, "{form}");
+            assert_eq!(of("sp", "SpPr", form, empty), connector, "{form}");
+        }
+        // With words it is a shape, and named.
+        of("sp", "SpPr", "line", "<p:txBody><a:bodyPr/><a:p><a:r><a:t>Grace</a:t></a:r></a:p></p:txBody>");
     }
 
     #[test]
