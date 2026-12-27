@@ -619,7 +619,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     the look most of its letters have, and the words whose run differs (bold, italic,
     underline, strike-through, size, colour or typeface) keep their own as styled words. Every
     slide that has a chart, table or other thing that can't be drawn is named when the import is
-    done: "“Sermon” came in as 24 slides. Check slides 3 and 7: a chart came in as its picture;
+    done, and so is one some of whose words didn't come in, whatever they were in, and one whose
+    things take each other's place by animation, as here they show all at once: "“Sermon” came in as 24 slides. Check slides 3 and 7: a chart came in as its picture;
     an embedded object came in as its picture." Each slide named wears an amber **Check**
     tag in its strip, with its reason as the hover; its menu has **Mark as Checked**, which takes
     the tag off (Undo puts it back; `sp slide checked SONG N` does the same). The reason is kept

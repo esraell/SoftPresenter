@@ -18,6 +18,9 @@
 //! in one box. What can't be mapped (charts, tables, 3D, embedded video and OLE objects) is
 //! drawn from the picture the file carries for it, when it carries one (as a fallback beside the
 //! object, or a video's poster), and otherwise left out; either way the slide is marked to check.
+//! So that nothing is lost unsaid, whatever its kind, the letters each slide holds are counted
+//! apart from the reading of its shapes ([`count_words`]), and a slide some of whose letters
+//! didn't come in is marked too.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -514,12 +517,21 @@ fn read_theme(document: &Document) -> Theme {
 
 // ---- fills -------------------------------------------------------------------------------
 
+#[derive(Clone)]
 enum Fill {
     None,
     Solid(Rgba),
     Gradient(Rgba, Gradient),
-    /// A picture, by its relationship id in the part the fill is in.
-    Picture(String),
+    /// A picture, by its relationship id in the part the fill is in, and its crop.
+    Picture(String, Option<[f32; 4]>),
+}
+
+/// A picture's crop as `srcRect` says it, if it is cropped.
+fn crop_of(fill: Node) -> Option<[f32; 4]> {
+    let cut = child(fill, "srcRect")?;
+    let side = |name: &str| (num(cut, name).unwrap_or(0.0) / 100_000.0).clamp(0.0, 1.0) as f32;
+    let c = [side("l"), side("t"), side("r"), side("b")];
+    (c.iter().any(|v| *v > 0.0) && c[0] + c[2] < 1.0 && c[1] + c[3] < 1.0).then_some(c)
 }
 
 fn read_fill(holder: Node, colours: &Colours) -> Option<Fill> {
@@ -548,7 +560,11 @@ fn read_fill_element(element: Node, colours: &Colours) -> Option<Fill> {
             }
             Some(Fill::Gradient(first.1, Gradient { kind, to: last.1, angle: angle as f32 }))
         }
-        "blipFill" => child(element, "blip").and_then(|b| r_attr(b, "embed")).map(|id| Fill::Picture(id.to_owned())),
+        // (A picture kept in another form only, which isn't read, has no id here.)
+        "blipFill" => {
+            let id = child(element, "blip").and_then(|b| r_attr(b, "embed")).unwrap_or("");
+            Some(Fill::Picture(id.to_owned(), crop_of(element)))
+        }
         _ => None,
     }
 }
@@ -1007,6 +1023,10 @@ struct SlideCx<'a, 'p> {
     flags: Vec<String>,
     /// While a diagram's drawing is read: a diagram inside one isn't followed.
     in_diagram: bool,
+    /// What the group being read is filled with, for the shapes that take it.
+    group_fill: Option<Fill>,
+    /// The letters of what was read, less those seen in a picture drawn in its stead.
+    letters: Letters,
 }
 
 /// How a shape's text takes its look from the master.
@@ -1040,6 +1060,7 @@ fn kind_shown(kind: &str) -> String {
         "a table" => t("notices.pptx.kind.table", "a table").to_owned(),
         "a chart" => t("notices.pptx.kind.chart", "a chart").to_owned(),
         "a diagram" => t("notices.pptx.kind.diagram", "a diagram").to_owned(),
+        "an equation" => t("notices.pptx.kind.equation", "an equation").to_owned(),
         "an embedded object" => t("notices.pptx.kind.embedded", "an embedded object").to_owned(),
         "something" => t("notices.pptx.kind.something", "something").to_owned(),
         other => other.to_owned(),
@@ -1059,7 +1080,9 @@ fn could_not_come_in(kind: &str) -> String {
 /// What a frame or the newer form of an object holds, in a few words: a table, a chart, a
 /// diagram or an embedded object.
 fn frame_kind(frame: Node) -> &'static str {
-    if frame.descendants().any(|n| is(n, "tbl")) {
+    if frame.descendants().any(|n| is(n, "oMath")) {
+        "an equation"
+    } else if frame.descendants().any(|n| is(n, "tbl")) {
         "a table"
     } else if frame.descendants().any(|n| is(n, "chart")) {
         "a chart"
@@ -1068,6 +1091,136 @@ fn frame_kind(frame: Node) -> &'static str {
     } else {
         "an embedded object"
     }
+}
+
+/// How many there are of each letter; spaces aren't counted.
+type Letters = HashMap<char, i64>;
+
+fn count_letters(words: &str, times: i64, letters: &mut Letters) {
+    for letter in words.chars().filter(|c| !c.is_whitespace()) {
+        *letters.entry(letter).or_default() += times;
+    }
+}
+
+/// Counts the letters of all the words in a part of a slide, whatever they are the words of:
+/// apart from what is left out on purpose, which is hidden shapes, the slide's number and the
+/// date, and the older of two forms of a thing.
+fn count_words(at: Node, times: i64, letters: &mut Letters) {
+    match at.tag_name().name() {
+        "t" => return count_letters(at.text().unwrap_or(""), times, letters),
+        "sp" | "pic" | "cxnSp" | "grpSp" | "graphicFrame" if hidden(at) => return,
+        "sp" if number_or_date(at) => return,
+        "fld" if field_left_out(at) => return,
+        "AlternateContent" => {
+            if let Some(form) = child(at, "Choice").or_else(|| child(at, "Fallback")) {
+                count_words(form, times, letters);
+            }
+            return;
+        }
+        _ => {}
+    }
+    for inside in at.children().filter(Node::is_element) {
+        count_words(inside, times, letters);
+    }
+}
+
+/// Whether a shape is the placeholder of the slide's number or the date.
+fn number_or_date(shape: Node) -> bool {
+    let ph = shape.children().filter(Node::is_element).find_map(|c| child(c, "nvPr")).and_then(|p| child(p, "ph"));
+    ph.and_then(|ph| ph.attribute("type")).is_some_and(|kind| matches!(kind, "sldNum" | "dt"))
+}
+
+/// Whether a field is the slide's number or the date.
+fn field_left_out(field: Node) -> bool {
+    field.attribute("type").is_some_and(|t| t.starts_with("slidenum") || t.starts_with("datetime"))
+}
+
+/// What a paragraph is made of: runs, breaks, fields and equations, the newer form of what has two.
+fn paragraph_parts<'a, 'b>(paragraph: Node<'a, 'b>) -> Vec<Node<'a, 'b>> {
+    let mut parts = Vec::new();
+    for at in paragraph.children().filter(Node::is_element) {
+        match is(at, "AlternateContent").then(|| child(at, "Choice").or_else(|| child(at, "Fallback"))) {
+            Some(form) => parts.extend(form.into_iter().flat_map(|form| form.children()).filter(Node::is_element)),
+            None => parts.push(at),
+        }
+    }
+    parts
+}
+
+/// Turns or mirrors an object around a point with the group it is in: by degrees, across, and
+/// upside down.
+fn move_with_group(object: &mut Object, (mx, my): (f32, f32), turn: f32, flip_h: bool, flip_v: bool) {
+    let Some(frame) = &mut object.frame else { return };
+    let (mut dx, mut dy) = (frame.x + frame.w / 2.0 - mx, frame.y + frame.h / 2.0 - my);
+    if flip_h {
+        dx = -dx;
+    }
+    if flip_v {
+        dy = -dy;
+    }
+    let (sin, cos) = turn.to_radians().sin_cos();
+    frame.x = mx + dx * cos - dy * sin - frame.w / 2.0;
+    frame.y = my + dx * sin + dy * cos - frame.h / 2.0;
+    if flip_h != flip_v {
+        object.rotation = -object.rotation;
+    }
+    if matches!(object.kind, ObjectKind::Text { .. }) {
+        // Words are never mirrored: upside down, they are turned.
+        object.rotation += if flip_v { 180.0 } else { 0.0 };
+    } else {
+        object.flip_h ^= flip_h;
+        object.flip_v ^= flip_v;
+    }
+    object.rotation = (object.rotation + turn) % 360.0;
+}
+
+/// Whether things on a slide take each other's place by animation, which here all show at once:
+/// something goes away, or something comes that covers most of what is under it.
+fn things_replace_each_other(slide: &Document) -> bool {
+    /// Far more than any slide has: past it, only what goes away is looked for.
+    const MOST: usize = 200;
+    let Some(timing) = slide.descendants().find(|n| is(*n, "timing")) else { return false };
+    let mut coming: HashSet<&str> = HashSet::new();
+    for effect in timing.descendants().filter(|n| is(*n, "cTn")) {
+        match effect.attribute("presetClass") {
+            Some("exit") => return true,
+            Some("entr") => coming.extend(
+                effect
+                    .descendants()
+                    .filter(|n| is(*n, "spTgt") && child(*n, "txEl").is_none())
+                    .take(MOST)
+                    .filter_map(|n| n.attribute("spid")),
+            ),
+            _ => {}
+        }
+        if coming.len() > MOST {
+            return false;
+        }
+    }
+    let shapes: Vec<(&str, [f64; 4], bool, bool)> = tree_of(slide)
+        .into_iter()
+        .flat_map(|tree| tree.children())
+        .filter(|n| matches!(n.tag_name().name(), "sp" | "pic") && !hidden(*n))
+        .filter_map(|n| {
+            let id = n.children().filter(Node::is_element).find_map(|c| child(c, "cNvPr"))?.attribute("id")?;
+            let words = child(n, "txBody").is_some_and(|body| {
+                body.descendants().any(|t| is(t, "t") && t.text().is_some_and(|words| !words.trim().is_empty()))
+            });
+            Some((id, xfrm_of(n).and_then(box_of)?, words, is(n, "pic")))
+        })
+        .take(MOST)
+        .collect();
+    let covers = |[ax, ay, aw, ah]: [f64; 4], [bx, by, bw, bh]: [f64; 4]| {
+        let wide = (ax + aw).min(bx + bw) - ax.max(bx);
+        let high = (ay + ah).min(by + bh) - ay.max(by);
+        wide > 0.0 && high > 0.0 && wide * high > bw * bh / 2.0
+    };
+    shapes.iter().enumerate().any(|(at, (id, place, words, picture))| {
+        coming.contains(id)
+            && shapes[..at].iter().any(|(_, under, had_words, was_picture)| {
+                covers(*place, *under) && ((*words && *had_words) || (*picture && (*had_words || *was_picture)))
+            })
+    })
 }
 
 /// The words of a diagram's data, a line for each paragraph: each point's after those of the one
@@ -1108,14 +1261,6 @@ fn diagram_words(data: &Document) -> Vec<String> {
         }
     }
     lines
-}
-
-/// A picture's crop as `srcRect` says it, if it is cropped.
-fn crop_of(fill: Node) -> Option<[f32; 4]> {
-    let cut = child(fill, "srcRect")?;
-    let side = |name: &str| (num(cut, name).unwrap_or(0.0) / 100_000.0).clamp(0.0, 1.0) as f32;
-    let c = [side("l"), side("t"), side("r"), side("b")];
-    (c.iter().any(|v| *v > 0.0) && c[0] + c[2] < 1.0 && c[1] + c[3] < 1.0).then_some(c)
 }
 
 impl<'a, 'p> SlideCx<'a, 'p> {
@@ -1188,9 +1333,9 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                 object.gradient = Some(gradient);
                 self.put(object);
             }
-            Fill::Picture(id) => {
+            Fill::Picture(id, crop) => {
                 let path = rels.get(&id).map(|(_, p)| p.clone());
-                match path.and_then(|p| self.picture_object("Background", whole, &p, None)) {
+                match path.and_then(|p| self.picture_object("Background", whole, &p, crop)) {
                     Some(object) => self.put(object),
                     None => self.flag(t("notices.pptx.background_unread", "a background picture couldn't be read")),
                 }
@@ -1210,7 +1355,13 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                 None
             };
             if let Some(fill) = fill {
-                self.background(fill, rels);
+                if matches!(fill, Fill::Picture(..)) && child(bg, "bgPr").is_none() {
+                    // A picture of the theme's: the id is one of the theme's links.
+                    let of_theme = self.reader.rels(&self.theme.path);
+                    self.background(fill, &of_theme);
+                } else {
+                    self.background(fill, rels);
+                }
                 return;
             }
         }
@@ -1231,7 +1382,10 @@ impl<'a, 'p> SlideCx<'a, 'p> {
     /// A shape's fill and line.
     fn look(&self, chain: &[Node], uses_style: bool) -> Look {
         let colours = self.colours();
-        let fill = chain.iter().filter_map(|n| child(*n, "spPr")).find_map(|p| read_fill(p, &colours));
+        let fill = chain.iter().filter_map(|n| child(*n, "spPr")).find_map(|p| {
+            // `grpFill`: what the group it is in is filled with.
+            if child(p, "grpFill").is_some() { self.group_fill.clone() } else { read_fill(p, &colours) }
+        });
         let style = chain.first().and_then(|n| child(*n, "style")).filter(|_| uses_style);
         let fill = fill.or_else(|| {
             let reference = child(style?, "fillRef")?;
@@ -1246,7 +1400,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             Some(line) => {
                 let width = num(line, "w").unwrap_or(9525.0);
                 match read_fill(line, &colours) {
-                    Some(Fill::Solid(colour)) => Some((width, colour)),
+                    Some(Fill::Solid(colour) | Fill::Gradient(colour, _)) => Some((width, colour)),
                     Some(_) => None,
                     None => from_style(width),
                 }
@@ -1291,10 +1445,11 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             return;
         }
         match shape.tag_name().name() {
-            "sp" if !hidden(shape) => self.sp(shape, parts, place, is_slide),
-            "pic" if !hidden(shape) => self.pic(shape, parts, place, is_slide),
-            "cxnSp" if !hidden(shape) => self.line(shape, place),
-            "grpSp" if !hidden(shape) => {
+            "sp" | "pic" | "cxnSp" | "grpSp" | "graphicFrame" if hidden(shape) => {}
+            "sp" => self.sp(shape, parts, place, is_slide),
+            "pic" => self.pic(shape, parts, place, is_slide),
+            "cxnSp" => self.line(shape, place),
+            "grpSp" => {
                 let mut inner = place;
                 if let Some(xfrm) = child(shape, "grpSpPr").and_then(|p| child(p, "xfrm"))
                     && let Some([x, y, w, h]) = box_of(xfrm)
@@ -1311,25 +1466,55 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                         ty: place.sy * own.ty + place.ty,
                     };
                 }
+                let properties = child(shape, "grpSpPr");
+                let own_fill = properties.and_then(|p| read_fill(p, &self.colours()));
+                let around = self.group_fill.clone();
+                self.group_fill = own_fill.or_else(|| around.clone());
+                let from = self.objects.len();
                 self.shapes(shape, parts, inner, is_slide, depth + 1);
+                self.group_fill = around;
+                if let Some(xfrm) = properties.and_then(|p| child(p, "xfrm"))
+                    && let Some(boxed) = box_of(xfrm)
+                {
+                    let (turn, flip_h) = (turn_of(xfrm), flag(xfrm, "flipH") == Some(true));
+                    let flip_v = flag(xfrm, "flipV") == Some(true);
+                    let whole = self.geometry.rect(place.apply(boxed));
+                    let middle = (whole.x + whole.w / 2.0, whole.y + whole.h / 2.0);
+                    if turn != 0.0 || flip_h || flip_v {
+                        for object in self.objects.iter_mut().skip(from) {
+                            move_with_group(object, middle, turn, flip_h, flip_v);
+                        }
+                    }
+                }
             }
-            "graphicFrame" if !hidden(shape) => self.frame(shape, parts, place, depth),
+            "graphicFrame" => self.frame(shape, parts, place, depth),
             "AlternateContent" => self.alternate(shape, parts, place, is_slide, depth),
-            _ => {}
+            // A group's own properties, and what programs add for themselves.
+            "nvGrpSpPr" | "grpSpPr" | "extLst" => {}
+            _ => self.flag(&could_not_come_in("something")),
         }
     }
 
     /// `mc:AlternateContent`: the choice if everything in it can be drawn, else its fallback.
     fn alternate(&mut self, content: Node, parts: &Parts, place: Place, is_slide: bool, depth: usize) {
         let simple = |n: Node| matches!(n.tag_name().name(), "sp" | "pic" | "cxnSp" | "grpSp");
-        let use_choice = child(content, "Choice").filter(|c| c.children().filter(Node::is_element).all(simple));
+        let choice = child(content, "Choice");
+        // Words with an equation in them have a picture of the whole beside them.
+        let equation = |n: Node| n.descendants().any(|n| is(n, "oMath")) && child(content, "Fallback").is_some();
+        let use_choice = choice.filter(|c| c.children().filter(Node::is_element).all(simple)).filter(|c| !equation(*c));
         match (use_choice, child(content, "Fallback")) {
             (Some(c), _) => self.shapes(c, parts, place, is_slide, depth + 1),
             (None, Some(f)) => {
                 // What the object was, from what the newer form of it held.
                 let what = child(content, "Choice").map_or("something", frame_kind);
                 self.flag(&came_in_as_picture(what));
+                let from = self.objects.len();
                 self.shapes(f, parts, place, is_slide, depth + 1);
+                if let Some(choice) = choice
+                    && self.objects.iter().skip(from).any(|o| matches!(o.kind, ObjectKind::Image { .. }))
+                {
+                    count_words(choice, -1, &mut self.letters);
+                }
             }
             (None, None) => self.flag(&could_not_come_in("something")),
         }
@@ -1351,6 +1536,8 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         else {
             return false;
         };
+        let lines = diagram_words(&data);
+        lines.iter().for_each(|line| count_letters(line, 1, &mut self.letters));
         let from = self.objects.len();
         // The data says which of the slide's drawings is this diagram's.
         let drawn = data
@@ -1384,7 +1571,6 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         if self.objects.iter().skip(from).any(has_words) {
             return true;
         }
-        let lines = diagram_words(&data);
         if lines.is_empty() {
             return self.objects.len() > from;
         }
@@ -1428,6 +1614,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             Some(object) => {
                 self.put(object);
                 self.flag(&came_in_as_picture(what));
+                count_words(frame, -1, &mut self.letters);
             }
             None => self.flag(&could_not_come_in(what)),
         }
@@ -1537,13 +1724,23 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             Some(Fill::Gradient(from, g)) => (Some(*from), Some(*g)),
             _ => (None, None),
         };
-        let pictured = child(shape, "spPr").and_then(|p| child(p, "blipFill"));
         let visible = split(&look).0.is_some() || look.stroke.is_some();
         let (mut box_fill, mut box_gradient, mut box_stroke) = (None, None, None);
-        if let Some(fill) = pictured {
+        if let Some(Fill::Picture(id, crop)) = &look.fill {
             // A shape filled with a picture: the picture, in the shape's box.
-            let path = child(fill, "blip").and_then(|b| r_attr(b, "embed")).and_then(|id| parts.rels.get(id));
-            match path.and_then(|(_, path)| self.picture_object(&name, frame, path, crop_of(fill))) {
+            let own =
+                child(shape, "spPr").is_some_and(|p| child(p, "blipFill").or_else(|| child(p, "grpFill")).is_some());
+            // (One taken from the layout or the master is among that part's links.)
+            let from = chain
+                .iter()
+                .find(|n| child(**n, "spPr").is_some_and(|p| child(p, "blipFill").is_some()))
+                .and_then(|n| {
+                    let its = |base: &&Base| base.document.as_deref().is_some_and(|d| std::ptr::eq(d, n.document()));
+                    [parts.layout, parts.master].into_iter().flatten().find(its)
+                })
+                .filter(|_| !own);
+            let path = from.map_or(parts.rels, |base| &base.rels).get(id);
+            match path.and_then(|(_, path)| self.picture_object(&name, frame, path, *crop)) {
                 Some(mut object) => {
                     object.stroke = look.stroke;
                     object.rotation = rotation;
@@ -1579,7 +1776,31 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         let (words_in, words_turn) = child(shape, "txXfrm")
             .and_then(|own| Some((self.geometry.rect(place.apply(box_of(own)?)), turn_of(own))))
             .map_or((frame, rotation), |(own, turn)| (turned_with(own, frame, rotation), (rotation + turn) % 360.0));
+        // The words may be turned further in their box, or written down or up its side.
+        let said = |name: &str| {
+            chain.iter().find_map(|n| child(*n, "txBody").and_then(|b| child(b, "bodyPr"))?.attribute(name))
+        };
+        let side = match said("vert") {
+            Some("vert" | "eaVert" | "mongolianVert") => 90.0,
+            Some("vert270") => 270.0,
+            _ => 0.0,
+        };
+        let further = said("rot").and_then(|v| v.trim().parse::<f64>().ok()).map_or(0.0, |v| (v / 60_000.0) as f32);
+        let words_turn = (words_turn + further + side + if flip_v { 180.0 } else { 0.0 }) % 360.0;
+        let words_in = if side == 0.0 {
+            words_in
+        } else {
+            let (mx, my) = (words_in.x + words_in.w / 2.0, words_in.y + words_in.h / 2.0);
+            SlideRect { x: mx - words_in.h / 2.0, y: my - words_in.w / 2.0, w: words_in.h, h: words_in.w }
+        };
         if let Some(mut text) = self.text(&chain, key.as_ref(), parts, words_in) {
+            if let ObjectKind::Text { style, .. } = &mut text.kind
+                && let Some([left, top, right, bottom]) = style.margins
+                && side != 0.0
+            {
+                style.margins =
+                    Some(if side == 90.0 { [top, right, bottom, left] } else { [bottom, left, top, right] });
+            }
             text.name = name;
             text.rotation = words_turn;
             text.fill = box_fill;
@@ -1639,6 +1860,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         let mut runs: Vec<(usize, usize, Level)> = Vec::new();
         let mut pos = 0usize;
         let (mut dots, mut numbers, mut counted) = (0, 0, 0);
+        let mut equations = false;
         let (mut spaced, mut spaced_n) = (0.0_f64, 0);
         for paragraph in children(body, "p") {
             let properties = child(paragraph, "pPr");
@@ -1652,23 +1874,24 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             }
             let mut line = String::new();
             let mut lined: Vec<String> = Vec::new();
-            for element in paragraph.children().filter(Node::is_element) {
+            for element in paragraph_parts(paragraph) {
                 match element.tag_name().name() {
-                    "r" | "fld" => {
+                    "r" | "fld" | "m" => {
                         if !counts.add(|now| &mut now.runs, 1) {
                             return None;
                         }
-                        let field = element.tag_name().name() == "fld";
-                        if field
-                            && element
-                                .attribute("type")
-                                .is_some_and(|t| t.starts_with("slidenum") || t.starts_with("datetime"))
-                        {
+                        if is(element, "fld") && field_left_out(element) {
                             continue;
                         }
+                        let equation = is(element, "m");
+                        equations |= equation;
                         // (A tab has no letter in a typeface: it would show as an empty box.)
-                        let text: String =
-                            children(element, "t").filter_map(|t| t.text()).collect::<String>().replace('\t', "    ");
+                        let text: String = element
+                            .descendants()
+                            .filter(|n| is(*n, "t") && (equation || n.parent() == Some(element)))
+                            .filter_map(|t| t.text())
+                            .collect::<String>()
+                            .replace('\t', "    ");
                         let mut run = level.clone();
                         if let Some(rpr) = child(element, "rPr") {
                             run.overlay_run(rpr, &colours, theme);
@@ -1822,6 +2045,9 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         let spans = sp_model::TextSpan::normalize(spans, words.chars().count());
         let mut object = base_object("Text", frame);
         object.kind = ObjectKind::Text { text: words, style, spans };
+        if equations {
+            self.flag(t("notices.pptx.equation_plain", "an equation came in as plain letters"));
+        }
         Some(object)
     }
 }
@@ -1952,6 +2178,8 @@ fn read_slides(reader: &Reader, most: usize, save: &mut Save<'_>) -> Option<Read
             objects: Vec::new(),
             flags: Vec::new(),
             in_diagram: false,
+            group_fill: None,
+            letters: Letters::default(),
         };
 
         let mut backgrounds = vec![(slide_doc.descendants().find(|n| is(*n, "bg")), &slide_rels)];
@@ -1972,11 +2200,24 @@ fn read_slides(reader: &Reader, most: usize, save: &mut Save<'_>) -> Option<Read
                     break;
                 }
                 cx.one_shape(shape, &parts, IDENTITY, false, 0);
+                count_words(shape, 1, &mut cx.letters);
             }
         }
         let parts = Parts { rels: &slide_rels, default_style, master_styles, layout, master };
         if let Some(tree) = tree_of(&slide_doc) {
             cx.shapes(tree, &parts, IDENTITY, true, 0);
+            count_words(tree, 1, &mut cx.letters);
+        }
+        for object in &cx.objects {
+            if let ObjectKind::Text { text, .. } = &object.kind {
+                count_letters(text, -1, &mut cx.letters);
+            }
+        }
+        if cx.letters.values().any(|missing| *missing > 0) {
+            cx.flag(t("notices.pptx.words_missing", "some words couldn't come in"));
+        }
+        if things_replace_each_other(&slide_doc) {
+            cx.flag(t("notices.pptx.animated", "what comes and goes by animation shows all at once"));
         }
         let flags = std::mem::take(&mut cx.flags);
         let mut slide = Slide::new(std::mem::take(&mut cx.objects));
@@ -2428,7 +2669,7 @@ pub(crate) mod tests {
     fn a_diagram_comes_in_as_the_shapes_and_words_it_was_drawn_with() {
         let words_in =
             "<dsp:txXfrm><a:off x=\"100000\" y=\"200000\"/><a:ext cx=\"1800000\" cy=\"600000\"/></dsp:txXfrm>";
-        let shapes = drawn(&xfrm(0, 100000, 2000000, 800000), ROUND, "First &amp; last", words_in)
+        let shapes = drawn(&xfrm(0, 100000, 2000000, 800000), ROUND, "First &amp; last Under it", words_in)
             + &drawn(&xfrm(2000000, 100000, 2000000, 800000), "<a:prstGeom prst=\"rect\"/><a:noFill/>", "Second", "");
         let deck = diagram_deck(1, vec![diagram_data(1, "rIdS1"), drawing(1, &shapes)]);
         let read = read(&deck, "Plan.pptx", 300, &mut numbered_saver(), &on).unwrap();
@@ -2446,7 +2687,7 @@ pub(crate) mod tests {
         // Its words are in the box the drawing gives them, in the colour of its style.
         assert_eq!(at(&objects[2]), [1100000, 700000, 1800000, 600000]);
         let (words, style) = text_of(&objects[2]);
-        assert_eq!((words, style.fill, style.align), ("First & last", Some(Rgba::WHITE), Some(Align::Center)));
+        assert_eq!((words, style.fill, style.align), ("First & last Under it", Some(Rgba::WHITE), Some(Align::Center)));
         assert!((f64::from(style.size.unwrap()) - 31.0 * 12700.0 * unit).abs() < 0.01);
         // Without a box of their own, in the shape's.
         assert_eq!(at(&objects[3]), [3000000, 600000, 2000000, 800000]);
@@ -2520,7 +2761,8 @@ pub(crate) mod tests {
         let objects = &read.slides[0].objects;
         assert!(matches!(&objects[1].kind, ObjectKind::Image { file, .. } if file == "picture-1.png"), "{objects:?}");
         assert_eq!(words_on(&read.slides[0]), ["Kept"]);
-        assert_eq!(read.check, [(1, vec!["a picture couldn't be read".to_owned()])]);
+        // (The diagram has more words than it was drawn with, which is said too.)
+        assert_eq!(read.check[0].1, ["a picture couldn't be read", "some words couldn't come in"]);
     }
 
     #[test]
@@ -2535,7 +2777,7 @@ pub(crate) mod tests {
         ];
         let read = read(&diagram_deck(1, parts), "Loop.pptx", 300, &mut numbered_saver(), &on).unwrap();
         assert_eq!(words_on(&read.slides[0]), ["Once"]);
-        assert_eq!(read.check, [(1, vec!["a diagram couldn't come in".to_owned()])]);
+        assert_eq!(read.check[0].1, ["a diagram couldn't come in", "some words couldn't come in"]);
     }
 
     #[test]
@@ -2553,6 +2795,214 @@ pub(crate) mod tests {
         let unit = 1920.0 / 9_144_000.0;
         assert!((words.x + words.w / 2.0 - shape.x - shape.w / 2.0).abs() < 0.01);
         assert!((shape.y + shape.h / 2.0 - words.y - words.h / 2.0 - 800_000.0 * unit).abs() < 0.01);
+    }
+
+    fn check_of(deck: &[u8]) -> Vec<String> {
+        let read = read(deck, "Deck.pptx", 300, &mut numbered_saver(), &on).unwrap();
+        read.check.into_iter().flat_map(|(_, why)| why).collect()
+    }
+
+    #[test]
+    fn a_slide_some_of_whose_words_do_not_come_in_is_named_whatever_they_were_in() {
+        let words = |words: &str| format!("<a:p><a:r><a:t>{words}</a:t></a:r></a:p>");
+        let place = xfrm(0, 0, 4000000, 800000);
+        // Words in something nobody has thought of, and in a shape with no place.
+        let unknown = format!("<p:novelty><p:txBody>{}</p:txBody></p:novelty>", words("Unheard of"));
+        assert_eq!(check_of(&one_slide(&unknown)), ["something couldn't come in", "some words couldn't come in"]);
+        let placeless = text_shape("T", "", "", &words("Nowhere"));
+        assert_eq!(check_of(&one_slide(&placeless)), ["some words couldn't come in"]);
+        // What is left out on purpose isn't missed: a hidden shape, the slide's number, the date.
+        let field = |kind: &str| format!("<a:p><a:fld type=\"{kind}\"><a:t>7</a:t></a:fld></a:p>");
+        let on_purpose = [
+            text_shape("T", "", &place, &words("Hidden")).replace("name=\"T\"", "name=\"T\" hidden=\"1\""),
+            text_shape("N", "<p:ph type=\"sldNum\"/>", &place, &field("slidenum")),
+            text_shape("D", "<p:ph type=\"dt\"/>", &place, &words("24 December")),
+            text_shape("F", "", &place, &(field("datetime1") + &words("Said\tand read"))),
+            format!(
+                "<mc:AlternateContent><mc:Choice>{0}</mc:Choice><mc:Fallback>{0}</mc:Fallback></mc:AlternateContent>",
+                text_shape("A", "", &place, &words("Once"))
+            ),
+        ];
+        assert_eq!(check_of(&one_slide(&on_purpose.concat())), Vec::<String>::new());
+        // A table left out with its words is named for both.
+        let table = "<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id=\"5\" name=\"T\"/></p:nvGraphicFramePr><p:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"9\" cy=\"9\"/></p:xfrm><a:graphic><a:graphicData><a:tbl><a:tr><a:tc><a:txBody><a:p><a:r><a:t>Cell</a:t></a:r></a:p></a:txBody></a:tc></a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>";
+        assert_eq!(check_of(&one_slide(table)), ["a table couldn't come in", "some words couldn't come in"]);
+    }
+
+    #[test]
+    fn an_equation_comes_in_as_its_picture_or_as_its_letters() {
+        let place = xfrm(0, 0, 4000000, 800000);
+        let equation = "<a14:m xmlns:a14=\"a14\"><m:oMathPara xmlns:m=\"m\"><m:oMath><m:r><m:t>x=3</m:t></m:r></m:oMath></m:oMathPara></a14:m>";
+        let body = format!("<a:p><a:r><a:t>So </a:t></a:r>{equation}<a:r><a:t> here</a:t></a:r></a:p>");
+        let shape = text_shape("Sum", "", &place, &body);
+        let alone = read(&one_slide(&shape), "Sum.pptx", 300, &mut numbered_saver(), &on).unwrap();
+        assert_eq!(words_on(&alone.slides[0]), ["So x=3 here"]);
+        assert_eq!(alone.check, [(1, vec!["an equation came in as plain letters".to_owned()])]);
+        // As programs save it: the words with the equation, and a picture of them all.
+        let pictured = text_shape(
+            "Sum",
+            "",
+            &(place + "<a:prstGeom prst=\"rect\"/><a:blipFill><a:blip r:embed=\"rId2\"/></a:blipFill>"),
+            "<a:p><a:r><a:t> </a:t></a:r></a:p>",
+        );
+        let both = format!(
+            "<mc:AlternateContent><mc:Choice Requires=\"a14\">{shape}</mc:Choice><mc:Fallback>{pictured}</mc:Fallback></mc:AlternateContent>"
+        );
+        let deck = frame(
+            &[(String::new(), slide("", "", &both), vec![("rId2", "image", "../media/image1.png")])],
+            vec![("ppt/media/image1.png".to_owned(), picture_bytes())],
+        );
+        let read = read(&deck, "Sum.pptx", 300, &mut numbered_saver(), &on).unwrap();
+        assert!(matches!(read.slides[0].objects[1].kind, ObjectKind::Image { .. }), "{:?}", read.slides[0].objects);
+        assert_eq!(read.check, [(1, vec!["an equation came in as its picture".to_owned()])]);
+    }
+
+    fn group(xfrm_attrs: &str, fill: &str, shapes: &str) -> String {
+        format!(
+            "<p:grpSp><p:nvGrpSpPr><p:cNvPr id=\"9\" name=\"G\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm{xfrm_attrs}><a:off x=\"1000000\" y=\"1000000\"/><a:ext cx=\"2000000\" cy=\"1000000\"/><a:chOff x=\"0\" y=\"0\"/><a:chExt cx=\"2000000\" cy=\"1000000\"/></a:xfrm>{fill}</p:grpSpPr>{shapes}</p:grpSp>"
+        )
+    }
+
+    #[test]
+    fn a_groups_turn_and_flip_and_fill_reach_its_shapes() {
+        // A box of 400,000 by 400,000 in the group's top left corner, with words.
+        let shape = "<p:sp><p:nvSpPr><p:cNvPr id=\"4\" name=\"Box\"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"400000\" cy=\"400000\"/></a:xfrm><a:prstGeom prst=\"rtTriangle\"/><a:grpFill/></p:spPr><p:txBody><a:bodyPr/><a:p><a:r><a:t>Go</a:t></a:r></a:p></p:txBody></p:sp>";
+        let unit = 1920.0 / 9_144_000.0;
+        let red = "<a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill>";
+        // Where the box's middle comes to, how the shape is turned and flipped, how the words are.
+        for (attrs, middle, turned, flips, words_turned) in [
+            ("", (1200000, 1200000), 0.0, (false, false), 0.0),
+            (" rot=\"5400000\"", (2300000, 700000), 90.0, (false, false), 90.0),
+            (" flipH=\"1\"", (2800000, 1200000), 0.0, (true, false), 0.0),
+            (" flipV=\"1\"", (1200000, 1800000), 0.0, (false, true), 180.0),
+        ] {
+            let read = read(&one_slide(&group(attrs, red, shape)), "G.pptx", 300, &mut numbered_saver(), &on).unwrap();
+            let [_, shape, words] = &read.slides[0].objects[..] else { panic!("{:?}", read.slides[0].objects) };
+            for object in [shape, words] {
+                let f = object.frame.unwrap();
+                let at = [f.x + f.w / 2.0, f.y + f.h / 2.0].map(|v| (f64::from(v) / unit / 100.0).round() as i64 * 100);
+                assert_eq!((at[0], at[1]), middle, "{attrs}");
+            }
+            assert_eq!(shape.fill, Some(Rgba::rgb(255, 0, 0)), "the group's fill");
+            assert_eq!(
+                (shape.rotation, (shape.flip_h, shape.flip_v), words.rotation),
+                (turned, flips, words_turned),
+                "{attrs}"
+            );
+            assert!(!words.flip_h && !words.flip_v, "words are never mirrored");
+        }
+    }
+
+    #[test]
+    fn a_line_with_a_gradient_is_drawn_in_its_first_colour() {
+        let line = format!(
+            "<p:cxnSp><p:nvCxnSpPr><p:cNvPr id=\"3\" name=\"L\"/></p:nvCxnSpPr><p:spPr>{}<a:ln w=\"25400\"><a:gradFill><a:gsLst><a:gs pos=\"0\"><a:srgbClr val=\"00FF00\"/></a:gs><a:gs pos=\"100000\"><a:srgbClr val=\"0000FF\"/></a:gs></a:gsLst></a:gradFill></a:ln></p:spPr></p:cxnSp>",
+            xfrm(0, 0, 1000000, 0)
+        );
+        let read = read(&one_slide(&line), "L.pptx", 300, &mut numbered_saver(), &on).unwrap();
+        assert_eq!(read.slides[0].objects.get(1).and_then(|o| o.fill), Some(Rgba::rgb(0, 255, 0)));
+    }
+
+    #[test]
+    fn a_picture_comes_from_the_part_that_names_it() {
+        // The theme's background and the layout's title are each filled with their own "rId7";
+        // the slide has an "rId7" of its own, which is another picture.
+        let plain = one_slide(&text_shape("T", "<p:ph type=\"title\"/>", "", "<a:p><a:r><a:t>Hi</a:t></a:r></a:p>"));
+        let filled = "<a:blipFill><a:blip r:embed=\"rId7\"/></a:blipFill>";
+        let parts = unzip_all(&plain).into_iter().map(|(name, bytes)| {
+            let xml = String::from_utf8(bytes).unwrap();
+            let link = |to: &str| {
+                xml.replace(
+                    "</Relationships>",
+                    &format!(
+                        "<Relationship Id=\"rId7\" Type=\"{REL}/image\" Target=\"../media/{to}\"/></Relationships>"
+                    ),
+                )
+            };
+            let xml = match name.as_str() {
+                "ppt/theme/theme1.xml" => xml
+                    .replace("<a:theme ", &format!("<a:theme xmlns:r=\"{REL}\" "))
+                    .replace("<a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill>", filled),
+                "ppt/slideLayouts/slideLayout1.xml" => {
+                    xml.replacen("</a:xfrm></p:spPr>", &format!("</a:xfrm>{filled}</p:spPr>"), 1)
+                }
+                "ppt/slideLayouts/_rels/slideLayout1.xml.rels" => link("layout.png"),
+                "ppt/slides/_rels/slide1.xml.rels" => link("slide.png"),
+                "ppt/slideMasters/_rels/slideMaster1.xml.rels" => link("master.png"),
+                _ => xml,
+            };
+            (name, xml.into_bytes())
+        });
+        // Each picture's one byte says which it is.
+        let mut parts: Vec<_> = parts.collect();
+        parts.push(rels("ppt/theme/theme1.xml", &[("rId7", "image", "../media/theme.png")]));
+        for name in ["theme", "layout", "slide", "master"] {
+            parts.push((format!("ppt/media/{name}.png"), name.as_bytes().to_vec()));
+        }
+        let mut save =
+            |bytes: &[u8], _: &str, _: Option<[f32; 4]>| Ok((String::from_utf8_lossy(bytes).into_owned(), 1));
+        let read = read(&zipped(&parts), "P.pptx", 300, &mut save, &on).unwrap();
+        let files: Vec<&str> = read.slides[0]
+            .objects
+            .iter()
+            .filter_map(|o| match &o.kind {
+                ObjectKind::Image { file, .. } => Some(file.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(files, ["theme", "layout"]);
+    }
+
+    #[test]
+    fn words_written_down_or_up_the_side_of_a_box_are_turned() {
+        let shape = |attrs: &str| {
+            text_shape("T", "", &xfrm(1000000, 1000000, 400000, 2000000), "<a:p><a:r><a:t>Side</a:t></a:r></a:p>")
+                .replace(
+                    "<a:bodyPr/>",
+                    &format!("<a:bodyPr {attrs} lIns=\"0\" tIns=\"127000\" rIns=\"0\" bIns=\"0\"/>"),
+                )
+        };
+        let unit = 1920.0 / 9_144_000.0;
+        for (attrs, turned, size, margin_at) in [
+            ("", 0.0, (400000, 2000000), 1),
+            ("vert=\"vert\"", 90.0, (2000000, 400000), 0),
+            ("vert=\"vert270\"", 270.0, (2000000, 400000), 2),
+            ("rot=\"10800000\"", 180.0, (400000, 2000000), 1),
+        ] {
+            let read = read(&one_slide(&shape(attrs)), "V.pptx", 300, &mut numbered_saver(), &on).unwrap();
+            let words = &read.slides[0].objects[1];
+            let f = words.frame.unwrap();
+            let emu = |v: f32| (f64::from(v) / unit / 100.0).round() as i64 * 100;
+            assert_eq!((words.rotation, (emu(f.w), emu(f.h))), (turned, size), "{attrs}");
+            assert_eq!((emu(f.x + f.w / 2.0), emu(f.y + f.h / 2.0)), (1200000, 2000000), "{attrs}: the same middle");
+            let margins = text_of(words).1.margins.unwrap();
+            assert_eq!(margins.iter().position(|m| *m > 0.0), Some(margin_at), "{attrs}: {margins:?}");
+        }
+    }
+
+    #[test]
+    fn a_slide_whose_things_replace_each_other_by_animation_is_named() {
+        let shape = |id: usize, x: i64, words: &str| {
+            text_shape("T", "", &xfrm(x, 0, 2000000, 800000), &format!("<a:p><a:r><a:t>{words}</a:t></a:r></a:p>"))
+                .replace("id=\"2\"", &format!("id=\"{id}\""))
+        };
+        let effect = |class: &str, id: usize, inside: &str| {
+            format!(
+                "<p:cTn presetClass=\"{class}\"><p:set><p:tgtEl><p:spTgt spid=\"{id}\">{inside}</p:spTgt></p:tgtEl></p:set></p:cTn>"
+            )
+        };
+        let check = |second_at: i64, effect: &str| {
+            let xml = slide("", "", &(shape(4, 0, "One") + &shape(5, second_at, "Two")))
+                .replace("</p:sld>", &format!("<p:timing>{effect}</p:timing></p:sld>"));
+            check_of(&frame(&[(String::new(), xml, vec![])], vec![]))
+        };
+        let named = ["what comes and goes by animation shows all at once"];
+        assert_eq!(check(3000000, &effect("exit", 4, "")), named, "one goes away");
+        assert_eq!(check(100000, &effect("entr", 5, "")), named, "the second comes over the first");
+        let none = Vec::<String>::new();
+        assert_eq!(check(3000000, &effect("entr", 5, "")), none, "the second comes beside the first");
+        assert_eq!(check(100000, &effect("entr", 5, "<p:txEl/>")), none, "lines of a box coming one by one");
+        assert_eq!(check(100000, &effect("emph", 5, "")), none);
     }
 
     #[test]
