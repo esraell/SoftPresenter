@@ -71,9 +71,11 @@ One sheet, in the look of the import sheets, the same size whatever is chosen:
     a switch while there are four or fewer, a menu beyond that; the row is absent when the theme
     has only one). It makes one slide drawn with that template: Blank gets nothing on it, a
     template with boxes gets an empty Main box.
-  - **Files**: the two cards Import › Slides… has (Pictures as slides; A presentation: a .pptx,
-    .key, .odp… file or a PDF). Either opens its file window, and the files come in as that
-    import does. The Name field is empty and says "The file's name, unless you type one here":
+  - **Files**: two cards of one size, side by side: **Slides you can edit** (a .pptx or .ppsx) and
+    **Slides as pictures** (any presentation, a PDF or picture files). Each opens its file window,
+    and both windows let every kind of presentation be chosen. Where no app on the computer can
+    draw a presentation the second card says so, and what to do instead, before a file is chosen;
+    where only some kinds can't be drawn, a note under the cards names them. The Name field is empty and says "The file's name, unless you type one here":
     a name typed is used when one presentation is made (pictures chosen together, or one file);
     several files each become a presentation named after its file. There is no Create.
 - **Cancel** and **Create**; Escape closes.

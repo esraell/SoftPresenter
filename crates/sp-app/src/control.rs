@@ -5421,6 +5421,7 @@ impl crate::App {
                 if matches!(
                     what,
                     crate::outside::Waiting::AsWritten(_)
+                        | crate::outside::Waiting::AsPictures(_)
                         | crate::outside::Waiting::Pack(_)
                         | crate::outside::Waiting::LookInPack(_)
                         | crate::outside::Waiting::SeeSongs(_)

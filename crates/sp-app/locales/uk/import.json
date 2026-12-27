@@ -8,8 +8,11 @@
   "import.see.taken": "Прибрана",
   "import.see.deleted": "Потім видалена",
   "import.see.replaced": "Замінила тутешню",
-  "import.pictures_as_slides": "Зображення як слайди",
-  "import.pictures_as_slides.line": "Зображення, вибрані разом, стають однією презентацією, по слайду на кожне, у порядку номерів у їхніх назвах",
-  "import.presentation": "Презентація",
-  "import.presentation.line": "Файл .pptx, .ppsx, .key, .odp, .ppt, .pps або PDF"
+  "import.to_edit": "Слайди для редагування",
+  "import.to_edit.line": "З файлу .pptx або .ppsx. Файл .key, .odp, .ppt або PDF, вибраний тут, увійде зображеннями",
+  "import.to_edit.line_alone": "З файлу .pptx або .ppsx. Інший файл спершу збережіть як .pptx",
+  "import.slides_as_pictures": "Слайди зображеннями",
+  "import.slides_as_pictures.line": "Точно як в оригіналі, але слова не можна редагувати. Будь-яка презентація, PDF або зображення",
+  "import.slides_as_pictures.line_no_app": "На цьому компʼютері нічим намалювати презентацію. Збережіть її в PDF і виберіть його тут або виберіть зображення",
+  "import.slides_as_pictures.line_only_pictures": "Цей компʼютер не малює презентації та PDF. Збережіть слайди зображеннями й виберіть їх тут"
 }

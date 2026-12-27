@@ -298,6 +298,9 @@ pub enum Waiting {
     Drop(u64),
     /// The notice offering the original layout of a two-language import.
     AsWritten(u64),
+    /// The notice that a file came in as slides, some of them to check, with its key that brings it
+    /// in as pictures too (by the notice's number, `as_pictures`).
+    AsPictures(u64),
     /// The notice that songs are still being read, with its Stop (by the work's number, `bringing`).
     Import(u64),
     /// A song pack opened, before anything of it comes in (by its job).

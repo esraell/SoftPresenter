@@ -8672,6 +8672,8 @@ pub struct NewSong {
     pub words: String,
     /// How it starts: from the words, as blank slides, or from files.
     pub start: NewStart,
+    /// Files: what this computer can make pictures of, once that has been looked at.
+    pub drawn: crate::convert::Drawn,
     /// The names offered, which nothing has yet: a song's, and slides'.
     pub names: [String; 2],
     /// The operator picked a theme, so changing the start keeps their choice.

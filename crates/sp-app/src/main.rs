@@ -9,6 +9,7 @@ mod added_again;
 mod agents_cli;
 mod announcements;
 mod applog;
+mod as_pictures;
 // The switcher's connection, checks, actions and triggers. The app holds it in `gear`; its
 // actions and triggers aren't joined to the macros or Settings yet, so some of it isn't called.
 #[allow(dead_code)]
@@ -13852,6 +13853,7 @@ impl App {
             | outside::Waiting::Copies
             | outside::Waiting::Drop(_)
             | outside::Waiting::AsWritten(_)
+            | outside::Waiting::AsPictures(_)
             | outside::Waiting::Import(_)
             | outside::Waiting::Pack(_)
             | outside::Waiting::LookInPack(_)
@@ -13904,7 +13906,8 @@ impl App {
     /// `trouble`, `warn` (a warning), `update` (a version ready), `ask` (the song shown changed
     /// outside SoftPresenter), `list` (all of them, with the list open), `open` (the list open, with
     /// only what the run itself brings), `refuse` (a key refused, again every two seconds so a
-    /// picture finds its cue), `video`, `videos` or `videos-many` (what the check of videos tells,
+    /// picture finds its cue), `slides` (a file came in with slides to check, over the presentation
+    /// chosen), `video`, `videos` or `videos-many` (what the check of videos tells,
     /// [`media_check::made_up`]). Nothing else is changed: no file is
     /// read or written for it.
     fn notices_testing_aid(&mut self) {
@@ -13929,6 +13932,7 @@ impl App {
             return;
         }
         let selected = self.show.selected();
+        let chosen = self.show.presentations().get(selected).cloned().filter(|_| look == "slides");
         let videos = self.show.media().iter().filter(|item| media::is_video(&item.path)).map(|item| item.path.clone());
         let videos: Vec<PathBuf> = videos.collect();
         let Some(running) = self.running.as_mut() else { return };
@@ -13948,10 +13952,20 @@ impl App {
         if matches!(look.as_str(), "warn" | "list") {
             notices.warning("Wrong passwords keep coming to Remote Control. Somebody may be guessing.");
         }
+        if let Some(chosen) = chosen {
+            let chart = crate::i18n::tf(
+                "notices.pptx.not_in",
+                "{what} couldn't come in",
+                &[("what", crate::i18n::t("notices.pptx.kind.chart", "a chart"))],
+            );
+            let text = deck::came_in_note("Sunday Sermon", 12, None, &[(3, vec![chart.clone()]), (7, vec![chart])]);
+            let slides = as_pictures::CameAsSlides { file: PathBuf::from("Sunday Sermon.pptx"), song: chosen.id };
+            notices.offer_pictures(notices::Kind::Info, text, slides);
+        }
         if matches!(look.as_str(), "update" | "list") {
             notices.update("Version 0.9.1 is ready.");
         }
-        if matches!(look.as_str(), "list" | "open" | "videos" | "videos-many") {
+        if matches!(look.as_str(), "list" | "open" | "slides" | "videos" | "videos-many") {
             egui::Popup::open_id(&running.egui_ctx, notices::list_id());
         }
         running.home_window.request_redraw();
@@ -14276,6 +14290,10 @@ impl App {
             self.import_as_written(id);
             return;
         }
+        if let outside::Waiting::AsPictures(id) = what {
+            self.bring_in_as_pictures(id);
+            return;
+        }
         if let outside::Waiting::Import(id) = what {
             self.stop_reading(id);
             return;
@@ -14348,6 +14366,7 @@ impl App {
                 | outside::Waiting::Copies
                 | outside::Waiting::Drop(_)
                 | outside::Waiting::AsWritten(_)
+                | outside::Waiting::AsPictures(_)
                 | outside::Waiting::Import(_)
                 | outside::Waiting::Pack(_)
                 | outside::Waiting::LookInPack(_)
@@ -15170,8 +15189,8 @@ impl App {
                         done.decks.push(source.name());
                         done.deck_jobs.extend(self.start_deck_to(source, &deck_to));
                     }
-                    deck::ImportAs::Pictures => match convert::program_for(path) {
-                        Some(_) => {
+                    deck::ImportAs::Pictures => match convert::draws(path) {
+                        true => {
                             let source =
                                 deck::Source::Presentation { path: path.clone(), mode: deck::ImportAs::Pictures };
                             done.decks.push(crate::i18n::tf(
@@ -15181,7 +15200,7 @@ impl App {
                             ));
                             done.deck_jobs.extend(self.start_deck_to(source, &deck_to));
                         }
-                        None => done.problems.push(convert::none_installed(path)),
+                        false => done.problems.push(convert::none_installed(path)),
                     },
                 }
             } else if *slides {
@@ -15987,6 +16006,8 @@ impl App {
             let named = self.decks_named.remove(&path);
             let by_command = self.decks_by_command.remove(&path);
             let job = self.decks_jobs.remove(&path);
+            // What came in with slides to check, for pictures of it.
+            let mut to_check = None;
             let said = match made {
                 Ok(mut made) => {
                     if let Some(named) = named {
@@ -15996,6 +16017,8 @@ impl App {
                     if let Some(running) = self.running.as_mut() {
                         running.home_state.pages_waiting.extend(made.waiting.iter().copied());
                     }
+                    let song = made.presentation.id;
+                    to_check = made.to_check.map(|file| as_pictures::CameAsSlides { file, song });
                     let placed = self.add_song_to(made.presentation, false, spot.as_ref(), by_command);
                     let into = placed.as_ref().map_or_else(String::new, |list| format!(", into the playlist {list}"));
                     applog::event("slides", &format!("made {count} slides from {name}{into}"));
@@ -16026,9 +16049,14 @@ impl App {
                 }
             };
             self.finish_job(job, said.clone());
-            if let Some(running) = self.running.as_mut() {
-                running.home_state.notices.outcome(said);
-                running.home_window.request_redraw();
+            match (to_check, said) {
+                (Some(slides), Ok(said)) => self.say_came_as_slides(said, slides),
+                (_, said) => {
+                    if let Some(running) = self.running.as_mut() {
+                        running.home_state.notices.outcome(said);
+                        running.home_window.request_redraw();
+                    }
+                }
             }
         }
         if had_finished {
@@ -16079,32 +16107,9 @@ impl App {
         let Some(running) = self.running.as_mut() else { return };
         let Some(choice) = running.home_state.slides_choice.take() else { return };
         let asked = running.home_state.new_files.take().unwrap_or_default();
-        match choice {
-            home::SlidesChoice::Pictures => self.choose_pictures_to_import(asked),
-            home::SlidesChoice::Presentation => self.choose_presentations_to_import(asked),
-        }
-    }
-
-    /// Asks for pictures to make slides of: the pictures chosen together become one presentation.
-    fn choose_pictures_to_import(&mut self, asked: home::NewFiles) {
-        let window = dialogs::Files::new(
-            dialogs::Choose::Files,
-            crate::i18n::t("notices.dialog.import_pictures", "Import Pictures as Slides"),
-        )
-        .filter(crate::i18n::t("notices.dialog.filter.pictures", "Pictures"), &media::PICTURES);
-        self.ask(dialogs::For::ImportPictures(asked), dialogs::Window::Files(window));
-    }
-
-    /// Asks for presentation files and PDFs for New Presentation.
-    fn choose_presentations_to_import(&mut self, asked: home::NewFiles) {
-        let mut endings = deck::DECK_ENDINGS.to_vec();
-        endings.push(deck::PDF_ENDING);
-        let window = dialogs::Files::new(
-            dialogs::Choose::Files,
-            crate::i18n::t("notices.dialog.import_presentation", "Import a Presentation"),
-        )
-        .filter(crate::i18n::t("notices.dialog.filter.presentations", "Presentations and PDFs"), &endings);
-        self.ask(dialogs::For::ImportPresentations(asked), dialogs::Window::Files(window));
+        let (title, filter, endings) = choice.window();
+        let window = dialogs::Files::new(dialogs::Choose::Files, title).filter(filter, &endings);
+        self.ask(dialogs::For::NewFiles(asked), dialogs::Window::Files(window));
     }
 
     /// Chooses song files for first-start setup.

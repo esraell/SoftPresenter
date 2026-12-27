@@ -8,8 +8,11 @@
   "import.see.taken": "Zurückgenommen",
   "import.see.deleted": "Seitdem gelöscht",
   "import.see.replaced": "Hat das hiesige ersetzt",
-  "import.pictures_as_slides": "Bilder als Folien",
-  "import.pictures_as_slides.line": "Zusammen gewählte Bilder werden zu einer Präsentation, jedes zu einer Folie, geordnet nach den Nummern in ihren Namen",
-  "import.presentation": "Eine Präsentation",
-  "import.presentation.line": "Eine .pptx-, .ppsx-, .key-, .odp-, .ppt- oder .pps-Datei oder ein PDF"
+  "import.to_edit": "Folien zum Bearbeiten",
+  "import.to_edit.line": "Aus einer .pptx- oder .ppsx-Datei. Eine .key-, .odp-, .ppt- oder PDF-Datei kommt von hier als Bilder",
+  "import.to_edit.line_alone": "Aus einer .pptx- oder .ppsx-Datei. Andere Dateien vorher als .pptx speichern",
+  "import.slides_as_pictures": "Folien als Bilder",
+  "import.slides_as_pictures.line": "Genau wie das Original; der Text lässt sich nicht bearbeiten. Jede Präsentation, ein PDF oder Bilder",
+  "import.slides_as_pictures.line_no_app": "Keine App hier kann Präsentationen darstellen. Speichere sie als PDF und wähle das hier, oder wähle Bilder",
+  "import.slides_as_pictures.line_only_pictures": "Hier lassen sich weder Präsentationen noch PDFs darstellen. Speichere die Folien als Bilder und wähle diese"
 }

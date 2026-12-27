@@ -238,6 +238,8 @@ pub struct Laid {
     /// What to tell the person when it is not the usual "Made N slides from X" (a presentation
     /// read as slides names the ones to check, and one with too many says how many came in).
     pub said: Option<String>,
+    /// As [`Finished::to_check`].
+    to_check: Option<PathBuf>,
     pending: Pending,
 }
 
@@ -245,6 +247,9 @@ pub struct Laid {
 pub struct Finished {
     pub presentation: Presentation,
     pub said: Option<String>,
+    /// The presentation file it was read from as slides, when some of them are to be checked and an
+    /// app here can draw it: the notice then offers it as pictures too ([`crate::as_pictures`]).
+    pub to_check: Option<PathBuf>,
     /// The slides whose pictures are yet to be drawn, with the number of the page each is (what
     /// their strips say until it is: "Page 3…").
     pub waiting: Vec<(Uuid, usize)>,
@@ -304,7 +309,7 @@ pub fn lay_out(source: &Source, stop: &AtomicBool) -> Result<Laid, String> {
         slides.push(slide);
     }
     let said = first_came_in(&title, Of::Pictures, slides.len(), pictures.len());
-    Ok(Laid { presentation: presentation(title, slides), said, pending: Pending::Copies { files } })
+    Ok(Laid { presentation: presentation(title, slides), said, to_check: None, pending: Pending::Copies { files } })
 }
 
 /// Makes the pictures a laid out deck waits for, as many at once as the computer has cores,
@@ -341,7 +346,8 @@ impl Laid {
             Pending::Pdf { files, .. } => files.iter().enumerate().map(|(at, (slide, _))| (*slide, at + 1)).collect(),
             _ => Vec::new(),
         };
-        (Finished { presentation: self.presentation, said: self.said, waiting }, LaidPending(self.pending))
+        let Laid { presentation, said, to_check, pending } = self;
+        (Finished { presentation, said, to_check, waiting }, LaidPending(pending))
     }
 }
 
@@ -539,16 +545,27 @@ fn lay_out_pptx(path: &Path, stop: &AtomicBool) -> Result<Laid, String> {
         tf("notices.images.no_folder", "Could not make the Images folder: {error}", &[("error", &e.to_string())])
     })?;
     let read = read_pptx(&bytes, &name, &folder, &|| stop.load(Relaxed))?;
+    let laid = laid_as_slides(path, title, read, crate::convert::draws);
+    // (The pictures written for it go with the library's tidy, as nothing shows them.)
+    if !crate::whole_file::may_come_in(&laid.presentation, false) {
+        return Err(crate::whole_file::too_large_to_come_in(&name));
+    }
+    Ok(laid)
+}
+
+/// The deck laid out from what was read of the file at `path`. Not all of it having come in, it
+/// can come in as pictures too, where an app here `draws` it; elsewhere what is said tells how to
+/// have it as it looked.
+fn laid_as_slides(path: &Path, title: String, read: crate::pptx::Read, draws: fn(&Path) -> bool) -> Laid {
     let mut slides = read.slides;
     mark_to_check(&mut slides, &read.check);
     let cut = first_came_in(&title, Of::Slides, slides.len(), read.all);
-    let said = Some(came_in_note(&title, slides.len(), cut, &read.check));
-    let presentation = presentation(title, slides);
-    // (The pictures written for it go with the library's tidy, as nothing shows them.)
-    if !crate::whole_file::may_come_in(&presentation, false) {
-        return Err(crate::whole_file::too_large_to_come_in(&name));
+    let mut said = came_in_note(&title, slides.len(), cut, &read.check);
+    let to_check = (!read.check.is_empty() && draws(path)).then(|| path.to_owned());
+    if !read.check.is_empty() && to_check.is_none() {
+        said = format!("{said} {}", crate::convert::looks_same_words(crate::convert::DRAWS_PDFS));
     }
-    Ok(Laid { presentation, said, pending: Pending::Nothing })
+    Laid { presentation: presentation(title, slides), said: Some(said), to_check, pending: Pending::Nothing }
 }
 
 /// Reads a `.pptx` into slides, its pictures kept in `folder`: all of them, or none when it
@@ -729,6 +746,9 @@ fn keep_picture(
 /// in the Images folder.
 fn lay_out_by_program(path: &Path) -> Result<Laid, String> {
     let title = path.file_stem().map_or_else(|| "Slides".to_owned(), |s| s.to_string_lossy().into_owned());
+    if let Some(files) = crate::convert::pretend_drawn().and_then(|folder| pictures_in(&folder)) {
+        return lay_out(&Source::Pictures { title, files }, &AtomicBool::new(false));
+    }
     let work = crate::bible_store::data_dir()
         .ok_or(t("notices.deck.no_work_place", "Could not find where to work on this computer."))?
         .join("Converting")
@@ -747,6 +767,13 @@ fn lay_out_by_program(path: &Path) -> Result<Laid, String> {
 /// A PDF's pages as slides, in a presentation with this title; their pictures are drawn by
 /// [`fill`]. `then_delete` is a folder removed once they are.
 fn lay_out_pdf(path: &Path, title: String, then_delete: Option<PathBuf>) -> Result<Laid, String> {
+    if !crate::convert::DRAWS_PDFS {
+        return Err(tf(
+            "notices.convert.no_pdf_here",
+            "{name} can\u{2019}t come in: this computer can\u{2019}t make slides of a PDF. Save its pages as pictures where it was made and import those.",
+            &[("name", &crate::i18n::quoted(&title))],
+        ));
+    }
     let size = std::fs::metadata(path)
         .map_err(|e| {
             tf(
@@ -774,6 +801,7 @@ fn lay_out_pdf(path: &Path, title: String, then_delete: Option<PathBuf>) -> Resu
     Ok(Laid {
         presentation: presentation(title, slides),
         said,
+        to_check: None,
         pending: Pending::Pdf { path: path.to_owned(), files, then_delete },
     })
 }
@@ -980,6 +1008,30 @@ impl Decks {
 mod tests {
     use super::*;
     use sp_model::ObjectKind;
+
+    /// Slides to check bring their file along, for the notice's key; slides that all came in whole
+    /// don't, nor does anything that is pictures already.
+    #[test]
+    fn only_slides_to_check_offer_their_file_as_pictures() {
+        let file = Path::new("/x/Sermon.pptx");
+        let read = |check| crate::pptx::Read {
+            slides: vec![picture_slide("a.png".to_owned(), "a".to_owned(), 16, 9)],
+            all: 1,
+            check,
+        };
+        let laid_where = |check, draws| laid_as_slides(file, "Sermon".to_owned(), read(check), draws).split().0;
+        let laid = |check| laid_where(check, |_: &Path| true);
+        // With no app to draw it there is no key: what is said says how to have it as it looked.
+        let nothing_draws = laid_where(vec![(1, vec!["a chart couldn't come in".to_owned()])], |_: &Path| false);
+        assert_eq!(nothing_draws.to_check, None);
+        let how = crate::convert::looks_same_words(crate::convert::DRAWS_PDFS);
+        assert!(nothing_draws.said.is_some_and(|said| said.ends_with(how)));
+        assert!(laid(Vec::new()).said.is_some_and(|said| !said.contains(how)));
+        let finished = laid(vec![(1, vec!["a chart couldn't come in".to_owned()])]);
+        assert_eq!(finished.to_check.as_deref(), Some(file));
+        assert!(finished.presentation.slides().all(|(_, slide)| slide.check.is_some()));
+        assert_eq!(laid(Vec::new()).to_check, None);
+    }
 
     #[test]
     fn names_are_put_in_the_order_people_number_them() {

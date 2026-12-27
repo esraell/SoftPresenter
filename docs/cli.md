@@ -1308,8 +1308,8 @@ editable slides (read from the file, no app started; add `--as pictures` for pic
 the slides instead, drawn by an app on the Mac that opens it, exactly as that app draws them); a
 `.ppt`, `.key` or `.odp` presentation, a PDF, or a folder of pictures becomes a presentation of
 picture slides, made in the background (its slides are there at once and their pictures fill
-in). Without `--as`, a `.pptx` comes in as it was last brought in from the app (slides at
-first). `--as slides` on a file that can only come in as pictures says so. The reply names the
+in). Without `--as`, a `.pptx` comes in as slides. `--as slides` on a file that can only come in
+as pictures says so. The reply names the
 slides to check (a chart, a table or an embedded object that came in as its picture, or didn't come in; a diagram that came in as its words only; a shape that couldn't be drawn; words that are missing; an equation that came in as plain letters or a picture; things that come and go by animation) once the import is done; each of
 them is marked "to check" in `slide list` and `slide show` (and has `check` in their JSON) until
 `slide checked SONG N` takes the mark off. Anything

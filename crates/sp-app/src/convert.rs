@@ -171,7 +171,9 @@ impl Program {
 
     /// Installed, on a system whose PDFs SoftPresenter can draw (not Linux yet).
     fn installed(self) -> bool {
-        cfg!(any(target_os = "macos", windows)) && self.app().is_some()
+        // Testing aid: SOFTPRESENTER_HIDE_PICTURE_APPS=1 behaves as on a computer where no app can
+        // open a presentation to draw it (what New Slides and an import's notice then say).
+        DRAWS_PDFS && !crate::testing_aids::set("SOFTPRESENTER_HIDE_PICTURE_APPS") && self.app().is_some()
     }
 }
 
@@ -263,33 +265,127 @@ pub fn programs_for(path: &Path) -> &'static [Program] {
     }
 }
 
-/// The installed program that will turn this file into slides, if there is one.
-pub fn program_for(path: &Path) -> Option<Program> {
-    // Testing aid: SOFTPRESENTER_HIDE_PICTURE_APPS=1 behaves as on a computer where no app can
-    // open a presentation to draw it (what New Slides and an import's notice then say).
-    if crate::testing_aids::set("SOFTPRESENTER_HIDE_PICTURE_APPS") {
-        return None;
-    }
-    programs_for(path).iter().copied().find(|program| program.installed())
+/// Whether SoftPresenter can make slides of a PDF's pages here (not on Linux yet). An app's way to
+/// pictures goes through a PDF too.
+pub const DRAWS_PDFS: bool = cfg!(any(target_os = "macos", windows));
+
+/// Testing aid: SOFTPRESENTER_PRETEND_PICTURE_APPS=<folder of pictures> behaves as on a computer
+/// whose apps draw every kind of presentation file, on any system: no app is asked, and the
+/// pictures in that folder are what "the app" drew.
+pub fn pretend_drawn() -> Option<PathBuf> {
+    crate::testing_aids::var_os("SOFTPRESENTER_PRETEND_PICTURE_APPS").map(PathBuf::from)
 }
 
-/// What to say when no app on this Mac can open the file to draw it, in plain words.
+/// Whether an app on this computer can draw this presentation file. It looks at the disk (and
+/// asks Windows' list of programs, or an app for its id): not from the code that draws the window.
+pub fn draws(path: &Path) -> bool {
+    pretend_drawn().is_some() || programs_for(path).iter().any(|program| program.installed())
+}
+
+/// What this computer can make pictures of, by the kind of file ([`crate::deck::kind_of`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CanDraw {
+    /// `.pptx`, `.ppsx`, `.ppt` and `.pps`: the same apps open them all.
+    pub pptx: bool,
+    pub key: bool,
+    pub odp: bool,
+    pub pdf: bool,
+}
+
+impl CanDraw {
+    /// Looks at this computer; as slow as [`draws`].
+    fn look() -> CanDraw {
+        let draws = |name: &str| draws(Path::new(name));
+        CanDraw { pptx: draws("a.pptx"), key: draws("a.key"), odp: draws("a.odp"), pdf: DRAWS_PDFS }
+    }
+
+    /// Whether no app here draws any presentation file.
+    pub fn no_app(self) -> bool {
+        !(self.pptx || self.key || self.odp)
+    }
+
+    /// The endings no app here draws, where one draws others.
+    pub fn others(self) -> Vec<&'static str> {
+        let kinds = [(self.pptx, ".pptx, .ppt"), (self.key, ".key"), (self.odp, ".odp")];
+        kinds.into_iter().filter(|(drawn, _)| !drawn && !self.no_app()).map(|(_, ending)| ending).collect()
+    }
+}
+
+/// What this computer can draw, looked at once, on a thread, while a window that says it is open.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Drawn(Option<std::sync::Arc<std::sync::OnceLock<CanDraw>>>);
+
+impl Drawn {
+    /// What was found: `None` until it is. The first call starts looking, and calls `wake` once
+    /// it is known. (The tests look at no computer: what one can draw is given them.)
+    pub fn now(&mut self, wake: impl FnOnce() + Send + 'static) -> Option<CanDraw> {
+        if self.0.is_none() {
+            let found = std::sync::Arc::new(std::sync::OnceLock::new());
+            self.0 = Some(found.clone());
+            if !cfg!(test) {
+                let look = move || {
+                    let _ = found.set(CanDraw::look());
+                    wake();
+                };
+                let _ = std::thread::Builder::new().name("picture apps".to_owned()).spawn(look);
+            }
+        }
+        self.0.as_ref()?.get().copied()
+    }
+
+    #[cfg(test)]
+    pub fn known(can: CanDraw) -> Drawn {
+        Drawn(Some(std::sync::Arc::new(std::sync::OnceLock::from(can))))
+    }
+}
+
+/// What to say when no app on this computer can open the file to draw it, in plain words.
 pub fn none_installed(path: &Path) -> String {
+    none_installed_where(path, DRAWS_PDFS)
+}
+
+/// The same, on a computer where a PDF can be made into slides (`pdfs`), or can't.
+fn none_installed_where(path: &Path, pdfs: bool) -> String {
     let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     let ending = path.extension().map_or_else(String::new, |e| format!(".{}", e.to_string_lossy().to_lowercase()));
     let quoted = crate::i18n::quoted(&name);
     let args: &[(&str, &str)] = &[("ending", &ending), ("name", &quoted)];
-    if matches!(crate::deck::kind_of(path), "pptx") {
-        tf(
+    match (crate::deck::reads_as_slides(path), pdfs) {
+        (true, true) => tf(
             "notices.convert.no_app_pptx",
             "No app on this computer can open {ending} files to draw them, so {name} can\u{2019}t come in as pictures. Bring it in as slides instead (it needs no app), or export it as a PDF and drop that here.",
             args,
-        )
-    } else {
-        tf(
+        ),
+        (false, true) => tf(
             "notices.convert.no_app",
             "No app on this computer can open {ending} files to draw them, so {name} can\u{2019}t come in as pictures. Saved as .pptx it could come in as slides, or export it as a PDF and drop that here.",
             args,
+        ),
+        (true, false) => tf(
+            "notices.convert.no_app_pptx_no_pdf",
+            "This computer can\u{2019}t draw {ending} files, so {name} can\u{2019}t come in as pictures. Bring it in as slides instead, or save its slides as pictures where it was made and import those.",
+            args,
+        ),
+        (false, false) => tf(
+            "notices.convert.no_app_no_pdf",
+            "This computer can\u{2019}t draw {ending} files, so {name} can\u{2019}t come in. Save it as .pptx where it was made and it comes in as slides, or save its slides as pictures and import those.",
+            args,
+        ),
+    }
+}
+
+/// What the notice of a presentation that didn't come in whole as slides adds where no app here can
+/// draw it: how to have it just as it looked all the same.
+pub fn looks_same_words(pdfs: bool) -> &'static str {
+    if pdfs {
+        t(
+            "notices.convert.looks_same_pdf",
+            "To have it exactly as it looked, save it as a PDF where it was made and import the PDF.",
+        )
+    } else {
+        t(
+            "notices.convert.looks_same_pictures",
+            "To have it exactly as it looked, save its slides as pictures where it was made and import those.",
         )
     }
 }
@@ -649,14 +745,32 @@ mod tests {
         assert_eq!(path_from_reg("    (Default)    REG_SZ    \r\n"), None, "an empty value is no program");
     }
 
+    /// What is said before a file is chosen: nothing is missing, some kinds are, or all.
+    #[test]
+    fn the_kinds_nothing_here_draws_are_named_only_where_others_are_drawn() {
+        let can = |pptx, key, odp| CanDraw { pptx, key, odp, pdf: true };
+        assert_eq!(can(true, true, true).others(), Vec::<&str>::new());
+        assert_eq!(can(true, true, false).others(), [".odp"]);
+        assert_eq!(can(true, false, true).others(), [".key"]);
+        assert!(can(false, false, false).others().is_empty() && can(false, false, false).no_app());
+        assert!(!can(false, false, true).no_app());
+    }
+
     #[test]
     fn with_no_app_the_message_says_what_would_do_and_names_no_product() {
-        let said = none_installed(Path::new("/x/Sermon.pptx"));
+        let said = none_installed_where(Path::new("/x/Sermon.pptx"), true);
         assert!(said.contains("\u{201c}Sermon.pptx\u{201d}") && said.contains(".pptx files") && said.contains("PDF"));
         assert!(said.contains("as slides instead"));
-        let key = none_installed(Path::new("Talk.key"));
+        let key = none_installed_where(Path::new("Talk.key"), true);
         assert!(key.contains("open .key files to draw them") && key.contains("as .pptx") && key.contains("PDF"));
-        for words in [said, key] {
+        // Where PDFs can't be made into slides, one is never what is proposed.
+        let deck = none_installed_where(Path::new("/x/Sermon.pptx"), false);
+        let other = none_installed_where(Path::new("Talk.key"), false);
+        assert!(deck.contains("as slides instead") && other.contains("as .pptx"));
+        for words in [&deck, &other, looks_same_words(false)] {
+            assert!(words.contains("as pictures") && !words.contains("PDF"), "{words}");
+        }
+        for words in [said, key, deck, other, looks_same_words(true).to_owned()] {
             for product in ["Keynote", "PowerPoint", "LibreOffice", "Microsoft", "Office"] {
                 assert!(!words.contains(product), "{words}");
             }

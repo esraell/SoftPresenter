@@ -471,7 +471,7 @@ routes! {
         // part: loose pictures only as a folder (I7).
         SlidesChoice::Pictures => Import, Command("song.import");
         // part: no name, theme or playlist (I8).
-        SlidesChoice::Presentation => Import, Command("song.import");
+        SlidesChoice::ToEdit => Import, Command("song.import");
     }
 }
 
@@ -851,7 +851,7 @@ mod tests {
             ),
             mapped(
                 "SlidesChoice",
-                [SlidesChoice::Pictures, SlidesChoice::Presentation],
+                [SlidesChoice::ToEdit, SlidesChoice::Pictures],
                 of_slides_choice,
                 slides_choice_arm,
                 SLIDES_CHOICE_ARMS,

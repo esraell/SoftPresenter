@@ -502,8 +502,13 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   verse, see above); once there are words it also asks for the author and the CCLI song number.
   **Blank slides**: one empty slide. With the Blank theme it has no template. Other themes
   offer a template choice with the Blank template first. **Files**:
-  pictures (together one presentation), or a presentation file or a PDF, chosen in a file
-  window; one presentation made takes a name typed, and several
+  two cards, each with its file window. **Slides you can edit** reads a `.pptx` or `.ppsx`; a
+  `.key`, `.odp`, `.ppt`, `.pps` or PDF chosen there comes in as pictures. **Slides as pictures**
+  takes any presentation file, a PDF or picture files, together if need be, and every slide looks
+  exactly as in the original (a presentation needs an app on the computer that opens it; where
+  none does, the card says so and what to do instead before a file is chosen). Pictures chosen
+  together become one presentation in the order their names number them, and each other file
+  its own; one presentation made takes a name typed, and several
   files are each named after their file. Made while the left column
   lists a playlist, the song goes into that playlist too, right after its open item (at its
   end when none is open), and opens there, its slides at the top of the slides, as a file
@@ -643,6 +648,12 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     them. The app is started without a window and without coming to the front where it allows
     that; macOS asks once to allow it, an app SoftPresenter started is closed again, and one
     that was already open is left alone. If no compatible app is installed, the notice says which file could not be opened.
+    When some slides of a `.pptx` are to be checked and an app here can draw it, the notice that
+    names them has a key, **Bring In as Pictures**: the pictures come in as a second presentation,
+    "Sermon (as pictures)", with the theme of the first, right after it in its playlist or in the
+    same library, as one step of Undo. The slides that came in first are never touched. With
+    something on the screens the second presentation isn't opened by itself. The key is pressed at
+    the computer only. Where no app can draw the file, the notice says how to have it as it looked.
   - **A PDF or pictures** become one picture slide each, in a new presentation named after the
     file or folder, saved in the Images folder so the deck keeps working when the file moves.
     The presentation appears at once with all its slides; the pages (drawn at up to 1920 × 1080

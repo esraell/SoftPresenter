@@ -9,18 +9,51 @@ use egui::{Align, Align2, Color32, FontId, Layout, Rect, Sense, Stroke, StrokeKi
 use sp_model::Uuid;
 
 use super::{HomeState, NewSong};
-use crate::i18n::t;
+use crate::convert::CanDraw;
+use crate::deck::ImportAs;
+use crate::i18n::{t, tf};
 use crate::kept::ListKind;
 use crate::kit::{self, ChoiceLook, Key, Pace};
 use crate::quick_help::Hint;
 use crate::studio::{TEXT, TEXT_DIM, TEXT_FAINT, fixed, fixed_semibold, paint_spaced};
 use crate::theme_store::{BLANK_THEME_ID, blank_theme_name, template_name};
 
-/// What kind of files to choose from New Slides.
+/// What files chosen from New Slides become. Either card's file window lets every presentation
+/// file be chosen, so none is ever greyed out for being picked under the other.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SlidesChoice {
+    /// Slides whose words can be edited, of a file that can be read; any other comes in as pictures.
+    ToEdit,
+    /// Each slide exactly as it looks, a picture; picture files too.
     Pictures,
-    Presentation,
+}
+
+impl SlidesChoice {
+    /// How a presentation chosen this way comes in, where the choice says so.
+    fn deck_as(self) -> Option<ImportAs> {
+        (self == SlidesChoice::Pictures).then_some(ImportAs::Pictures)
+    }
+
+    /// The file window's title, the name of the kinds of file it lists, and their endings.
+    pub(crate) fn window(self) -> (&'static str, &'static str, Vec<&'static str>) {
+        let mut endings = crate::deck::DECK_ENDINGS.to_vec();
+        endings.push(crate::deck::PDF_ENDING);
+        match self {
+            SlidesChoice::ToEdit => (
+                t("notices.dialog.import_presentation", "Import a Presentation"),
+                t("notices.dialog.filter.presentations", "Presentations and PDFs"),
+                endings,
+            ),
+            SlidesChoice::Pictures => {
+                endings.extend(crate::media::PICTURES);
+                (
+                    t("notices.dialog.import_as_pictures", "Import Slides as Pictures"),
+                    t("notices.dialog.filter.presentations_pictures", "Presentations, PDFs and pictures"),
+                    endings,
+                )
+            }
+        }
+    }
 }
 
 /// How a new presentation starts.
@@ -93,12 +126,14 @@ pub(crate) fn new_song_words() -> &'static str {
 
 /// What the Files start asks of the slides made from the files chosen: the name typed, if one
 /// was (used when one presentation is made; several are each named after their file), and the
-/// playlist listed, which they go into after its open item, and the theme chosen.
+/// playlist listed, which they go into after its open item, the theme chosen, and how a
+/// presentation comes in, when that was chosen too.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NewFiles {
     pub name: Option<String>,
     pub playlist: Option<crate::PlaylistSpot>,
     pub theme: Option<Uuid>,
+    pub deck_as: Option<ImportAs>,
 }
 
 /// The sheet's width inside its frame, the room between two cards, and the height of what is
@@ -257,7 +292,8 @@ pub fn new_sheet(ui: &mut egui::Ui, state: &mut HomeState) {
                 NewStart::Blank => blank_start(ui, sheet, &choices, templates),
                 NewStart::Files => {
                     rows(ui, "new files", |ui| theme_row(ui, sheet, &choices));
-                    files = files_start(ui);
+                    let ctx = ui.ctx().clone();
+                    files = files_start(ui, sheet.drawn.now(move || ctx.request_repaint()));
                 }
             }
         });
@@ -277,7 +313,8 @@ pub fn new_sheet(ui: &mut egui::Ui, state: &mut HomeState) {
             // takes the name typed, and goes into the playlist listed, as words do.
             let asked = state.new_song_sheet.take().unwrap_or_default();
             let name = Some(asked.file_name.trim().to_owned()).filter(|name| !name.is_empty());
-            state.new_files = Some(NewFiles { name, playlist: playlist_listed(state), theme: asked.theme });
+            let (playlist, deck_as) = (playlist_listed(state), choice.deck_as());
+            state.new_files = Some(NewFiles { name, playlist, theme: asked.theme, deck_as });
             state.slides_choice = Some(choice);
             true
         }
@@ -545,28 +582,52 @@ fn blank_start(
     );
 }
 
-/// Starting with files: each card opens the corresponding file
-/// window. Says which was pressed.
-fn files_start(ui: &mut egui::Ui) -> Option<SlidesChoice> {
+/// Starting with files: each card opens the corresponding file window. Says which was pressed.
+/// `can` is what this computer can make pictures of, once known: a card never offers what can't
+/// come of it here, and says what to do instead.
+fn files_start(ui: &mut egui::Ui, can: Option<CanDraw>) -> Option<SlidesChoice> {
     let mut chosen = None;
     ui.add_space(12.0);
     let wide = (WIDE - BETWEEN) / 2.0;
     let (row, _) = ui.allocate_exact_size(vec2(WIDE, CARD_TALL), Sense::hover());
+    let none = can.is_some_and(CanDraw::no_app);
+    let to_edit = if none {
+        t("import.to_edit.line_alone", "From a .pptx or .ppsx file. Save any other kind as .pptx first")
+    } else {
+        t(
+            "import.to_edit.line",
+            "From a .pptx or .ppsx file. A .key, .odp, .ppt or PDF chosen here comes in as pictures",
+        )
+    };
+    let pictures = match can {
+        Some(can) if can.no_app() && can.pdf => t(
+            "import.slides_as_pictures.line_no_app",
+            "No app on this computer can draw a presentation. Save it as a PDF and choose that here, or choose pictures",
+        ),
+        Some(can) if can.no_app() => t(
+            "import.slides_as_pictures.line_only_pictures",
+            "This computer can\u{2019}t draw a presentation or a PDF. Save the slides as pictures and choose those here",
+        ),
+        _ => t(
+            "import.slides_as_pictures.line",
+            "Exactly like the original; the words can\u{2019}t be edited. Any presentation, a PDF or pictures",
+        ),
+    };
     let cards = [
         (
-            SlidesChoice::Pictures,
-            t("import.pictures_as_slides", "Pictures as slides"),
-            t(
-                "import.pictures_as_slides.line",
-                "Pictures chosen together become one presentation, a slide each, in the order their names number them",
-            ),
-            t("quickhelp.new.pictures", "Choose pictures: together they become one presentation."),
+            SlidesChoice::ToEdit,
+            t("import.to_edit", "Slides you can edit"),
+            to_edit,
+            t("quickhelp.new.to_edit", "Choose a presentation file to make slides from, with words you can edit."),
         ),
         (
-            SlidesChoice::Presentation,
-            t("import.presentation", "A presentation"),
-            t("import.presentation.line", "A .pptx, .ppsx, .key, .odp, .ppt or .pps file, or a PDF"),
-            t("quickhelp.new.presentation", "Choose a presentation file or a PDF to make slides from."),
+            SlidesChoice::Pictures,
+            t("import.slides_as_pictures", "Slides as pictures"),
+            pictures,
+            t(
+                "quickhelp.new.slides_as_pictures",
+                "Choose a presentation, a PDF or pictures: each slide comes in as a picture, exactly as it looks.",
+            ),
         ),
     ];
     for (place, (which, title, line, hint)) in cards.into_iter().enumerate() {
@@ -581,9 +642,29 @@ fn files_start(ui: &mut egui::Ui) -> Option<SlidesChoice> {
         ui,
         t(
             "dialogs.new.files.more",
-            "Either opens a window to choose the files in. A name typed above is used when one presentation is made.",
+            "Each opens a window to choose the files in. A name typed above is used when one presentation is made.",
         ),
     );
+    ui.add_space(6.0);
+    note(
+        ui,
+        t(
+            "dialogs.new.files.pictures",
+            "Pictures chosen together become one presentation, a slide each, in the order their names number them.",
+        ),
+    );
+    let others = can.map(CanDraw::others).unwrap_or_default();
+    if !others.is_empty() {
+        ui.add_space(6.0);
+        note(
+            ui,
+            &tf(
+                "dialogs.new.files.not_drawn",
+                "No app on this computer can draw these files: {endings}. Save one as a PDF first.",
+                &[("endings", &others.join(", "))],
+            ),
+        );
+    }
     chosen
 }
 
@@ -956,17 +1037,18 @@ mod tests {
                     }
                     _ => {
                         assert!(near(middle(theme), 285.0));
-                        let pictures = parts.said("PICTURES AS SLIDES");
-                        let file_card = parts
-                            .rects
-                            .iter()
-                            .map(|(rect, _)| *rect)
-                            .find(|rect| near(rect.height(), 96.0) && rect.contains(pictures.center()))
-                            .expect("the Pictures card");
-                        assert_eq!(at(file_card), vec2(18.0, 314.0));
-                        assert_eq!(file_card.width(), 296.0);
-                        assert!(near(pictures.min.x - file_card.min.x, 14.0));
-                        assert!(near(parts.said("Either opens a window").min.y - file_card.max.y, 12.0));
+                        // The two cards side by side, one size, 8 between them.
+                        let cards = ["SLIDES YOU CAN EDIT", "SLIDES AS PICTURES"].map(|name| {
+                            let name = parts.said(name);
+                            let mut rects = parts.rects.iter().map(|(rect, _)| *rect);
+                            let card = rects.find(|rect| near(rect.height(), 96.0) && rect.contains(name.center()));
+                            let card = card.expect("the card");
+                            assert!(near(name.min.x - card.min.x, 14.0));
+                            assert_eq!(card.width(), 296.0);
+                            card
+                        });
+                        assert_eq!((at(cards[0]), at(cards[1])), (vec2(18.0, 314.0), vec2(322.0, 314.0)));
+                        assert!(near(parts.said("Each opens a window").min.y - cards[0].max.y, 12.0));
                     }
                 }
             }
@@ -1020,6 +1102,139 @@ mod tests {
                 }
             });
         }
+    }
+
+    fn files_sheet(can: CanDraw) -> NewSong {
+        let mut sheet = NewSong {
+            title: "Example".to_owned(),
+            file_name: " Harvest ".to_owned(),
+            drawn: crate::convert::Drawn::known(can),
+            ..Default::default()
+        };
+        sheet.choose_start(NewStart::Files);
+        sheet
+    }
+
+    const EVERY: CanDraw = CanDraw { pptx: true, key: true, odp: true, pdf: true };
+    const NO_APP: CanDraw = CanDraw { pptx: false, key: false, odp: false, pdf: true };
+    const ONLY_PICTURES: CanDraw = CanDraw { pdf: false, ..NO_APP };
+
+    /// The Files start in every language, on a computer with every app, some and none: each
+    /// card's words are inside it, the cards don't touch, and the notes under them are whole
+    /// without scrolling.
+    #[test]
+    fn every_file_cards_words_fit_it_in_every_language() {
+        use crate::i18n::{Language, with_language};
+        let some = CanDraw { key: false, odp: false, ..EVERY };
+        for (language, can) in
+            Language::ALL.into_iter().flat_map(|l| [EVERY, some, NO_APP, ONLY_PICTURES].map(|c| (l, c)))
+        {
+            with_language(language, || {
+                let (parts, face) = parts_of(files_sheet(can));
+                let names =
+                    [t("import.to_edit", "Slides you can edit"), t("import.slides_as_pictures", "Slides as pictures")];
+                let cards = names.map(|name| {
+                    let upper = name.to_uppercase();
+                    let (_, title, _) = parts.words.iter().find(|(said, ..)| *said == upper).expect("the card's name");
+                    let mut round = parts.rects.iter().map(|(rect, _)| *rect).filter(|rect| rect.contains_rect(*title));
+                    let card = round.find(|rect| (rect.height() - CARD_TALL).abs() < 0.05).expect("the card");
+                    let inside: Vec<_> = parts.words.iter().filter(|(_, at, _)| card.contains(at.min)).collect();
+                    assert_eq!(inside.len(), 2, "{language:?}: a name and a line in {name}");
+                    for (said, at, _) in inside {
+                        assert!(card.contains_rect(*at), "{language:?} {can:?}: {said:?} at {at:?} in {card:?}");
+                    }
+                    card
+                });
+                assert!(!cards[0].expand(1.0).intersects(cards[1]));
+                assert_eq!(cards[0].size(), cards[1].size());
+                let foot = parts.said(&t("dialogs.new_song.cancel", "Cancel").to_uppercase()).min.y;
+                let under = |at: &Rect| at.min.y > cards[0].max.y + 1.0 && at.max.y < foot;
+                let notes: Vec<_> = parts.words.iter().filter(|(_, at, _)| under(at)).collect();
+                assert_eq!(notes.len(), if can == some { 3 } else { 2 }, "{language:?}: {notes:?}");
+                for (said, at, clip) in notes {
+                    assert!(clip.contains_rect(*at) && face.contains_rect(*at), "{language:?}: {said:?} at {at:?}");
+                }
+            });
+        }
+    }
+
+    /// Before a file is chosen, the cards say what this computer can't do, and what to do instead;
+    /// until that is known they say the usual.
+    #[test]
+    fn the_cards_say_beforehand_that_no_app_here_draws_a_presentation() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let words = |can| {
+                let (parts, _) = parts_of(files_sheet(can));
+                parts.words.into_iter().map(|(said, ..)| said).collect::<Vec<_>>().join("\n")
+            };
+            assert!(words(EVERY).contains("Exactly like the original"));
+            assert!(!words(EVERY).contains("No app"));
+            let none = words(NO_APP);
+            assert!(none.contains("No app on this computer can draw a presentation. Save it as a PDF"), "{none}");
+            assert!(!none.contains("Any presentation") && !none.contains("comes in as pictures"), "{none}");
+            let pictures = words(ONLY_PICTURES);
+            assert!(pictures.contains("can\u{2019}t draw a presentation or a PDF. Save the slides as pictures"));
+            assert!(!pictures.contains("Save it as a PDF"), "{pictures}");
+            let some = words(CanDraw { key: false, ..EVERY });
+            assert!(some.contains("Exactly like the original") && some.contains("draw these files: .key."), "{some}");
+            let mut sheet = files_sheet(EVERY);
+            sheet.drawn = crate::convert::Drawn::default();
+            let (parts, _) = parts_of(sheet);
+            assert!(parts.words.iter().any(|(said, ..)| said.starts_with("Exactly like the original")));
+        });
+    }
+
+    /// No file a volunteer has a presentation in is greyed out in either card's window; the one
+    /// for pictures lists picture files too.
+    #[test]
+    fn both_file_windows_let_every_presentation_be_chosen() {
+        let presentations = ["pptx", "ppsx", "key", "odp", "ppt", "pps", "pdf"];
+        for choice in [SlidesChoice::ToEdit, SlidesChoice::Pictures] {
+            let (_, _, endings) = choice.window();
+            for ending in presentations {
+                assert!(endings.contains(&ending), "{choice:?}: a .{ending} can't be chosen");
+            }
+        }
+        let (_, _, endings) = SlidesChoice::Pictures.window();
+        for ending in crate::media::PICTURES {
+            assert!(endings.contains(&ending), "a .{ending} can't be chosen");
+        }
+    }
+
+    /// Pressing a card asks for what it says, with the name typed.
+    #[test]
+    fn the_card_for_slides_as_pictures_asks_for_pictures() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            for (name, choice, deck_as) in [
+                ("SLIDES YOU CAN EDIT", SlidesChoice::ToEdit, None),
+                ("SLIDES AS PICTURES", SlidesChoice::Pictures, Some(ImportAs::Pictures)),
+            ] {
+                let sheet = files_sheet(EVERY);
+                let place = parts_of(sheet.clone()).0.said(name).center();
+                let ctx = egui::Context::default();
+                crate::studio::apply_style(&ctx);
+                let mut state = HomeState { new_song_sheet: Some(sheet), ..HomeState::default() };
+                let button = |pressed| egui::Event::PointerButton {
+                    pos: place,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                let moved = egui::Event::PointerMoved(place);
+                for events in [vec![], vec![], vec![moved], vec![button(true)], vec![button(false)]] {
+                    let raw = egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1440.0, 900.0))),
+                        events,
+                        ..Default::default()
+                    };
+                    ctx.run_ui(raw, |ui| new_sheet(ui, &mut state)).drop_without_applying_deltas();
+                }
+                assert_eq!(state.slides_choice, Some(choice), "{name}");
+                let asked = state.new_files.take().expect("what the window asked of the files");
+                assert_eq!((asked.name.as_deref(), asked.deck_as), (Some("Harvest"), deck_as), "{name}");
+                assert!(state.new_song_sheet.is_none());
+            }
+        });
     }
 
     /// The page behind is dimmed: 60% black over the whole of the operator's window, drawn

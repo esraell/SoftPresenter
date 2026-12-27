@@ -15,6 +15,7 @@ use std::sync::Arc;
 use sp_engine::Command;
 use sp_model::{Presentation, Uuid};
 
+use crate::as_pictures::CameAsSlides;
 use crate::coming_in::Stand;
 use crate::file_drop::{self, DropTarget, Kind};
 use crate::free_songbooks_cli::Stay;
@@ -36,7 +37,7 @@ pub(crate) enum Destination {
 }
 
 impl Destination {
-    fn listed(state: &HomeState) -> Self {
+    pub(crate) fn listed(state: &HomeState) -> Self {
         if let Some(spot) = home::playlist_listed(state) {
             Self::playlist(state, spot)
         } else {
@@ -44,7 +45,7 @@ impl Destination {
         }
     }
 
-    fn playlist(state: &HomeState, spot: PlaylistSpot) -> Self {
+    pub(crate) fn playlist(state: &HomeState, spot: PlaylistSpot) -> Self {
         let after = spot.after.and_then(|at| state.services.list.get(spot.index)?.uids().get(at).copied());
         Self::Playlist { spot, after }
     }
@@ -88,6 +89,61 @@ impl Destination {
 /// installed presentation app, when there is one, through the existing picture importer.
 pub(crate) fn presentation_mode(path: &Path, asked: Option<deck::ImportAs>) -> deck::ImportAs {
     if deck::reads_as_slides(path) { asked.unwrap_or(deck::ImportAs::Slides) } else { deck::ImportAs::Pictures }
+}
+
+/// How an import's slides are made, where whoever asked for it said more than where they go.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct How {
+    /// As slides or as pictures, for a presentation file that can be either.
+    deck_as: Option<deck::ImportAs>,
+    /// The title, when one presentation is made; several are each named after their file.
+    name: Option<String>,
+    theme: Option<Uuid>,
+    /// Pictures go in the order their names number them, not the order they were given in.
+    pictures_by_name: bool,
+    /// The slides these are the pictures of ([`crate::as_pictures`]).
+    pictures_of: Option<CameAsSlides>,
+}
+
+impl How {
+    /// Of the files chosen from New Presentation, with what it asked of them.
+    fn new_files(asked: &home::NewFiles) -> How {
+        How {
+            deck_as: asked.deck_as,
+            name: asked.name.clone(),
+            theme: asked.theme,
+            pictures_by_name: true,
+            pictures_of: None,
+        }
+    }
+
+    /// Of the file slides came in from, once more, as pictures.
+    pub(crate) fn pictures_of(slides: CameAsSlides, title: String, theme: Option<Uuid>) -> How {
+        How {
+            deck_as: Some(deck::ImportAs::Pictures),
+            name: Some(title),
+            theme,
+            pictures_by_name: false,
+            pictures_of: Some(slides),
+        }
+    }
+
+    /// What each presentation of an import is made from, in the files' order: all its `pictures`
+    /// together, where the first of them is. `None` for a file no slides are made from, and for the
+    /// pictures after the first.
+    fn source(&self, route: &Route, path: &Path, pictures: &mut Vec<PathBuf>) -> Option<deck::Source> {
+        match route {
+            Route::Picture if !pictures.is_empty() => {
+                let files = std::mem::take(pictures);
+                Some(if self.pictures_by_name { deck::chosen_pictures(files) } else { deck::ordered_pictures(files) })
+            }
+            Route::Presentation => {
+                Some(deck::Source::Presentation { path: path.to_owned(), mode: presentation_mode(path, self.deck_as) })
+            }
+            Route::Slides => Some(deck::Source::File(path.to_owned())),
+            _ => None,
+        }
+    }
 }
 
 pub(crate) enum Entry {
@@ -164,6 +220,7 @@ pub(crate) struct Batch {
     /// Where the operator was in the window as it was asked for: one who has gone elsewhere since
     /// isn't brought to what came in.
     stood: Option<Stand>,
+    how: How,
     entries: Vec<Entry>,
 }
 
@@ -232,6 +289,21 @@ impl App {
     }
 
     pub(crate) fn import_files(&mut self, paths: Vec<PathBuf>, destination: Destination) {
+        self.import_files_as(paths, destination, How::default());
+    }
+
+    /// Imports the files chosen from New Presentation, as its card says, into the playlist it listed.
+    pub(crate) fn import_new_files(&mut self, paths: Vec<PathBuf>, asked: home::NewFiles) {
+        let Some(running) = self.running.as_ref() else { return };
+        let how = How::new_files(&asked);
+        let to = match asked.playlist {
+            Some(spot) => Destination::playlist(&running.home_state, spot),
+            None => running.home_state.library_shown.map_or(Destination::AllSongs, Destination::Library),
+        };
+        self.import_files_as(paths, to, how);
+    }
+
+    pub(crate) fn import_files_as(&mut self, paths: Vec<PathBuf>, destination: Destination, how: How) {
         let Some(running) = self.running.as_ref() else { return };
         if paths.is_empty() {
             return;
@@ -243,7 +315,7 @@ impl App {
             Destination::AllSongs => None,
             Destination::Playlist { .. } => running.home_state.library_shown,
         };
-        let batch = Batch { destination, stood: self.stand(), entries: Vec::new() };
+        let batch = Batch { destination, stood: self.stand(), how, entries: Vec::new() };
         // What each is, is found out on a thread: a folder can have thousands of files, and a
         // drive that has gone holds up whoever looks at it.
         let names = import_ahead::names_of(&paths);
@@ -262,23 +334,20 @@ impl App {
         let files: Vec<_> = files.into_iter().map(|(path, kind)| (Route::of(&path, kind), path)).collect();
         let mut pictures: Vec<_> =
             files.iter().filter(|(route, _)| *route == Route::Picture).map(|(_, path)| path.clone()).collect();
+        // The presentations a program on this computer draws, which takes a while.
+        let (mut drawing, mut decks) = (Vec::new(), 0_usize);
         for (route, path) in files {
             let entry = match route {
                 Route::Bible => Entry::Bible(path),
                 Route::Video => Entry::Video(path),
-                Route::Picture if !pictures.is_empty() => {
-                    self.prepare_import_deck(deck::ordered_pictures(std::mem::take(&mut pictures)))
-                }
-                Route::Picture => continue,
-                Route::Presentation => {
-                    let mode = presentation_mode(&path, None);
-                    if mode == deck::ImportAs::Pictures && crate::convert::program_for(&path).is_none() {
-                        Entry::Deck(Box::new(Err(crate::convert::none_installed(&path))))
-                    } else {
-                        self.prepare_import_deck(deck::Source::Presentation { path, mode })
+                Route::Picture | Route::Presentation | Route::Slides => {
+                    let Some(source) = batch.how.source(&route, &path, &mut pictures) else { continue };
+                    if matches!(source, deck::Source::Presentation { mode: deck::ImportAs::Pictures, .. }) {
+                        drawing.push(crate::as_pictures::pictures_title(&source.name()));
                     }
+                    decks += 1;
+                    self.prepare_import_deck(source, batch.how.theme)
                 }
-                Route::Slides => self.prepare_import_deck(deck::Source::File(path)),
                 // Its own playlist, and what comes of songs here already (`open_pack`).
                 Route::Pack => {
                     let said = self.open_pack(path, crate::pack_look::Asked::Window, Vec::new(), pack_library).said();
@@ -302,17 +371,26 @@ impl App {
                 *entry = self.prepare_import_songs(std::mem::take(paths));
             }
         }
+        // A name typed is one presentation's.
+        batch.how.name = batch.how.name.take().filter(|_| decks == 1);
+        if !drawing.is_empty() {
+            self.say_file_import(Ok(crate::i18n::tf(
+                "notices.import.making_slides",
+                "Making slides from {names}\u{2026}",
+                &[("names", &deck::listed(&drawing))],
+            )));
+        }
         self.file_imports.push(batch);
         self.finish_file_imports();
     }
 
-    fn prepare_import_deck(&mut self, source: deck::Source) -> Entry {
+    /// Drawn with `theme`, or with the main one as anything imported is.
+    fn prepare_import_deck(&mut self, source: deck::Source, theme: Option<Uuid>) -> Entry {
         let key = PathBuf::from(Uuid::new_v4().to_string());
         let waker = self.waker.clone();
         let name = source.name();
         crate::applog::event("slides", &format!("making slides from {name}"));
-        // Drawn with the main theme, as anything imported is.
-        if self.decks.start_as(key.clone(), source, None, move || {
+        if self.decks.start_as(key.clone(), source, theme, move || {
             if let Some(waker) = &waker {
                 let _ = waker.send_event(AppEvent::DeckDone);
             }
@@ -384,7 +462,10 @@ impl App {
         let Some(running) = self.running.as_ref() else { return };
         let playlist_gone = batch.destination.playlist_gone(&running.home_state);
         let destination = batch.destination.still_there(&running.home_state);
-        let moved = batch.stood != self.stand();
+        let how = batch.how;
+        // Pictures asked for beside their slides aren't opened over what is being shown.
+        let showing = how.pictures_of.is_some() && (self.show.live().is_some() || self.announcing.is_some());
+        let moved = showing || batch.stood != self.stand();
         self.keep_removed();
         // The songs that weren't in the library before.
         let mut new = HashSet::new();
@@ -403,23 +484,39 @@ impl App {
                     landed.extend(done.landed.into_iter().map(Landed::Song));
                 }
                 Entry::Deck(made) => match *made {
-                    Ok(made) => {
+                    Ok(mut made) => {
+                        if let Some(name) = &how.name {
+                            made.presentation.title.clone_from(name);
+                        }
                         let title = made.presentation.title.clone();
                         let count = made.presentation.slide_count() as u64;
-                        landed.push(Landed::Made(self.store_song(made.presentation).0));
-                        new.extend(landed.last().and_then(Landed::presentation));
-                        let said = made.said.unwrap_or_else(|| {
-                            crate::i18n::tn(
+                        let song = made.presentation.id;
+                        let at = self.store_song(made.presentation).0;
+                        landed.push(Landed::Made(at));
+                        new.insert(at);
+                        let said = match made.said {
+                            said if how.pictures_of.is_some() => {
+                                crate::as_pictures::done_words(&title, count as usize, said)
+                            }
+                            Some(said) => said,
+                            None => crate::i18n::tn(
                                 "notices.deck.made",
                                 count,
                                 "Made {n} slide from {name}.",
                                 "Made {n} slides from {name}.",
                                 &[("name", &title)],
-                            )
-                        });
-                        self.say_file_import(Ok(said));
+                            ),
+                        };
+                        match made.to_check {
+                            Some(file) => self.say_came_as_slides(said, CameAsSlides { file, song }),
+                            None => self.say_file_import(Ok(said)),
+                        }
                     }
-                    Err(problem) => self.say_file_import(Err(problem)),
+                    // No pictures came of it: the key is there again, to try once more.
+                    Err(problem) => match how.pictures_of.clone() {
+                        Some(slides) => self.offer_pictures(crate::notices::Kind::Trouble, problem, slides),
+                        None => self.say_file_import(Err(problem)),
+                    },
                 },
                 Entry::Video(path) => {
                     if self.add_media_file_to(&path, None, &originals).is_ok()
@@ -1094,7 +1191,12 @@ mod tests {
 
     #[test]
     fn a_batch_ready_is_applied_whatever_an_earlier_one_waits_for() {
-        let batch = |entries: Vec<Entry>| Batch { destination: Destination::AllSongs, stood: None, entries };
+        let batch = |entries: Vec<Entry>| Batch {
+            destination: Destination::AllSongs,
+            stood: None,
+            how: How::default(),
+            entries,
+        };
         let songs = |name: &str| Entry::Songs(vec![PathBuf::from(name)]);
         let waiting = |key: &str| Entry::Pending { key: PathBuf::from(key), name: String::new() };
         let names = |batches: &[Batch]| -> Vec<String> {
@@ -1141,6 +1243,45 @@ mod tests {
         assert_eq!(Route::of(path("Bible.spb"), Kind::Bible), Route::Bible);
         // A file of no known kind is never taken for a song.
         assert_eq!(Route::of(path("Genesis.bk"), Kind::Other), Route::Other);
+    }
+
+    /// Files chosen together from New Presentation, of every kind: each presentation file and PDF is
+    /// a presentation of its own, the pictures are one together, in the order their names number
+    /// them, and a file that can be either comes in as the card pressed says.
+    #[test]
+    fn files_chosen_together_become_what_the_card_pressed_says() {
+        use crate::deck::{ImportAs, Source};
+        let sources = |how: &How, names: &[&str]| -> Vec<Source> {
+            let files: Vec<_> = names
+                .iter()
+                .map(|name| PathBuf::from("/x/Harvest").join(name))
+                .map(|path| (Route::of(&path, file_drop::kind_of(&path)), path))
+                .collect();
+            let of_pictures = |(route, path): &(Route, PathBuf)| (*route == Route::Picture).then(|| path.clone());
+            let mut pictures = files.iter().filter_map(of_pictures).collect();
+            files.iter().filter_map(|(route, path)| how.source(route, path, &mut pictures)).collect()
+        };
+        let presentation =
+            |name: &str, mode| Source::Presentation { path: PathBuf::from("/x/Harvest").join(name), mode };
+        let as_pictures = How::new_files(&home::NewFiles { deck_as: Some(ImportAs::Pictures), ..Default::default() });
+        let mixed = ["Slide10.png", "Sermon.pptx", "Slide2.heic", "Talk.key", "Notes.pdf"];
+        let together = ["Slide2.heic", "Slide10.png"].map(|name| PathBuf::from("/x/Harvest").join(name)).to_vec();
+        let made = sources(&as_pictures, &mixed);
+        let expected = [
+            Source::Pictures { title: "Harvest".to_owned(), files: together },
+            presentation("Sermon.pptx", ImportAs::Pictures),
+            presentation("Talk.key", ImportAs::Pictures),
+            Source::File(PathBuf::from("/x/Harvest/Notes.pdf")),
+        ];
+        assert_eq!(made, expected);
+        // The card for slides to edit reads what can be read; anything else still comes in.
+        let to_edit = How::new_files(&home::NewFiles::default());
+        let expected = [presentation("Sermon.pptx", ImportAs::Slides), presentation("Talk.key", ImportAs::Pictures)];
+        assert_eq!(sources(&to_edit, &["Sermon.pptx", "Talk.key"]), expected);
+        // Import and drops make slides to edit too, and keep the order the files came in.
+        let made = sources(&How::default(), &mixed);
+        assert_eq!(made[1], presentation("Sermon.pptx", ImportAs::Slides));
+        assert!(matches!(&made[0], Source::Pictures { files, .. } if files[0].ends_with("Slide10.png")));
     }
 
     #[test]

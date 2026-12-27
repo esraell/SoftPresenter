@@ -22,6 +22,7 @@
 
 pub(crate) mod keychain;
 
+use crate::as_pictures::CameAsSlides;
 use crate::i18n::{t, tf};
 use crate::import_report::{Stayed, Went, WholeSong};
 use crate::kit;
@@ -70,6 +71,8 @@ pub const LEAVE_THEM: &str = "copies:leave";
 pub const ADD_DROPPED: &str = "drop:add";
 pub const LIBRARY_ONLY: &str = "drop:library";
 pub const AS_WRITTEN: &str = "import:as-written";
+/// The notice that a file came in as slides, some of them to check: the file as pictures, too.
+pub const AS_PICTURES: &str = "import:as-pictures";
 /// The answer the notice that songs are still being read offers.
 pub const STOP_IMPORT: &str = "import:stop";
 /// The answers to a song pack opened: its window, and that window's two keys.
@@ -281,6 +284,8 @@ pub struct Notices {
     keychain_retrying: bool,
     keychain_retries: std::collections::VecDeque<keychain::SignIn>,
     written_versions: HashMap<u64, Vec<crate::load::WrittenVersion>>,
+    /// What came in as slides and can come in as pictures too, by the notice that offers it.
+    as_slides: HashMap<u64, CameAsSlides>,
     /// What came, by the notice that says so.
     came: HashMap<u64, CameIn>,
     /// The song packs saved, by the notice whose Show in Finder shows each.
@@ -511,8 +516,26 @@ impl Notices {
         self.written_versions.remove(&id).unwrap_or_default()
     }
 
+    /// Says how a file came in as slides, or why there are no pictures of it yet, with a key that
+    /// brings it in as pictures.
+    pub fn offer_pictures(&mut self, kind: Kind, text: String, slides: CameAsSlides) {
+        let id = self.next + 1;
+        let label = crate::as_pictures::key_words().to_owned();
+        let key = Action { id: AS_PICTURES.to_owned(), label };
+        self.push(kind, text, Some(Waiting::AsPictures(id)), vec![key]);
+        self.as_slides.insert(id, slides);
+    }
+
+    /// The key for pictures was pressed: gives what they are of. The key goes, and what the notice
+    /// says stays.
+    pub fn pictures_key_used(&mut self, id: u64) -> Option<CameAsSlides> {
+        self.key_used(id, AS_PICTURES);
+        self.as_slides.remove(&id)
+    }
+
     fn drop_cleared_versions(&mut self) {
         self.written_versions.retain(|id, _| self.list.iter().any(|notice| notice.id == *id));
+        self.as_slides.retain(|id, _| self.list.iter().any(|notice| notice.id == *id));
         self.came.retain(|id, _| self.list.iter().any(|notice| notice.id == *id));
         self.saved.retain(|id, _| self.list.iter().any(|notice| notice.id == *id));
     }
@@ -845,6 +868,7 @@ impl Notices {
                 || action == ADD_DROPPED
                 || action == COPY_THEM
                 || action == AS_WRITTEN
+                || action == AS_PICTURES
                 || action == BRING_IN
                 || action == GO_TO
                 || action == SEE_SONGS
@@ -1506,7 +1530,14 @@ fn row(ui: &mut egui::Ui, notice: &Notice, line_above: bool, form: &crate::clock
         let id = list_id().with((notice.id, place));
         let enabled = action.id != AGENT_ALLOW || settled(ui, id, at);
         let button = crate::studio::flat_button(ui, at, id, &action.label, font, look, enabled);
-        let button = if action.id == keychain::RETRY { button.hint(keychain::retry_hint()) } else { button };
+        let button = match action.id.as_str() {
+            keychain::RETRY => button.hint(keychain::retry_hint()),
+            AS_PICTURES => button.hint(t(
+                "notices.as_pictures.hint",
+                "Have an app on this computer draw the file\u{2019}s slides, for a second presentation that looks exactly like it. These slides stay as they are.",
+            )),
+            _ => button,
+        };
         if button.clicked() {
             clicked = Some(action.id.clone());
         }
@@ -1891,6 +1922,85 @@ mod tests {
         assert_eq!(notices.answer(question.id, LEAVE_OUT), Some((Waiting::Pack(4), false)));
         // Looked into, it still waits for its answer.
         assert!(notices.asks_about(Waiting::Pack(4)));
+    }
+
+    /// A file with slides to check offers pictures of them once: the key gives the notice's slides,
+    /// and goes when they are being made, while what the notice says stays.
+    #[test]
+    fn a_file_with_slides_to_check_offers_pictures_of_them() {
+        let slides = |title: &str| {
+            let song = sp_model::parse_song_text(title, "One\n");
+            CameAsSlides { file: std::path::PathBuf::from("Sermon.pptx"), song: song.id }
+        };
+        let mut notices = Notices::default();
+        notices.offer_pictures(Kind::Info, "Check slide 3.".to_owned(), slides("Sermon"));
+        notices.offer_pictures(Kind::Info, "Check slide 3.".to_owned(), slides("Another"));
+        let both: [Notice; 2] = notices.to_vec().try_into().expect("two files are two notices, whatever they say");
+        let [second, first] = both;
+        assert_eq!((first.kind, first.actions.len()), (Kind::Info, 1));
+        assert_eq!(first.actions[0].label, "Bring In as Pictures");
+        assert_eq!(notices.answer(first.id, AS_PICTURES), Some((Waiting::AsPictures(first.id), true)));
+        assert!(notices.pictures_key_used(first.id).is_some());
+        assert_eq!(notices.answer(first.id, AS_PICTURES), None);
+        assert!(notices.pictures_key_used(first.id).is_none(), "a second press asks for nothing");
+        assert!(notices.as_slides.contains_key(&second.id));
+        assert_eq!(notices.entries().count(), 2);
+        notices.clear_all();
+        assert!(notices.as_slides.is_empty(), "cleared, nothing of it is kept");
+    }
+
+    /// The key is whole in the list, under the notice's words, in every language.
+    #[test]
+    fn the_key_for_pictures_is_whole_in_the_list_in_every_language() {
+        use crate::i18n::{Language, with_language};
+        let form = crate::clock::TimeForm::default();
+        let bar_key = Rect::from_min_size(pos2(420.0, 10.0), vec2(120.0, 32.0));
+        for language in Language::ALL {
+            with_language(language, || {
+                let ctx = egui::Context::default();
+                crate::studio::apply_style(&ctx);
+                let mut state = crate::home::HomeState::default();
+                let text = "Sermon came in as 12 slides. Check slides 3 and 7: a chart couldn't come in.";
+                let slides =
+                    CameAsSlides { file: std::path::PathBuf::from("Sermon.pptx"), song: sp_model::Uuid::nil() };
+                state.notices.offer_pictures(Kind::Info, text.to_owned(), slides);
+                let id = state.notices.list[0].id;
+                let mut drawn = Vec::new();
+                for step in 0..6_u32 {
+                    let input = egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 800.0))),
+                        time: Some(f64::from(step) * 0.1),
+                        ..egui::RawInput::default()
+                    };
+                    let output = ctx.run_ui(input, |ui| {
+                        if step == 1 {
+                            egui::Popup::open_id(ui.ctx(), list_id());
+                        }
+                        button(ui, &mut state, bar_key, &form);
+                    });
+                    drawn = output.shapes.iter().flat_map(|clipped| words_in(&clipped.shape)).collect::<Vec<_>>();
+                    output.drop_without_applying_deltas();
+                }
+                let list = ctx.memory(|memory| memory.area_rect(list_id())).expect("the list is drawn");
+                let key = ctx.read_response(list_id().with((id, 0_usize))).expect("the key").rect;
+                assert!(list.contains_rect(key), "{language:?}: {key:?} in {list:?}");
+                let find = |words: &str| drawn.iter().find(|(said, _)| said == words).expect("drawn").1;
+                let (label, said) = (find(crate::as_pictures::key_words()), find(text));
+                assert!(key.contains_rect(label), "{language:?}: the words {label:?} in the key {key:?}");
+                assert!(said.max.y <= key.min.y, "{language:?}: the key is under what the notice says");
+            });
+        }
+    }
+
+    /// Every run of words in a shape, and where it is.
+    fn words_in(shape: &egui::Shape) -> Vec<(String, Rect)> {
+        match shape {
+            egui::Shape::Text(text) => {
+                vec![(text.galley.text().to_owned(), Rect::from_min_size(text.pos, text.galley.size()))]
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().flat_map(words_in).collect(),
+            _ => Vec::new(),
+        }
     }
 
     #[test]
