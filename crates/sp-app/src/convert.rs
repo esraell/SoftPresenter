@@ -8,9 +8,15 @@
 //! Two of the three are asked through AppleScript, which macOS lets SoftPresenter do once the
 //! person allows it (it asks the first time). They are started with `launch` (hidden, with no
 //! window and not brought to the front) and never `activate`d; the file is opened and exported
-//! without a window being shown where the app allows it. The third is run headless. An app
-//! SoftPresenter started is quit again afterwards; one that was already open is left alone. Each
-//! attempt gets two minutes (five on Windows, where saving a long deck takes longer).
+//! without a window being shown where the app allows it. The third is run headless. Each attempt
+//! gets two minutes (five on Windows, where saving a long deck takes longer).
+//!
+//! These apps may hold the person's own work, before or while they are asked. So:
+//! - one file is drawn at a time, whoever asks ([`to_pdf`]);
+//! - a scripted app is given a copy of the file under a name no other document has ([`Ours`]),
+//!   and only a document with that name is ever exported, changed or closed;
+//! - an app that wasn't running is quit afterwards only when it says nothing is open in it any
+//!   more. When it can't say, it is left running.
 //!
 //! The exporting app exists twice: an older one and a newer one, which a Mac can have side by
 //! side, and both answer to one name. So neither is found or asked by name, only by the bundle id
@@ -29,6 +35,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::i18n::{t, tf};
@@ -143,30 +150,25 @@ impl Program {
         })
     }
 
-    /// Asks a program SoftPresenter started to quit, when its script didn't get to (it was
-    /// stopped for taking too long, or failed part way).
-    fn quit(self) {
-        #[cfg(any(target_os = "macos", windows))]
-        if self != Program::Headless {
-            #[cfg(target_os = "macos")]
-            {
-                let app = match self.exporter_id() {
-                    Some(id) => format!("application id \"{id}\""),
-                    None => format!("application \"{}\"", self.process()),
-                };
-                let script = format!("tell {app} to quit");
-                let _ = run_for(osascript(&script, &[]), Duration::from_secs(15));
-            }
-            #[cfg(windows)]
-            {
-                let mut command = windows_tool("taskkill.exe");
-                command.args(["/IM", self.process()]);
-                let _ = run_for(command, Duration::from_secs(15));
-            }
+    /// After an attempt: closes the document named `ours` if the app still has it (its script was
+    /// stopped, or failed part way), and with `quit` quits the app, if nothing else is open in it.
+    /// An app that can't be asked is left as it is.
+    fn tidy(self, ours: &str, quit: bool) {
+        // The headless app quits by itself.
+        #[cfg(target_os = "macos")]
+        if let Some(script) = tidying_script(self) {
+            let then = if quit { "quit" } else { "stay" };
+            let _ = run_for(osascript(&script, &[Path::new(ours), Path::new(then)]), Duration::from_secs(15));
         }
-        // Elsewhere only the headless app runs, and it quits by itself.
+        #[cfg(windows)]
+        if self == Program::ScriptSaves
+            && let Ok(mut command) = sp_video::powershell(TIDYING_ON_WINDOWS)
+        {
+            command.env("SP_PPT_OURS", ours).env("SP_PPT_THEN", if quit { "quit" } else { "stay" });
+            let _ = run_for(command, Duration::from_secs(30));
+        }
         #[cfg(not(any(target_os = "macos", windows)))]
-        let _ = self;
+        let _ = (ours, quit);
     }
 
     /// Installed, on a system whose PDFs SoftPresenter can draw (not Linux yet).
@@ -174,6 +176,45 @@ impl Program {
         // Testing aid: SOFTPRESENTER_HIDE_PICTURE_APPS=1 behaves as on a computer where no app can
         // open a presentation to draw it (what New Slides and an import's notice then say).
         DRAWS_PDFS && !crate::testing_aids::set("SOFTPRESENTER_HIDE_PICTURE_APPS") && self.app().is_some()
+    }
+}
+
+/// What [`to_pdf`] asks of an app. The tests have a stand-in for one.
+trait Draws: Copy {
+    fn is_installed(self) -> bool;
+    fn is_running(self) -> bool;
+    /// Whether it is given a copy of the file under a name of its own ([`Ours`]).
+    fn takes_a_copy(self) -> bool;
+    /// Makes a PDF of `file`, in `folder` where it can.
+    fn draw(self, file: &Path, folder: &Path) -> Result<PathBuf, String>;
+    /// See [`Program::tidy`].
+    fn leave(self, ours: &str, quit: bool);
+}
+
+impl Draws for Program {
+    fn is_installed(self) -> bool {
+        self.installed()
+    }
+
+    fn is_running(self) -> bool {
+        self.running()
+    }
+
+    fn takes_a_copy(self) -> bool {
+        self != Program::Headless
+    }
+
+    fn draw(self, file: &Path, folder: &Path) -> Result<PathBuf, String> {
+        match (self, self.exporter_id()) {
+            (_, Some(id)) => by_exporting(id, file, folder),
+            (Program::Headless, None) => by_headless(file, folder),
+            _ if cfg!(windows) => by_saving_on_windows(file, folder),
+            _ => by_saving(file),
+        }
+    }
+
+    fn leave(self, ours: &str, quit: bool) {
+        self.tidy(ours, quit);
     }
 }
 
@@ -257,12 +298,12 @@ pub fn programs_for(path: &Path) -> &'static [Program] {
         "pptx" | "ppt" | "pps" | "ppsx" | "potx" => {
             &[Program::ScriptExports, Program::ScriptExportsNewer, Program::ScriptSaves, Program::Headless]
         }
-        // A file saved by the newer app may be more than the older one can open: then the newer
-        // one is asked.
         // One that may hold macros: never by the app that could run them, but on Windows, where it
         // is told not to. The others know nothing of them, or leave them alone.
         "pptm" | "ppsm" if cfg!(windows) => &[Program::ScriptSaves, Program::Headless],
         "pptm" | "ppsm" => &[Program::ScriptExports, Program::ScriptExportsNewer, Program::Headless],
+        // A file saved by the newer app may be more than the older one can open: then the newer
+        // one is asked.
         "key" => &[Program::ScriptExports, Program::ScriptExportsNewer],
         "odp" => &[Program::Headless, Program::ScriptSaves],
         _ => &[],
@@ -396,8 +437,52 @@ pub fn looks_same_words(pdfs: bool) -> &'static str {
 }
 
 /// Turns a presentation file into a PDF in `folder`, with the installed program best for it,
-/// trying the next when one fails. Returns the PDF and the program that made it.
+/// trying the next when one fails. Returns the PDF and the program that made it. Whoever deletes
+/// `folder` deletes the copy made for a scripted app with it.
 pub fn to_pdf(path: &Path, folder: &Path) -> Result<(PathBuf, Program), String> {
+    to_pdf_by(programs_for(path), path, folder)
+}
+
+/// A name for the copy a scripted app is given: no document of the person's own has it, so what
+/// has it is ours to export and close.
+struct Ours(String);
+
+impl Ours {
+    fn new() -> Ours {
+        Ours(format!("SoftPresenter-{}", sp_model::Uuid::new_v4()))
+    }
+
+    /// The copy in `folder`, made the first time it is asked for.
+    fn copy(&self, file: &Path, folder: &Path) -> Result<PathBuf, String> {
+        let ending = file.extension().map_or_else(String::new, |e| format!(".{}", e.to_string_lossy()));
+        let copy = folder.join(format!("{}{ending}", self.0));
+        if !copy.exists() {
+            copy_file_or_package(file, &copy).map_err(|e| e.to_string())?;
+        }
+        Ok(copy)
+    }
+}
+
+/// Copies a file, or one that is a folder underneath (as a `.key` can be). Links in it are left out.
+fn copy_file_or_package(from: &Path, to: &Path) -> std::io::Result<()> {
+    if !from.is_dir() {
+        return std::fs::copy(from, to).map(|_| ());
+    }
+    std::fs::create_dir(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_symlink() {
+            copy_file_or_package(&entry.path(), &to.join(entry.file_name()))?;
+        }
+    }
+    Ok(())
+}
+
+fn to_pdf_by<D: Draws>(programs: &[D], path: &Path, folder: &Path) -> Result<(PathBuf, D), String> {
+    // One file at a time: every deck is made on a thread of its own, and one that ends would
+    // otherwise quit the app another is being drawn by.
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     let full = plain(&path.canonicalize().map_err(|e| {
         tf(
@@ -414,22 +499,26 @@ pub fn to_pdf(path: &Path, folder: &Path) -> Result<(PathBuf, Program), String> 
         )
     })?;
     let mut problems = Vec::new();
-    for program in programs_for(path).iter().copied().filter(|p| p.installed()) {
-        let was_running = program.running();
-        let made = match (program, program.exporter_id()) {
-            (_, Some(id)) => by_exporting(id, &full, folder),
-            (Program::Headless, None) => by_headless(&full, folder),
-            _ if cfg!(windows) => by_saving_on_windows(&full, folder),
-            _ => by_saving(&full),
+    let ours = Ours::new();
+    for program in programs.iter().copied().filter(|p| p.is_installed()) {
+        let given = if program.takes_a_copy() { ours.copy(&full, folder) } else { Ok(full.clone()) };
+        let given = match given {
+            Ok(given) => given,
+            Err(problem) => {
+                problems.push(problem);
+                continue;
+            }
         };
+        let was_running = program.is_running();
+        let made = program.draw(&given, folder);
+        // An app this started doesn't stay open, unless the person has begun to use it.
+        if made.is_err() || !was_running {
+            program.leave(&ours.0, !was_running);
+        }
         match made {
             Ok(pdf) if pdf.is_file() => return Ok((pdf, program)),
             Ok(_) => problems.push(t("notices.convert.no_pdf", "it made no PDF").to_owned()),
             Err(problem) => problems.push(problem),
-        }
-        // A program this started stays out of the way: closed again if it didn't close itself.
-        if !was_running && program.running() {
-            program.quit();
         }
     }
     if problems.is_empty() {
@@ -447,39 +536,56 @@ pub fn to_pdf(path: &Path, folder: &Path) -> Result<(PathBuf, Program), String> 
 /// only the id is written in, one of the two [`Program::exporter_id`] knows.
 ///
 /// What `open` gives back is never used: for a file it converts (a `.pptx`), that is not the
-/// document it made, and exporting it made the app quit with an error. Instead the documents open
-/// before are noted, and the one that appears after (the one named after the file, if several
-/// do) is exported and closed. A document the person had open is never exported or closed.
+/// document it made, and exporting it made the app quit with an error. Instead the document is
+/// waited for by the name of our copy ([`Ours`]), and none but that one is exported or closed.
+/// Quitting the app is [`tidying_script`]'s.
 fn exporting_script(id: &'static str) -> String {
     const SCRIPT: &str = r#"on run argv
     set inFile to POSIX file (item 1 of argv)
     set outFile to POSIX file (item 2 of argv)
-    set baseName to item 3 of argv
-    set wasOpen to application id "EXPORTER" is running
-    if not wasOpen then launch application id "EXPORTER"
+    set ourName to item 3 of argv
+    if application id "EXPORTER" is not running then launch application id "EXPORTER"
     tell application id "EXPORTER"
-        set openBefore to id of every document
         open inFile
-        set newId to missing value
+        set ourId to missing value
         repeat 500 times
             set openNow to id of every document
             repeat with place from 1 to count of openNow
                 set docId to item place of openNow
-                if openBefore does not contain {docId} then
-                    if newId is missing value or (name of document id docId) starts with baseName then set newId to docId
-                end if
+                if (name of document id docId) starts with ourName then set ourId to docId
             end repeat
-            if newId is not missing value then exit repeat
+            if ourId is not missing value then exit repeat
             delay 0.2
         end repeat
-        if newId is missing value then error "The file didn't open (if it is open there already, close it and try again)."
-        set theDocument to document id newId
+        if ourId is missing value then error "The file didn't open."
+        set theDocument to document id ourId
         export theDocument to outFile as PDF
         close theDocument saving no
     end tell
-    if not wasOpen then tell application id "EXPORTER" to quit
 end run"#;
     SCRIPT.replace("EXPORTER", id)
+}
+
+/// The script that leaves a scripted app as it was: our document closed if it is still open, and
+/// the app quit if that is asked for and nothing is open in it. `None` for the headless one.
+#[cfg(any(target_os = "macos", test))]
+fn tidying_script(program: Program) -> Option<String> {
+    const SCRIPT: &str = r#"on run argv
+    set ourName to item 1 of argv
+    if THEAPP is not running then return
+    tell THEAPP
+        repeat with place from (count of DOCUMENTs) to 1 by -1
+            if (name of DOCUMENT place) starts with ourName then close DOCUMENT place saving no
+        end repeat
+        if (item 2 of argv) is "quit" and (count of DOCUMENTs) is 0 then quit
+    end tell
+end run"#;
+    let (app, document) = match (program, program.exporter_id()) {
+        (_, Some(id)) => (format!("application id \"{id}\""), "document"),
+        (Program::ScriptSaves, None) => ("application \"Microsoft PowerPoint\"".to_owned(), "presentation"),
+        _ => return None,
+    };
+    Some(SCRIPT.replace("THEAPP", &app).replace("DOCUMENT", document))
 }
 
 /// The exporting app with this bundle id, asked by [`exporting_script`].
@@ -489,11 +595,35 @@ fn by_exporting(id: &'static str, path: &Path, folder: &Path) -> Result<PathBuf,
     if pdf.exists() {
         std::fs::remove_file(&pdf).map_err(|e| e.to_string())?;
     }
-    // The file's name without its ending, to tell its document from others that open at once.
+    // Our copy's name without its ending: what its document is called.
     let stem = Path::new(path.file_stem().unwrap_or_default());
     run_script(&exporting_script(id), &[path, &pdf, stem])?;
     Ok(pdf)
 }
+
+/// The script the saving app gets. As in [`exporting_script`], only the presentation with our
+/// copy's name is saved or closed: whichever is in front may be the person's own.
+const SAVING_SCRIPT: &str = r#"on run argv
+    set inFile to POSIX file (item 1 of argv)
+    set outFile to (item 2 of argv)
+    set ourName to item 3 of argv
+    if application "Microsoft PowerPoint" is not running then launch application "Microsoft PowerPoint"
+    tell application "Microsoft PowerPoint"
+        open inFile
+        set ourPlace to 0
+        repeat 500 times
+            repeat with place from 1 to count of presentations
+                if (name of presentation place) starts with ourName then set ourPlace to place
+            end repeat
+            if ourPlace is not 0 then exit repeat
+            delay 0.2
+        end repeat
+        if ourPlace is 0 then error "The file didn't open."
+        set theName to name of presentation ourPlace
+        save presentation theName in outFile as save as PDF
+        close presentation theName saving no
+    end tell
+end run"#;
 
 /// The saving app: open, save as a PDF, close. It may only write inside its own folder
 /// without asking the person, so the PDF is made there and read from there.
@@ -503,32 +633,31 @@ fn by_saving(path: &Path) -> Result<PathBuf, String> {
         PathBuf::from(home).join("Library/Containers/com.microsoft.Powerpoint/Data/Library/Caches/SoftPresenter");
     std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
     let pdf = folder.join(format!("{}.pdf", sp_model::Uuid::new_v4()));
-    let script = r#"on run argv
-    set inFile to POSIX file (item 1 of argv)
-    set outFile to (item 2 of argv)
-    set wasOpen to application "Microsoft PowerPoint" is running
-    if not wasOpen then launch application "Microsoft PowerPoint"
-    tell application "Microsoft PowerPoint"
-        open inFile
-        set thePresentation to active presentation
-        save thePresentation in outFile as save as PDF
-        close thePresentation saving no
-    end tell
-    if not wasOpen then tell application "Microsoft PowerPoint" to quit
-end run"#;
-    run_script(script, &[path, &pdf])?;
+    let stem = Path::new(path.file_stem().unwrap_or_default());
+    run_script(SAVING_SCRIPT, &[path, &pdf, stem])?;
     Ok(pdf)
 }
 
+/// [`tidying_script`] for Windows: it speaks only to the app that is running and never starts one.
+/// A file looked at in Protected View counts as open too.
+#[cfg(any(windows, test))]
+const TIDYING_ON_WINDOWS: &str = r#"$ErrorActionPreference = 'Stop'
+$app = [Runtime.InteropServices.Marshal]::GetActiveObject('PowerPoint.Application')
+for ($at = $app.Presentations.Count; $at -ge 1; $at--) {
+  $presentation = $app.Presentations.Item($at)
+  if ($presentation.Name.StartsWith($env:SP_PPT_OURS)) { $presentation.Close() }
+}
+$open = $app.Presentations.Count + $app.ProtectedViewWindows.Count
+if ($env:SP_PPT_THEN -eq 'quit' -and $open -eq 0) { $app.Quit() }
+"#;
+
 /// The saving app on Windows, asked through its own automation from Windows PowerShell: the file
-/// opened read-only and without a window, its macros off, its hidden slides left out (in that copy, never the
-/// file), saved as a PDF in `folder`, closed. The app is quit again only if it wasn't running and
-/// has nothing else open. The paths go to the script in environment variables, never its text.
+/// (our copy) opened read-only and without a window, its macros off, its hidden slides left out,
+/// saved as a PDF in `folder`, closed. Quitting the app is [`TIDYING_ON_WINDOWS`]'s. The paths go to the script in environment variables, never its text.
 #[cfg(windows)]
 fn by_saving_on_windows(path: &Path, folder: &Path) -> Result<PathBuf, String> {
     const SCRIPT: &str = r#"$ErrorActionPreference = 'Stop'
 try {
-  $wasRunning = [bool](Get-Process -Name POWERPNT -ErrorAction SilentlyContinue)
   $app = New-Object -ComObject PowerPoint.Application
   $macros = $app.AutomationSecurity
   try {
@@ -549,7 +678,6 @@ try {
     }
   } finally {
     $app.AutomationSecurity = $macros
-    if (-not $wasRunning -and $app.Presentations.Count -eq 0) { $app.Quit() }
     [void][Runtime.InteropServices.Marshal]::ReleaseComObject($app)
   }
 } catch {
@@ -673,6 +801,8 @@ fn run_for(mut command: Command, allowed: Duration) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
     use super::*;
 
     #[test]
@@ -739,7 +869,7 @@ mod tests {
             let script = exporting_script(id);
             let named = script.matches("application ").count();
             assert_eq!(script.matches(&format!("application id \"{id}\"")).count(), named, "{script}");
-            assert!(named >= 4 && !script.contains("EXPORTER"));
+            assert!(named >= 3 && !script.contains("EXPORTER"));
         }
         let hostile = Path::new("/x/\" & (do shell script \"true\") & \".pptx");
         let command = osascript(&exporting_script("com.example"), &[hostile]);
@@ -747,6 +877,125 @@ mod tests {
         assert_eq!(args.len(), 3, "-e, the script, the file");
         assert!(!args[1].to_string_lossy().contains("do shell script"));
         assert_eq!(args[2], hostile.as_os_str(), "the name is an argument, as it is");
+    }
+
+    /// An app that is none: it writes a PDF after a moment, and notes what is asked of it.
+    #[derive(Clone, Copy)]
+    struct StandIn<'a> {
+        running: bool,
+        works: bool,
+        at_once: &'a AtomicUsize,
+        most: &'a AtomicUsize,
+        given: &'a Mutex<Vec<PathBuf>>,
+        left: &'a Mutex<Vec<(String, bool)>>,
+    }
+
+    impl Draws for StandIn<'_> {
+        fn is_installed(self) -> bool {
+            true
+        }
+        fn is_running(self) -> bool {
+            self.running
+        }
+        fn takes_a_copy(self) -> bool {
+            true
+        }
+        fn draw(self, file: &Path, folder: &Path) -> Result<PathBuf, String> {
+            self.most.fetch_max(self.at_once.fetch_add(1, SeqCst) + 1, SeqCst);
+            std::thread::sleep(Duration::from_millis(60));
+            self.at_once.fetch_sub(1, SeqCst);
+            self.given.lock().unwrap().push(file.to_owned());
+            let pdf = folder.join("slides.pdf");
+            std::fs::copy(file, &pdf).unwrap();
+            if self.works { Ok(pdf) } else { Err("no".to_owned()) }
+        }
+        fn leave(self, ours: &str, quit: bool) {
+            self.left.lock().unwrap().push((ours.to_owned(), quit));
+        }
+    }
+
+    /// Files brought in together are drawn one after another, each from a copy with a name of its
+    /// own, and each gets its own PDF.
+    #[test]
+    fn files_brought_in_together_are_drawn_one_at_a_time_from_copies_of_their_own() {
+        let folder = crate::test_folder::folder();
+        let (at_once, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let (given, left) = (Mutex::new(Vec::new()), Mutex::new(Vec::new()));
+        let app = StandIn { running: false, works: true, at_once: &at_once, most: &most, given: &given, left: &left };
+        std::thread::scope(|threads| {
+            for name in ["One", "Two", "Three"] {
+                let folder = &folder;
+                threads.spawn(move || {
+                    let file = folder.join(format!("{name}.pptx"));
+                    std::fs::write(&file, name).unwrap();
+                    let (pdf, _) = to_pdf_by(&[app], &file, &folder.join(name)).unwrap();
+                    assert_eq!(std::fs::read_to_string(pdf).unwrap(), name);
+                    assert_eq!(std::fs::read_to_string(file).unwrap(), name, "the file itself is left alone");
+                });
+            }
+        });
+        assert_eq!(most.load(SeqCst), 1, "one at a time");
+        let (given, left) = (given.into_inner().unwrap(), left.into_inner().unwrap());
+        assert_eq!((given.len(), left.len()), (3, 3));
+        for (file, (ours, quit)) in given.iter().zip(&left) {
+            let name = file.file_name().unwrap().to_string_lossy().into_owned();
+            assert!(name.starts_with(ours.as_str()) && ours.len() > 40 && name.ends_with(".pptx"), "{name}");
+            assert!(*quit, "it wasn't running before");
+        }
+        assert!(given[0] != given[1] && given[1] != given[2] && given[0] != given[2]);
+    }
+
+    /// An app that was open stays open; what it still has of ours after a failure is closed.
+    #[test]
+    fn an_app_that_was_open_is_never_asked_to_quit() {
+        let folder = crate::test_folder::folder();
+        let file = folder.join("Talk.pptx");
+        std::fs::write(&file, "a").unwrap();
+        let (at_once, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let (given, left) = (Mutex::new(Vec::new()), Mutex::new(Vec::new()));
+        let app = StandIn { running: true, works: true, at_once: &at_once, most: &most, given: &given, left: &left };
+        to_pdf_by(&[app], &file, &folder.join("work")).unwrap();
+        assert!(left.lock().unwrap().is_empty(), "nothing to do: its script closed our document");
+        assert!(to_pdf_by(&[StandIn { works: false, ..app }], &file, &folder.join("work")).is_err());
+        let left = left.into_inner().unwrap();
+        assert!(matches!(&left[..], [(_, false)]), "{left:?}");
+    }
+
+    /// Some of these files are a folder underneath.
+    #[test]
+    fn a_file_that_is_a_folder_underneath_is_copied_whole() {
+        let folder = crate::test_folder::folder();
+        let file = folder.join("Talk.key");
+        std::fs::create_dir_all(file.join("Data")).unwrap();
+        std::fs::write(file.join("Data/a"), "a").unwrap();
+        copy_file_or_package(&file, &folder.join("Copy.key")).unwrap();
+        assert_eq!(std::fs::read_to_string(folder.join("Copy.key/Data/a")).unwrap(), "a");
+    }
+
+    /// What the scripts say: only the document with our copy's name is touched, and an app is quit
+    /// in one place, where nothing is open in it any more.
+    #[test]
+    fn the_scripts_touch_only_our_document_and_quit_only_an_empty_app() {
+        let exporters = [Program::ScriptExports, Program::ScriptExportsNewer];
+        let drawing = exporters.map(|program| exporting_script(program.exporter_id().unwrap()));
+        for script in drawing.iter().map(String::as_str).chain([SAVING_SCRIPT]) {
+            assert!(script.contains("starts with ourName") && script.contains("error \"The file didn't open"));
+            for never in ["quit", "active presentation", "front document", "openBefore"] {
+                assert!(!script.contains(never), "{never}: {script}");
+            }
+        }
+        for program in [exporters[0], exporters[1], Program::ScriptSaves] {
+            let script = tidying_script(program).unwrap();
+            let quits: Vec<_> = script.lines().filter(|line| line.contains("then quit")).collect();
+            assert!(matches!(quits[..], [line] if line.contains("s) is 0 then quit")), "{script}");
+            let closes: Vec<_> = script.lines().filter(|line| line.contains("close ")).collect();
+            assert!(matches!(closes[..], [line] if line.contains("starts with ourName then close")), "{script}");
+            assert!(!script.contains("THEAPP") && !script.contains("DOCUMENT"), "{script}");
+        }
+        assert_eq!(tidying_script(Program::Headless), None);
+        assert_eq!(TIDYING_ON_WINDOWS.matches("Quit()").count(), 1);
+        assert!(TIDYING_ON_WINDOWS.contains("-and $open -eq 0) { $app.Quit() }"));
+        assert!(TIDYING_ON_WINDOWS.contains("StartsWith($env:SP_PPT_OURS)) { $presentation.Close() }"));
     }
 
     #[test]
