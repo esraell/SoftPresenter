@@ -1217,6 +1217,9 @@ fn deck_parts(cases: &[Case], how: How) -> Vec<(String, Vec<u8>)> {
     parts
 }
 
+/// Looks at what was read, and says what is wrong with it.
+type LookAtRead = fn(&Read) -> Result<(), Bad>;
+
 /// A file of its own, for what is about the file and not a slide.
 struct Whole {
     id: &'static str,
@@ -1224,7 +1227,7 @@ struct Whole {
     file: &'static str,
     bytes: Vec<u8>,
     words: Vec<&'static str>,
-    look: Option<fn(&Read) -> Result<(), Bad>>,
+    look: Option<LookAtRead>,
     /// What the notice has to say, for a file that can't come in.
     says: Option<&'static str>,
     today: Came,
@@ -1316,7 +1319,7 @@ fn whole_files() -> Vec<Whole> {
     let sections = "<p:extLst><p:ext uri=\"{521415D9-36F7-43E2-AB2F-B90AF26B5E84}\"><p14:sectionLst><p14:section name=\"SectionName\" id=\"{6F9619FF-8B86-D011-B42D-00CF4FC964FF}\"><p14:sldIdLst><p14:sldId id=\"256\"/></p14:sldIdLst></p14:section></p14:sectionLst></p:ext></p:extLst>";
 
     // The words' box is as high for its width as it was, and on the slide.
-    let in_shape: fn(&Read) -> Result<(), Bad> = |read| {
+    let in_shape: LookAtRead = |read| {
         let frame =
             read.slides.first().and_then(|s| s.objects.iter().find(|o| o.name == "Words 10")).and_then(|o| o.frame);
         let right = frame.is_some_and(|f| {
@@ -1436,8 +1439,7 @@ fn whole_files() -> Vec<Whole> {
             Came::In,
         ),
     ];
-    let mut look =
-        |id: &str, look: fn(&Read) -> Result<(), Bad>| all.iter_mut().find(|w| w.id == id).unwrap().look = Some(look);
+    let mut look = |id: &str, look: LookAtRead| all.iter_mut().find(|w| w.id == id).unwrap().look = Some(look);
     look("D5a", |read| lost_unless(format!("{read:?}").contains("SectionName"), "the section's name"));
     look("D5b", |read| wrong_unless(read.slides.iter().all(|s| !s.enabled), "the slide isn't hidden"));
     look("D5c", |read| wrong_unless(read.slides[0].notes.as_deref() == Some("NoteOne\nNoteTwo"), "the notes"));

@@ -224,7 +224,7 @@ fn has_a_password(bytes: &[u8]) -> bool {
 /// A part's letters: UTF-8, or UTF-16 when it starts with that mark.
 fn letters_of(part: &[u8]) -> String {
     let wide = |unit: fn([u8; 2]) -> u16| {
-        let units: Vec<u16> = part[2..].chunks_exact(2).map(|two| unit([two[0], two[1]])).collect();
+        let units: Vec<u16> = part[2..].as_chunks::<2>().0.iter().map(|two| unit(*two)).collect();
         String::from_utf16_lossy(&units)
     };
     match part {
@@ -1418,7 +1418,7 @@ fn things_replace_each_other(slide: &Document, place_of: impl Fn(Node) -> Option
         match effect.attribute("presetClass") {
             Some("exit") => return true,
             Some("entr") if coming.len() <= MOST && seen.is_none_or(|last| effect.id().get() > last) => {
-                seen = effect.descendants().last().map(|n| n.id().get());
+                seen = effect.descendants().next_back().map(|n| n.id().get());
                 let shown = effect.descendants().filter(|n| is(*n, "spTgt") && child(*n, "txEl").is_none());
                 coming.extend(shown.take(MOST).filter_map(|n| n.attribute("spid")));
             }
@@ -2121,7 +2121,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         // It is given where it comes to stand, with the shape already turned.
         let (words_in, words_turn) = child(shape, "txXfrm")
             .and_then(|own| Some((self.geometry.rect(place.apply(box_of(own)?)), turn_of(own))))
-            .map_or((frame, 0.0), |(own, turn)| (own, turn));
+            .unwrap_or((frame, 0.0));
         // The words may be turned further in their box, or written down or up its side.
         let said = |name: &str| {
             chain.iter().find_map(|n| child(*n, "txBody").and_then(|b| child(b, "bodyPr"))?.attribute(name))
