@@ -804,6 +804,9 @@ fn part_of_gradient(from: Rgba, gradient: Gradient, object: &Object, frame: Slid
     Fill::Gradient(at(share(middle - own)), Gradient { to: at(share(middle + own)), angle, ..gradient })
 }
 
+/// A dot before a line, as [`ListStyle::Bullets`] draws it.
+const DOT: &str = "\u{2022}  ";
+
 /// A shape's words, read.
 struct Words {
     object: Object,
@@ -2879,6 +2882,8 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         let mut empties: Vec<(std::ops::Range<usize>, f64)> = Vec::new();
         let mut pos = 0usize;
         let (mut dots, mut numbers, mut counted) = (0, 0, 0);
+        // Where the words of each paragraph with a dot begin, and how many other lines have words.
+        let (mut dotted, mut bare): (Vec<usize>, usize) = (Vec::new(), 0);
         let mut equations = false;
         let (mut spaced, mut spaced_n) = (0.0_f64, 0);
         for paragraph in children(body, "p") {
@@ -2954,8 +2959,14 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                 let size = level.size.unwrap_or(18.0);
                 first.get_or_insert_with(|| level.clone());
                 counted += 1;
+                let with_words = lined.iter().filter(|line| !line.trim().is_empty()).count();
+                bare += with_words - usize::from(level.bullet == Some(Bullet::Dots));
                 match level.bullet {
-                    Some(Bullet::Dots) => dots += 1,
+                    Some(Bullet::Dots) => {
+                        dots += 1;
+                        let blank = lined.iter().flat_map(|line| line.chars().chain(['\n']));
+                        dotted.push(start + blank.take_while(|c| c.is_whitespace()).count());
+                    }
                     Some(Bullet::Numbers) => numbers += 1,
                     _ => {}
                 }
@@ -3003,7 +3014,32 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         while !matches!(anchor, Some("ctr" | "b")) && lines.last().is_some_and(|l| l.trim().is_empty()) {
             lines.pop();
         }
-        let words = lines.join("\n");
+        let mut words = lines.join("\n");
+        // A box's list gives every line a dot. Where only some have one, those are written, as the
+        // list would draw them.
+        let written = numbers == 0 && !dotted.is_empty() && bare > 0;
+        if written {
+            let mut with_dots = String::with_capacity(words.len() + dotted.len() * DOT.len());
+            let mut next = dotted.iter().peekable();
+            for (place, letter) in words.chars().enumerate() {
+                if next.next_if_eq(&&place).is_some() {
+                    with_dots += DOT;
+                }
+                with_dots.push(letter);
+            }
+            words = with_dots;
+            // (A dot looks like the words after it.)
+            let long = DOT.chars().count();
+            let moved = |place: usize| place + long * dotted.partition_point(|dot| *dot < place);
+            for (from, letters, _) in &mut runs {
+                let end = moved(*from + *letters);
+                *from = moved(*from);
+                *letters = end - *from;
+            }
+            for (at, _) in &mut empties {
+                *at = moved(at.start)..moved(at.end);
+            }
+        }
         if !counts.add(|now| &mut now.text, words.len()) {
             return None;
         }
@@ -3050,7 +3086,9 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                 g.points(dominant.apart.unwrap_or(0.0) * scale).clamp(*ROOM_BETWEEN.start(), *ROOM_BETWEEN.end()),
             ),
             margins: Some([g.units(inset[0]), g.units(inset[1]), g.units(inset[2]), g.units(inset[3])]),
-            list: Some(if counted > 0 && dots * 2 > counted {
+            list: Some(if written {
+                ListStyle::None
+            } else if counted > 0 && dots * 2 > counted {
                 ListStyle::Bullets
             } else if counted > 0 && numbers * 2 > counted {
                 ListStyle::Numbers
@@ -4544,7 +4582,7 @@ pub(crate) mod tests {
         let [words] = words_on(&read.slides[0])[..] else { panic!() };
         assert_eq!(
             words.split(['\n', '\u{2028}', '\u{b}']).collect::<Vec<_>>(),
-            ["First & last", "Under it", "John 3:16", "For God"]
+            ["\u{2022}  First & last", "\u{2022}  Under it", "\u{2022}  John 3:16", "For God"]
         );
         assert_eq!(read.check[0].1, ["a diagram came in as its words only", "some words couldn't come in"]);
     }
@@ -4986,6 +5024,40 @@ pub(crate) mod tests {
             assert!(matches!(only.kind, ObjectKind::Shape { .. }) && only.fill == Some(Rgba::rgb(255, 0, 0)));
             assert!(come(ph, "").is_empty(), "nothing to see, nothing there");
         }
+    }
+
+    #[test]
+    fn only_the_lines_with_a_dot_have_one() {
+        assert_eq!(ListStyle::Bullets.apply("Grace"), format!("{DOT}Grace"));
+        let come = |body: &str| {
+            let shape = text_shape("T", "", &xfrm(0, 0, 4000000, 2000000), body);
+            let read = read(&one_slide(&shape), "D.pptx", 300, &mut numbered_saver(), &on).unwrap();
+            let ObjectKind::Text { text, style, spans } = read.slides[0].objects[1].kind.clone() else {
+                panic!("no words")
+            };
+            let bold = spans.iter().filter(|span| span.style.weight == Some(700)).map(|span| (span.start, span.end));
+            (text, style.list.unwrap(), bold.collect::<Vec<_>>())
+        };
+        let line = |dot: &str, look: &str, words: &str| {
+            format!("<a:p><a:pPr>{dot}</a:pPr><a:r><a:rPr {look}/><a:t>{words}</a:t></a:r></a:p>")
+        };
+        let dot = "<a:buChar char=\"\u{2022}\"/>";
+        // Where all have one it is the box's list, empty lines or not.
+        let (faith, hope) = (line(dot, "", "Faith"), line(dot, "", "Hope"));
+        assert_eq!(come(&format!("{faith}<a:p/>{hope}")), ("Faith\n\nHope".to_owned(), ListStyle::Bullets, vec![]));
+        // Where only some do, those are written, and what is bold is still those words, with their dot.
+        let title = line("<a:buNone/>", "", "Three things");
+        let bold = line(dot, "b=\"1\"", "Hope");
+        assert_eq!(
+            come(&format!("{title}{faith}{bold}")),
+            ("Three things\n\u{2022}  Faith\n\u{2022}  Hope".to_owned(), ListStyle::None, vec![(22, 29)])
+        );
+        // A line broken within its paragraph has one dot.
+        let broken =
+            format!("<a:p><a:pPr>{dot}</a:pPr><a:r><a:t>Faith</a:t></a:r><a:br/><a:r><a:t>and hope</a:t></a:r></a:p>");
+        assert_eq!(come(&broken), ("\u{2022}  Faith\nand hope".to_owned(), ListStyle::None, vec![]));
+        // None has one: there is none.
+        assert_eq!(come(&title), ("Three things".to_owned(), ListStyle::None, vec![]));
     }
 
     #[test]
