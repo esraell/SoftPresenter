@@ -2723,21 +2723,21 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             let own = child(*n, "spPr").and_then(|p| read_fill(p, &self.colours())).map(|_| false);
             own.or_else(|| flag(*n, "useBgFill").filter(|as_behind| *as_behind))
         });
-        // One left empty on the slide shows only what the slide itself gives it. (A blank typed in it, or
-        // a second line, is something in it.)
+        // One left as its layout has it, and empty, isn't shown. (One the slide gives anything is, with
+        // all of its look. A blank typed in it, or a second line, is something in it.)
         let typed = |n: Node| match n.tag_name().name() {
             "t" => n.text().is_some_and(|text| !text.is_empty()),
             name => matches!(name, "br" | "fld"),
         };
         let paragraphs = child(shape, "txBody").map_or(0, |body| children(body, "p").count());
-        if key.is_some() && paragraphs < 2 && !shape.descendants().any(typed) {
-            let own = child(shape, "spPr");
-            if own.and_then(|p| read_fill(p, &self.colours())).is_none() && flag(shape, "useBgFill") != Some(true) {
-                (look.fill, as_behind) = (None, None);
-            }
-            if own.and_then(|p| child(p, "ln")).is_none() {
-                look.stroke = None;
-            }
+        let given = child(shape, "spPr").is_some_and(|own| own.children().any(|n| n.is_element()));
+        if key.is_some()
+            && !given
+            && flag(shape, "useBgFill") != Some(true)
+            && paragraphs < 2
+            && !shape.descendants().any(typed)
+        {
+            (look.fill, look.stroke, as_behind) = (None, None, None);
         }
         if as_behind == Some(true) {
             look.fill = match &self.behind {
@@ -5182,24 +5182,27 @@ pub(crate) mod tests {
             assert!(come(ph, "").is_empty(), "nothing to see, nothing there");
         }
         // One the slide leaves as its layout has it isn't shown until there is something in it.
-        let on_layout = |words: &str| {
+        let on_layout = |own: &str, words: &str| {
             let ph = "<p:ph type=\"body\" idx=\"7\"/>";
             let place = xfrm(0, 0, 4000000, 2000000);
             let line = "<a:ln w=\"12700\"><a:solidFill><a:srgbClr val=\"00FF00\"/></a:solidFill></a:ln>";
             let its = text_shape("Its", ph, &format!("{place}{RED_FILL}{line}"), "<a:p/>");
             let layout = format!("<p:sldLayout {NS}><p:cSld><p:spTree>{its}</p:spTree></p:cSld></p:sldLayout>");
-            let deck = one_slide(&text_shape("Empty", ph, "", words));
+            let deck = one_slide(&text_shape("Empty", ph, own, words));
             let deck = with_part(&deck, "ppt/slideLayouts/slideLayout1.xml", &layout);
             let read = read(&deck, "E.pptx", 300, &mut numbered_saver(), &on).unwrap();
             read.slides[0].objects[1..].to_vec()
         };
-        assert!(on_layout("<a:p/>").is_empty() && on_layout("<a:p><a:endParaRPr/></a:p>").is_empty());
+        assert!(on_layout("", "<a:p/>").is_empty() && on_layout("", "<a:p><a:endParaRPr/></a:p>").is_empty());
         for something in ["<a:p><a:r><a:t>Amen</a:t></a:r></a:p>", "<a:p><a:r><a:t> </a:t></a:r></a:p>", "<a:p/><a:p/>"]
         {
-            let filled = on_layout(something);
+            let filled = on_layout("", something);
             assert_eq!(filled.len(), 1, "{something}");
             assert!(filled[0].fill == Some(Rgba::rgb(255, 0, 0)) && filled[0].stroke.is_some(), "{something}");
         }
+        let lined =
+            on_layout("<a:ln w=\"25400\"><a:solidFill><a:srgbClr val=\"0000FF\"/></a:solidFill></a:ln>", "<a:p/>");
+        assert_eq!((lined.len(), lined[0].fill), (1, Some(Rgba::rgb(255, 0, 0))), "the slide gave it a line");
     }
 
     #[test]
