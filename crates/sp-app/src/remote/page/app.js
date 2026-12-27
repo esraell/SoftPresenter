@@ -8200,7 +8200,7 @@ const REMOTE_WORDS = {
    "Arrangement": "Порядок исполнения: петь части песни в другом порядке",
    "Artist": "Исполнитель",
    "As listed": "Как в библиотеке",
-   "At the end": "В КОНЦЕ",
+   "At the end": "В конце",
    "At the end of a song, Next": "В конце песни кнопка «Далее»",
    "Audience": "Зал",
    "Audience screens on or off (⇧⌘1)": "Экраны для зала: включить или выключить (⇧⌘1)",
@@ -8264,12 +8264,12 @@ const REMOTE_WORDS = {
    "Connected": "Подключено",
    "Connecting…": "Подключение…",
    "Continuous": "Подряд",
-   "Controls": "УПРАВЛЕНИЕ",
+   "Controls": "Управление",
    "Copy": "Копировать",
    "Copy Style": "Копировать стиль",
    "Copy, cut, paste the picked slides (objects in Edit)": "Копировать, вырезать, вставить выбранные слайды (в Редакторе — объекты)",
    "Could not sign in.": "Не удалось войти.",
-   "Crossfade": "ПЕРЕХОД",
+   "Crossfade": "Переход",
    "Cut": {
     "in": [
      [
@@ -8312,9 +8312,9 @@ const REMOTE_WORDS = {
    },
    "Edit this slide": "Изменить этот слайд",
    "Edit Words": "Изменить слова",
-   "End here": "КОНЕЦ ЗДЕСЬ",
+   "End here": "Конец здесь",
    "End the video where it is now, every time": "Заканчивать видео на этом месте каждый раз",
-   "Ends at": "КОНЕЦ",
+   "Ends at": "Конец",
    "English": "на английском",
    "Every other transition": "Все остальные переходы и их длительность",
    "every song you keep": "все ваши песни",
@@ -8374,7 +8374,7 @@ const REMOTE_WORDS = {
    "Install from File…": "Установить из файла…",
    "Iris": "Диафрагма",
    "is empty": "— пустой список",
-   "Jump": "ПЕРЕМОТКА",
+   "Jump": "Перемотка",
    "Jump to a group (C for the chorus), or a slide’s own hot key": "Перейти к части (C — припев) или по собственной горячей клавише слайда",
    "Keep playing until stopped: after the last track, start again from the first (with Play through off, play this track again)": "Играть, пока не остановят: после последнего трека начать снова с первого (если «Подряд» выключено — повторять этот трек)",
    "Keys": "Клавиши",
@@ -8461,7 +8461,7 @@ const REMOTE_WORDS = {
    "Nothing found": "Ничего не найдено",
    "Nothing on screen": "Ничего нет на экране",
    "Nothing showing": "Ничего не показано",
-   "Nothing to play": "НЕЧЕГО ИГРАТЬ",
+   "Nothing to play": "Нечего играть",
    "Nothing to redo": "Нечего повторять",
    "Nothing to tell you. Trouble, questions, and what happens out of sight (added to another playlist, a file read or written) come here.": "Пока сообщать нечего. Сюда приходят неполадки, вопросы и то, что происходит вне поля зрения (добавлено в другой список, файл прочитан или записан).",
    "Nothing to undo": "Нечего отменять",
@@ -8504,7 +8504,7 @@ const REMOTE_WORDS = {
    "Play the tracks in a random order": "Воспроизводить треки в случайном порядке",
    "Play this track": "Воспроизвести этот трек",
    "Play through": "Подряд",
-   "Playing": "ИГРАЕТ",
+   "Playing": "Играет",
    "Playlist": "Список",
    "Playlists": "Списки",
    "Playlists and libraries": "Списки и библиотеки",
@@ -8573,11 +8573,11 @@ const REMOTE_WORDS = {
    "Stage screens on or off (⇧⌘2)": "Экраны для сцены: включить или выключить (⇧⌘2)",
    "Start": "Старт",
    "Start again from the beginning": "Начать заново с начала",
-   "Start here": "НАЧАЛО ЗДЕСЬ",
+   "Start here": "Начало здесь",
    "Start or stop": "Запустить или остановить",
    "Start that timer, show that message or prop, run that macro, switch the stage to that layout, play that track": "Запустить этот таймер, показать это сообщение или накладку, выполнить этот макрос, переключить сцену на этот макет, включить этот трек",
    "Start the video from where it is now, every time": "Начинать видео с этого места каждый раз",
-   "Starts at": "НАЧАЛО",
+   "Starts at": "Начало",
    "Stay on the last picture": "Остаться на последнем кадре",
    "Stays on the Last Slide": "Остаётся на последнем слайде",
    "Stop": "Стоп",
@@ -9267,7 +9267,7 @@ const REMOTE_WORDS = {
    "Arrangement": "Порядок виконання: співати частини пісні в іншому порядку",
    "Artist": "Виконавець",
    "As listed": "Як є",
-   "At the end": "У КІНЦІ",
+   "At the end": "У кінці",
    "At the end of a song, Next": "Наприкінці пісні кнопка «Далі»",
    "Audience": "Зал",
    "Audience screens on or off (⇧⌘1)": "Екрани для залу: увімкнути або вимкнути (⇧⌘1)",
@@ -9331,12 +9331,12 @@ const REMOTE_WORDS = {
    "Connected": "Підключено",
    "Connecting…": "Підключення…",
    "Continuous": "Підряд",
-   "Controls": "КЕРУВАННЯ",
+   "Controls": "Керування",
    "Copy": "Скопіювати",
    "Copy Style": "Скопіювати стиль",
    "Copy, cut, paste the picked slides (objects in Edit)": "Скопіювати, вирізати, вставити вибрані слайди (обʼєкти в Редакторі)",
    "Could not sign in.": "Не вдалося увійти.",
-   "Crossfade": "ПЕРЕХІД",
+   "Crossfade": "Перехід",
    "Cut": {
     "in": [
      [
@@ -9379,9 +9379,9 @@ const REMOTE_WORDS = {
    },
    "Edit this slide": "Редагувати цей слайд",
    "Edit Words": "Редагувати слова",
-   "End here": "КІНЕЦЬ ТУТ",
+   "End here": "Кінець тут",
    "End the video where it is now, every time": "Закінчувати відео на цьому місці щоразу",
-   "Ends at": "КІНЕЦЬ",
+   "Ends at": "Кінець",
    "English": "англійською",
    "Every other transition": "Усі інші переходи і їхня тривалість",
    "every song you keep": "усі ваші пісні",
@@ -9441,7 +9441,7 @@ const REMOTE_WORDS = {
    "Install from File…": "Встановити з файлу…",
    "Iris": "Діафрагма",
    "is empty": "— порожній список",
-   "Jump": "ПЕРЕМОТКА",
+   "Jump": "Перемотка",
    "Jump to a group (C for the chorus), or a slide’s own hot key": "Перейти до частини (C — приспів) або за власною гарячою клавішею слайда",
    "Keep playing until stopped: after the last track, start again from the first (with Play through off, play this track again)": "Грати, доки не зупините: після останнього треку почати знову з першого (коли «Підряд» вимкнено, повторювати цей трек)",
    "Keys": "Клавіші",
@@ -9528,7 +9528,7 @@ const REMOTE_WORDS = {
    "Nothing found": "Нічого не знайдено",
    "Nothing on screen": "На екрані нічого немає",
    "Nothing showing": "Нічого не показується",
-   "Nothing to play": "НЕМАЄ ЩО ГРАТИ",
+   "Nothing to play": "Немає що грати",
    "Nothing to redo": "Нічого повторювати",
    "Nothing to tell you. Trouble, questions, and what happens out of sight (added to another playlist, a file read or written) come here.": "Поки нічого. Сюди приходять проблеми, запитання і те, що стається поза увагою (додано до іншого списку, файл прочитано чи записано).",
    "Nothing to undo": "Нічого відміняти",
@@ -9571,7 +9571,7 @@ const REMOTE_WORDS = {
    "Play the tracks in a random order": "Відтворювати треки у випадковому порядку",
    "Play this track": "Відтворити цей трек",
    "Play through": "Підряд",
-   "Playing": "ГРАЄ",
+   "Playing": "Грає",
    "Playlist": "Список",
    "Playlists": "Списки",
    "Playlists and libraries": "Списки й бібліотеки",
@@ -9640,11 +9640,11 @@ const REMOTE_WORDS = {
    "Stage screens on or off (⇧⌘2)": "Екрани для сцени: увімкнути або вимкнути (⇧⌘2)",
    "Start": "Запустити",
    "Start again from the beginning": "Почати знову з початку",
-   "Start here": "ПОЧАТОК ТУТ",
+   "Start here": "Початок тут",
    "Start or stop": "Запустити або зупинити",
    "Start that timer, show that message or prop, run that macro, switch the stage to that layout, play that track": "Запустити цей таймер, показати це повідомлення чи накладку, виконати цей макрос, перемкнути сцену на цей макет, відтворити цей трек",
    "Start the video from where it is now, every time": "Починати відео з цього місця щоразу",
-   "Starts at": "ПОЧАТОК",
+   "Starts at": "Початок",
    "Stay on the last picture": "Лишитися на останньому кадрі",
    "Stays on the Last Slide": "Залишається на останньому слайді",
    "Stop": "Зупинити",
@@ -12076,22 +12076,32 @@ function phBAsk(ref, again = '', words = false, show = null, tap = false) {
   setTimeout(() => { if (m.want !== w) return; m.want = null; phBTell(w, false); if (w.tap) refuse(NO_ANSWER_SAID); else phBSay(m, NO_ANSWER_SAID); phBRedraw(); }, NO_ANSWER);      // of a verse tapped it is said by the finger: the page's top may be far up
   phBSend(m);
 }
+// In the view of four places a passage is read in its whole chapter: Next goes on through the chapter, so what it brings is on the list. The
+// look-up is still the passage's own (its reference and mark), so what goes up and what Next does then stay as they are. It is read alone
+// when it runs over two chapters, or when the chapter's words aren't the same as its own.
+function phBWhole(w, r) {
+  const d = r.ok && r.data, p = !w.words && !w.tap && phLinesHere() && d && Array.isArray(d.slides) && d.slides.length ? brPlace(d.passage) : null, ref = p && `${p.book} ${p.chapter}`;
+  const now = phBR().want; if (!p || ref === w.ref || !now || now.ref !== w.ref) return r;      /* nobody waits for it any more, or its name is the chapter's */
+  return remoteSend(['bible', 'text', ref], true).then(c => { const whole = c.ok && c.data; return whole && Array.isArray(whole.slides) && brHolds(whole, d) ? { ...r, data: { ...d, whole } } : r; });
+}
 function phBSend(m) {
   const w = m.want; if (!w || m.wire) return; m.wire = true;
-  remoteSend(['bible', w.words ? 'search' : 'text', w.ref], true).then(r => { m.wire = false;
+  remoteSend(['bible', w.words ? 'search' : 'text', w.ref], true).then(r => phBWhole(w, r)).then(r => { m.wire = false;
     if (!m.want) return;      // given up on
     if (m.want.ref !== w.ref || m.want.words !== w.words) return phBSend(m);      // another was asked for meanwhile: its turn
     const asked = m.want; m.want = null; const d = r.ok && r.data, found = !!d && Array.isArray(d.slides) && d.slides.length > 0;
     if (asked.tap) { if (!found) refuse(r.text || BR_CHANGED); phBTell(asked, found ? d : null); return phBRedraw(); }
     if (w.words) { if (Array.isArray(d) && d.length) m.hits = { words: w.ref, verses: d }, phBTyped() === w.ref && phBLeave(); else phBSay(m, r.text || 'Nothing found'); return phBRedraw(); }
-    if (found) { const passage = d.passage || w.ref;
+    if (found) { const of = d.whole || d, own = d.passage || w.ref, passage = of.passage || own;
       if (phBTyped() === w.ref) { phBSet(passage); phBLeave(); } m.hits = null;      // unless something else is being typed
-      m.picked = true; m.found = { ref: w.ref, mark: d.mark, passage, bibles: d.bibles || [], slides: d.slides }; m.recent = [{ ref: w.ref, passage }, ...m.recent.filter(x => x.passage !== passage && x.ref !== w.ref)].slice(0, 5);
+      m.picked = true; m.found = { ref: w.ref, mark: d.mark, passage, bibles: d.bibles || [], slides: of.slides }; m.recent = [{ ref: w.ref, passage: own }, ...m.recent.filter(x => x.passage !== own && x.ref !== w.ref)].slice(0, 5);
       if (w.again) phBNew(m, w.again); }
     else phBSay(m, !r.ok && r.text ? r.text : `Nothing was found for “${w.ref}”. Type a book, a chapter and a verse.`);      // the passage open stays open
-    phBRedraw(); if (state.mode !== 'bible') $('phBible').scrollTop = 0; phBTell(asked, found); });
+    phBRedraw(); if (state.mode !== 'bible') { $('phBible').scrollTop = 0; if (found && d.whole) phBSight(m, d); } phBTell(asked, found); });
 }
 A.phBLook = ([n]) => { const past = n ? phBR().recent[+n] : null, ref = past ? past.ref : phBTyped(); if (!ref) return; if (!past && state.mode === 'bible') brLook(ref); else phBAsk(ref); };
+// The first verse of the passage looked up is brought into sight in its chapter; at the chapter's start the page stays at its top
+function phBSight(m, d) { const n = phBRows(m.found).findIndex(row => row.group === d.slides[0].group), el = n > 0 && document.querySelectorAll('#phBMid .ph-b-v')[n]; if (el) { el.scrollIntoView({ block: 'center' }); m.shifted = Date.now(); } }
 // What sends --show: a verse tapped (phBTap) or the key Show on a phone, and a verse clicked or put up by a key on the wide page (brShow). As with a slide tapped (go, in remote.js), a Next
 // pressed before the app answers already means the passage: it waits for the answer and goes on from there, and is dropped if the
 // passage wasn't put up. settle: the wait begun when a verse was clicked, before its look-up; at: when that was. tap: the verse tapped on a phone, put up in place of the passage open.
@@ -13325,7 +13335,7 @@ function phMediaUp(d) { if (!d) return false; const on = state.mediaOn, ann = la
 A.phShowMedia = ([key]) => { const d = deckByKey(key); if (!d) return; return d.kind === 'media' && d.media ? A.media([d.media.id]) : d.mp ? A.playMp([d.mp.id]) : undefined; };
 function phItemUp(d) { return (!!state.on && phLitDeck() === d.key) || phMediaUp(d); }
 // A row of the list ends in an arrow, as it opens; and says so while it is on the screens
-function phRowEnd(d) { return phLinesHere() ? html`<span class="pn-re">${d && phItemUp(d) ? html`<em>On screen</em>` : ''}${!d || phShowAct(d) ? I.next : ''}</span>` : ''; }
+function phRowEnd(d) { return phLinesHere() ? html`<span class="pn-re">${d && phItemUp(d) ? html`<em>On screen</em>` : ''}${!d || phShowAct(d) ? I.next : d.kind === 'placeholder' ? html`<small>An empty place</small>` : ''}</span>` : ''; }      /* an empty place is filled at the computer: it opens nothing, and says why */
 // The open item's slides, in the order they are sung
 function phLines(d) {
   if (!d.slides || !d.seq.length) return html`<p class="ph-empty">${d.song && d.song.loaded === false ? 'Looking…' : 'Nothing found'}</p>`;

@@ -4318,7 +4318,7 @@ body.role-room [data-a="mode:settings"] { display: none !important; }
   body.ph2.pn .mobilebar { grid-template-columns: 92px 84px minmax(0, 1fr); grid-template-rows: 60px 46px; gap: 8px; padding: 8px 10px calc(8px + env(safe-area-inset-bottom)); background: var(--panel); }
   body.ph2.pn .mobilebar > .tbtn { grid-row: 1; grid-column: 2; height: 60px; margin: 0; padding: 0 6px; border-radius: 13px; font: 700 16px/1.15 var(--font); letter-spacing: 0; white-space: normal; overflow: hidden; }
   body.ph2.pn .mobilebar > .tbtn > svg, body.ph2.pn .mobilebar .pn-nn > svg { display: none; }
-  body.ph2.pn .mobilebar > .tbtn.clr { grid-column: 1; background: transparent; color: #ff8a68; box-shadow: inset 0 0 0 1.5px var(--hot); overflow-wrap: anywhere; hyphens: auto; }
+  body.ph2.pn .mobilebar > .tbtn.clr { grid-column: 1; background: transparent; color: #ff8a68; box-shadow: inset 0 0 0 1.5px var(--hot); overflow-wrap: anywhere; -webkit-hyphens: manual; hyphens: manual; }
   body.ph2.pn .mobilebar > .tbtn.clr.idle { color: var(--dim); box-shadow: inset 0 0 0 1.5px var(--line); }
   body.ph2.pn .mobilebar > .tbtn.nextbtn { grid-column: 3; display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 0; padding: 0 12px; text-align: left; }
   body.ph2.pn .pn-nn { font: 750 18px/22px var(--font); }
@@ -4329,7 +4329,7 @@ body.role-room [data-a="mode:settings"] { display: none !important; }
   body.ph2.pn .mobilebar > .ph-nav button.on { background: var(--sel); box-shadow: none; }
   body.ph2.pn .ph-nav small { display: block; font: 600 11px/13px var(--font); color: #ff7a52; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   /* Service's list has the search over it; every other page has the room */
-  body.ph2.pn .top { min-height: 0; height: auto; padding: 10px 10px 0; background: none; border: 0; box-shadow: none; }
+  body.ph2.pn .top { min-height: 0; height: auto; padding: 10px 10px 8px; background: none; border: 0; box-shadow: none; }
   body.ph2.pn:is([data-ph="bible"], [data-ph="media"], .pn-open):not(.ph-set) .top, body.ph2.pn[data-ph="live"]:not(.ph-set) .top { display: none; }
   body.ph2.pn .top .top-right { display: none; }
   body.ph2.pn .top .top-mid { display: flex !important; order: 1; flex: 1 1 0; gap: 0; justify-content: flex-start; }
@@ -4344,7 +4344,7 @@ body.role-room [data-a="mode:settings"] { display: none !important; }
   /* the wide page's right column is More here, and nothing else of it stands on a phone */
   body.ph2.pn.pn.pn.pn .main { grid-template-rows: minmax(0, 1fr); row-gap: 0; padding-top: 0; }
   body.ph2.pn.pn.pn.pn.pn:not([data-ph="live"]) .right, body.ph2.pn #pgFoot, body.ph2.pn.pn.pn.pn.pn .right > .program { display: none !important; }
-  body.ph2.pn[data-ph="playlist"] .left > .sect:first-child, body.ph2.pn #phBible, body.ph2.pn #phLive { padding-top: 10px; }
+  body.ph2.pn[data-ph="playlist"] .left > .sect:first-child { padding-top: 2px; } body.ph2.pn #phBible, body.ph2.pn #phLive { padding-top: 10px; }      /* the list goes under the field with a gap: none of its keys touches it */
   /* Service: names that open */
   body.ph2.pn.pn-open #phSvc { display: none !important; }
   body.ph2.pn .left .plbtn { min-height: 52px; padding: 0; border: 0; background: none; box-shadow: none; } body.ph2.pn .left .plbtn > :is(.sh-kind, .chev) { display: none; }
@@ -4356,6 +4356,7 @@ body.role-room [data-a="mode:settings"] { display: none !important; }
   body.ph2.pn .left .item > .rowbtn:active { background: var(--well); }
   body.ph2.pn .left .item .tt { padding-top: 0; font: 600 17px/1.25 var(--font); color: var(--ink); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; white-space: normal; overflow-wrap: anywhere; }
   body.ph2.pn .left .item > .rowbtn > .ico { display: none; }
+  body.ph2.pn .item > .rowbtn:has(.pn-re > small) { opacity: .6; } body.ph2.pn .pn-re small { font: 500 13px/17px var(--font); color: var(--dim); }
   body.ph2.pn .pn-re { flex: none; margin-left: auto; display: flex; align-items: center; gap: 8px; color: var(--faint); }
   body.ph2.pn :is(.pn-re, .pn-tn, .pn-rt) em { font: 650 13px/17px var(--font); font-style: normal; color: #ff7a52; }
   /* one item, on its page */

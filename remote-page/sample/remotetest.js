@@ -1243,6 +1243,27 @@
     p.answer = p.chapter; await p.look('John 3:1-20'); await wait(900); const shows = i => sentSince(i).filter(x => /--show/.test(x)).length;
     for (const [how, o, wants] of [['drawn anew', {}, 1], ['still', { anew: false }, 1], ['drawn anew, the click late', { late: 300 }, 1], ['and the finger drawn sideways', { by: [40, 0] }, 0]]) { const i = REMOTE.sent.length, said = await iphone(p.key(3), o); await wait(120); ok(`the page ${how} (${said} · ${shows(i)})`, shows(i) === wants); await wait(1100); }
   }));
+  await run('The four-place view: a verse looked up comes in its chapter', () => phoneBible(async p => {
+    if (!phNew()) return; p.answer = p.chapter; p.shown = () => ({ ok: true, text: '' }); await p.clicks('one'); await p.live(null); let i = REMOTE.sent.length; await p.look('John 3:16'); const list = $('phBible'), at = v => p.key(v).getBoundingClientRect(), box = list.getBoundingClientRect();
+    ok(`the chapter is read after it, and nothing goes on the screens (${sentSince(i).join('|')})`, sentSince(i).join('|') === 'bible text John 3:16|bible text John 3');
+    ok('all its verses are listed, under the chapter’s name', all('#phBible .ph-b-v').length === 20 && p.ready('John 3:1-20') && q('#phBRef').value === 'John 3:1-20');
+    ok('and the verse asked for is in sight', list.scrollTop > 0 && at(16).top >= box.top && at(16).bottom <= box.bottom);
+    ok('Looked up names what was asked for', phBR().recent[0].passage === 'John 3:16' && phBR().recent[0].ref === 'John 3:16');
+    await wait(400); i = REMOTE.sent.length; await p.tap(16); ok(`a tap shows that verse alone, as before (${sentSince(i).join('|')})`, sentSince(i).join('|') === putUp(16));
+    await p.up({ next: { kind: 'slide', title: 'John 3:1-36', group: 'John 3:17', words: 'For' } }); ok('up, it is marked, and what Next brings is on the list', p.onScreen() === '16' && !!p.key(17));
+    await p.live(null); await p.look('John 3:1'); ok('its first verse opens the chapter at the top', list.scrollTop === 0 && all('#phBible .ph-b-v').length === 20);
+    // the chapter reads otherwise, or can’t be read: the verse stands alone
+    p.answer = args => args[2] === 'John 3' ? B_FOUND('John 3:1-20', Array.from({ length: 20 }, (_, n) => ({ ...B_VERSE(n + 1), words: 'Other' }))) : p.chapter(args); await p.look('John 3:16'); ok('a chapter with other words isn’t put round it', all('#phBible .ph-b-v').length === 1 && p.ready('John 3:16'));
+    p.answer = args => args[2] === 'John 3' ? { ok: false, text: 'Not now.' } : p.chapter(args); await p.look('John 3:17'); ok('nor is one that can’t be read, and nothing is said of it', all('#phBible .ph-b-v').length === 1 && p.ready('John 3:17') && !phBR().why);
+    // something else is typed while the chapter is read: it stays, and so does the field’s keyboard
+    { let give; p.answer = args => args[2] === 'John 3' ? new Promise(f => { give = () => f(p.chapter(args)); }) : p.chapter(args); await p.look('John 3:18'); await p.type('Mark 1'); give(); await wait(60); ok('what is typed meanwhile stays', q('#phBRef').value === 'Mark 1'); }
+  }));
+  await run('The four-place view: an empty place says what it is, and no key touches the field', async () => {
+    if (!phNew()) return; await atComputer(async app => { app.kinds.B = 'placeholder'; app.put(['A', 'B', 'C']); click('phTab:playlist'); await wait(100); const row = [...all('#left .item')].find(x => x.textContent.includes('B'));
+      ok('in plain words, dim, with no arrow', !!row && /An empty place/.test(row.textContent) && !row.querySelector('.pn-re svg') && +getComputedStyle(row.querySelector('.rowbtn')).opacity < 1);
+      const f = q('#find, .find').getBoundingClientRect(), l = $('left').getBoundingClientRect(); ok(`the list ends short of the field (${Math.round(l.top - f.bottom)})`, l.top - f.bottom >= 6); });
+    await UI.set('ru'); await wait(60); ok('Playing and its like are no capitals in Russian', UI.t ? UI.t('Playing') === 'Играет' : !/ИГРАЕТ/.test(document.body.textContent)); await UI.set('en'); await wait(60);
+  });
   await run('The phone’s Bible: with Show a slide with set to A Double-Click', () => phoneBible(async p => {
     p.answer = p.chapter; p.shown = () => ({ ok: true, text: '' }); await p.clicks('double'); await p.look('John 3'); await p.live(null); const fresh = () => wait(560);
     ok('the page says that it takes two taps', /Tap a verse, then tap it again to show it\./.test(q('#phBNext').textContent));
@@ -1288,7 +1309,7 @@
     await p.type('Johannes 3,16-17');
     ok('typing sends nothing', sentSince(i).length === 0);
     click('#phBible [data-a="phBLook"]'); await wait(60);
-    ok('Look Up sends bible text, and only that', sentSince(i).join('|') === 'bible text Johannes 3,16-17');
+    ok('Look Up sends bible text, and only that', sentSince(i).join('|') === 'bible text Johannes 3,16-17' + (phNew() ? '|bible text Johannes 3' : ''));      // the view of four places reads its chapter too
     ok('its verses are listed, in both translations', q('#phBible').querySelectorAll('.ph-b-v').length === 2 && /Also 16/.test(q('#phBible').textContent) && /For 16/.test(q('#phBible').textContent));
     q('#phBible').scrollTop = 200; q('#phBible').dispatchEvent(new Event('scroll')); await wait();
     ok('scrolling the verses sends no --show', shows(i).length === 0);
@@ -1316,7 +1337,7 @@
     { const word = k => { const c = k.cloneNode(true); c.querySelectorAll('.rm-content, svg').forEach(x => x.remove()); const by = (k.getAttribute('aria-labelledby') || '').split(' ').filter(Boolean).map(id => $(id).textContent).join(' '); return (by || c.textContent.trim() || k.getAttribute('aria-label') || k.title || '').replace(/\s+/g, ' ').toLowerCase(); };
       const twice = () => { const seen = {}, bad = []; for (const k of all('button').filter(x => x.getClientRects().length && word(x))) { const w = word(k); const does = phNew() && k.dataset.a === 'phBBack' ? 'phTab:bible' : k.dataset.a; if (w in seen && seen[w] !== does) bad.push(w); seen[w] = does; } return bad; };      /* there the Bible place's key, tapped on a passage, does what the key over the passage does */
       const at = (q('#phBible [data-a="phBBack"] .ph-b-back') || {}), names = [], bad = [];
-      const cut = () => { const r = q('#phBible').getBoundingClientRect(); return all('#phBible button').filter(k => k.getClientRects().length && (k.getBoundingClientRect().right > r.right + 1 || k.scrollWidth > k.clientWidth + 1)).map(k => k.textContent.trim()); }, off = [], narrow = async () => { const b = q('#phBible'); b.style.width = '316px'; off.push(...cut()); if (q('#phBRef').clientWidth < 110) off.push('the field'); b.style.width = ''; };      // a key past the edge of the place, or a word past its key's; sideways at the width the place has on a phone 568 wide
+      const cut = () => { const r = q('#phBible').getBoundingClientRect(); return all('#phBible button').filter(k => k.getClientRects().length && (k.getBoundingClientRect().right > r.right + 1 || k.scrollWidth > k.clientWidth + 1 || [...k.querySelectorAll('span:not(.rm-content)')].some(x => x.scrollWidth > x.clientWidth + 1 && getComputedStyle(x).display !== 'inline'))).map(k => k.textContent.trim()); }, off = [], narrow = async () => { const b = q('#phBible'); b.style.width = '316px'; off.push(...cut()); if (q('#phBRef').clientWidth < 110) off.push('the field'); b.style.width = ''; };      // a key past the edge of the place, or a word past its key's; sideways at the width the place has on a phone 568 wide
       for (const l of ['de', 'es', 'ru', 'uk', 'en']) { await UI.set(l); await wait(60); names.push(at.textContent);
         if (phNew()) { off.push(...cut()); await sideways(true, narrow); A.pnBooks([]); await wait(40); off.push(...cut()); await sideways(true, narrow); A.pnBooks(['shut']); await wait(40); }
         ok(`the keys looked at hold Show, Prev and the key over the passage (${l})`, (phNew() ? ['pnBooks', 'phBLook', 'step:-1', 'step:1'] : ['phBShow', 'phBBack', 'step:-1', 'step:1']).every(x => all(`[data-a="${x}"]`).some(k => k.getClientRects().length)));
@@ -1407,13 +1428,13 @@
       ok('after six seconds it says so, and can be tried again', q('#phBible').textContent.includes(NO_ANSWER_SAID) && !key.disabled && /Look Up/.test(key.textContent));
       const i = REMOTE.sent.length; await p.look('Psalm 23');
       ok('another waits its turn, so look-ups never take the places Next needs', sentSince(i).length === 0);
-      const old = give; old(B_FOUND('John 3:16')); await wait(60);
+      const old = give; old(B_FOUND('John 3:16')); await wait(60); if (phNew()) { ok('an answer no one waits for has no chapter read after it', !sentSince(i).some(x => x === 'bible text John 3')); }
       ok('it is sent when the old answer comes, which opens nothing', sentSince(i).join('|') === 'bible text Psalm 23' && !all('#phBible .ph-b-v').length);
       give(B_FOUND('Psalm 23:1-2')); await wait(60); ok('and is found', p.ready('Psalm 23:1-2'));
     } finally { window.setTimeout = wasTimeout; }
   }));
   await run('The phone’s Bible: verse numbers and references', () => phoneBible(async p => {
-    p.answer = () => B_FOUND('John 3:16-18', [{ group: 'John 3:16-18 (KJV)', slide: 1, words: 'For God so loved / John 3:16-18 (KJV)' }, { group: 'John 3:36-4:2', slide: 2, words: 'He that believeth / John 3:36-4:2' }]); await p.look('John 3:16-18');
+    p.answer = args => args[2] === 'John 3' ? { ok: false, text: '' } : B_FOUND('John 3:16-18', [{ group: 'John 3:16-18 (KJV)', slide: 1, words: 'For God so loved / John 3:16-18 (KJV)' }, { group: 'John 3:36-4:2', slide: 2, words: 'He that believeth / John 3:36-4:2' }]); await p.look('John 3:16-18');
     const nums = all('#phBible .ph-b-v i');
     ok('a passage on one slide is numbered by its whole range, without the translation', nums.map(e => e.textContent).join('|') === '16-18|36-4:2');
     ok('and the number fits beside the words', nums.every(e => e.scrollWidth <= e.clientWidth + 1 && box(e).right <= box(e.nextElementSibling).left));
@@ -1439,7 +1460,7 @@
     const next = (group, title, words) => ({ next: { kind: 'slide', title: title || 'John 3:1-36', group, words: words || 'For God sent not his Son' } });
     await p.up(next('John 3:17'));
     ok(`it says that Next goes on through the chapter, and what it brings (${brings()})`, four ? /17/.test(brings()) && /For God sent not/.test(brings()) && !says() : /Next goes on through the chapter:/.test(says()) && /John 3:17/.test(says()) && /For God sent not/.test(says()));
-    ok('and marks the verse on screen', all('#phBible .ph-b-v.live').length === 1 && /16/.test(q('#phBible .ph-b-v.live i').textContent));
+    ok(`and marks the verse on screen (${all('#phBible .ph-b-v').map(e => e.className.replace(/ph-b-v-read|ph-b-v/g, '').trim() + e.querySelector('i').textContent).join('|')})`, all('#phBible .ph-b-v.live').length === 1 && /16/.test(q('#phBible .ph-b-v.live i').textContent));
     await UI.set('de'); await wait(60); ok('in the page’s language, with the app’s reference as it is', four ? /17/.test(brings()) && q('.mobilebar .pn-nn').textContent.trim() === 'Weiter' : /Kapitel/.test(says()) && /John 3:17/.test(says()) && !/Next/.test(says())); await UI.set('en'); await wait(60);
     await p.live({ ...REMOTE.parts.live.live, slide: 36 }, { next: { kind: 'end', of: 'item' } });
     ok('at the chapter’s end it says that Next changes nothing', four ? !says() && !brings() && document.body.classList.contains('pn-nonext') : /This is the end: Next changes nothing\./.test(says()) && !/chapter/.test(says()));      // the four-place view: the key is dim and names nothing
@@ -1471,11 +1492,12 @@
     const type = async t => { find.focus(); find.value = t; find.dispatchEvent(new Event('input', { bubbles: true })); await wait(60); }, row = () => q('#found [data-a="phBFind"]');
     await type('Romans 8:28');      // a book the page's sample doesn't have: the app judges it
     ok('a reference has a row of its own, first, with the text typed', !!row() && row() === q('#found [data-a]') && /Romans 8:28/.test(row().textContent) && sentSince(i).length === 0);
+    const chap = c => phNew() ? `|bible text ${c}` : '';      // read after the passage, in the view of four places
     if (row()) click(row()); await wait(80);
-    ok('it opens the Bible page and looks it up, and shows nothing', document.body.dataset.ph === 'bible' && sentSince(i).join('|') === 'bible text Romans 8:28' && find.value === '' && all('#phBible .ph-b-v').length === 2);
+    ok('it opens the Bible page and looks it up, and shows nothing', document.body.dataset.ph === 'bible' && sentSince(i).join('|') === 'bible text Romans 8:28' + chap('Romans 8') && find.value === '' && all('#phBible .ph-b-v').length === 2);
     const enter = async t => { click(phHome); await wait(); await type(t); const n = REMOTE.sent.length; find.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); await wait(80); return sentSince(n).join('|'); };
-    ok('Enter does the same', await enter('John 3:16') === 'bible text John 3:16' && document.body.dataset.ph === 'bible');
-    ok('in the app’s other languages too', await enter('1. Korinther 13,4-7') === 'bible text 1. Korinther 13,4-7' && await enter('От Иоанна 3:16') === 'bible text От Иоанна 3:16');
+    ok('Enter does the same', await enter('John 3:16') === 'bible text John 3:16' + chap('John 3') && document.body.dataset.ph === 'bible');
+    ok('in the app’s other languages too', await enter('1. Korinther 13,4-7') === 'bible text 1. Korinther 13,4-7' + chap('1. Korinther 13') && await enter('От Иоанна 3:16') === 'bible text От Иоанна 3:16' + chap('От Иоанна 3'));
     await type('Psalm 23'); ok('a chapter alone has the row as well', !!row());
     await type('245'); ok('a number is a song’s, not a passage', !row());
     await type('harbour'); ok('nor are plain words', !row() && !!q('#found [data-a^="findSong:"]'));

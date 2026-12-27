@@ -330,22 +330,32 @@ function phBAsk(ref, again = '', words = false, show = null, tap = false) {
   setTimeout(() => { if (m.want !== w) return; m.want = null; phBTell(w, false); if (w.tap) refuse(NO_ANSWER_SAID); else phBSay(m, NO_ANSWER_SAID); phBRedraw(); }, NO_ANSWER);      // of a verse tapped it is said by the finger: the page's top may be far up
   phBSend(m);
 }
+// In the view of four places a passage is read in its whole chapter: Next goes on through the chapter, so what it brings is on the list. The
+// look-up is still the passage's own (its reference and mark), so what goes up and what Next does then stay as they are. It is read alone
+// when it runs over two chapters, or when the chapter's words aren't the same as its own.
+function phBWhole(w, r) {
+  const d = r.ok && r.data, p = !w.words && !w.tap && phLinesHere() && d && Array.isArray(d.slides) && d.slides.length ? brPlace(d.passage) : null, ref = p && `${p.book} ${p.chapter}`;
+  const now = phBR().want; if (!p || ref === w.ref || !now || now.ref !== w.ref) return r;      /* nobody waits for it any more, or its name is the chapter's */
+  return remoteSend(['bible', 'text', ref], true).then(c => { const whole = c.ok && c.data; return whole && Array.isArray(whole.slides) && brHolds(whole, d) ? { ...r, data: { ...d, whole } } : r; });
+}
 function phBSend(m) {
   const w = m.want; if (!w || m.wire) return; m.wire = true;
-  remoteSend(['bible', w.words ? 'search' : 'text', w.ref], true).then(r => { m.wire = false;
+  remoteSend(['bible', w.words ? 'search' : 'text', w.ref], true).then(r => phBWhole(w, r)).then(r => { m.wire = false;
     if (!m.want) return;      // given up on
     if (m.want.ref !== w.ref || m.want.words !== w.words) return phBSend(m);      // another was asked for meanwhile: its turn
     const asked = m.want; m.want = null; const d = r.ok && r.data, found = !!d && Array.isArray(d.slides) && d.slides.length > 0;
     if (asked.tap) { if (!found) refuse(r.text || BR_CHANGED); phBTell(asked, found ? d : null); return phBRedraw(); }
     if (w.words) { if (Array.isArray(d) && d.length) m.hits = { words: w.ref, verses: d }, phBTyped() === w.ref && phBLeave(); else phBSay(m, r.text || 'Nothing found'); return phBRedraw(); }
-    if (found) { const passage = d.passage || w.ref;
+    if (found) { const of = d.whole || d, own = d.passage || w.ref, passage = of.passage || own;
       if (phBTyped() === w.ref) { phBSet(passage); phBLeave(); } m.hits = null;      // unless something else is being typed
-      m.picked = true; m.found = { ref: w.ref, mark: d.mark, passage, bibles: d.bibles || [], slides: d.slides }; m.recent = [{ ref: w.ref, passage }, ...m.recent.filter(x => x.passage !== passage && x.ref !== w.ref)].slice(0, 5);
+      m.picked = true; m.found = { ref: w.ref, mark: d.mark, passage, bibles: d.bibles || [], slides: of.slides }; m.recent = [{ ref: w.ref, passage: own }, ...m.recent.filter(x => x.passage !== own && x.ref !== w.ref)].slice(0, 5);
       if (w.again) phBNew(m, w.again); }
     else phBSay(m, !r.ok && r.text ? r.text : `Nothing was found for “${w.ref}”. Type a book, a chapter and a verse.`);      // the passage open stays open
-    phBRedraw(); if (state.mode !== 'bible') $('phBible').scrollTop = 0; phBTell(asked, found); });
+    phBRedraw(); if (state.mode !== 'bible') { $('phBible').scrollTop = 0; if (found && d.whole) phBSight(m, d); } phBTell(asked, found); });
 }
 A.phBLook = ([n]) => { const past = n ? phBR().recent[+n] : null, ref = past ? past.ref : phBTyped(); if (!ref) return; if (!past && state.mode === 'bible') brLook(ref); else phBAsk(ref); };
+// The first verse of the passage looked up is brought into sight in its chapter; at the chapter's start the page stays at its top
+function phBSight(m, d) { const n = phBRows(m.found).findIndex(row => row.group === d.slides[0].group), el = n > 0 && document.querySelectorAll('#phBMid .ph-b-v')[n]; if (el) { el.scrollIntoView({ block: 'center' }); m.shifted = Date.now(); } }
 // What sends --show: a verse tapped (phBTap) or the key Show on a phone, and a verse clicked or put up by a key on the wide page (brShow). As with a slide tapped (go, in remote.js), a Next
 // pressed before the app answers already means the passage: it waits for the answer and goes on from there, and is dropped if the
 // passage wasn't put up. settle: the wait begun when a verse was clicked, before its look-up; at: when that was. tap: the verse tapped on a phone, put up in place of the passage open.

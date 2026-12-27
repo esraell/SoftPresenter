@@ -17,7 +17,7 @@ function phMediaUp(d) { if (!d) return false; const on = state.mediaOn, ann = la
 A.phShowMedia = ([key]) => { const d = deckByKey(key); if (!d) return; return d.kind === 'media' && d.media ? A.media([d.media.id]) : d.mp ? A.playMp([d.mp.id]) : undefined; };
 function phItemUp(d) { return (!!state.on && phLitDeck() === d.key) || phMediaUp(d); }
 // A row of the list ends in an arrow, as it opens; and says so while it is on the screens
-function phRowEnd(d) { return phLinesHere() ? html`<span class="pn-re">${d && phItemUp(d) ? html`<em>On screen</em>` : ''}${!d || phShowAct(d) ? I.next : ''}</span>` : ''; }
+function phRowEnd(d) { return phLinesHere() ? html`<span class="pn-re">${d && phItemUp(d) ? html`<em>On screen</em>` : ''}${!d || phShowAct(d) ? I.next : d.kind === 'placeholder' ? html`<small>An empty place</small>` : ''}</span>` : ''; }      /* an empty place is filled at the computer: it opens nothing, and says why */
 // The open item's slides, in the order they are sung
 function phLines(d) {
   if (!d.slides || !d.seq.length) return html`<p class="ph-empty">${d.song && d.song.loaded === false ? 'Looking…' : 'Nothing found'}</p>`;
