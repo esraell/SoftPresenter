@@ -1616,7 +1616,6 @@ const SAID: &[(&str, &str)] = &[
     ("A3b", "a chart couldn't come in"),
     ("A3c", "a chart couldn't come in"),
     ("A3d", "a chart came in as its picture"),
-    ("A4a", "a shape couldn't be drawn"),
     ("A4b", "a shape couldn't be drawn"),
     ("A4c", "a shape couldn't be drawn"),
     ("A4d", "a shape couldn't be drawn"),
