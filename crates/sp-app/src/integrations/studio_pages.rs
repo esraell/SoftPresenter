@@ -71,7 +71,10 @@ pub(super) fn mixer_state(view: &View) -> (Color32, String) {
 /// How the decks stand, for their card and the head of their page.
 pub(super) fn deck_state(view: &View) -> (Color32, String) {
     let used = view.deck.decks.iter().filter(|deck| deck.on).count();
-    if view.deck.decks.is_empty() {
+    if view.deck.decks.is_empty() && view.deck.looking == crate::streamdeck::Looking::NotOnThisSystem {
+        // One may well be plugged in: this system isn't asked.
+        (TEXT_FAINT, t("integrations.deck.state.not_here", "Linux only for now").to_owned())
+    } else if view.deck.decks.is_empty() {
         (TEXT_FAINT, t("integrations.deck.state.none", "None plugged in").to_owned())
     } else if used == 0 {
         (TEXT_FAINT, t("integrations.deck.state.off", "Left alone").to_owned())

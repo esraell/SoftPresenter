@@ -628,6 +628,7 @@
   "integrations.mixer.state.taken": "En uso por otro",
   "integrations.mixer.state.unreachable": "No se alcanza",
   "integrations.deck.state.none": "Ninguno conectado",
+  "integrations.deck.state.not_here": "Por ahora solo en Linux",
   "integrations.deck.state.off": "Sin usar",
   "integrations.deck.state.used": ["{n} en uso", "{n} en uso"],
   "integrations.atem.may.cut": "Corte",

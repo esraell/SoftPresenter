@@ -607,6 +607,7 @@
   "integrations.mixer.state.taken": "Anderswo in Gebrauch",
   "integrations.mixer.state.unreachable": "Nicht erreichbar",
   "integrations.deck.state.none": "Keins angeschlossen",
+  "integrations.deck.state.not_here": "Vorerst nur unter Linux",
   "integrations.deck.state.off": "Nicht benutzt",
   "integrations.deck.state.used": ["{n} in Gebrauch", "{n} in Gebrauch"],
   "integrations.atem.may.cut": "Schnitt (Cut)",

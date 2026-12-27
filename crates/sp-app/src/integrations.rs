@@ -3241,7 +3241,7 @@ mod tests {
             let ctx = crate::studio::tests::styled();
             let mut services = Services::default();
             let listed = drawn(&ctx, &mut services, 740.0, vec![]);
-            for words in ["ATEM", "Allen & Heath CQ", "Stream Deck", "NONE PLUGGED IN"] {
+            for words in ["ATEM", "Allen & Heath CQ", "Stream Deck"] {
                 assert!(has(&listed, words), "{words}: {listed:?}");
             }
             let mut connected = studio_gear("integrations-studio");
@@ -3285,6 +3285,28 @@ mod tests {
                 }
             });
         }
+    }
+
+    /// Where SoftPresenter doesn't look for a Stream Deck, the card says so, and never that none is
+    /// plugged in; where it does, it says that none is. Tried both ways on every system.
+    #[test]
+    fn a_stream_decks_card_says_none_is_plugged_in_only_where_one_is_looked_for() {
+        use crate::streamdeck::Looking;
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            for (looking, says, never) in [
+                (Looking::NotOnThisSystem, "LINUX ONLY FOR NOW", "NONE PLUGGED IN"),
+                (Looking::Yes, "NONE PLUGGED IN", "LINUX ONLY FOR NOW"),
+            ] {
+                let ctx = crate::studio::tests::styled();
+                let mut services = Services::default();
+                services.gear.deck.looking = looking;
+                let listed = drawn(&ctx, &mut services, 740.0, vec![]);
+                assert!(has(&listed, says) && !has(&listed, never), "{looking:?}, the card: {listed:?}");
+                services.gear.open = Some(crate::studio_cards::Page::Deck);
+                let shown = drawn(&ctx, &mut services, 740.0, vec![]);
+                assert!(has(&shown, says) && !has(&shown, never), "{looking:?}, the page: {shown:?}");
+            }
+        });
     }
 
     /// The pages change nothing themselves: a switch asks for the command that turns it, in

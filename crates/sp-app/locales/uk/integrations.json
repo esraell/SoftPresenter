@@ -607,6 +607,7 @@
   "integrations.mixer.state.taken": "Зайнятий іншою програмою",
   "integrations.mixer.state.unreachable": "Недоступний",
   "integrations.deck.state.none": "Жодного не підключено",
+  "integrations.deck.state.not_here": "Поки лише в Linux",
   "integrations.deck.state.off": "Не використовується",
   "integrations.deck.state.used": ["{n} у роботі", "{n} у роботі", "{n} у роботі"],
   "integrations.atem.may.cut": "Склейка (Cut)",
