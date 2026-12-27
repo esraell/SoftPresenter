@@ -189,6 +189,7 @@ impl Setup {
         setup.step = step;
         setup.seen = step.at();
         setup.fold = fold;
+        setup.fold_opened = fold.is_some();
         setup
     }
 

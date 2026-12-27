@@ -767,6 +767,41 @@ fn a_search_cut_short_says_so_in_every_language_in_the_smallest_window() {
     }
 }
 
+#[test]
+fn what_opens_on_ready_comes_on_view_in_the_smallest_window() {
+    for language in Language::ALL {
+        with_language(language, || {
+            for fold in [Fold::Asks, Fold::Reports] {
+                let ctx = egui::Context::default();
+                let env = env(System::Mac);
+                let mut state = home("fold-smallest");
+                state.setup = Some(Setup::opened_at("ready"));
+                drawn_smallest(&ctx, &mut state, &env);
+                // As a click on its key leaves it.
+                let setup = state.setup.as_mut().expect("open");
+                (setup.fold, setup.fold_opened) = (Some(fold), true);
+                let titles: Vec<&str> =
+                    ready::fold_titles(System::Mac, true).into_iter().map(|(_, title)| title).collect();
+                // The list goes there over some frames.
+                let mut drawn = Vec::new();
+                for _ in 0..40 {
+                    drawn = drawn_smallest(&ctx, &mut state, &env);
+                }
+                let at = |title: &str| drawn.iter().position(|(text, _, whole)| text == title && *whole);
+                assert_eq!(titles.len(), 2);
+                let last =
+                    titles.iter().map(|title| at(title).unwrap_or_else(|| panic!("{language:?} {title}: {drawn:?}")));
+                let last = last.max().expect("two keys");
+                // At least the first two texts under the keys.
+                assert!(
+                    drawn[last + 1..].iter().take(2).all(|(_, _, whole)| *whole),
+                    "{language:?}, {fold:?}: {drawn:?}"
+                );
+            }
+        });
+    }
+}
+
 /// The middle of the key `key` on the line of Ready's list that says `line`.
 fn key_on_line(words: &[(String, Rect)], line: &str, key: &str) -> egui::Pos2 {
     let y = place(words, line).center().y;
