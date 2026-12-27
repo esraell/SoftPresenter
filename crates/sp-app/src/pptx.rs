@@ -15,7 +15,8 @@
 //! italic, underline, strike, size, colour or Latin typeface) keep their own look as spans.
 //! A diagram (SmartArt) is a list of words and a way to lay them out, and the file keeps the
 //! shapes it was last drawn as: those come in like the slide's own, or, without them, its words
-//! in one box. What can't be mapped (charts, tables, 3D, embedded video and OLE objects) is
+//! in one box. A table comes in as a box for each of its cells and its borders as lines
+//! ([`tables`]). What can't be mapped (charts, 3D, embedded video and OLE objects) is
 //! drawn from the picture the file carries for it, when it carries one (as a fallback beside the
 //! object, or a video's poster), and otherwise left out; either way the slide is marked to check.
 //! So that nothing is lost unsaid, whatever its kind, the letters each slide holds are counted
@@ -34,6 +35,9 @@ use sp_model::{
     Align, Caps, Gradient, GradientKind, ImageFit, ImageMask, ListStyle, Object, ObjectKind, Rgba, Scaling, Shadow,
     Shape, Slide, SlideRect, StrokeLook, TextStyle, VAlign,
 };
+
+mod table_styles;
+mod tables;
 
 /// The largest `.pptx` read.
 pub const LARGEST_FILE: u64 = 512 * 1024 * 1024;
@@ -75,7 +79,7 @@ struct Amounts {
     /// takes something from them.
     again: usize,
     /// Shapes, pictures, lines and groups looked at, those of layouts and masters on each slide
-    /// showing them.
+    /// showing them, and the places for cells in tables.
     shapes: usize,
     /// The objects they became.
     objects: usize,
@@ -90,13 +94,13 @@ struct Amounts {
     cut_size: usize,
 }
 
-/// The most a deck may hold, far past any presentation. 500 slides (more than are read) with 60
+/// The most a deck may hold, far past any presentation. 300 slides (as many as are read) with 60
 /// shapes of five runs and a table of 20 by 20 on every one, and 12 layouts of 30 placeholders,
-/// come to some 12 million nodes with their attributes, 100,000 of them kept, 15 million looked at
-/// again, 35,000 shapes and 150,000 runs. (A layout may be drawn of hundreds of outlines that
-/// become nothing here, so far more shapes may be looked at than objects made.) A deck of photos
-/// each cut to its box has large files: some 20 MB for one of 12 megapixels, so a few hundred of
-/// them have room.
+/// come to some 7 million nodes with their attributes, 100,000 of them kept, 15 million looked at
+/// again, 140,000 shapes and cells, 150,000 objects (a box for each cell, and the table's lines) and
+/// 210,000 runs. (A layout may be drawn of hundreds of outlines that become nothing here, so far
+/// more shapes may be looked at than objects made.) A deck of photos each cut to its box has large
+/// files: some 20 MB for one of 12 megapixels, so a few hundred of them have room.
 const MOST: Amounts = Amounts {
     bytes: 1024 * 1024 * 1024,
     nodes: 100_000_000,
@@ -411,7 +415,9 @@ struct Theme {
     colors: HashMap<String, Rgba>,
     major: String,
     minor: String,
-    /// The part the theme was read from, to look its background fill styles up again.
+    /// The widths of its lines, in EMU, the thinnest first.
+    lines: Vec<f64>,
+    /// The part the theme was read from, to look its fill styles up again.
     path: String,
 }
 
@@ -494,6 +500,18 @@ fn from_hsl(h: f64, s: f64, l: f64, a: u8) -> Rgba {
     Rgba { r: byte(r), g: byte(g), b: byte(b), a }
 }
 
+/// How much light a part of a colour gives, from 0 to 1, and back.
+fn to_light(part: u8) -> f64 {
+    let part = f64::from(part) / 255.0;
+    if part <= 0.040_45 { part / 12.92 } else { ((part + 0.055) / 1.055).powf(2.4) }
+}
+
+fn from_light(light: f64) -> u8 {
+    let light = light.clamp(0.0, 1.0);
+    let part = if light <= 0.003_130_8 { light * 12.92 } else { 1.055 * light.powf(1.0 / 2.4) - 0.055 };
+    (part * 255.0).round() as u8
+}
+
 impl Colours<'_> {
     /// The colour a colour element (`srgbClr`, `schemeClr`, `sysClr`, `prstClr`) names, with its
     /// changes (luminance, tint, shade, transparency) applied.
@@ -524,6 +542,10 @@ impl Colours<'_> {
                     let l = if change.tag_name().name() == "lumMod" { l * v } else { l + v };
                     colour = from_hsl(h, s, l.clamp(0.0, 1.0), colour.a);
                 }
+                "satMod" => {
+                    let (h, s, l) = to_hsl(colour);
+                    colour = from_hsl(h, (s * v).clamp(0.0, 1.0), l, colour.a);
+                }
                 "hueOff" | "satOff" => {
                     let (h, s, l) = to_hsl(colour);
                     // (An angle is given in 60,000ths of a degree.)
@@ -536,12 +558,13 @@ impl Colours<'_> {
                     colour = from_hsl(h, (s * v).clamp(0.0, 1.0), l, colour.a);
                 }
                 "alpha" => colour.a = (v.clamp(0.0, 1.0) * 255.0).round() as u8,
+                // Towards white, or black, as light adds up: not as the numbers of a colour do.
                 "tint" => {
-                    let mix = |c: u8| (f64::from(c) * v + 255.0 * (1.0 - v)).round() as u8;
+                    let mix = |c: u8| from_light(to_light(c) * v + (1.0 - v));
                     colour = Rgba { r: mix(colour.r), g: mix(colour.g), b: mix(colour.b), a: colour.a };
                 }
                 "shade" => {
-                    let mix = |c: u8| (f64::from(c) * v).round() as u8;
+                    let mix = |c: u8| from_light(to_light(c) * v);
                     colour = Rgba { r: mix(colour.r), g: mix(colour.g), b: mix(colour.b), a: colour.a };
                 }
                 _ => {}
@@ -577,6 +600,8 @@ fn read_theme(document: &Document) -> Theme {
             theme.major = child(node, "latin").and_then(font_in).unwrap_or("").to_owned();
         } else if is(node, "minorFont") {
             theme.minor = child(node, "latin").and_then(font_in).unwrap_or("").to_owned();
+        } else if is(node, "lnStyleLst") {
+            theme.lines = children(node, "ln").take(MOST_LEVELS).filter_map(|line| num(line, "w")).collect();
         }
     }
     theme
@@ -874,6 +899,14 @@ fn spacing(node: Node) -> Option<(bool, f64)> {
 }
 
 impl Level {
+    /// Puts on top what a table's style says of the words in a cell.
+    fn follow(&mut self, table: &Level) {
+        self.bold = table.bold.or(self.bold);
+        self.italic = table.italic.or(self.italic);
+        self.colour = table.colour.or(self.colour);
+        self.font = table.font.clone().or(self.font.take());
+    }
+
     /// Puts on top what a paragraph-properties element (`pPr`, `lvl1pPr`) says, and the run
     /// settings in its `defRPr`.
     fn overlay_paragraph(&mut self, node: Node, colours: &Colours, theme: &Theme) {
@@ -982,6 +1015,7 @@ struct Reader<'p> {
     pictures: RefCell<HashMap<String, Crops>>,
     /// Those repeated over a box, each kept as one picture.
     repeated: RefCell<HashMap<RepeatedKey, Option<Kept>>>,
+    tables: tables::Kept<'p>,
 }
 
 impl<'p> Reader<'p> {
@@ -994,6 +1028,7 @@ impl<'p> Reader<'p> {
             bases: RefCell::default(),
             pictures: RefCell::default(),
             repeated: RefCell::default(),
+            tables: tables::Kept::default(),
         }
     }
 
@@ -1351,8 +1386,34 @@ struct SlideCx<'a, 'p> {
     leaning: HashMap<usize, f32>,
     /// Which of the objects have a shadow that falls the same way however they are turned.
     still: HashSet<usize>,
+    /// While a table's cell is read: what the table's style says of its words.
+    cell_look: Option<Level>,
     /// The letters of what was read, less those seen in a picture drawn in its stead.
     letters: Letters,
+}
+
+/// How far words written down or up the side of their box are turned.
+fn written_on_side(vert: Option<&str>) -> f32 {
+    match vert {
+        Some("vert" | "eaVert" | "mongolianVert") => 90.0,
+        Some("vert270") => 270.0,
+        _ => 0.0,
+    }
+}
+
+/// The box that covers this one once it is turned by a quarter.
+fn on_its_side(rect: SlideRect) -> SlideRect {
+    let (mx, my) = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+    SlideRect { x: mx - rect.h / 2.0, y: my - rect.w / 2.0, w: rect.h, h: rect.w }
+}
+
+/// A box's margins (left, top, right, bottom) as they are for words turned in it.
+fn margins_on_side([left, top, right, bottom]: [f32; 4], side: f32) -> [f32; 4] {
+    match side {
+        90.0 => [top, right, bottom, left],
+        270.0 => [bottom, left, top, right],
+        _ => [left, top, right, bottom],
+    }
 }
 
 /// How a shape's text takes its look from the master.
@@ -1909,12 +1970,18 @@ impl<'a, 'p> SlideCx<'a, 'p> {
 
     /// A `bgRef`: one of the theme's background fill styles, in the colour the reference names.
     fn background_style(&self, reference: Node) -> Option<Fill> {
-        let idx = num(reference, "idx")? as usize;
+        let nth = (num(reference, "idx")? as usize).checked_sub(1001)?;
+        self.theme_fill("bgFillStyleLst", nth, reference)
+    }
+
+    /// One of the fills in a list of the theme's, in the colour a reference to it names.
+    fn theme_fill(&self, list: &str, nth: usize, reference: Node) -> Option<Fill> {
         let placeholder = self.colours().inside(reference);
         let colours = Colours { theme: self.theme, map: &self.map, placeholder };
         let theme = self.reader.theme(&self.theme.path)?;
-        let list = theme.descendants().find(|n| is(*n, "bgFillStyleLst"))?;
-        let style = list.children().filter(Node::is_element).nth(idx.checked_sub(1001)?)?;
+        self.reader.counts.add(|now| &mut now.again, theme.descendants().len());
+        let list = theme.descendants().find(|n| is(*n, list))?;
+        let style = list.children().filter(Node::is_element).nth(nth)?;
         read_fill_element(style, &colours).or_else(|| placeholder.map(Fill::Solid))
     }
 
@@ -2073,16 +2140,27 @@ impl<'a, 'p> SlideCx<'a, 'p> {
 
     /// `mc:AlternateContent`: the choice if everything in it can be drawn, else its fallback.
     fn alternate(&mut self, content: Node, parts: &Parts, place: Place, is_slide: bool, depth: usize) {
-        let simple = |n: Node| matches!(n.tag_name().name(), "sp" | "pic" | "cxnSp" | "grpSp");
+        let simple =
+            |n: Node| matches!(n.tag_name().name(), "sp" | "pic" | "cxnSp" | "grpSp") || tables::table_in(n).is_some();
         let choice = child(content, "Choice");
         // Words with an equation in them have a picture of the whole beside them.
-        let equation = |n: Node| n.descendants().any(|n| is(n, "oMath")) && child(content, "Fallback").is_some();
+        // A table keeps its cells, so it is only left for another table: one with pictures of the
+        // equations in their cells.
+        let holds_table = |n: Node| n.children().any(|n| tables::table_in(n).is_some());
+        let equation = |n: Node| {
+            n.descendants().any(|n| is(n, "oMath"))
+                && child(content, "Fallback").is_some_and(|older| holds_table(older) || !holds_table(n))
+        };
         let use_choice = choice.filter(|c| c.children().filter(Node::is_element).all(simple)).filter(|c| !equation(*c));
         match (use_choice, child(content, "Fallback")) {
             (Some(c), _) => self.shapes(c, parts, place, is_slide, depth + 1),
             (None, Some(f)) => {
                 // What the object was, from what the newer form of it held.
-                let what = child(content, "Choice").map_or("something", frame_kind);
+                let what = if choice.is_some_and(equation) && holds_table(f) {
+                    "an equation"
+                } else {
+                    choice.map_or("something", frame_kind)
+                };
                 self.flag(&came_in_as_picture(what));
                 let from = self.objects.len();
                 self.shapes(f, parts, place, is_slide, depth + 1);
@@ -2198,7 +2276,8 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         true
     }
 
-    /// A chart, table, diagram or embedded object: its picture if the file keeps one.
+    /// A chart, table, diagram or embedded object: a table as its cells, a diagram as its drawing,
+    /// and what can't be read as its picture if the file keeps one.
     fn frame(&mut self, frame: Node, parts: &Parts, place: Place, depth: usize) {
         let what = frame_kind(frame);
 
@@ -2206,6 +2285,9 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             self.flag(&could_not_come_in(what));
             return;
         };
+        if tables::table_in(frame).is_some_and(|table| self.table(frame, table, boxed, parts, place)) {
+            return;
+        }
         if what == "a diagram" && self.diagram(frame, boxed, parts, place, depth) {
             return;
         }
@@ -2417,30 +2499,17 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         let said = |name: &str| {
             chain.iter().find_map(|n| child(*n, "txBody").and_then(|b| child(b, "bodyPr"))?.attribute(name))
         };
-        let side = match said("vert") {
-            Some("vert" | "eaVert" | "mongolianVert") => 90.0,
-            Some("vert270") => 270.0,
-            _ => 0.0,
-        };
+        let side = written_on_side(said("vert"));
         let further = said("rot")
             .and_then(|v| v.trim().parse::<f64>().ok())
             .filter(|v| v.abs() <= LARGEST_NUMBER)
             .map_or(0.0, |v| (v / 60_000.0) as f32);
         let leaning = words_turn + further + side;
         let words_turn = (rotation + leaning + if flip_v { 180.0 } else { 0.0 }) % 360.0;
-        let words_in = if side == 0.0 {
-            words_in
-        } else {
-            let (mx, my) = (words_in.x + words_in.w / 2.0, words_in.y + words_in.h / 2.0);
-            SlideRect { x: mx - words_in.h / 2.0, y: my - words_in.w / 2.0, w: words_in.h, h: words_in.w }
-        };
+        let words_in = if side == 0.0 { words_in } else { on_its_side(words_in) };
         if let Some((mut text, words_still)) = self.text(&chain, key.as_ref(), parts, words_in) {
-            if let ObjectKind::Text { style, .. } = &mut text.kind
-                && let Some([left, top, right, bottom]) = style.margins
-                && side != 0.0
-            {
-                style.margins =
-                    Some(if side == 90.0 { [top, right, bottom, left] } else { [bottom, left, top, right] });
+            if let ObjectKind::Text { style, .. } = &mut text.kind {
+                style.margins = style.margins.map(|margins| margins_on_side(margins, side));
             }
             // The box stands as it is, whichever way its words are turned in it. (One of a single
             // colour looks the same turned with words that run down its side or upside down.)
@@ -2544,6 +2613,9 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             }
             if let Some(face) = face_ref {
                 level.font = Some(face.clone());
+            }
+            if let Some(table) = &self.cell_look {
+                level.follow(table);
             }
             if let Some(properties) = properties {
                 level.overlay_paragraph(properties, &colours, theme);
@@ -2868,6 +2940,7 @@ fn read_slides(reader: &Reader, most: usize, save: &mut Save<'_>) -> Option<Read
             group_fill: None,
             leaning: HashMap::new(),
             still: HashSet::new(),
+            cell_look: None,
             letters: Letters::default(),
         };
 
@@ -2936,15 +3009,15 @@ pub(crate) mod tests {
 
     mod everything;
 
-    const NS: &str = "xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" \
+    pub(super) const NS: &str = "xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" \
         xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" \
         xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\" \
         xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\"";
-    const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    pub(super) const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 
-    type TestSlide<'a> = (String, String, Vec<(&'a str, &'a str, &'a str)>);
+    pub(super) type TestSlide<'a> = (String, String, Vec<(&'a str, &'a str, &'a str)>);
 
-    fn zipped(parts: &[(String, Vec<u8>)]) -> Vec<u8> {
+    pub(super) fn zipped(parts: &[(String, Vec<u8>)]) -> Vec<u8> {
         let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
         for (name, bytes) in parts {
@@ -2954,7 +3027,7 @@ pub(crate) mod tests {
         writer.finish().unwrap().into_inner()
     }
 
-    fn part(name: &str, body: &str) -> (String, Vec<u8>) {
+    pub(super) fn part(name: &str, body: &str) -> (String, Vec<u8>) {
         (name.to_owned(), format!("<?xml version=\"1.0\"?>{body}").into_bytes())
     }
 
@@ -2968,7 +3041,7 @@ pub(crate) mod tests {
         part(&format!("{folder}/_rels/{file}.rels"), &format!("<Relationships>{list}</Relationships>"))
     }
 
-    fn picture_bytes() -> Vec<u8> {
+    pub(super) fn picture_bytes() -> Vec<u8> {
         let mut out = Vec::new();
         let mut encoder = png::Encoder::new(&mut out, 2, 2);
         encoder.set_color(png::ColorType::Rgb);
@@ -2988,7 +3061,7 @@ pub(crate) mod tests {
         format!("<a:xfrm><a:off x=\"{x}\" y=\"{y}\"/><a:ext cx=\"{w}\" cy=\"{h}\"/></a:xfrm>")
     }
 
-    fn slide(extra_attrs: &str, background: &str, shapes: &str) -> String {
+    pub(super) fn slide(extra_attrs: &str, background: &str, shapes: &str) -> String {
         format!(
             "<p:sld {NS} {extra_attrs}><p:cSld>{background}<p:spTree><p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/>\
              <p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>{shapes}</p:spTree></p:cSld></p:sld>"
@@ -2997,7 +3070,7 @@ pub(crate) mod tests {
 
     /// The parts every deck here has: a master with a title and a body (a bullet list), a layout
     /// that moves the title, and a theme.
-    fn frame(slides: &[TestSlide], extra: Vec<(String, Vec<u8>)>) -> Vec<u8> {
+    pub(super) fn frame(slides: &[TestSlide], extra: Vec<(String, Vec<u8>)>) -> Vec<u8> {
         frame_so_high(5_143_500, slides, extra)
     }
 
@@ -3081,11 +3154,11 @@ pub(crate) mod tests {
     }
 
     /// Nothing stops the reading.
-    fn on() -> bool {
+    pub(super) fn on() -> bool {
         false
     }
 
-    fn numbered_saver() -> impl FnMut(&[u8], &str, Option<[f32; 4]>) -> Result<Kept, String> {
+    pub(super) fn numbered_saver() -> impl FnMut(&[u8], &str, Option<[f32; 4]>) -> Result<Kept, String> {
         let mut count = 0;
         move |_, ending, _| {
             count += 1;
@@ -3172,7 +3245,7 @@ pub(crate) mod tests {
         frame(&slides, vec![notes, ("ppt/media/image1.png".to_owned(), picture_bytes())])
     }
 
-    fn text_of(object: &Object) -> (&str, &TextStyle) {
+    pub(super) fn text_of(object: &Object) -> (&str, &TextStyle) {
         match &object.kind {
             ObjectKind::Text { text, style, .. } => (text, style),
             other => panic!("not text: {other:?}"),
@@ -3355,7 +3428,7 @@ pub(crate) mod tests {
         with_part(&deck, name, &links)
     }
 
-    fn words_on(slide: &Slide) -> Vec<&str> {
+    pub(super) fn words_on(slide: &Slide) -> Vec<&str> {
         slide
             .objects
             .iter()
@@ -3502,7 +3575,7 @@ pub(crate) mod tests {
         );
     }
 
-    fn check_of(deck: &[u8]) -> Vec<String> {
+    pub(super) fn check_of(deck: &[u8]) -> Vec<String> {
         let read = read(deck, "Deck.pptx", 300, &mut numbered_saver(), &on).unwrap();
         read.check.into_iter().flat_map(|(_, why)| why).collect()
     }
@@ -3529,9 +3602,27 @@ pub(crate) mod tests {
             ),
         ];
         assert_eq!(check_of(&one_slide(&on_purpose.concat())), Vec::<String>::new());
-        // A table left out with its words is named for both.
-        let table = "<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id=\"5\" name=\"T\"/></p:nvGraphicFramePr><p:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"9\" cy=\"9\"/></p:xfrm><a:graphic><a:graphicData><a:tbl><a:tr><a:tc><a:txBody><a:p><a:r><a:t>Cell</a:t></a:r></a:p></a:txBody></a:tc></a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>";
-        assert_eq!(check_of(&one_slide(table)), ["a table couldn't come in", "some words couldn't come in"]);
+        // Words in something else, however they came to be missing.
+        let unread = "<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id=\"5\" name=\"T\"/></p:nvGraphicFramePr><p:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"9\" cy=\"9\"/></p:xfrm><a:graphic><a:graphicData><a:newer><a:t>Words</a:t></a:newer></a:graphicData></a:graphic></p:graphicFrame>";
+        assert_eq!(
+            check_of(&one_slide(unread)),
+            ["an embedded object couldn't come in", "some words couldn't come in"]
+        );
+    }
+
+    #[test]
+    fn a_colour_is_tinted_and_shaded_as_light_adds_up() {
+        let theme = Theme::default();
+        let colours = Colours { theme: &theme, map: &HashMap::new(), placeholder: None };
+        let of = |change: &str| {
+            let colour = format!("<srgbClr val=\"4F81BD\">{change}</srgbClr>");
+            colours.of(parse(&colour).unwrap().root_element()).unwrap()
+        };
+        // The two pale blues of a new table's rows in PowerPoint.
+        assert_eq!(of("<tint val=\"20000\"/>"), Rgba::rgb(0xE9, 0xED, 0xF4));
+        assert_eq!(of("<tint val=\"40000\"/>"), Rgba::rgb(0xD0, 0xD8, 0xE8));
+        assert_eq!((of("<tint val=\"100000\"/>"), of("<shade val=\"100000\"/>")), (of(""), of("")));
+        assert_eq!((of("<tint val=\"0\"/>"), of("<shade val=\"0\"/>")), (Rgba::WHITE, Rgba::BLACK));
     }
 
     #[test]
@@ -4628,7 +4719,7 @@ pub(crate) mod tests {
         assert!(refused.check.iter().any(|(n, why)| *n == 1 && why.join("; ").contains("couldn't be read")));
     }
 
-    fn unzip_all(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
+    pub(super) fn unzip_all(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
         let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
         (0..zip.len())
             .map(|at| {
@@ -4740,18 +4831,18 @@ pub(crate) mod tests {
         zipped(&parts)
     }
 
-    fn one_slide(shapes: &str) -> Vec<u8> {
+    pub(super) fn one_slide(shapes: &str) -> Vec<u8> {
         frame(&[(String::new(), slide("", "", shapes), vec![])], vec![])
     }
 
     /// Reads a deck within limits of its own, and says what it held.
-    fn read_counted(deck: &[u8], most: Amounts, stop: &dyn Fn() -> bool) -> (Result<Read, String>, Amounts) {
+    pub(super) fn read_counted(deck: &[u8], most: Amounts, stop: &dyn Fn() -> bool) -> (Result<Read, String>, Amounts) {
         let counts = Counts::new(most, stop);
         let read = read_within(deck, "Deck.pptx", 300, &mut numbered_saver(), &counts);
         (read, counts.now.get())
     }
 
-    const TOO_MUCH: &str = "Deck.pptx unpacks to more than any presentation, so it wasn't read.";
+    pub(super) const TOO_MUCH: &str = "Deck.pptx unpacks to more than any presentation, so it wasn't read.";
 
     #[test]
     fn a_slide_listed_300_times_is_counted_each_time_and_its_layout_is_kept_once() {

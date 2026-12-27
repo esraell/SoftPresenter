@@ -500,8 +500,14 @@ fn left_out() -> Vec<Case> {
                 cell("", RED, "CellOneOne") + &cell("", "", "CellOneTwo"),
                 cell("", "", "CellTwoOne") + &cell("", "", "CellTwoTwo"),
             ]),
-            Came::Marked,
-        ),
+            Came::In,
+        )
+        .look(|seen| {
+            wrong_unless(seen.with("CellOneOne").is_some_and(|o| o.fill == Some(red())), "the cell isn't red")?;
+            let place = |word| seen.with(word).and_then(|o| o.frame).unwrap_or(sp_model::WHOLE_SLIDE);
+            let (first, last) = (place("CellOneOne"), place("CellTwoTwo"));
+            wrong_unless(near(first.x + first.w, last.x) && near(first.y + first.h, last.y), "the cells aren't in their places")
+        }),
         Case::new(
             "A2b",
             "table with merged cells",
@@ -511,8 +517,13 @@ fn left_out() -> Vec<Case> {
                 cell("rowSpan=\"2\"", "", "CellDown") + &cell("", "", "CellBeside"),
                 cell("vMerge=\"1\"", "", "") + &cell("", "", "CellBelow"),
             ]),
-            Came::Marked,
-        ),
+            Came::In,
+        )
+        .look(|seen| {
+            let size = |word| seen.with(word).and_then(|o| o.frame).map_or((0.0, 0.0), |f| (f.w, f.h));
+            let (across, down, below) = (size("CellAcross"), size("CellDown"), size("CellBelow"));
+            wrong_unless(near(across.0, 2.0 * below.0) && near(down.1, 2.0 * below.1), "the merged cells aren't as large")
+        }),
         Case::new("A3a", "bar chart", &["BarTitle", "BarSeries", "BarCatOne", "BarCatTwo", "BarAxis", "731"], chart_frame("rId2"), Came::Marked)
             .links(&[("rId2", "chart", "../charts/chart1.xml")]),
         Case::new("A3b", "line chart", &["LineTitle", "LineSeries", "LineCatOne", "LineCatTwo", "LineAxis", "731"], chart_frame("rId2"), Came::Marked)
@@ -1595,8 +1606,6 @@ fn files_table() -> Vec<Line> {
 #[rustfmt::skip]
 const SAID: &[(&str, &str)] = &[
     ("A1b", "a diagram came in as its words only"),
-    ("A2a", "a table couldn't come in, some words couldn't come in"),
-    ("A2b", "a table couldn't come in, some words couldn't come in"),
     ("A3a", "a chart couldn't come in"),
     ("A3b", "a chart couldn't come in"),
     ("A3c", "a chart couldn't come in"),

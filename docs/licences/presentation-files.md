@@ -1,8 +1,13 @@
 # Presentation files (.pptx)
 
 SoftPresenter reads a `.pptx` file directly into slides (`crates/sp-app/src/pptx.rs`). The file
-is a zip of XML parts. The format is public (ECMA-376, Office Open XML); nothing is taken from
-any program's code, and no program is needed.
+is a zip of XML parts. The format is public (ECMA-376, Office Open XML), and no program is needed.
+
+One thing is taken from another program's code: the list of the ids PowerPoint's built-in table
+styles have (`crates/sp-app/src/pptx/table_styles.rs`, which keeps the notice). It is from
+LibreOffice, `oox/source/drawingml/table/predefined-table-styles.cxx` at commit 24b34dde1, under
+the Mozilla Public License 2.0 (<https://mozilla.org/MPL/2.0/>), which may be used in a program
+under the GPL. What each style looks like is written from the styles PowerPoint puts into its files.
 
 | Crate | Licence |
 |---|---|
