@@ -9,10 +9,10 @@
   "import.see.deleted": "Eliminada después",
   "import.see.replaced": "Reemplazó la de aquí",
   "import.to_edit": "Diapositivas editables",
-  "import.to_edit.line": "De un archivo .pptx, .ppsx o .pptm. Un .key, .odp, .ppt o PDF elegido aquí entra como imágenes",
+  "import.to_edit.line": "De un archivo .pptx, .ppsx o .pptm. Cualquier otro elegido aquí entra también como imágenes",
   "import.to_edit.line_alone": "De un archivo .pptx, .ppsx o .pptm. Guarda antes como .pptx cualquier otro tipo",
   "import.slides_as_pictures": "Diapositivas como imágenes",
-  "import.slides_as_pictures.line": "Exactamente como el original; el texto no se puede editar. Cualquier presentación, un PDF o imágenes",
+  "import.slides_as_pictures.line": "Exactamente como el original; el texto no se puede editar. Una presentación, un PDF o imágenes",
   "import.slides_as_pictures.line_no_app": "Ninguna aplicación de este ordenador dibuja presentaciones. Guárdala como PDF y elígelo aquí, o elige imágenes",
   "import.slides_as_pictures.line_only_pictures": "Este ordenador no puede dibujar presentaciones ni PDF. Guarda las diapositivas como imágenes y elígelas aquí"
 }

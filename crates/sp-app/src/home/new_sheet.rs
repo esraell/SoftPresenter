@@ -596,7 +596,7 @@ fn files_start(ui: &mut egui::Ui, can: Option<CanDraw>) -> Option<SlidesChoice> 
     } else {
         t(
             "import.to_edit.line",
-            "From a .pptx, .ppsx or .pptm file. A .key, .odp, .ppt or PDF chosen here comes in as pictures",
+            "From a .pptx, .ppsx or .pptm file. Any other kind chosen here comes in as pictures too",
         )
     };
     let pictures = match can {
@@ -610,7 +610,7 @@ fn files_start(ui: &mut egui::Ui, can: Option<CanDraw>) -> Option<SlidesChoice> 
         ),
         _ => t(
             "import.slides_as_pictures.line",
-            "Exactly like the original; the words can\u{2019}t be edited. Any presentation, a PDF or pictures",
+            "Exactly like the original; the words can\u{2019}t be edited. A presentation, a PDF or pictures",
         ),
     };
     let cards = [
@@ -1171,12 +1171,13 @@ mod tests {
             assert!(!words(EVERY).contains("No app"));
             let none = words(NO_APP);
             assert!(none.contains("No app on this computer can draw a presentation. Save it as a PDF"), "{none}");
-            assert!(!none.contains("Any presentation") && !none.contains("comes in as pictures"), "{none}");
+            assert!(!none.contains("A presentation, a PDF") && !none.contains("comes in as pictures"), "{none}");
             let pictures = words(ONLY_PICTURES);
             assert!(pictures.contains("can\u{2019}t draw a presentation or a PDF. Save the slides as pictures"));
             assert!(!pictures.contains("Save it as a PDF"), "{pictures}");
             let some = words(CanDraw { key: false, ..EVERY });
             assert!(some.contains("Exactly like the original") && some.contains("draw these files: .key."), "{some}");
+            assert_eq!(some.matches(".key").count(), 1, "only the note names what can't be drawn: {some}");
             let mut sheet = files_sheet(EVERY);
             sheet.drawn = crate::convert::Drawn::default();
             let (parts, _) = parts_of(sheet);

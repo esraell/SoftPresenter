@@ -467,6 +467,7 @@ impl App {
         let showing = how.pictures_of.is_some() && (self.show.live().is_some() || self.announcing.is_some());
         let moved = showing || batch.stood != self.stand();
         self.keep_removed();
+        let slides_there = how.pictures_of.as_ref().is_some_and(|slides| self.place_of_song(slides.song).is_some());
         // The songs that weren't in the library before.
         let mut new = HashSet::new();
         let mut landed = Vec::new();
@@ -496,7 +497,7 @@ impl App {
                         new.insert(at);
                         let said = match made.said {
                             said if how.pictures_of.is_some() => {
-                                crate::as_pictures::done_words(&title, count as usize, said)
+                                crate::as_pictures::done_words(&title, count as usize, said, slides_there)
                             }
                             Some(said) => said,
                             None => crate::i18n::tn(

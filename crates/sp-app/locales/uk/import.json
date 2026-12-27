@@ -9,10 +9,10 @@
   "import.see.deleted": "Потім видалена",
   "import.see.replaced": "Замінила тутешню",
   "import.to_edit": "Слайди для редагування",
-  "import.to_edit.line": "З файлу .pptx, .ppsx або .pptm. Файл .key, .odp, .ppt або PDF, вибраний тут, увійде зображеннями",
+  "import.to_edit.line": "З файлу .pptx, .ppsx або .pptm. Будь-який інший, вибраний тут, теж увійде зображеннями",
   "import.to_edit.line_alone": "З файлу .pptx, .ppsx або .pptm. Інший файл спершу збережіть як .pptx",
   "import.slides_as_pictures": "Слайди зображеннями",
-  "import.slides_as_pictures.line": "Точно як в оригіналі, але слова не можна редагувати. Будь-яка презентація, PDF або зображення",
+  "import.slides_as_pictures.line": "Точно як в оригіналі, але слова не можна редагувати. Презентація, PDF або зображення",
   "import.slides_as_pictures.line_no_app": "На цьому компʼютері нічим намалювати презентацію. Збережіть її в PDF і виберіть його тут або виберіть зображення",
   "import.slides_as_pictures.line_only_pictures": "Цей компʼютер не малює презентації та PDF. Збережіть слайди зображеннями й виберіть їх тут"
 }

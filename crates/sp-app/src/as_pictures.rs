@@ -58,7 +58,8 @@ fn beside(state: &HomeState, key: &str) -> Destination {
 }
 
 /// What the person is told once the pictures are in. `cut`: not all of them came in, said so.
-pub(crate) fn done_words(title: &str, count: usize, cut: Option<String>) -> String {
+/// `slides_there`: the slides that came in first haven't been deleted meanwhile.
+pub(crate) fn done_words(title: &str, count: usize, cut: Option<String>, slides_there: bool) -> String {
     let came = cut.unwrap_or_else(|| {
         tn(
             "notices.as_pictures.done",
@@ -68,6 +69,9 @@ pub(crate) fn done_words(title: &str, count: usize, cut: Option<String>) -> Stri
             &[("title", &quoted(title))],
         )
     });
+    if !slides_there {
+        return came;
+    }
     format!("{came} {}", t("notices.as_pictures.both", "The slides that came in first are still here, unchanged."))
 }
 
@@ -84,6 +88,12 @@ impl App {
         }
     }
 
+    /// Where a presentation is among the show's, unless it has been deleted.
+    pub(crate) fn place_of_song(&self, song: Uuid) -> Option<usize> {
+        let at = self.show.presentations().iter().position(|one| one.id == song)?;
+        (!self.removed_songs().contains(&at)).then_some(at)
+    }
+
     /// The key of a notice about slides to check: the file comes in once more, as pictures. The key
     /// goes, so that it is asked for once; the notice that it failed has it again.
     pub(crate) fn bring_in_as_pictures(&mut self, notice: u64) {
@@ -93,9 +103,9 @@ impl App {
         }
         let Some(running) = self.running.as_mut() else { return };
         let Some(slides) = running.home_state.notices.pictures_key_used(notice) else { return };
+        let there = self.place_of_song(slides.song);
+        let Some(running) = self.running.as_ref() else { return };
         let state = &running.home_state;
-        let there = self.show.presentations().iter().position(|song| song.id == slides.song);
-        let there = there.filter(|at| !state.removed_songs.contains(at));
         // Deleted meanwhile, its pictures come in all the same: they were asked for.
         let (title, theme, to) = match there {
             Some(at) => {
@@ -166,11 +176,13 @@ mod tests {
     #[test]
     fn what_is_said_names_the_pictures_and_that_the_slides_are_still_there() {
         with_language(Language::English, || {
-            let said = done_words(&pictures_title("Sermon"), 12, None);
+            let said = done_words(&pictures_title("Sermon"), 12, None, true);
             assert!(said.contains("Sermon (as pictures)") && said.contains("12 pictures"), "{said}");
             assert!(said.contains("still here, unchanged"), "{said}");
-            let cut = done_words("Sermon", 300, Some("The first 300 of 400 came in.".to_owned()));
+            let cut = done_words("Sermon", 300, Some("The first 300 of 400 came in.".to_owned()), true);
             assert!(cut.starts_with("The first 300") && cut.contains("still here"), "{cut}");
+            let deleted = done_words("Sermon", 12, None, false);
+            assert!(deleted.contains("12 pictures") && !deleted.contains("still here"), "{deleted}");
         });
     }
 }

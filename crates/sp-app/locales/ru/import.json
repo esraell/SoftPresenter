@@ -9,10 +9,10 @@
   "import.see.deleted": "Потом удалена",
   "import.see.replaced": "Заменила здешнюю",
   "import.to_edit": "Слайды для редактирования",
-  "import.to_edit.line": "Из файла .pptx, .ppsx или .pptm. Файл .key, .odp, .ppt или PDF, выбранный здесь, придёт картинками",
+  "import.to_edit.line": "Из файла .pptx, .ppsx или .pptm. Любой другой, выбранный здесь, тоже придёт картинками",
   "import.to_edit.line_alone": "Из файла .pptx, .ppsx или .pptm. Другой файл сначала сохраните как .pptx",
   "import.slides_as_pictures": "Слайды картинками",
-  "import.slides_as_pictures.line": "Точно как в оригинале, но слова нельзя править. Любая презентация, PDF или картинки",
+  "import.slides_as_pictures.line": "Точно как в оригинале, но слова нельзя править. Презентация, PDF или картинки",
   "import.slides_as_pictures.line_no_app": "На этом компьютере презентацию нарисовать нечем. Сохраните её в PDF и выберите его здесь или выберите картинки",
   "import.slides_as_pictures.line_only_pictures": "Этот компьютер не рисует презентации и PDF. Сохраните слайды картинками и выберите их здесь"
 }
