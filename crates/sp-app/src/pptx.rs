@@ -36,6 +36,7 @@ use sp_model::{
     Shape, Slide, SlideRect, StrokeLook, TextStyle, VAlign,
 };
 
+mod diagrams;
 mod table_styles;
 mod tables;
 
@@ -1531,6 +1532,8 @@ struct SlideCx<'a, 'p> {
     flags: Vec<String>,
     /// While a diagram's drawing is read: a diagram inside one isn't followed.
     in_diagram: bool,
+    /// Meanwhile, the colour of the words in its shapes, by the shape's id.
+    diagram_words: HashMap<String, Rgba>,
     /// What the group being read is filled with, for the shapes that take it.
     group_fill: Option<Fill>,
     /// What fills the slide's background, for the shapes filled with the same (`useBgFill`).
@@ -1547,7 +1550,8 @@ struct SlideCx<'a, 'p> {
     leaning: HashMap<usize, f32>,
     /// Which of the objects have a shadow that falls the same way however they are turned.
     still: HashSet<usize>,
-    /// While a table's cell is read: what the table's style says of its words.
+    /// While a table's cell or a diagram's shape is read: what the table's style, or the diagram's
+    /// colours, say of its words.
     cell_look: Option<Level>,
     /// The styles of the slide's tables.
     table_looks: tables::Looks,
@@ -2275,7 +2279,12 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         }
         match shape.tag_name().name() {
             "sp" | "pic" | "cxnSp" | "grpSp" | "graphicFrame" if hidden(shape) => {}
-            "sp" => self.sp(shape, parts, place, is_slide),
+            "sp" => {
+                let colour = shape.attribute("modelId").and_then(|id| self.diagram_words.get(id));
+                self.cell_look = colour.map(|colour| Level { colour: Some(*colour), ..Level::default() });
+                self.sp(shape, parts, place, is_slide);
+                self.cell_look = None;
+            }
             "pic" => self.pic(shape, parts, place, is_slide),
             "cxnSp" => self.line(shape, place),
             "grpSp" => {
@@ -2425,9 +2434,14 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             };
             // The drawing starts at the frame's corner.
             let [x, y, ..] = place.apply(boxed);
+            let colours = ids.and_then(|ids| r_attr(ids, "cs")).and_then(|id| part(id, "diagramColors"));
+            if let Some(colours) = colours.and_then(|path| reader.doc(path)) {
+                self.diagram_words = self.diagram_word_colours(&data, &colours);
+            }
             self.in_diagram = true;
             self.shapes(tree, &own, Place { tx: x, ty: y, ..place }, false, depth);
             self.in_diagram = false;
+            self.diagram_words.clear();
         }
         let name = name_of(frame);
         for object in self.objects.iter_mut().skip(from).filter(|object| object.name.is_empty()) {
@@ -3366,6 +3380,7 @@ fn read_slides(reader: &Reader, most: usize, save: &mut Save<'_>) -> Option<Read
             objects: Vec::new(),
             flags: Vec::new(),
             in_diagram: false,
+            diagram_words: HashMap::new(),
             group_fill: None,
             behind: None,
             as_behind: HashSet::new(),
@@ -3497,7 +3512,7 @@ pub(crate) mod tests {
         )
     }
 
-    fn xfrm(x: i64, y: i64, w: i64, h: i64) -> String {
+    pub(super) fn xfrm(x: i64, y: i64, w: i64, h: i64) -> String {
         format!("<a:xfrm><a:off x=\"{x}\" y=\"{y}\"/><a:ext cx=\"{w}\" cy=\"{h}\"/></a:xfrm>")
     }
 
@@ -3792,12 +3807,12 @@ pub(crate) mod tests {
         format!(
             "<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id=\"6\" name=\"Plan {n}\"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>\
              <p:xfrm><a:off x=\"1000000\" y=\"500000\"/><a:ext cx=\"4000000\" cy=\"2000000\"/></p:xfrm>\
-             <a:graphic><a:graphicData uri=\"d\"><dgm:relIds xmlns:dgm=\"d\" r:dm=\"rIdD{n}\"/></a:graphicData></a:graphic></p:graphicFrame>"
+             <a:graphic><a:graphicData uri=\"d\"><dgm:relIds xmlns:dgm=\"d\" r:dm=\"rIdD{n}\" r:cs=\"rIdC{n}\"/></a:graphicData></a:graphic></p:graphicFrame>"
         )
     }
 
     /// One shape of a diagram's drawing: where it is, more of its properties, its words and their box.
-    fn drawn(xfrm: &str, properties: &str, words: &str, words_in: &str) -> String {
+    pub(super) fn drawn(xfrm: &str, properties: &str, words: &str, words_in: &str) -> String {
         let words = match words {
             "" => String::new(),
             words => format!(
@@ -3810,7 +3825,7 @@ pub(crate) mod tests {
         )
     }
 
-    fn drawing(n: usize, shapes: &str) -> (String, Vec<u8>) {
+    pub(super) fn drawing(n: usize, shapes: &str) -> (String, Vec<u8>) {
         part(
             &format!("ppt/diagrams/drawing{n}.xml"),
             &format!(
@@ -3821,7 +3836,7 @@ pub(crate) mod tests {
 
     /// A diagram's data: "First & last" with "Under it" below it, then "Second", listed in another
     /// order; `drawn` is the slide's link to its drawing.
-    fn diagram_data(n: usize, drawn: &str) -> (String, Vec<u8>) {
+    pub(super) fn diagram_data(n: usize, drawn: &str) -> (String, Vec<u8>) {
         let point = |id: &str, words: &str| {
             format!(
                 "<dgm:pt modelId=\"{id}\"><dgm:t><a:bodyPr/><a:p><a:r><a:t>{words}</a:t></a:r></a:p></dgm:t></dgm:pt>"
@@ -3842,21 +3857,27 @@ pub(crate) mod tests {
     }
 
     /// A deck of one slide with diagrams, each linked to its data and to a drawing.
-    fn diagram_deck(diagrams: usize, parts: Vec<(String, Vec<u8>)>) -> Vec<u8> {
-        let targets: Vec<[String; 4]> = (1..=diagrams)
+    pub(super) fn diagram_deck(diagrams: usize, parts: Vec<(String, Vec<u8>)>) -> Vec<u8> {
+        let targets: Vec<[String; 6]> = (1..=diagrams)
             .map(|n| {
                 [
                     format!("rIdD{n}"),
                     format!("../diagrams/data{n}.xml"),
                     format!("rIdS{n}"),
                     format!("../diagrams/drawing{n}.xml"),
+                    format!("rIdC{n}"),
+                    format!("../diagrams/colors{n}.xml"),
                 ]
             })
             .collect();
         let links = targets
             .iter()
-            .flat_map(|[d, data, s, drawing]| {
-                [(d.as_str(), "diagramData", data.as_str()), (s.as_str(), "diagramDrawing", drawing.as_str())]
+            .flat_map(|[d, data, s, drawing, c, colours]| {
+                [
+                    (d.as_str(), "diagramData", data.as_str()),
+                    (s.as_str(), "diagramDrawing", drawing.as_str()),
+                    (c.as_str(), "diagramColors", colours.as_str()),
+                ]
             })
             .collect();
         let frames: String = (1..=diagrams).map(diagram_frame).collect();
@@ -5562,7 +5583,7 @@ pub(crate) mod tests {
     }
 
     /// `deck` with its part `name` as `body` instead.
-    fn with_part(deck: &[u8], name: &str, body: &str) -> Vec<u8> {
+    pub(super) fn with_part(deck: &[u8], name: &str, body: &str) -> Vec<u8> {
         let mut parts = unzip_all(deck);
         parts.iter_mut().find(|(at, _)| at == name).unwrap().1 = body.as_bytes().to_vec();
         zipped(&parts)
