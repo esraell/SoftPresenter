@@ -1126,6 +1126,7 @@ impl EditDraft {
             locked: false,
             fill: None,
             stroke: None,
+            outline: None,
             shadow: None,
             flip_h: false,
             flip_v: false,
@@ -2437,6 +2438,30 @@ mod tests {
             d.add_text();
             assert!(is_text(d.slide.objects.last().unwrap()), "text in front");
         }
+    }
+
+    #[test]
+    fn a_shapes_own_outline_is_copied_and_comes_back_with_undo() {
+        use sp_model::{Outline, OutlinePath, OutlineStep, PathFill};
+        let mut d = draft();
+        d.add_shape(sp_model::Shape::Arrow);
+        let steps = vec![OutlineStep::Move([0.0, 0.0]), OutlineStep::Line([1.5, 0.5]), OutlineStep::Close];
+        let outline = Outline::new(vec![OutlinePath { steps, fill: PathFill::Own, line: true }]);
+        assert!(outline.is_some());
+        d.selected_object_mut().unwrap().outline = outline.clone();
+        let outlined = |d: &EditDraft| d.slide.objects.iter().filter(|o| o.outline == outline).count();
+        d.paste(&d.copied(&Theme::builtin()));
+        assert_eq!(outlined(&d), 2);
+        d.undo();
+        assert_eq!(outlined(&d), 1);
+        assert!(d.redo());
+        assert_eq!(outlined(&d), 2);
+        // (Undo took the copy away, and with it what was selected.)
+        d.select_only(d.slide.objects.last().map(|o| o.id));
+        assert!(d.delete_selected());
+        assert_eq!(outlined(&d), 1);
+        d.undo();
+        assert_eq!(outlined(&d), 2);
     }
 
     /// The owner's hand-off (27 November, prototype 7816712): a new picture or video goes just

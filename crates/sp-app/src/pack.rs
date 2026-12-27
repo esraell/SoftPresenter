@@ -2190,6 +2190,11 @@ mod tests {
             4,
             3,
         ));
+        let drawn = r#"{"id":"00000000-0000-0000-0000-000000000001","name":"Tag","kind":"shape","shape":"arrow",
+            "outline":{"paths":[{"path":"M0 0L1.5 0.5L0 1Z"}]}}"#;
+        let drawn: sp_model::Object = serde_json::from_str(drawn).unwrap();
+        assert!(drawn.outline.is_some());
+        song.groups[0].slides[0].objects.push(drawn);
         let export = Export {
             songs: vec![song.clone()],
             themes: Vec::new(),

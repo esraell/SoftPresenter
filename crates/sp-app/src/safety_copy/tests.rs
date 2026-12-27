@@ -1118,6 +1118,7 @@ fn all_filled() -> Vec<(&'static str, Value)> {
         {"id": id(1), "name": "Photo", "kind": "image", "file": "speaker.jpg", "mask": "rounded",
             "corner": 0.25, "value_links": {"picture": "speaker.photo", "show_when": "speaker.name"}},
         {"id": id(2), "name": "Bar", "kind": "shape", "shape": "rounded_rect", "corner": 0.5,
+            "outline": {"paths": [{"path": "M0 0L1 0.5L0 1Z", "fill": "darker"}]},
             "value_links": {"fill": {"value": "fund.raised", "out_of": "fund.goal"}}},
         {"id": id(3), "name": "Phone", "kind": "mirror", "sound": true},
         {"id": id(4), "name": "Camera", "kind": "ndi", "source": "PC (Camera)", "sound": true},

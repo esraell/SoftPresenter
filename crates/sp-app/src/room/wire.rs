@@ -601,7 +601,8 @@ fn rewrite_object_files(objects: &mut [Object], mut f: impl FnMut(&mut String)) 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use sp_model::{Build, BuildClock, BuildEffect, Rgba, Role, Shape, ThemeVersion, TransitionKind};
+    use sp_model::{Build, BuildClock, BuildEffect, Outline, OutlinePath, OutlineStep, PathFill};
+    use sp_model::{Rgba, Role, Shape, ThemeVersion, TransitionKind};
     use sp_render::{Fonts, Layers, Picture, ProcessorPainter};
 
     pub(crate) fn song_slide(words: &str) -> Slide {
@@ -669,7 +670,12 @@ pub(crate) mod tests {
 
     #[test]
     fn frame_and_overlay_round_trip() {
-        let frame = frame();
+        let mut frame = frame();
+        let mut tag = Object::shape(Shape::Arrow);
+        let steps = vec![OutlineStep::Move([0.0, 0.0]), OutlineStep::Line([1.5, 0.5]), OutlineStep::Close];
+        tag.outline = Outline::new(vec![OutlinePath { steps, fill: PathFill::Darker, line: true }]);
+        assert!(tag.outline.is_some());
+        Arc::make_mut(frame.slide.as_mut().unwrap()).objects.push(tag);
         let mut timer = Timer::new("Service starts".to_owned());
         let now = std::time::Instant::now();
         timer.start(now);
