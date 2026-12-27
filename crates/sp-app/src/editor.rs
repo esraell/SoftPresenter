@@ -152,23 +152,23 @@ fn is_text(object: &Object) -> bool {
     matches!(object.kind, ObjectKind::Text { .. }) && !object.is_linked_text()
 }
 
-/// The topmost object under a point, in slide units, or where there is none, the topmost within
-/// `reach` of it. A line, or anything else no thicker than that, is under the point when it is
-/// within reach: it is hard to hit, and mostly lies over a box or a picture as large as the slide.
+/// The topmost object under a point, in slide units. A line, or anything else no thicker than
+/// `reach`, is under the point when it is that near: it is hard to hit, and mostly lies over a box
+/// or a picture as large as the slide.
 pub fn object_at(slide: &Slide, theme: &Theme, point: (f32, f32), reach: f32) -> Option<Uuid> {
-    let hit = |near: f32| {
-        // Clicks pass through objects that are hidden or locked to whatever is behind them.
-        let there = slide.objects.iter().rev().filter(|o| !o.hidden && !o.locked);
-        there
-            .map(|o| {
-                let frame = object_frame(slide, o, theme);
-                let line = o.stroke.map_or(0.0, |line| line.width / 2.0);
-                (o, grown(frame, if frame.w.min(frame.h) <= reach { reach + line } else { near }))
-            })
-            .find(|(o, frame)| contains(*frame, o.rotation, point))
-            .map(|(o, _)| o.id)
-    };
-    hit(0.0).or_else(|| hit(reach))
+    // Clicks pass through objects that are hidden or locked to whatever is behind them.
+    slide
+        .objects
+        .iter()
+        .rev()
+        .filter(|o| !o.hidden && !o.locked)
+        .find(|o| {
+            let frame = object_frame(slide, o, theme);
+            let line = o.stroke.map_or(0.0, |line| line.width / 2.0);
+            let near = if frame.w.min(frame.h) <= reach { reach + line } else { 0.0 };
+            contains(grown(frame, near), o.rotation, point)
+        })
+        .map(|o| o.id)
 }
 
 /// A frame larger by this much on every side.
@@ -1858,7 +1858,6 @@ impl EditDraft {
                 return;
             }
         }
-        // (A handle is there to be caught, an object also to be clicked beside.)
         let hit = object_at(&self.slide, theme, point, handle_reach / 2.0);
         // A press on empty slide starts dragging out a rectangle. With Shift or Command held
         // what is already selected is kept, and the rectangle adds to it.
@@ -2629,9 +2628,8 @@ mod tests {
         d.slide.objects.insert(0, behind);
         assert_eq!(object_at(&d.slide, &theme, (600.0, 1006.0), 5.0), Some(id));
         assert_eq!(object_at(&d.slide, &theme, (600.0, 1012.0), 5.0), Some(box_id));
-        // Anything else, only where nothing is under the pointer.
-        assert_eq!(object_at(&d.slide, &theme, (500.0, 897.0), 5.0), Some(box_id));
-        assert_eq!(object_at(&d.slide, &theme, (500.0, 897.0), 0.0), None);
+        // Beside a box there is nothing: a selection may be dragged out from there.
+        assert_eq!(object_at(&d.slide, &theme, (500.0, 897.0), 5.0), None);
         d.slide.objects.reverse();
         assert_eq!(object_at(&d.slide, &theme, (600.0, 1000.0), 5.0), Some(box_id));
         d.slide.objects.reverse();
