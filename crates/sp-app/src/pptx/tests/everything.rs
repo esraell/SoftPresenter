@@ -240,7 +240,7 @@ fn chart(kind: &str, tag: &str) -> String {
         )
     };
     let series = format!(
-        "<c:ser><c:idx val=\"0\"/><c:order val=\"0\"/><c:tx><c:strRef><c:f>S!$B$1</c:f><c:strCache><c:ptCount val=\"1\"/><c:pt idx=\"0\"><c:v>{tag}Series</c:v></c:pt></c:strCache></c:strRef></c:tx>\
+        "<c:ser><c:idx val=\"0\"/><c:order val=\"0\"/><c:tx><c:strRef><c:f>S!$B$1</c:f><c:strCache><c:ptCount val=\"1\"/><c:pt idx=\"0\"><c:v>{tag}Series</c:v></c:pt></c:strCache></c:strRef></c:tx><c:dLbls><c:showVal val=\"1\"/></c:dLbls>\
          <c:cat><c:strRef><c:f>S!$A$2:$A$3</c:f><c:strCache><c:ptCount val=\"2\"/><c:pt idx=\"0\"><c:v>{tag}CatOne</c:v></c:pt><c:pt idx=\"1\"><c:v>{tag}CatTwo</c:v></c:pt></c:strCache></c:strRef></c:cat>\
          <c:val><c:numRef><c:f>S!$B$2:$B$3</c:f><c:numCache><c:formatCode>General</c:formatCode><c:ptCount val=\"2\"/><c:pt idx=\"0\"><c:v>731</c:v></c:pt><c:pt idx=\"1\"><c:v>942</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser>"
     );
@@ -265,9 +265,16 @@ fn chart(kind: &str, tag: &str) -> String {
         String::new()
     };
     format!(
-        "<c:chartSpace xmlns:c=\"{CHART}\" {FULL_NS}><c:chart>{}<c:autoTitleDeleted val=\"0\"/><c:plotArea><c:layout/><c:{kind}>{before}{series}{after}</c:{kind}>{axes}</c:plotArea><c:plotVisOnly val=\"1\"/></c:chart></c:chartSpace>",
+        "<c:chartSpace xmlns:c=\"{CHART}\" {FULL_NS}><c:chart>{}<c:autoTitleDeleted val=\"0\"/><c:plotArea><c:layout/><c:{kind}>{before}{series}{after}</c:{kind}>{axes}</c:plotArea><c:legend><c:legendPos val=\"r\"/></c:legend><c:plotVisOnly val=\"1\"/></c:chart></c:chartSpace>",
         title(&format!("{tag}Title"))
     )
+}
+
+/// Whether the bars of the made-up chart are as high as its numbers say.
+fn as_high_as_731_and_942(seen: &Seen) -> bool {
+    let bars = seen.slide.objects.iter().filter(|o| o.name.starts_with("Chart, BarSeries, "));
+    let high: Vec<f32> = bars.filter_map(|o| Some(o.frame?.h)).collect();
+    matches!(high[..], [one, two] if one > 50.0 && (one / two - 731.0 / 942.0).abs() < 0.01)
 }
 
 const DIAGRAM: &str = "http://schemas.openxmlformats.org/drawingml/2006/diagram";
@@ -524,15 +531,17 @@ fn left_out() -> Vec<Case> {
             let (across, down, below) = (size("CellAcross"), size("CellDown"), size("CellBelow"));
             wrong_unless(near(across.0, 2.0 * below.0) && near(down.1, 2.0 * below.1), "the merged cells aren't as large")
         }),
-        Case::new("A3a", "bar chart", &["BarTitle", "BarSeries", "BarCatOne", "BarCatTwo", "BarAxis", "731"], chart_frame("rId2"), Came::Marked)
-            .links(&[("rId2", "chart", "../charts/chart1.xml")]),
-        Case::new("A3b", "line chart", &["LineTitle", "LineSeries", "LineCatOne", "LineCatTwo", "LineAxis", "731"], chart_frame("rId2"), Came::Marked)
-            .links(&[("rId2", "chart", "../charts/chart2.xml")]),
+        Case::new("A3a", "bar chart", &["BarTitle", "BarSeries", "BarCatOne", "BarCatTwo", "BarAxis", "731"], chart_frame("rId2"), Came::In)
+            .links(&[("rId2", "chart", "../charts/chart1.xml")])
+            .look(|seen| wrong_unless(as_high_as_731_and_942(seen), "the bars aren't as high as their numbers")),
+        Case::new("A3b", "line chart", &["LineTitle", "LineSeries", "LineCatOne", "LineCatTwo", "LineAxis", "731"], chart_frame("rId2"), Came::In)
+            .links(&[("rId2", "chart", "../charts/chart2.xml")])
+            .look(|seen| lost_unless(seen.slide.objects.iter().any(|o| o.name == "Chart, LineSeries"), "the line")),
         Case::new("A3c", "pie chart", &["PieTitle", "PieCatOne", "PieCatTwo", "731"], chart_frame("rId2"), Came::Marked)
             .links(&[("rId2", "chart", "../charts/chart3.xml")]),
-        Case::new("A3d", "chart with a picture kept", &[], choice("c14", &chart_frame("rId2"), &picture(23, "rId3", "", &form("rect"))), Came::Marked)
+        Case::new("A3d", "chart with a picture kept", &["BarTitle", "BarCatOne"], choice("c14", &chart_frame("rId2"), &picture(23, "rId3", "", &form("rect"))), Came::In)
             .links(&[("rId2", "chart", "../charts/chart1.xml"), ("rId3", "image", "../media/green.png")])
-            .look(|seen| lost_unless(seen.pictures().iter().any(|(_, c)| *c == GREEN), "the kept picture")),
+            .look(|seen| wrong_unless(as_high_as_731_and_942(seen) && seen.pictures().is_empty(), "drawn, with no picture")),
         Case::new(
             "A4a",
             "shape drawn by hand (custGeom)",
@@ -1631,10 +1640,7 @@ fn files_table() -> Vec<Line> {
 #[rustfmt::skip]
 const SAID: &[(&str, &str)] = &[
     ("A1b", "a diagram came in as its words only"),
-    ("A3a", "a chart couldn't come in"),
-    ("A3b", "a chart couldn't come in"),
-    ("A3c", "a chart couldn't come in"),
-    ("A3d", "a chart came in as its picture"),
+    ("A3c", "a chart couldn't come in, some words couldn't come in"),
     ("A4b", "a shape couldn't be drawn"),
     ("A4d", "a shape couldn't be drawn"),
     ("A4e", "a shape couldn't be drawn"),

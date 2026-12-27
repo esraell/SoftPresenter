@@ -1,0 +1,566 @@
+//! Charts: what they come in as, that nothing in one is lost unsaid, and how much work a file can
+//! make of them.
+
+use super::*;
+use crate::pptx::charts::FILLED;
+
+const C: &str = "xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" \
+    xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" \
+    xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"";
+
+const CATEGORY_AXIS: &str =
+    "<c:catAx><c:axId val=\"1\"/><c:delete val=\"0\"/><c:axPos val=\"b\"/><c:crossAx val=\"2\"/></c:catAx>";
+const VALUE_AXIS: &str = "<c:valAx><c:axId val=\"2\"/><c:delete val=\"0\"/><c:axPos val=\"l\"/><c:majorGridlines/><c:crossAx val=\"1\"/><c:crossBetween val=\"between\"/></c:valAx>";
+const LEGEND: &str = "<c:legend><c:legendPos val=\"b\"/></c:legend>";
+
+fn points(values: &[&str]) -> String {
+    let all: String =
+        values.iter().enumerate().map(|(n, v)| format!("<c:pt idx=\"{n}\"><c:v>{v}</c:v></c:pt>")).collect();
+    format!("<c:ptCount val=\"{}\"/>{all}", values.len())
+}
+
+/// A series: its name, the names under its numbers, and the numbers.
+fn series(n: usize, name: &str, names: &[&str], values: &[&str], more: &str) -> String {
+    format!(
+        "<c:ser><c:idx val=\"{n}\"/><c:order val=\"{n}\"/><c:tx><c:strRef><c:strCache>{}</c:strCache></c:strRef></c:tx>{more}\
+         <c:cat><c:strRef><c:strCache>{}</c:strCache></c:strRef></c:cat><c:val><c:numRef><c:numCache>{}</c:numCache></c:numRef></c:val></c:ser>",
+        points(&[name]),
+        points(names),
+        points(values)
+    )
+}
+
+fn bars(grouping: &str, series: &str) -> String {
+    format!(
+        "<c:barChart><c:barDir val=\"col\"/><c:grouping val=\"{grouping}\"/><c:varyColors val=\"0\"/>{series}\
+         <c:gapWidth val=\"100\"/><c:axId val=\"1\"/><c:axId val=\"2\"/></c:barChart>"
+    )
+}
+
+/// A chart's part, from what its plot holds and what comes before and after that.
+fn space(before: &str, plot: &str, after: &str) -> String {
+    format!(
+        "<c:chartSpace {C}><c:chart>{before}<c:plotArea><c:layout/>{plot}</c:plotArea>{after}</c:chart></c:chartSpace>"
+    )
+}
+
+fn graphic(link: &str) -> String {
+    format!(
+        "<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id=\"5\" name=\"Chart 4\"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>\
+         <p:xfrm><a:off x=\"500000\" y=\"500000\"/><a:ext cx=\"8000000\" cy=\"4000000\"/></p:xfrm>\
+         <a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/chart\"><c:chart {C} r:id=\"{link}\"/></a:graphicData></a:graphic></p:graphicFrame>"
+    )
+}
+
+fn chart_deck(frames: usize, parts: Vec<(String, Vec<u8>)>) -> Vec<u8> {
+    let shapes = graphic("rId9").repeat(frames);
+    frame(&[(String::new(), slide("", "", &shapes), vec![("rId9", "chart", "../charts/chart1.xml")])], parts)
+}
+
+fn deck_of(chart: &str) -> Vec<u8> {
+    chart_deck(1, vec![part("ppt/charts/chart1.xml", chart)])
+}
+
+/// The slide of a chart, and what it says is to be checked.
+fn drawn(chart: &str) -> (Slide, Vec<String>) {
+    let mut read = read(&deck_of(chart), "Deck.pptx", 300, &mut numbered_saver(), &on).unwrap();
+    (read.slides.remove(0), read.check.pop().map(|(_, why)| why).unwrap_or_default())
+}
+
+fn named<'a>(slide: &'a Slide, start: &str) -> Vec<(&'a str, SlideRect, &'a Object)> {
+    let all = slide.objects.iter().filter(|o| o.name.starts_with(start) && !matches!(o.kind, ObjectKind::Text { .. }));
+    all.map(|o| (o.name.as_str(), o.frame.unwrap(), o)).collect()
+}
+
+fn close(a: f32, b: f32) -> bool {
+    (a - b).abs() < 0.5
+}
+
+#[test]
+fn a_column_chart_comes_in_as_bars_as_high_as_its_numbers_with_all_its_words() {
+    let two = series(0, "Giving", &["January", "February", "March"], &["100", "50", "25"], "")
+        + &series(1, "Budget", &["January", "February", "March"], &["80", "80", "80"], "");
+    let title = "<c:title><c:tx><c:rich><a:p><a:r><a:t>Giving 2025</a:t></a:r></a:p></c:rich></c:tx></c:title>";
+    let (slide, check) = drawn(&space(title, &(bars("clustered", &two) + CATEGORY_AXIS + VALUE_AXIS), LEGEND));
+    assert!(check.is_empty(), "{check:?}");
+    let words = words_on(&slide);
+    for word in ["Giving 2025", "Giving", "Budget", "January", "February", "March", "0", "120"] {
+        assert!(words.contains(&word), "{word} in {words:?}");
+    }
+    let giving = named(&slide, "Chart, Giving, ");
+    assert_eq!(
+        giving.iter().map(|(name, ..)| *name).collect::<Vec<_>>(),
+        ["Chart, Giving, January", "Chart, Giving, February", "Chart, Giving, March"]
+    );
+    let high: Vec<f32> = giving.iter().map(|(_, at, _)| at.h).collect();
+    assert!(close(high[0], high[1] * 2.0) && close(high[1], high[2] * 2.0), "{high:?}");
+    assert!(giving.windows(2).all(|two| close(two[0].1.y + two[0].1.h, two[1].1.y + two[1].1.h)), "one foot");
+    // Two bars and as much room as one between the months.
+    let budget = named(&slide, "Chart, Budget, ");
+    assert!(close(budget[0].1.x, giving[0].1.x + giving[0].1.w), "side by side");
+    assert!(close(giving[1].1.x - giving[0].1.x, giving[0].1.w * 3.0), "room between");
+    // The first colour is the theme's; the second has none there, and is another.
+    assert_eq!(giving[0].2.fill, Some(Rgba::rgb(0x4F, 0x81, 0xBD)));
+    assert_ne!(budget[0].2.fill, giving[0].2.fill);
+    for object in &slide.objects[1..] {
+        let at = object.frame.unwrap();
+        assert!(at.x > 100.0 && at.x + at.w < 1800.0 && at.y > 100.0 && at.y + at.h < 950.0, "{}: {at:?}", object.name);
+    }
+}
+
+#[test]
+fn stacked_bars_stand_on_each_other_and_those_below_zero_hang() {
+    let names = ["A", "B"];
+    let three = series(0, "One", &names, &["10", "-10"], "")
+        + &series(1, "Two", &names, &["30", "20"], "")
+        + &series(2, "Three", &names, &["60", "-30"], "");
+    let plot = |grouping| drawn(&space("", &(bars(grouping, &three) + CATEGORY_AXIS + VALUE_AXIS), LEGEND)).0;
+    let slide = plot("stacked");
+    let at = |name: &str| named(&slide, name)[0].1;
+    let (one, two, three_a) = (at("Chart, One, A"), at("Chart, Two, A"), at("Chart, Three, A"));
+    assert!(close(two.y + two.h, one.y) && close(three_a.y + three_a.h, two.y), "on each other");
+    assert!(close(two.h, one.h * 3.0) && close(one.x, two.x) && close(one.w, three_a.w));
+    let (below, over, under) = (at("Chart, One, B"), at("Chart, Two, B"), at("Chart, Three, B"));
+    assert!(close(below.y, one.y + one.h) && close(over.y + over.h, below.y) && close(under.y, below.y + below.h));
+
+    let slide = plot("percentStacked");
+    let at = |name: &str| named(&slide, name)[0].1;
+    let whole = at("Chart, One, A").h + at("Chart, Two, A").h + at("Chart, Three, A").h;
+    assert!(close(at("Chart, Three, A").h, whole * 0.6));
+    assert!(words_on(&slide).contains(&"100%"), "{:?}", words_on(&slide));
+}
+
+#[test]
+fn lying_bars_run_to_the_right_with_the_first_at_the_bottom() {
+    let plot =
+        bars("clustered", &series(0, "Sales", &["First", "Second"], &["10", "5"], "")).replace("\"col\"", "\"bar\"");
+    let (slide, check) = drawn(&space("", &(plot + CATEGORY_AXIS + VALUE_AXIS), ""));
+    assert!(check.is_empty(), "{check:?}");
+    let all = named(&slide, "Chart, Sales, ");
+    assert!(close(all[0].1.w, all[1].1.w * 2.0) && close(all[0].1.x, all[1].1.x) && all[0].1.y > all[1].1.y);
+}
+
+fn line_plot(series: &str) -> String {
+    format!(
+        "<c:lineChart><c:grouping val=\"standard\"/>{series}<c:marker val=\"1\"/><c:axId val=\"1\"/><c:axId val=\"2\"/></c:lineChart>{CATEGORY_AXIS}{VALUE_AXIS}"
+    )
+}
+
+#[test]
+fn a_line_chart_comes_in_as_lines_that_join_with_a_gap_where_a_number_is_missing() {
+    let circles = "<c:marker><c:symbol val=\"circle\"/></c:marker>";
+    let one = series(0, "Visits", &["a", "b", "c", "d", "e"], &["1", "2", "#N/A", "4", "NaN"], circles);
+    let (slide, check) = drawn(&space("", &line_plot(&one), ""));
+    assert!(check.is_empty(), "{check:?}");
+    let all = named(&slide, "Chart, Visits");
+    let pieces = all.iter().filter(|(.., o)| matches!(o.kind, ObjectKind::Shape { shape: Shape::RoundedRect, .. }));
+    assert_eq!(pieces.count(), 1, "from a to b only");
+    let marks: Vec<_> =
+        all.iter().filter(|(.., o)| matches!(o.kind, ObjectKind::Shape { shape: Shape::Ellipse, .. })).collect();
+    assert_eq!(
+        marks.iter().map(|(name, ..)| *name).collect::<Vec<_>>(),
+        ["Chart, Visits, a", "Chart, Visits, b", "Chart, Visits, d"]
+    );
+    let three = series(0, "Visits", &["a", "b", "c"], &["1", "3", "2"], "");
+    let (slide, _) = drawn(&space("", &line_plot(&three), ""));
+    let all = named(&slide, "Chart, Visits");
+    let ends = |(_, at, o): &(&str, SlideRect, &Object)| {
+        let (sin, cos) = o.rotation.to_radians().sin_cos();
+        let (x, y, half) = (at.x + at.w / 2.0, at.y + at.h / 2.0, (at.w - at.h) / 2.0);
+        [(x - cos * half, y - sin * half), (x + cos * half, y + sin * half)]
+    };
+    let lines: Vec<_> =
+        all.iter().filter(|(.., o)| matches!(o.kind, ObjectKind::Shape { shape: Shape::RoundedRect, .. })).collect();
+    assert_eq!(lines.len(), 2);
+    let (first, second) = (ends(lines[0]), ends(lines[1]));
+    assert!(close(first[1].0, second[0].0) && close(first[1].1, second[0].1), "{first:?} {second:?}");
+    assert!(first[1].1 < first[0].1, "up");
+}
+
+#[test]
+fn columns_and_a_line_on_an_axis_of_its_own_share_a_plot() {
+    let names = ["Jan", "Feb"];
+    let line = format!(
+        "<c:lineChart><c:grouping val=\"standard\"/>{}<c:axId val=\"3\"/><c:axId val=\"4\"/></c:lineChart>",
+        series(1, "People", &names, &["1000", "2000"], "")
+    );
+    let axes = "<c:catAx><c:axId val=\"3\"/><c:delete val=\"1\"/><c:axPos val=\"b\"/><c:crossAx val=\"4\"/></c:catAx>\
+        <c:valAx><c:axId val=\"4\"/><c:delete val=\"0\"/><c:axPos val=\"r\"/><c:crossAx val=\"3\"/><c:crosses val=\"max\"/></c:valAx>";
+    let plot =
+        bars("clustered", &series(0, "Giving", &names, &["5", "9"], "")) + &line + CATEGORY_AXIS + VALUE_AXIS + axes;
+    let (slide, check) = drawn(&space("", &plot, LEGEND));
+    assert!(check.is_empty(), "{check:?}");
+    let word =
+        |word: &str| slide.objects.iter().find(|o| matches!(&o.kind, ObjectKind::Text { text, .. } if text == word));
+    let (left, right) = (word("8").unwrap().frame.unwrap(), word("2000").unwrap().frame.unwrap());
+    let bar = named(&slide, "Chart, Giving, Feb")[0].1;
+    assert!(left.x + left.w < bar.x && right.x > bar.x + bar.w, "each on its side");
+    assert_eq!(slide.objects.iter().filter(|o| o.name == "Chart, axis, Jan").count(), 1);
+}
+
+#[test]
+fn a_scatter_chart_puts_its_marks_where_both_numbers_say() {
+    let numbers = |name: &str, values: &[&str]| {
+        format!("<c:{name}><c:numRef><c:numCache>{}</c:numCache></c:numRef></c:{name}>", points(values))
+    };
+    let plot = format!(
+        "<c:scatterChart><c:scatterStyle val=\"marker\"/><c:ser><c:idx val=\"0\"/><c:order val=\"0\"/><c:marker><c:symbol val=\"square\"/></c:marker>{}{}</c:ser>\
+         <c:axId val=\"1\"/><c:axId val=\"2\"/></c:scatterChart><c:valAx><c:axId val=\"1\"/><c:axPos val=\"b\"/><c:crossAx val=\"2\"/></c:valAx>{VALUE_AXIS}",
+        numbers("xVal", &["0", "10", "40"]),
+        numbers("yVal", &["0", "10", "10"])
+    );
+    let (slide, check) = drawn(&space("", &plot, ""));
+    assert!(check.is_empty(), "{check:?}");
+    let all: Vec<SlideRect> = named(&slide, "Chart, Series 1").iter().map(|(_, at, _)| *at).collect();
+    assert_eq!(all.len(), 3);
+    assert!(close((all[2].x - all[0].x) / 4.0, all[1].x - all[0].x) && close(all[1].y, all[2].y));
+    assert!(all[0].y > all[1].y);
+}
+
+#[test]
+fn labels_say_the_number_the_way_its_format_does_and_words_typed_in_one_come_too() {
+    let labels = "<c:dLbls><c:dLbl><c:idx val=\"1\"/><c:tx><c:rich><a:p><a:fld type=\"VALUE\"><a:t>[VALUE]</a:t></a:fld><a:r><a:t> gifts</a:t></a:r></a:p></c:rich></c:tx><c:showVal val=\"1\"/></c:dLbl>\
+        <c:dLbl><c:idx val=\"2\"/><c:delete val=\"1\"/></c:dLbl><c:numFmt formatCode=\"&quot;$&quot;#,##0\" sourceLinked=\"0\"/><c:showVal val=\"1\"/></c:dLbls>";
+    let one = series(0, "Giving", &["a", "b", "c"], &["1234.5", "2000", "3000"], labels);
+    let (slide, check) = drawn(&space("", &(bars("clustered", &one) + CATEGORY_AXIS + VALUE_AXIS), ""));
+    assert!(check.is_empty(), "{check:?}");
+    let words = words_on(&slide);
+    assert!(words.contains(&"$1,235") && words.contains(&"$2,000 gifts"), "{words:?}");
+    assert!(!words.contains(&"$3,000"), "{words:?}");
+    // It stands on its bar.
+    let label = slide.objects.iter().find(|o| words_of(o) == Some("$1,235")).unwrap().frame.unwrap();
+    let bar = named(&slide, "Chart, Giving, a")[0].1;
+    assert!(label.y + label.h <= bar.y + 0.5 && close(label.x + label.w / 2.0, bar.x + bar.w / 2.0));
+}
+
+fn words_of(object: &Object) -> Option<&str> {
+    if let ObjectKind::Text { text, .. } = &object.kind { Some(text) } else { None }
+}
+
+#[test]
+fn a_charts_looks_are_its_own_then_the_themes_in_turn() {
+    let red = "<c:spPr><a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill></c:spPr>";
+    let blue =
+        "<c:dPt><c:idx val=\"1\"/><c:spPr><a:solidFill><a:srgbClr val=\"0000FF\"/></a:solidFill></c:spPr></c:dPt>";
+    let none = "<c:spPr><a:noFill/></c:spPr>";
+    let names = ["a", "b"];
+    let all = series(0, "Red", &names, &["1", "2"], &(red.to_owned() + blue))
+        + &series(1, "Unseen", &names, &["1", "2"], none)
+        + &series(6, "Seventh", &names, &["1", "2"], "");
+    let words = "<c:txPr><a:bodyPr/><a:p><a:pPr><a:defRPr sz=\"2000\" b=\"1\"><a:solidFill><a:srgbClr val=\"00FF00\"/></a:solidFill></a:defRPr></a:pPr></a:p></c:txPr>";
+    let axis = CATEGORY_AXIS.replace("<c:crossAx", &format!("{words}<c:crossAx"));
+    let (slide, _) = drawn(&space("", &(bars("clustered", &all) + &axis + VALUE_AXIS), LEGEND));
+    let fills = |name: &str| named(&slide, name).iter().map(|(.., o)| o.fill.unwrap()).collect::<Vec<_>>();
+    assert_eq!(fills("Chart, Red, "), [Rgba::rgb(255, 0, 0), Rgba::rgb(0, 0, 255)]);
+    assert!(named(&slide, "Chart, Unseen, ").is_empty(), "bars with no fill hold others up");
+    let seventh = fills("Chart, Seventh, ")[0];
+    assert!(seventh.b < 0xBD && seventh.b > seventh.r, "a darker first colour: {seventh:?}");
+    let a = slide.objects.iter().find(|o| words_of(o) == Some("a")).unwrap();
+    let (_, style) = text_of(a);
+    assert_eq!((style.fill, style.weight), (Some(Rgba::rgb(0, 255, 0)), Some(700)));
+    // (20 points are 1/36 of this slide's width.)
+    assert!(close(style.size.unwrap(), 20.0 * 12_700.0 * 1920.0 / 9_144_000.0), "{:?}", style.size);
+}
+
+#[test]
+fn a_single_series_names_the_chart_unless_the_file_says_not() {
+    let plot = bars("clustered", &series(0, "Attendance", &["a"], &["1"], "")) + CATEGORY_AXIS + VALUE_AXIS;
+    let title = |before: &str| words_on(&drawn(&space(before, &plot, "")).0).contains(&"Attendance");
+    assert!(title("<c:title/><c:autoTitleDeleted val=\"0\"/>"));
+    assert!(title("<c:autoTitleDeleted val=\"0\"/>"));
+    assert!(!title("<c:autoTitleDeleted val=\"1\"/>"));
+}
+
+#[test]
+fn a_chart_of_a_kind_not_drawn_leaves_nothing_half_done_and_says_so() {
+    let pie = format!("<c:pieChart>{}</c:pieChart>", series(0, "Budget", &["Missions", "Rent"], &["3", "1"], ""));
+    let radar = format!("<c:radarChart>{}</c:radarChart>", series(0, "Budget", &["Missions"], &["3"], ""));
+    for plot in [pie, radar] {
+        let (slide, check) = drawn(&space("", &plot, LEGEND));
+        assert_eq!(slide.objects.len(), 1, "only the background: {:?}", slide.objects);
+        assert_eq!(check, ["a chart couldn't come in", "some words couldn't come in"]);
+    }
+}
+
+/// With an outline of its own form filled in some way, a pie is whole.
+#[test]
+fn a_pies_slices_are_its_shares_with_their_names_and_percents() {
+    FILLED.with(|filled| filled.set(true));
+    let labels = "<c:dLbls><c:showCatName val=\"1\"/><c:showPercent val=\"1\"/><c:separator>: </c:separator></c:dLbls>";
+    let pie = |kind: &str| {
+        let one = series(0, "Budget", &["Missions", "Rent"], &["3", "1"], labels);
+        drawn(&space("", &format!("<c:{kind}>{one}</c:{kind}>"), LEGEND))
+    };
+    for kind in ["pieChart", "pie3DChart", "doughnutChart"] {
+        let (slide, check) = pie(kind);
+        assert!(check.is_empty(), "{kind}: {check:?}");
+        let words = words_on(&slide);
+        assert!(words.contains(&"Missions: 75%") && words.contains(&"Rent: 25%"), "{words:?}");
+        let start = if kind == "doughnutChart" { "Chart, Budget, " } else { "Chart, " };
+        let size =
+            |name: &str| named(&slide, &format!("{start}{name}")).iter().map(|(_, at, _)| at.w * at.h).sum::<f32>();
+        let (three, one) = (size("Missions"), size("Rent"));
+        assert!((three / one - 3.0).abs() < 0.1, "{kind}: {three} {one}");
+    }
+    let area = format!(
+        "<c:areaChart><c:grouping val=\"standard\"/>{}<c:axId val=\"1\"/><c:axId val=\"2\"/></c:areaChart>{CATEGORY_AXIS}{VALUE_AXIS}",
+        series(0, "Growth", &["a", "b"], &["2", "4"], "")
+    );
+    let (slide, check) = drawn(&space("", &area, ""));
+    FILLED.with(|filled| filled.set(false));
+    assert!(check.is_empty() && !named(&slide, "Chart, Growth").is_empty(), "{check:?}");
+}
+
+#[test]
+fn a_chart_is_drawn_sooner_than_taken_as_the_picture_kept_of_it() {
+    let picture = "<p:pic><p:nvPicPr><p:cNvPr id=\"6\" name=\"Kept\"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed=\"rId3\"/></p:blipFill>\
+        <p:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"100\" cy=\"100\"/></a:xfrm></p:spPr></p:pic>";
+    let shapes = format!(
+        "<mc:AlternateContent><mc:Choice Requires=\"c14\">{}</mc:Choice><mc:Fallback>{picture}</mc:Fallback></mc:AlternateContent>",
+        graphic("rId9")
+    );
+    let read_with = |chart: &str| {
+        let links = vec![("rId9", "chart", "../charts/chart1.xml"), ("rId3", "image", "../media/a.png")];
+        let parts = vec![part("ppt/charts/chart1.xml", chart), ("ppt/media/a.png".to_owned(), picture_bytes())];
+        read(
+            &frame(&[(String::new(), slide("", "", &shapes), links)], parts),
+            "Deck.pptx",
+            9,
+            &mut numbered_saver(),
+            &on,
+        )
+        .unwrap()
+    };
+    let known = read_with(&space(
+        "",
+        &(bars("clustered", &series(0, "Us", &["a"], &["1"], "")) + CATEGORY_AXIS + VALUE_AXIS),
+        "",
+    ));
+    assert!(known.check.is_empty() && !named(&known.slides[0], "Chart, Us, a").is_empty(), "{:?}", known.check);
+    let too_many: Vec<&str> = vec!["7"; 700];
+    let many = bars("clustered", &series(0, "Us", &["a"], &too_many, "")) + CATEGORY_AXIS + VALUE_AXIS;
+    let many = read_with(&space("", &many, ""));
+    assert_eq!(many.check, [(1, vec!["a chart came in as its picture".to_owned()])]);
+    assert_eq!(many.slides[0].objects.len(), 2, "the background and the picture");
+}
+
+#[test]
+fn what_a_chart_has_beyond_what_is_drawn_marks_its_slide() {
+    let one = series(0, "Us", &["a", "b"], &["1", "2"], "");
+    let table = "<c:dTable><c:showKeys val=\"1\"/></c:dTable>";
+    let (_, check) = drawn(&space("", &(bars("clustered", &one) + CATEGORY_AXIS + VALUE_AXIS + table), ""));
+    assert_eq!(check, ["some words couldn't come in"]);
+    let trend =
+        series(0, "Us", &["a", "b"], &["1", "2"], "<c:trendline><c:trendlineType val=\"linear\"/></c:trendline>");
+    let (_, check) = drawn(&space("", &(bars("clustered", &trend) + CATEGORY_AXIS + VALUE_AXIS), ""));
+    assert_eq!(check, ["a shape couldn't be drawn"]);
+    // A name longer than any is cut, and that is said.
+    let long = "Q".repeat(1_000);
+    let long = series(0, "Us", &[&long], &["1"], "");
+    let (_, check) = drawn(&space("", &(bars("clustered", &long) + CATEGORY_AXIS + VALUE_AXIS), ""));
+    assert_eq!(check, ["some words couldn't come in"]);
+}
+
+#[test]
+fn many_names_are_turned_and_made_smaller_before_any_is_left_out() {
+    let names: Vec<String> = (1..=40).map(|n| format!("Sunday number {n}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let values: Vec<&str> = vec!["5"; 40];
+    let (slide, check) =
+        drawn(&space("", &(bars("clustered", &series(0, "Us", &names, &values, "")) + CATEGORY_AXIS + VALUE_AXIS), ""));
+    assert!(check.is_empty(), "{check:?}");
+    let shown: Vec<&Object> = slide.objects.iter().filter(|o| o.name.starts_with("Chart, axis, Sunday")).collect();
+    assert_eq!(shown.len(), 40);
+    assert!(shown.iter().all(|o| o.rotation < 0.0));
+    let names: Vec<String> = (1..=400).map(|n| format!("Day {n}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let values: Vec<&str> = vec!["5"; 400];
+    let (slide, check) =
+        drawn(&space("", &(bars("clustered", &series(0, "Us", &names, &values, "")) + CATEGORY_AXIS + VALUE_AXIS), ""));
+    assert!(check.is_empty(), "as the chart itself has no room for them: {check:?}");
+    let shown = slide.objects.iter().filter(|o| o.name.starts_with("Chart, axis, Day")).count();
+    assert!((40..200).contains(&shown), "{shown}");
+}
+
+#[test]
+fn turned_names_stay_in_the_room_the_file_leaves_under_the_plot() {
+    let names = ["Attendance at the first service", "Attendance at the second", "Attendance in the evening"];
+    let names: Vec<&str> = names.into_iter().cycle().take(12).collect();
+    let values: Vec<&str> = vec!["5"; 12];
+    let layout = "<c:layout><c:manualLayout><c:layoutTarget val=\"inner\"/><c:xMode val=\"edge\"/><c:yMode val=\"edge\"/>\
+        <c:x val=\"0.1\"/><c:y val=\"0.1\"/><c:w val=\"0.8\"/><c:h val=\"0.7\"/></c:manualLayout></c:layout>";
+    let chart = space("", &(bars("clustered", &series(0, "Us", &names, &values, "")) + CATEGORY_AXIS + VALUE_AXIS), "");
+    let (slide, check) = drawn(&chart.replace("<c:layout/>", layout));
+    assert!(check.is_empty(), "{check:?}");
+    let unit = 1920.0 / 9_144_000.0;
+    let (top, high) = (500_000.0 * unit, 4_000_000.0 * unit);
+    let turned: Vec<&Object> = slide.objects.iter().filter(|o| o.name.starts_with("Chart, axis, Att")).collect();
+    assert!(turned.len() == 12 && turned.iter().all(|o| o.rotation < 0.0));
+    for object in turned {
+        let (at, (sin, cos)) = (object.frame.unwrap(), object.rotation.to_radians().sin_cos());
+        let lowest = at.y + at.h / 2.0 + (at.w * sin.abs() + at.h * cos.abs()) / 2.0;
+        // (Below the chart itself by a line at most.)
+        assert!(lowest < top + high + at.h, "{lowest}");
+    }
+    let bar = named(&slide, "Chart, Us, ")[0].1;
+    assert!(close(bar.y + bar.h, top + high * 0.8), "the plot is where the file says");
+}
+
+// ---- files made to do harm ---------------------------------------------------------------
+
+#[test]
+fn numbers_no_chart_has_make_no_work_and_no_harm() {
+    let of = |cache: &str| {
+        let one = series(0, "Us", &["a", "b"], &["1", "2"], "");
+        let own = format!("<c:numCache>{}</c:numCache>", points(&["1", "2"]));
+        assert!(one.contains(&own));
+        space(
+            "",
+            &(bars("clustered", &one.replace(&own, &format!("<c:numCache>{cache}</c:numCache>")))
+                + CATEGORY_AXIS
+                + VALUE_AXIS),
+            "",
+        )
+    };
+    let pt = |at: &str, v: &str| format!("<c:pt idx=\"{at}\"><c:v>{v}</c:v></c:pt>");
+    let count = |n: &str| format!("<c:ptCount val=\"{n}\"/>");
+    // So many that they aren't drawn, or none at all.
+    for cache in [
+        count("1000000000") + &pt("0", "1"),
+        count("18446744073709551616") + &pt("0", "1") + &pt("18446744073709551615", "1"),
+        pt("4000000000", "1"),
+        pt("18446744073709551615", "1"),
+    ] {
+        let (_, now) = read_counted(&deck_of(&of(&cache)), MOST, &on);
+        assert!(now.objects < 100, "{cache}: {now:?}");
+    }
+    // Drawn, with nothing in it past the chart's own box.
+    for cache in [
+        count("2") + &pt("4000000000", "1") + &pt("0", "3"),
+        count("2") + &pt("0", "NaN") + &pt("1", "inf"),
+        count("2") + &pt("0", "1e999") + &pt("1", "-1e308"),
+        count("2") + &pt("0", "1e99") + &pt("1", "-1e99"),
+        count("2") + &pt("0", "0") + &pt("1", "0"),
+        count("2") + &pt("0", "1e-320") + &pt("1", "1e-320"),
+        count("-5") + &pt("0", "7") + &pt("-1", "7") + &pt("0", "8"),
+        String::new(),
+    ] {
+        let (slide, check) = drawn(&of(&cache));
+        assert!(slide.objects.len() > 5, "{cache}: {check:?}");
+        for object in &slide.objects[1..] {
+            let at = object.frame.unwrap();
+            assert!([at.x, at.y, at.w, at.h].iter().all(|v| v.is_finite()), "{cache}: {at:?}");
+            assert!(
+                at.x > 0.0 && at.x + at.w < 1920.0 && at.y > 0.0 && at.y + at.h < 1080.0,
+                "{cache}: {} {at:?}",
+                object.name
+            );
+        }
+    }
+}
+
+#[test]
+fn thousands_of_series_or_of_things_beside_them_are_not_drawn() {
+    let few = |plot: &str| {
+        let (_, now) = read_counted(&deck_of(&space("", plot, "")), MOST, &on);
+        assert!(now.objects <= 2 && now.runs <= 2 && now.text < 100_000, "{now:?}");
+    };
+    let one = series(0, "Us", &["a"], &["1"], "");
+    few(&(bars("clustered", &one.repeat(2_000)) + CATEGORY_AXIS + VALUE_AXIS));
+    few(&(bars("clustered", &one).repeat(2_000) + CATEGORY_AXIS + VALUE_AXIS));
+    few(&(bars("clustered", &one) + &CATEGORY_AXIS.repeat(5_000) + VALUE_AXIS));
+    // Each number is looked for among its series' own.
+    let values: Vec<&str> = vec!["1"; 500];
+    let beside = "<c:dPt/>".repeat(50_000);
+    few(&(bars("clustered", &series(0, "Us", &["a"], &values, &beside)) + CATEGORY_AXIS + VALUE_AXIS));
+}
+
+#[test]
+fn an_axis_asked_for_a_billion_steps_has_a_few() {
+    for asked in [
+        "<c:majorUnit val=\"0.000000001\"/>",
+        "<c:majorUnit val=\"-1\"/>",
+        "<c:majorUnit val=\"NaN\"/>",
+        "<c:scaling><c:min val=\"1e90\"/><c:max val=\"-1e90\"/></c:scaling>",
+        "<c:scaling><c:logBase val=\"1.0000001\"/></c:scaling>",
+        "<c:scaling><c:logBase val=\"2\"/><c:max val=\"1e90\"/></c:scaling>",
+    ] {
+        let axis = VALUE_AXIS.replace("<c:crossAx", &format!("{asked}<c:crossAx"));
+        let one = series(0, "Us", &["a", "b"], &["1", "50"], "");
+        let (slide, _) = drawn(&space("", &(bars("clustered", &one) + CATEGORY_AXIS + &axis), ""));
+        assert!((8..60).contains(&slide.objects.len()), "{asked}: {}", slide.objects.len());
+    }
+}
+
+#[test]
+fn letters_of_no_size_leave_everything_in_its_place() {
+    for size in ["NaN", "inf", "-1e300", "1e300", "0"] {
+        let look = format!("<a:pPr><a:defRPr sz=\"{size}\"/></a:pPr>");
+        let words = format!("<c:txPr><a:bodyPr/><a:p>{look}</a:p></c:txPr>");
+        let title = format!(
+            "<c:title><c:tx><c:rich><a:p>{look}<a:r><a:rPr sz=\"{size}\"/><a:t>Giving</a:t></a:r></a:p></c:rich></c:tx></c:title>"
+        );
+        let labels = format!("<c:dLbls>{words}<c:showVal val=\"1\"/></c:dLbls>");
+        let one = series(0, "Us", &["a", "b"], &["1", "2"], &labels);
+        let axes = (CATEGORY_AXIS.to_owned() + VALUE_AXIS).replace("<c:crossAx", &format!("{words}<c:crossAx"));
+        let legend = LEGEND.replace("</c:legend>", &format!("{words}</c:legend>"));
+        let (slide, _) = drawn(&space(&title, &(bars("clustered", &one) + &axes), &legend));
+        assert!(slide.objects.len() > 10, "{size}");
+        for object in &slide.objects {
+            let at = object.frame.unwrap();
+            assert!([at.x, at.y, at.w, at.h].iter().all(|v| v.is_finite()), "{size}: {} {at:?}", object.name);
+        }
+    }
+}
+
+#[test]
+fn a_chart_on_many_frames_is_counted_on_each() {
+    let chart = space(
+        "",
+        &(bars("clustered", &series(0, "Us", &["a", "b"], &["1", "2"], "")) + CATEGORY_AXIS + VALUE_AXIS),
+        "",
+    );
+    let of = |frames| chart_deck(frames, vec![part("ppt/charts/chart1.xml", &chart)]);
+    let amounts = |frames| read_counted(&of(frames), MOST, &on).1;
+    let (none, one, ten) = (amounts(0), amounts(1), amounts(10));
+    assert!(one.bytes - none.bytes > chart.len());
+    for amount in [|a: &Amounts| a.objects, |a: &Amounts| a.runs, |a: &Amounts| a.text] {
+        assert_eq!(amount(&ten) - amount(&none), 10 * (amount(&one) - amount(&none)), "{none:?} {one:?} {ten:?}");
+    }
+    assert!(ten.bytes - none.bytes > 10 * chart.len());
+    // Past what any deck holds, it is refused whole.
+    let most = Amounts { objects: ten.objects - 1, ..MOST };
+    assert!(read_counted(&of(10), most, &on).0.is_err());
+    let most = Amounts { bytes: ten.bytes - 1, ..MOST };
+    assert!(read_counted(&of(10), most, &on).0.is_err());
+}
+
+#[test]
+fn a_chart_drawn_upon_with_itself_is_read_once() {
+    let chart = space("", &(bars("clustered", &series(0, "Us", &["a"], &["1"], "")) + CATEGORY_AXIS + VALUE_AXIS), "")
+        .replace("</c:chartSpace>", "<c:userShapes r:id=\"rId1\"/></c:chartSpace>");
+    let words = text_shape("Note", "", &xfrm(0, 0, 100, 100), "<a:p><a:r><a:t>Typed on it</a:t></a:r></a:p>");
+    let upon = format!(
+        "<c:userShapes {C} {NS} xmlns:d=\"d\"><d:relSizeAnchor><d:from><d:x>0.5</d:x><d:y>0.5</d:y></d:from><d:to><d:x>0.75</d:x><d:y>0.75</d:y></d:to>{words}</d:relSizeAnchor>\
+         <d:relSizeAnchor><d:from><d:x>0</d:x><d:y>0</d:y></d:from><d:to><d:x>1</d:x><d:y>1</d:y></d:to><p:grpSp><p:grpSpPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"9\" cy=\"9\"/></a:xfrm></p:grpSpPr>{}</p:grpSp></d:relSizeAnchor></c:userShapes>",
+        graphic("rId2")
+    )
+    .replacen("xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"", "", 1)
+    .replacen("xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"", "", 1);
+    let deck = chart_deck(
+        1,
+        vec![
+            part("ppt/charts/chart1.xml", &chart),
+            rels("ppt/charts/chart1.xml", &[("rId1", "chartUserShapes", "../drawings/drawing1.xml")]),
+            part("ppt/drawings/drawing1.xml", &upon),
+            rels("ppt/drawings/drawing1.xml", &[("rId2", "chart", "../charts/chart1.xml")]),
+        ],
+    );
+    let read = read(&deck, "Deck.pptx", 9, &mut numbered_saver(), &on).unwrap();
+    let slide = &read.slides[0];
+    assert_eq!(named(slide, "Chart, Us, a").len(), 1);
+    let note = slide.objects.iter().find(|o| words_of(o) == Some("Typed on it")).unwrap().frame.unwrap();
+    // Half way over the chart, and a quarter of it wide.
+    let unit = 1920.0 / 9_144_000.0;
+    assert!(close(note.x, 4_500_000.0 * unit) && close(note.w, 2_000_000.0 * unit), "{note:?}");
+}

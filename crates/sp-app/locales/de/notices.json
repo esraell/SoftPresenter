@@ -242,6 +242,7 @@
   "notices.pptx.table_small": "einige Wörter einer Tabelle sind sehr klein geworden",
   "notices.pptx.kind.table": "eine Tabelle",
   "notices.pptx.kind.chart": "ein Diagramm",
+  "notices.pptx.chart_title": "Diagrammtitel",
   "notices.pptx.kind.diagram": "ein Schaubild",
   "notices.pptx.kind.embedded": "ein eingebettetes Objekt",
   "notices.pptx.kind.something": "etwas",

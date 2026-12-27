@@ -625,9 +625,12 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     cell's side are kept, and what a cell leaves unsaid comes from the table's style, the file's own
     or one PowerPoint has built in. A word wider than its column is made smaller until it fits, and
     so are words a little too large for their row; the slide is named if they come in at less than
-    half their size. A table of more than 10,000 cells is left out. A chart or embedded object is
-    drawn from the picture the file keeps for it if it keeps one (often beside the object), otherwise
-    left out; embedded sound
+    half their size. A table of more than 10,000 cells is left out. A chart of columns, bars,
+    lines or points is drawn from the numbers the file keeps for it: each bar, line, axis, title,
+    name and number is an object to edit (they no longer follow a spreadsheet, and a 3-D chart comes
+    in flat). A pie, doughnut, area or rarer chart, one with more than 600 numbers or an embedded
+    object is drawn from the picture the file keeps for it if it keeps one (often beside the object),
+    otherwise left out; embedded sound
     and video aren't brought in (a video's poster picture is). A box that mixes looks takes
     the look most of its letters have, and the words whose run differs (bold, italic,
     underline, strike-through, size, colour or typeface) keep their own as styled words. Every

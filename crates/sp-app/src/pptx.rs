@@ -16,12 +16,15 @@
 //! A diagram (SmartArt) is a list of words and a way to lay them out, and the file keeps the
 //! shapes it was last drawn as: those come in like the slide's own, or, without them, its words
 //! in one box. A table comes in as a box for each of its cells and its borders as lines
-//! ([`tables`]). What can't be mapped (charts, 3D, embedded video and OLE objects) is
+//! ([`tables`]), and a chart is drawn from the numbers its own part keeps ([`charts`]). What can't
+//! be mapped (the rarer charts, 3D, embedded video and OLE objects) is
 //! drawn from the picture the file carries for it, when it carries one (as a fallback beside the
 //! object, or a video's poster), and otherwise left out; either way the slide is marked to check.
 //! So that nothing is lost unsaid, whatever its kind, the letters each slide holds are counted
 //! apart from the reading of its shapes ([`count_words`]), and a slide some of whose letters
 //! didn't come in is marked too.
+
+mod charts;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -1534,6 +1537,9 @@ struct SlideCx<'a, 'p> {
     in_diagram: bool,
     /// Meanwhile, the colour of the words in its shapes, by the shape's id.
     diagram_words: HashMap<String, Rgba>,
+    /// The same for a chart, and what a chart's words start from.
+    in_chart: bool,
+    words_from: Option<Level>,
     /// What the group being read is filled with, for the shapes that take it.
     group_fill: Option<Fill>,
     /// What fills the slide's background, for the shapes filled with the same (`useBgFill`).
@@ -2350,6 +2356,10 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                 && child(content, "Fallback").is_some_and(|older| holds_table(older) || !holds_table(n))
         };
         let use_choice = choice.filter(|c| c.children().filter(Node::is_element).all(simple)).filter(|c| !equation(*c));
+        // A chart is drawn from its numbers sooner than taken as the picture kept of it.
+        if use_choice.is_none() && choice.is_some_and(|choice| self.chart_in(choice, parts, place)) {
+            return;
+        }
         match (use_choice, child(content, "Fallback")) {
             (Some(c), _) => self.shapes(c, parts, place, is_slide, depth + 1),
             (None, Some(f)) => {
@@ -2488,8 +2498,8 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         true
     }
 
-    /// A chart, table, diagram or embedded object: a table as its cells, a diagram as its drawing,
-    /// and what can't be read as its picture if the file keeps one.
+    /// A chart, table, diagram or embedded object: a table as its cells, a diagram as its drawing, a
+    /// chart from its numbers, and what can't be read as its picture if the file keeps one.
     fn frame(&mut self, frame: Node, parts: &Parts, place: Place, depth: usize) {
         let what = frame_kind(frame);
         let Some(boxed) = child(frame, "xfrm").and_then(box_of) else {
@@ -2501,6 +2511,13 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         }
         if what == "a diagram" && self.diagram(frame, boxed, parts, place, depth) {
             return;
+        }
+        let mut left_out = Letters::new();
+        if what == "a chart" {
+            match self.chart(frame, boxed, parts, place) {
+                Ok(()) => return,
+                Err(words) => left_out = words,
+            }
         }
         // (The picture kept of an embedded object. One in a table's cell isn't the table's.)
         let embed = frame
@@ -2515,7 +2532,12 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                 self.flag(&came_in_as_picture(what));
                 count_words(frame, -1, &mut self.letters);
             }
-            None => self.flag(&could_not_come_in(what)),
+            None => {
+                self.flag(&could_not_come_in(what));
+                for (letter, count) in left_out {
+                    *self.letters.entry(letter).or_default() += count;
+                }
+            }
         }
     }
 
@@ -2930,8 +2952,16 @@ impl<'a, 'p> SlideCx<'a, 'p> {
     }
 
     /// A shape's words as a text object, or `None` when it has none.
-    fn text(&mut self, chain: &[Node], key: Option<&PlaceholderKey>, parts: &Parts, frame: SlideRect) -> Option<Words> {
-        let body = child(chain[0], "txBody")?;
+    fn text<'x, 'y: 'x>(
+        &mut self,
+        chain: &[Node<'x, 'y>],
+        key: Option<&PlaceholderKey>,
+        parts: &Parts,
+        frame: SlideRect,
+    ) -> Option<Words> {
+        // (A chart's words are in one of another name.)
+        let words_of = |shape: Node<'x, 'y>| child(shape, "txBody").or_else(|| child(shape, "rich"));
+        let body = words_of(chain[0])?;
         // The weakest style first: the deck's, the master's for this kind of text, then the
         // master's, layout's and shape's own list styles.
         let counts = self.reader.counts;
@@ -2950,7 +2980,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             containers.extend(child(styles, name));
         }
         for node in chain.iter().rev() {
-            if let Some(list) = child(*node, "txBody").and_then(|b| child(b, "lstStyle")) {
+            if let Some(list) = words_of(*node).and_then(|b| child(b, "lstStyle")) {
                 containers.push(list);
             }
         }
@@ -2989,7 +3019,8 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             let found = levels[at].get_or_insert_with(|| {
                 // What the shape's style names goes over the deck's own, and under the shape's list.
                 let (deck, own) = containers.split_at(parts.default_style.iter().count());
-                let mut level = level_from(Level::default(), deck, at, &colours, theme);
+                let start = self.words_from.clone().unwrap_or_default();
+                let mut level = level_from(start, deck, at, &colours, theme);
                 if font_ref.is_some() {
                     (level.colour, level.gradient) = (font_ref, None);
                 }
@@ -3088,7 +3119,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         let mut inset = [91_440.0, 45_720.0, 91_440.0, 45_720.0];
         let (mut anchor, mut fit, mut scale, mut wrap) = (None, None::<&str>, 1.0, None);
         for node in chain.iter().rev() {
-            let Some(properties) = child(*node, "txBody").and_then(|b| child(b, "bodyPr")) else { continue };
+            let Some(properties) = words_of(*node).and_then(|b| child(b, "bodyPr")) else { continue };
             for (at, name) in ["lIns", "tIns", "rIns", "bIns"].iter().enumerate() {
                 if let Some(v) = num(properties, name) {
                     inset[at] = v;
@@ -3393,6 +3424,8 @@ fn read_slides(reader: &Reader, most: usize, save: &mut Save<'_>) -> Option<Read
             flags: Vec::new(),
             in_diagram: false,
             diagram_words: HashMap::new(),
+            in_chart: false,
+            words_from: None,
             group_fill: None,
             behind: None,
             as_behind: HashSet::new(),
@@ -3474,6 +3507,7 @@ pub(crate) mod tests {
 
     use super::*;
 
+    mod charts;
     mod everything;
 
     pub(super) const NS: &str = "xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" \

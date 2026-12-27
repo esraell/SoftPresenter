@@ -242,6 +242,7 @@
   "notices.pptx.table_small": "некоторые слова таблицы добавлены очень мелко",
   "notices.pptx.kind.table": "таблица",
   "notices.pptx.kind.chart": "диаграмма",
+  "notices.pptx.chart_title": "Название диаграммы",
   "notices.pptx.kind.diagram": "схема",
   "notices.pptx.kind.embedded": "встроенный объект",
   "notices.pptx.kind.something": "что-то",

@@ -242,6 +242,7 @@
   "notices.pptx.table_small": "algunas palabras de una tabla entraron muy pequeñas",
   "notices.pptx.kind.table": "una tabla",
   "notices.pptx.kind.chart": "un gráfico",
+  "notices.pptx.chart_title": "Título del gráfico",
   "notices.pptx.kind.diagram": "un diagrama",
   "notices.pptx.kind.embedded": "un objeto incrustado",
   "notices.pptx.kind.something": "algo",

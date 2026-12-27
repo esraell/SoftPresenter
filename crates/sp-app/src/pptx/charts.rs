@@ -1,0 +1,2284 @@
+//! A chart, read from the numbers and names its own part keeps (never from the spreadsheet inside
+//! the file) and drawn with a slide's own objects: bars as rectangles, axes, grid lines and series
+//! as lines, and every word as a text box, so all of it can be changed on the slide.
+//!
+//! What a chart holds is counted before anything is made of it: one with more numbers than are
+//! sensible as objects ([`MOST_POINTS`]) isn't drawn here, and neither is a kind this doesn't know.
+//! Such a chart comes in as the picture the file keeps, or its slide is marked.
+
+mod numbers;
+mod outline;
+
+use numbers::{Asked, Calendar, Scale, shown};
+use outline::{Path, Point, between, on_circle, slice, straight, through};
+
+use super::*;
+
+/// The most numbers, and the most series, a chart is drawn from: each number is an object or two.
+const MOST_POINTS: usize = 600;
+const MOST_SERIES: usize = 64;
+/// The most pieces of one chart's plot (bars, lines and pies laid over each other).
+const MOST_GROUPS: usize = 8;
+/// The most elements side by side anywhere in a chart's part, and in all of it. Each number is looked
+/// up among its series' own, so a list of anything else would be gone through for every number.
+const MOST_SIDE_BY_SIDE: usize = 2_500;
+const MOST_NODES: usize = 60_000;
+/// The most levels of names under one another.
+const MOST_NAME_LEVELS: usize = 4;
+/// Room between words and what they stand by, and the height of a line, as shares of their size.
+const GAP: f64 = 0.4;
+const LINE: f64 = 1.2;
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Area {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+impl Area {
+    fn around((x, y): Point, w: f64, h: f64) -> Area {
+        Area { x: x - w / 2.0, y: y - h / 2.0, w, h }
+    }
+
+    fn rect(self) -> SlideRect {
+        SlideRect { x: self.x as f32, y: self.y as f32, w: self.w.max(1.0) as f32, h: self.h.max(1.0) as f32 }
+    }
+
+    fn middle(self) -> Point {
+        (self.x + self.w / 2.0, self.y + self.h / 2.0)
+    }
+
+    fn right(self) -> f64 {
+        self.x + self.w
+    }
+
+    fn bottom(self) -> f64 {
+        self.y + self.h
+    }
+
+    /// Never less than a tenth of `least`, so what is squeezed out still has a place.
+    fn kept(self, least: Area) -> Area {
+        Area { w: self.w.max(least.w / 10.0), h: self.h.max(least.h / 10.0), ..self }
+    }
+}
+
+// ---- reading ---------------------------------------------------------------------------------
+
+/// What an element with a yes or no says: yes when it says nothing else, `None` when it isn't there.
+fn on(node: Node, name: &str) -> Option<bool> {
+    child(node, name).map(|found| flag(found, "val").unwrap_or(true))
+}
+
+fn says<'a>(node: Node<'a, '_>, name: &str) -> Option<&'a str> {
+    child(node, name)?.attribute("val")
+}
+
+fn number(node: Node, name: &str) -> Option<f64> {
+    child(node, name).and_then(|found| num(found, "val")).filter(|v| v.is_finite() && v.abs() < 1e100)
+}
+
+/// A place in a list, or nothing when it is no number.
+fn place_of(node: Node) -> Option<usize> {
+    node.attribute("idx")?.trim().parse().ok()
+}
+
+/// The numbers or names a series keeps, by their places.
+#[derive(Default)]
+struct Cache<'n> {
+    /// How many there are, those left empty too; more than [`MOST_POINTS`] when it is too many.
+    count: usize,
+    points: Vec<(usize, &'n str, Option<&'n str>)>,
+    code: &'n str,
+    /// Names over the names: a year over its months.
+    outer: Vec<Vec<(usize, &'n str, Option<&'n str>)>>,
+    are_numbers: bool,
+}
+
+fn listed<'n>(list: Node<'n, '_>) -> Vec<(usize, &'n str, Option<&'n str>)> {
+    children(list, "pt")
+        .take(MOST_POINTS + 1)
+        .filter_map(|pt| Some((place_of(pt)?, child(pt, "v")?.text().unwrap_or(""), pt.attribute("formatCode"))))
+        .collect()
+}
+
+fn cache<'n>(holder: Option<Node<'n, '_>>) -> Cache<'n> {
+    let mut found = Cache { code: "General", ..Cache::default() };
+    let list = holder.into_iter().flat_map(|h| h.children()).find_map(|source| match source.tag_name().name() {
+        "strRef" => child(source, "strCache"),
+        "numRef" => child(source, "numCache"),
+        "multiLvlStrRef" => child(source, "multiLvlStrCache"),
+        "strLit" | "numLit" => Some(source),
+        _ => None,
+    });
+    let Some(list) = list else { return found };
+    found.are_numbers = matches!(list.tag_name().name(), "numCache" | "numLit");
+    if let Some(code) = child(list, "formatCode").and_then(|code| code.text()) {
+        found.code = code;
+    }
+    if is(list, "multiLvlStrCache") {
+        let mut levels = children(list, "lvl").take(MOST_NAME_LEVELS).map(listed);
+        found.points = levels.next().unwrap_or_default();
+        found.outer = levels.collect();
+    } else {
+        found.points = listed(list);
+    }
+    let most = MOST_POINTS + 1;
+    found.count = match says(list, "ptCount").and_then(|count| count.trim().parse::<u64>().ok()) {
+        Some(count) => usize::try_from(count).unwrap_or(most).min(most),
+        None => found.points.iter().map(|(at, ..)| at.saturating_add(1).min(most)).max().unwrap_or(0),
+    };
+    let count = found.count;
+    found.points.retain(|(at, ..)| *at < count);
+    found
+}
+
+impl Cache<'_> {
+    fn numbers(&self) -> Vec<Option<f64>> {
+        let mut found = vec![None; self.count.min(MOST_POINTS)];
+        for (at, words, _) in &self.points {
+            if let Some(place) = found.get_mut(*at) {
+                *place = words.trim().parse::<f64>().ok().filter(|v| v.is_finite() && v.abs() < 1e100);
+            }
+        }
+        found
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    Bars,
+    Lines,
+    Area,
+    Scatter,
+    Pie,
+    Ring,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Stack {
+    None,
+    On,
+    /// Each of a stack as its share of the whole.
+    Shares,
+}
+
+struct Series<'n, 'p> {
+    node: Node<'n, 'p>,
+    index: usize,
+    order: usize,
+    /// Its name in the file, and what it is called when it has none.
+    name: String,
+    named: bool,
+    values: Vec<Option<f64>>,
+    code: &'n str,
+    codes: HashMap<usize, &'n str>,
+    /// Across, for a chart of points.
+    across: Vec<Option<f64>>,
+    /// What one number says of itself, and its label's.
+    points: HashMap<usize, Node<'n, 'p>>,
+    labels: HashMap<usize, Node<'n, 'p>>,
+    /// Words for the labels, from other cells.
+    cells: HashMap<usize, &'n str>,
+}
+
+struct Group<'n, 'p> {
+    node: Node<'n, 'p>,
+    kind: Kind,
+    series: Vec<Series<'n, 'p>>,
+    stack: Stack,
+    /// Bars that lie down.
+    lying: bool,
+    /// Each number has a colour of its own.
+    varied: bool,
+    /// Its axes: the one its names (or its numbers across) are on, and the one its numbers are on.
+    along: usize,
+    up: usize,
+}
+
+/// What an axis runs over.
+enum Along {
+    /// So many names, each in the middle of its room or, with `ends`, from end to end.
+    Names {
+        count: usize,
+        ends: bool,
+    },
+    Numbers(Scale),
+}
+
+struct Axis<'n, 'p> {
+    node: Option<Node<'n, 'p>>,
+    id: &'n str,
+    /// Left to right, not bottom to top.
+    flat: bool,
+    along: Along,
+    turned: bool,
+    gone: bool,
+    look: Level,
+    code: String,
+    /// Where it crosses the other axis, from 0 to 1.
+    crossing: f64,
+    /// What is written along it: where, the words, and whether the file has them.
+    labels: Vec<(f64, String, bool)>,
+    fit: Fit,
+}
+
+impl Axis<'_, '_> {
+    /// Where a number, or the place of a name, is: from 0 at the left or the bottom to 1.
+    fn at(&self, value: f64) -> f64 {
+        let share = match self.along {
+            Along::Names { count, ends: true } if count > 1 => value / (count - 1) as f64,
+            Along::Names { count, .. } => (value + 0.5) / count.max(1) as f64,
+            Along::Numbers(scale) => scale.at(value),
+        };
+        if self.turned { 1.0 - share } else { share }
+    }
+
+    fn within(&self, value: f64) -> f64 {
+        self.at(value).clamp(0.0, 1.0)
+    }
+
+    /// Where another axis that says this crosses this one.
+    fn crossed_by(&self, other: Option<Node>) -> f64 {
+        let value = other.and_then(|node| number(node, "crossesAt"));
+        let end = |last: bool| if last != self.turned { 1.0 } else { 0.0 };
+        match (value, other.and_then(|node| says(node, "crosses")), &self.along) {
+            (Some(value), _, Along::Numbers(_)) => self.within(value),
+            (Some(value), _, Along::Names { count, .. }) => {
+                // It goes before the name of that place.
+                let share = ((value - 1.0) / (*count).max(1) as f64).clamp(0.0, 1.0);
+                if self.turned { 1.0 - share } else { share }
+            }
+            (None, Some("max"), _) => end(true),
+            (None, Some("min"), _) | (None, _, Along::Names { .. }) => end(false),
+            (None, _, Along::Numbers(scale)) => self.within(0.0_f64.clamp(scale.min, scale.max)),
+        }
+    }
+
+    fn label_place(&self) -> &str {
+        self.node.and_then(|node| says(node, "tickLblPos")).unwrap_or("nextTo")
+    }
+
+    /// Whether its words are at the far side (the top or the right).
+    fn far(&self) -> bool {
+        match self.label_place() {
+            "high" => true,
+            "low" => false,
+            _ => self.crossing > 0.99,
+        }
+    }
+}
+
+/// How the words along an axis fit: turned by degrees, how large, every how many of them, and how
+/// much room they take away from the plot.
+#[derive(Clone, Copy, Default)]
+struct Fit {
+    turn: f64,
+    size: f64,
+    every: usize,
+    thick: f64,
+}
+
+/// Where the file puts a part of the chart, in shares of the whole.
+struct Manual {
+    inner: bool,
+    x: Option<f64>,
+    y: Option<f64>,
+    w: Option<f64>,
+    h: Option<f64>,
+    /// From the chart's corner, not from where it would be; and the right and bottom, not the size.
+    edges: [bool; 4],
+}
+
+fn manual(of: Node) -> Option<Manual> {
+    let layout = child(child(of, "layout")?, "manualLayout")?;
+    let share = |name| number(layout, name).filter(|v| v.abs() <= 2.0);
+    let edge = |name| says(layout, name) == Some("edge");
+    let found = Manual {
+        inner: says(layout, "layoutTarget") == Some("inner"),
+        x: share("x"),
+        y: share("y"),
+        w: share("w"),
+        h: share("h"),
+        edges: [edge("xMode"), edge("yMode"), edge("wMode"), edge("hMode")],
+    };
+    (found.x.is_some() || found.y.is_some()).then_some(found)
+}
+
+impl Manual {
+    fn over(&self, own: Area, space: Area) -> Area {
+        let start = |said: Option<f64>, edge: bool, own: f64, from: f64, long: f64| match said {
+            Some(share) if edge => from + share * long,
+            Some(share) => own + share * long,
+            None => own,
+        };
+        let x = start(self.x, self.edges[0], own.x, space.x, space.w);
+        let y = start(self.y, self.edges[1], own.y, space.y, space.h);
+        let size = |said: Option<f64>, edge: bool, own: f64, before: f64, long: f64| match said {
+            Some(share) if edge => share * long - before,
+            Some(share) => share * long,
+            None => own,
+        };
+        let w = size(self.w, self.edges[2], own.w, x - space.x, space.w);
+        let h = size(self.h, self.edges[3], own.h, y - space.y, space.h);
+        Area { x, y, w: if w > 0.0 { w } else { own.w }, h: if h > 0.0 { h } else { own.h } }
+    }
+}
+
+/// The words of a rich text that the file has itself, not those that stand for a number.
+fn own_words(rich: Node, letters: &mut Letters, times: i64) {
+    for run in rich.descendants().filter(|n| is(*n, "t") && n.parent().is_none_or(|p| !stands_for(p))) {
+        count_letters(run.text().unwrap_or(""), times, letters);
+    }
+}
+
+/// A field in a label, which stands for the number, the name or a cell.
+fn stands_for(node: Node) -> bool {
+    const KINDS: [&str; 5] = ["VALUE", "CATEGORYNAME", "SERIESNAME", "PERCENTAGE", "CELLRANGE"];
+    is(node, "fld") && node.attribute("type").is_some_and(|kind| KINDS.contains(&kind))
+}
+
+const SHOWS: [&str; 4] = ["showVal", "showCatName", "showSerName", "showPercent"];
+
+fn shows_something(label: Node) -> bool {
+    on(label, "delete") != Some(true) && SHOWS.iter().any(|name| on(label, name) == Some(true))
+}
+
+/// The letters of the words a chart shows, counted in its part apart from the drawing: its titles,
+/// the names in its legend and along its axes, and the words typed in its labels.
+fn shown_words(space: Node, drawn_on: Option<Node>) -> Letters {
+    let mut letters = Letters::new();
+    let words_in = |title: Option<Node>, letters: &mut Letters| {
+        let Some(tx) = title.and_then(|title| child(title, "tx")) else { return };
+        if let Some(rich) = child(tx, "rich") {
+            count_words(rich, 1, letters);
+        }
+        cache(Some(tx)).points.iter().for_each(|(_, words, _)| count_letters(words, 1, letters));
+    };
+    let Some(chart) = child(space, "chart") else { return letters };
+    let Some(plot) = child(chart, "plotArea") else { return letters };
+    words_in(child(chart, "title"), &mut letters);
+    let gone = |axis: Node| on(axis, "delete") == Some(true);
+    for axis in plot.children().filter(|n| n.tag_name().name().ends_with("Ax") && !gone(*n)) {
+        words_in(child(axis, "title"), &mut letters);
+    }
+    let groups: Vec<Node> =
+        plot.children().filter(|n| n.tag_name().name().ends_with("Chart")).take(MOST_GROUPS).collect();
+    let round = |group: Node| {
+        let kind = group.tag_name().name();
+        kind.contains("pie") || kind.contains("doughnut") || kind.contains("Pie")
+    };
+    let names_of = |group: Node, skip: usize, letters: &mut Letters| {
+        let all = children(group, "ser").take(MOST_SERIES).map(|ser| cache(child(ser, "cat")));
+        let Some(most) = all.filter(|names| !names.are_numbers).max_by_key(|names| names.points.len()) else { return };
+        for (_, words, _) in most.points.iter().filter(|(at, ..)| at % skip == 0).chain(most.outer.iter().flatten()) {
+            count_letters(words, 1, letters);
+        }
+    };
+    if let Some(legend) = child(chart, "legend") {
+        let out: HashSet<usize> = children(legend, "legendEntry")
+            .filter(|entry| on(*entry, "delete") == Some(true))
+            .filter_map(|entry| says(entry, "idx")?.parse().ok())
+            .collect();
+        let count: usize = groups.iter().map(|group| children(*group, "ser").count()).sum();
+        let mut at = 0;
+        for group in &groups {
+            let varied = on(*group, "varyColors").unwrap_or(round(*group));
+            if varied && (round(*group) || count == 1) {
+                if out.is_empty() {
+                    names_of(*group, 1, &mut letters);
+                }
+                continue;
+            }
+            for ser in children(*group, "ser").take(MOST_SERIES) {
+                if !out.contains(&at) {
+                    words_in(Some(ser), &mut letters);
+                }
+                at += 1;
+            }
+        }
+    }
+    let named = |n: &Node| matches!(n.tag_name().name(), "catAx" | "dateAx") && !gone(*n);
+    for axis in plot.children().filter(named).take(MOST_GROUPS) {
+        if says(axis, "tickLblPos") == Some("none") {
+            continue;
+        }
+        let skip = number(axis, "tickLblSkip").filter(|n| *n >= 1.0).map_or(1, |n| n as usize);
+        let id = says(axis, "axId").unwrap_or("");
+        let on_it = |group: &&Node| children(**group, "axId").any(|own| own.attribute("val") == Some(id));
+        if let Some(group) = groups.iter().filter(on_it).max_by_key(|group| {
+            children(**group, "ser").take(MOST_SERIES).map(|ser| cache(child(ser, "cat")).points.len()).max()
+        }) {
+            names_of(*group, skip, &mut letters);
+        }
+    }
+    for ser in groups.iter().flat_map(|group| children(*group, "ser")).take(MOST_SERIES) {
+        let labels = child(ser, "dLbls").into_iter().flat_map(|all| children(all, "dLbl"));
+        for rich in labels.filter(|l| shows_something(*l)).filter_map(|l| child(child(l, "tx")?, "rich")) {
+            own_words(rich, &mut letters, 1);
+        }
+    }
+    if let Some(drawn_on) = drawn_on {
+        count_words(drawn_on, 1, &mut letters);
+    }
+    letters
+}
+
+// ---- drawing ---------------------------------------------------------------------------------
+
+/// What something is filled and lined with.
+#[derive(Clone, Default)]
+struct Paint {
+    fill: Option<Fill>,
+    stroke: Option<StrokeLook>,
+}
+
+impl Paint {
+    fn visible(&self) -> bool {
+        self.stroke.is_some() || !matches!(self.fill, None | Some(Fill::None))
+    }
+}
+
+/// A piece of the drawing, from the back to the front.
+enum Item {
+    /// And whether its shadow falls the same way however it is turned.
+    Object(Box<Object>, bool),
+    /// An outline of its own form, with its name.
+    Path(String, Path, Paint),
+}
+
+/// The words to put somewhere.
+enum Said<'n, 'p> {
+    /// An element with a rich text in it (`c:tx`).
+    Rich(Node<'n, 'p>),
+    /// Words of the file, or made here: a number along an axis.
+    Plain(String),
+}
+
+/// How words stand in their place.
+#[derive(Clone, Copy)]
+struct Stand {
+    align: Align,
+    valign: VAlign,
+    /// Degrees, clockwise.
+    turn: f64,
+    /// Made smaller when they don't fit.
+    fit: bool,
+    /// Not words the file has, but made from its numbers.
+    made: bool,
+}
+
+const MIDDLE: Stand = Stand { align: Align::Center, valign: VAlign::Middle, turn: 0.0, fit: false, made: false };
+
+struct Marker<'n> {
+    symbol: &'n str,
+    /// In slide units.
+    size: f64,
+    paint: Paint,
+}
+
+/// What a legend shows beside a name.
+struct Key<'n> {
+    name: String,
+    made: bool,
+    paint: Option<Paint>,
+    line: Option<StrokeLook>,
+    marker: Option<Marker<'n>>,
+}
+
+/// About how wide words are, in shares of their size: the reader has no typefaces to ask, so boxes
+/// have some room to spare.
+fn ems(words: &str) -> f64 {
+    let wide = |c: char| match c {
+        'i' | 'l' | 'j' | '.' | ',' | ':' | ';' | '\'' | '|' | '!' | 'I' | '(' | ')' | '[' | ']' | ' ' => 0.29,
+        'f' | 't' | 'r' | '-' | '/' | '"' => 0.37,
+        'm' | 'w' | 'M' | 'W' | '%' | '@' | 'ш' | 'щ' | 'ж' | 'ю' | 'Ш' | 'Щ' | 'Ж' | 'Ю' | 'м' | 'М' => 0.88,
+        c if c.is_ascii_lowercase() || c.is_ascii_digit() => 0.53,
+        c if c.is_uppercase() => 0.67,
+        c if u32::from(c) >= 0x1100 => 1.0,
+        _ => 0.56,
+    };
+    words.chars().map(wide).sum()
+}
+
+/// The size of a look's letters in points, whatever the file says.
+fn points(look: &Level) -> f64 {
+    look.size.filter(|size| size.is_finite()).unwrap_or(10.0).clamp(1.0, 400.0)
+}
+
+/// The widest line of words broken to fit `room`, and how many lines there are.
+fn broken(words: &str, room: f64, size: f64) -> (f64, usize) {
+    let (mut widest, mut count) = (0.0_f64, 0);
+    for line in words.split('\n') {
+        let mut long = 0.0;
+        count += 1;
+        for word in line.split_whitespace() {
+            let wide = ems(word) * size;
+            if long > 0.0 && long + 0.29 * size + wide > room {
+                count += 1;
+                long = 0.0;
+            }
+            long += wide + if long > 0.0 { 0.29 * size } else { 0.0 };
+            widest = widest.max(long);
+        }
+    }
+    (widest, count)
+}
+
+struct Plot<'x, 'b, 'p> {
+    cx: SlideCx<'b, 'p>,
+    rels: &'x Rels,
+    space: Area,
+    /// Slide units in a point.
+    unit: f64,
+    /// The look all the chart's words start from.
+    base: Level,
+    calendar: Calendar,
+    style: usize,
+    /// How many series the colours are shared out over.
+    many: usize,
+    items: Vec<Item>,
+    /// The letters of words made here, less those of names left out for want of room.
+    made: Letters,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Fills an outline with rows, so that the tests see where it is while no object can be one.
+    pub(super) static FILLED: Cell<bool> = const { Cell::new(false) };
+}
+
+#[cfg(test)]
+fn in_rows(name: &str, path: &Path, paint: &Paint) -> Vec<Object> {
+    const ROW: f64 = 2.0;
+    let lines = straight(path, 24);
+    let colour = match paint.fill {
+        Some(Fill::Solid(colour) | Fill::Gradient(colour, _)) => colour,
+        _ => Rgba::BLACK,
+    };
+    let mut rows = Vec::new();
+    for row in 0..(f64::from(sp_model::SLIDE_HEIGHT) / ROW) as usize {
+        let y = (row as f64 + 0.5) * ROW;
+        let mut across: Vec<f64> = lines
+            .iter()
+            .filter(|(a, b)| (a.1 <= y) != (b.1 <= y))
+            .map(|(a, b)| a.0 + (y - a.1) / (b.1 - a.1) * (b.0 - a.0))
+            .collect();
+        across.sort_by(f64::total_cmp);
+        for two in across.as_chunks::<2>().0 {
+            let area = Area { x: two[0], y: y - ROW / 2.0, w: two[1] - two[0], h: ROW };
+            let mut object = base_object(name, area.rect());
+            object.fill = Some(colour);
+            rows.push(object);
+        }
+    }
+    rows
+}
+
+/// An outline as objects of the slide. A line comes in as straight pieces with round ends. One that
+/// is filled (a pie's slice, the area under a line) can't come in yet: the slide has no object of a
+/// free outline. This is the one place to say how, once it has.
+fn outlined(name: &str, path: &Path, paint: &Paint, pieces: usize) -> Option<Vec<Object>> {
+    if !matches!(paint.fill, None | Some(Fill::None)) {
+        #[cfg(test)]
+        if FILLED.with(Cell::get) {
+            return Some(in_rows(name, path, paint));
+        }
+        return None;
+    }
+    let Some(stroke) = paint.stroke else { return Some(Vec::new()) };
+    Some(straight(path, pieces).into_iter().map(|(from, to)| line_object(name, from, to, stroke, true)).collect())
+}
+
+/// A straight line: a thin box, turned, with round ends when it is one of several that join.
+fn line_object(name: &str, from: Point, to: Point, stroke: StrokeLook, round: bool) -> Object {
+    let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+    let wide = f64::from(stroke.width);
+    let middle = ((from.0 + to.0) / 2.0, (from.1 + to.1) / 2.0);
+    let long = dx.hypot(dy) + if round { wide } else { 0.0 };
+    let upright = !round && dx.abs() < 1e-6;
+    let area = if upright { Area::around(middle, wide, long) } else { Area::around(middle, long, wide) };
+    let mut object = base_object(name, area.rect());
+    object.fill = Some(stroke.color);
+    if !upright {
+        object.rotation = dy.atan2(dx).to_degrees() as f32;
+    }
+    if round {
+        object.kind = ObjectKind::Shape { shape: Shape::RoundedRect, corner: Some(Shape::CORNER_MOST) };
+    }
+    object
+}
+
+impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
+    fn scheme(&self, name: &str) -> Option<Rgba> {
+        let name = self.cx.map.get(name).map_or(name, String::as_str);
+        self.cx.theme.colors.get(name).copied()
+    }
+
+    fn dark(&self) -> Rgba {
+        self.scheme("tx1").or_else(|| self.scheme("dk1")).unwrap_or(Rgba::BLACK)
+    }
+
+    /// The grey of lines that say no colour: between the words' colour and the background's.
+    fn faint(&self) -> Rgba {
+        let (dark, light) = (self.dark(), self.scheme("bg1").or_else(|| self.scheme("lt1")).unwrap_or(Rgba::WHITE));
+        let mix = |a: u8, b: u8| (f64::from(a) * 0.475 + f64::from(b) * 0.525).round() as u8;
+        Rgba::rgb(mix(dark.r, light.r), mix(dark.g, light.g), mix(dark.b, light.b))
+    }
+
+    /// The colour of the series (or number) in this place, of so many, when it says none: the
+    /// theme's six in turn, then darker and lighter ones of the same; or, in the styles of one
+    /// colour, that one from dark to light.
+    fn colour(&self, at: usize, of: usize) -> Rgba {
+        /// What becomes of the lightness each time round: times, and plus.
+        const ROUNDS: [(f64, f64); 9] = [
+            (1.0, 0.0),
+            (0.6, 0.0),
+            (0.8, 0.2),
+            (0.8, 0.0),
+            (0.6, 0.4),
+            (0.5, 0.0),
+            (0.7, 0.3),
+            (0.7, 0.0),
+            (0.5, 0.5),
+        ];
+        let accent = |n: usize| self.scheme(&format!("accent{n}")).unwrap_or(Rgba::rgb(127, 127, 127));
+        let changed = |colour: Rgba, times: f64, plus: f64| {
+            let (h, s, l) = to_hsl(colour);
+            from_hsl(h, s, (l * times + plus).clamp(0.0, 1.0), colour.a)
+        };
+        let share = (at % of.max(1) + 1) as f64 / (of.max(1) + 1) as f64;
+        let from_dark = |colour: Rgba| {
+            if share < 0.5 { changed(colour, 0.5 + share, 0.0) } else { changed(colour, 1.5 - share, share - 0.5) }
+        };
+        match self.style.saturating_sub(1) % 8 {
+            0 => from_dark(Rgba::rgb(127, 127, 127)),
+            1 => {
+                let (times, plus) = ROUNDS[at / 6 % ROUNDS.len()];
+                changed(accent(at % 6 + 1), times, plus)
+            }
+            one => from_dark(accent(one - 1)),
+        }
+    }
+
+    /// A look put on another: what the first paragraph of a part's `txPr` says.
+    fn look(&self, of: Option<Node>, from: &Level) -> Level {
+        let mut look = from.clone();
+        let said = of
+            .and_then(|of| child(of, "txPr"))
+            .and_then(|body| child(body, "p"))
+            .and_then(|paragraph| child(paragraph, "pPr"));
+        if let Some(said) = said {
+            look.overlay_paragraph(said, &self.cx.colours(), self.cx.theme);
+        }
+        look
+    }
+
+    /// How the file turns the words of a part, in degrees, if it says.
+    fn turn(of: Node) -> Option<f64> {
+        let rich = child(of, "tx").and_then(|tx| child(tx, "rich"));
+        let body = child(rich.or_else(|| child(of, "txPr"))?, "bodyPr")?;
+        match body.attribute("vert") {
+            Some("vert270") => return Some(-90.0),
+            Some("vert") => return Some(90.0),
+            _ => {}
+        }
+        let turn = body.attribute("rot")?.trim().parse::<f64>().ok()? / 60_000.0;
+        // (A thousand degrees stand for "as it fits".)
+        (turn.abs() <= 90.0).then_some(turn)
+    }
+
+    fn size(&self, look: &Level) -> f64 {
+        points(look) * self.unit * if look.bold == Some(true) { 1.05 } else { 1.0 }
+    }
+
+    fn line_height(&self, look: &Level) -> f64 {
+        points(look) * self.unit * LINE
+    }
+
+    /// How wide and high words are in a room so wide.
+    fn measured(&self, said: &Said, look: &Level, room: f64) -> (f64, f64) {
+        match said {
+            Said::Plain(words) => {
+                let (wide, lines) = broken(words, room, self.size(look));
+                (wide, lines as f64 * self.line_height(look))
+            }
+            Said::Rich(tx) => {
+                let (mut wide, mut high) = (0.0_f64, 0.0);
+                for paragraph in child(*tx, "rich").into_iter().flat_map(|rich| children(rich, "p")) {
+                    let mut look = look.clone();
+                    if let Some(said) = child(paragraph, "pPr").and_then(|p| child(p, "defRPr")) {
+                        look.size = num(said, "sz").map(|sz| sz / 100.0).or(look.size);
+                    }
+                    let largest = paragraph_parts(paragraph)
+                        .into_iter()
+                        .filter_map(|run| child(run, "rPr").and_then(|r| num(r, "sz")))
+                        .fold(None, |most: Option<f64>, sz| Some(most.map_or(sz, |most| most.max(sz))));
+                    look.size = largest.map(|sz| sz / 100.0).or(look.size);
+                    let (w, lines) = broken(&paragraph_words(paragraph), room, self.size(&look));
+                    wide = wide.max(w);
+                    high += lines as f64 * self.line_height(&look);
+                }
+                (wide, high)
+            }
+        }
+    }
+
+    /// Puts words in a place, read by the reader of a slide's own.
+    fn say(&mut self, name: String, said: &Said, look: &Level, area: Area, stand: Stand) {
+        let none = Rels::new();
+        let parts = Parts { rels: &none, default_style: None, master_styles: None, layout: None, master: None };
+        self.cx.words_from = Some(Level { align: Some(stand.align), ..look.clone() });
+        let object = match said {
+            Said::Rich(tx) => self.cx.text(&[*tx], None, &parts, area.rect()),
+            Said::Plain(words) => {
+                let words = words.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+                let words = words.replace('\n', "</t></r><br/><r><t>");
+                let tx = format!("<tx><rich><p><r><t>{words}</t></r></p></rich></tx>");
+                parse(&tx).and_then(|tx| self.cx.text(&[tx.root_element()], None, &parts, area.rect()))
+            }
+        };
+        self.cx.words_from = None;
+        let Some(Words { mut object, still, .. }) = object else { return };
+        object.name = name;
+        object.rotation = stand.turn as f32;
+        if let ObjectKind::Text { text, style, .. } = &mut object.kind {
+            style.margins = Some([0.0; 4]);
+            style.valign = Some(stand.valign);
+            style.scaling = Some(if stand.fit { Scaling::TextDown } else { Scaling::None });
+            if stand.made {
+                count_letters(text, 1, &mut self.made);
+            }
+        }
+        self.items.push(Item::Object(Box::new(object), still));
+    }
+
+    fn rectangle(&mut self, name: &str, area: Area, paint: &Paint) {
+        self.shape(name, area, paint, Shape::Rectangle);
+    }
+
+    fn shape(&mut self, name: &str, area: Area, paint: &Paint, shape: Shape) {
+        if !paint.visible() {
+            return;
+        }
+        let mut object = match &paint.fill {
+            Some(Fill::Picture(id, shown)) => {
+                let path = self.rels.get(id).map(|(_, path)| path.clone());
+                match path.and_then(|path| self.cx.picture_object(name, area.rect(), &path, *shown)) {
+                    Some(object) => object,
+                    None => return self.cx.flag(t("notices.pptx.picture_unread", "a picture couldn't be read")),
+                }
+            }
+            other => {
+                let mut object = base_object(name, area.rect());
+                object.kind = ObjectKind::Shape { shape, corner: None };
+                match other {
+                    Some(Fill::Solid(colour)) => object.fill = Some(*colour),
+                    Some(Fill::Gradient(from, gradient)) => {
+                        (object.fill, object.gradient) = (Some(*from), Some(*gradient));
+                    }
+                    _ => {}
+                }
+                object
+            }
+        };
+        object.stroke = paint.stroke;
+        self.items.push(Item::Object(Box::new(object), false));
+    }
+
+    fn line(&mut self, name: &str, from: Point, to: Point, stroke: StrokeLook) {
+        self.items.push(Item::Object(Box::new(line_object(name, from, to, stroke, false)), false));
+    }
+
+    /// The box behind a part of the chart, if the file paints one.
+    fn boxed(&mut self, name: &str, of: Node, area: Area) {
+        let look = self.cx.look(&[of], false);
+        self.rectangle(name, area, &Paint { fill: look.fill, stroke: look.stroke });
+    }
+
+    /// What a bar or a slice is painted with: its own, its series', or the colour of its place.
+    fn paint(&self, chain: &[Node], own: Rgba) -> Paint {
+        let look = self.cx.look(chain, false);
+        Paint { fill: Some(look.fill.unwrap_or(Fill::Solid(own))), stroke: look.stroke }
+    }
+
+    /// The line of a part, if it shows: the colour and width it says, else these.
+    fn stroke(&self, chain: &[Node], own: Rgba, points: f64) -> Option<StrokeLook> {
+        let width = (points * self.unit).max(1.0) as f32;
+        let said = chain.iter().filter_map(|n| child(*n, "spPr")).find_map(|p| child(p, "ln"));
+        let Some(said) = said else { return Some(StrokeLook { width, color: own }) };
+        let wide = num(said, "w").map(|w| self.cx.geometry.units(w).max(1.0));
+        let look = self.cx.look(chain, false).stroke;
+        if look.is_none() && child(said, "noFill").is_some() {
+            return None;
+        }
+        Some(StrokeLook { width: wide.unwrap_or(width), color: look.map_or(own, |look| look.color) })
+    }
+
+    fn named(parts: &[&str]) -> String {
+        let words = std::iter::once("Chart").chain(parts.iter().copied().filter(|part| !part.is_empty()));
+        let name = words.collect::<Vec<_>>().join(", ").replace('\n', " ");
+        name.chars().take(LONGEST_NAME).collect()
+    }
+
+    // ---- the whole ---------------------------------------------------------------------------
+
+    /// Lays the chart out. `None` for one that can't be drawn: of a kind not known, with nothing in
+    /// it, or with more in it than is sensible.
+    fn lay_out(&mut self, root: Node<'n, 'p>) -> Option<()> {
+        let chart = child(root, "chart")?;
+        let area = child(chart, "plotArea")?;
+        let mut axes = self.axes(area);
+        let groups = self.groups(area, &mut axes)?;
+        self.boxed("Chart background", root, self.space);
+        let margin = self.space.w.min(self.space.h) * 0.025;
+        let mut room = Area {
+            x: self.space.x + margin,
+            y: self.space.y + margin,
+            w: self.space.w - 2.0 * margin,
+            h: self.space.h - 2.0 * margin,
+        };
+        let title = self.title(chart, &groups, &mut room);
+        let legend = child(chart, "legend").map(|legend| self.legend(legend, &groups, &mut room));
+        if groups.iter().any(|group| matches!(group.kind, Kind::Pie | Kind::Ring)) {
+            if groups.iter().any(|group| !matches!(group.kind, Kind::Pie | Kind::Ring)) {
+                return None;
+            }
+            self.pies(area, &groups, room);
+        } else {
+            self.plot(area, chart, &groups, &mut axes, room);
+        }
+        if let Some((said, look, area, made)) = title {
+            let stand = Stand { fit: true, made, ..MIDDLE };
+            self.say("Chart title".to_owned(), &said, &look, area, stand);
+        }
+        if let Some((node, keys, area, look)) = legend {
+            self.legend_drawn(node, &keys, area, &look);
+        }
+        // What isn't drawn is said.
+        if child(area, "dTable").is_some() {
+            self.cx.flag(t("notices.pptx.words_missing", "some words couldn't come in"));
+        }
+        let extra = |name: &str| matches!(name, "trendline" | "errBars" | "hiLowLines" | "upDownBars" | "dropLines");
+        let mut drawn =
+            groups.iter().flat_map(|g| g.node.children().chain(g.series.iter().flat_map(|s| s.node.children())));
+        if drawn.any(|n| extra(n.tag_name().name())) {
+            self.cx.flag(t("notices.pptx.shape_not_drawn", "a shape couldn't be drawn"));
+        }
+        Some(())
+    }
+
+    fn axes(&self, area: Node<'n, 'p>) -> Vec<Axis<'n, 'p>> {
+        let found = area.children().filter(|n| matches!(n.tag_name().name(), "catAx" | "dateAx" | "valAx"));
+        found
+            .take(MOST_GROUPS)
+            .map(|node| Axis {
+                id: says(node, "axId").unwrap_or(""),
+                flat: matches!(says(node, "axPos"), Some("b" | "t")),
+                along: Along::Names { count: 0, ends: false },
+                turned: child(node, "scaling").and_then(|s| says(s, "orientation")) == Some("maxMin"),
+                gone: on(node, "delete") == Some(true),
+                look: self.look(Some(node), &self.base),
+                node: Some(node),
+                ..self.no_axis()
+            })
+            .collect()
+    }
+
+    fn no_axis(&self) -> Axis<'n, 'p> {
+        Axis {
+            node: None,
+            id: "",
+            flat: false,
+            along: Along::Names { count: 0, ends: false },
+            turned: false,
+            gone: true,
+            look: self.base.clone(),
+            code: String::new(),
+            crossing: 0.0,
+            labels: Vec::new(),
+            fit: Fit::default(),
+        }
+    }
+
+    /// The bars, lines and so on of the plot, with their series. Counted before their numbers are
+    /// taken.
+    fn groups(&mut self, area: Node<'n, 'p>, axes: &mut Vec<Axis<'n, 'p>>) -> Option<Vec<Group<'n, 'p>>> {
+        let mut groups = Vec::new();
+        let (mut numbers, mut count) = (0, 0);
+        for node in area.children().filter(|n| n.tag_name().name().ends_with("Chart")) {
+            let kind = match node.tag_name().name() {
+                "barChart" | "bar3DChart" => Kind::Bars,
+                "lineChart" | "line3DChart" => Kind::Lines,
+                "areaChart" | "area3DChart" => Kind::Area,
+                "scatterChart" => Kind::Scatter,
+                "pieChart" | "pie3DChart" => Kind::Pie,
+                "doughnutChart" => Kind::Ring,
+                _ => return None,
+            };
+            count += children(node, "ser").take(MOST_SERIES + 1).count();
+            if groups.len() == MOST_GROUPS || count > MOST_SERIES {
+                return None;
+            }
+            let mut series = Vec::new();
+            for ser in children(node, "ser") {
+                let values = cache(child(ser, if kind == Kind::Scatter { "yVal" } else { "val" }));
+                numbers += values.count.max(1);
+                if numbers > MOST_POINTS || !self.cx.reader.counts.add(|now| &mut now.shapes, values.count) {
+                    return None;
+                }
+                series.push(self.series(ser, &values, count - 1)?);
+            }
+            series.sort_by_key(|ser| ser.order);
+            let round = matches!(kind, Kind::Pie | Kind::Ring);
+            let lying = kind == Kind::Bars && says(node, "barDir") == Some("bar");
+            let (along, up) = if round { (0, 0) } else { self.axes_of(node, kind, axes) };
+            groups.push(Group {
+                node,
+                kind,
+                stack: match says(node, "grouping") {
+                    _ if round || kind == Kind::Scatter => Stack::None,
+                    Some("stacked") => Stack::On,
+                    Some("percentStacked") => Stack::Shares,
+                    _ => Stack::None,
+                },
+                lying,
+                varied: on(node, "varyColors").unwrap_or(round),
+                series,
+                along,
+                up,
+            });
+        }
+        if count == 0 {
+            return None;
+        }
+        self.many = count;
+        if count > 1 {
+            groups.iter_mut().filter(|g| !matches!(g.kind, Kind::Pie | Kind::Ring)).for_each(|g| g.varied = false);
+        }
+        Some(groups)
+    }
+
+    fn series(&self, node: Node<'n, 'p>, values: &Cache<'n>, last: usize) -> Option<Series<'n, 'p>> {
+        let place = |name| number(node, name).filter(|v| *v >= 0.0).map(|v| v as usize);
+        let index = place("idx").unwrap_or(last);
+        let name = cache(child(node, "tx")).points.first().map(|(_, words, _)| *words);
+        let name = name.or_else(|| child(child(node, "tx")?, "v")?.text());
+        let name: Option<String> =
+            name.filter(|name| !name.trim().is_empty()).map(|name| name.chars().take(LONGEST_NAME).collect());
+        let by_place = |list: Option<Node<'n, 'p>>, name: &'static str| -> HashMap<usize, Node<'n, 'p>> {
+            let all = list.into_iter().flat_map(|list| children(list, name));
+            all.filter_map(|n| Some((says(n, "idx")?.trim().parse().ok()?, n))).collect()
+        };
+        let cells = child(node, "extLst")
+            .into_iter()
+            .flat_map(|list| children(list, "ext"))
+            .find_map(|ext| child(child(ext, "datalabelsRange")?, "dlblRangeCache"));
+        let across = cache(child(node, "xVal"));
+        let mut xs = across.numbers();
+        // Names across, or nothing: the places, from one.
+        if !across.are_numbers || xs.iter().all(Option::is_none) {
+            xs = (1..=values.count).map(|at| Some(at as f64)).collect();
+        }
+        if across.count > MOST_POINTS {
+            return None;
+        }
+        Some(Series {
+            node,
+            index,
+            order: place("order").unwrap_or(last),
+            named: name.is_some(),
+            name: name.unwrap_or_else(|| format!("Series {}", index.saturating_add(1))),
+            values: values.numbers(),
+            code: values.code,
+            codes: values.points.iter().filter_map(|(at, _, code)| Some((*at, (*code)?))).collect(),
+            across: xs,
+            points: by_place(Some(node), "dPt"),
+            labels: by_place(child(node, "dLbls"), "dLbl"),
+            cells: cells.map(listed).unwrap_or_default().into_iter().map(|(at, words, _)| (at, words)).collect(),
+        })
+    }
+
+    /// The two axes of a group. One it names but the file lacks is put in, not shown.
+    fn axes_of(&self, group: Node<'n, 'p>, kind: Kind, axes: &mut Vec<Axis<'n, 'p>>) -> (usize, usize) {
+        let ids: Vec<&str> = children(group, "axId").take(3).filter_map(|id| id.attribute("val")).collect();
+        let own = |axes: &[Axis], names: bool, not: Option<usize>| {
+            axes.iter().enumerate().position(|(at, axis)| {
+                let of_names = axis.node.is_some_and(|n| !is(n, "valAx"));
+                Some(at) != not && !axis.id.is_empty() && ids.contains(&axis.id) && of_names == names
+            })
+        };
+        let (along, up) = if kind == Kind::Scatter {
+            let flat = axes.iter().position(|axis| axis.flat && !axis.id.is_empty() && ids.contains(&axis.id));
+            let along = flat.or_else(|| own(axes, false, None));
+            (along, own(axes, false, along.or(Some(usize::MAX))))
+        } else {
+            (own(axes, true, None), own(axes, false, None))
+        };
+        let mut made = |found: Option<usize>| {
+            found.unwrap_or_else(|| {
+                axes.push(self.no_axis());
+                axes.len() - 1
+            })
+        };
+        (made(along), made(up))
+    }
+
+    // ---- title and legend --------------------------------------------------------------------
+
+    /// The title with its look and place, and whether its words are made here; the room under it is
+    /// what is left.
+    fn title(
+        &self,
+        chart: Node<'n, 'p>,
+        groups: &[Group<'n, 'p>],
+        room: &mut Area,
+    ) -> Option<(Said<'n, 'p>, Level, Area, bool)> {
+        let node = child(chart, "title");
+        let deleted = on(chart, "autoTitleDeleted");
+        let mut all = groups.iter().flat_map(|group| &group.series);
+        let only = all.next().filter(|_| all.next().is_none());
+        let (said, made) = match node.and_then(|node| child(node, "tx")) {
+            Some(tx) => (Self::said(tx)?, false),
+            None if deleted == Some(true) || (node.is_none() && deleted.is_none()) => return None,
+            // With no words of its own it is the only series' name.
+            None => match only {
+                Some(only) => (Said::Plain(only.named.then(|| only.name.clone())?), true),
+                None => {
+                    node?;
+                    (Said::Plain(t("notices.pptx.chart_title", "Chart Title").to_owned()), true)
+                }
+            },
+        };
+        let size = points(&self.base) * LINE;
+        let look = self.look(node, &Level { size: Some(size), bold: Some(true), ..self.base.clone() });
+        let (wide, high) = self.measured(&said, &look, self.space.w * 0.8);
+        let wide = (wide * 1.15 + self.size(&look)).min(self.space.w);
+        let mut area = Area { x: self.space.middle().0 - wide / 2.0, y: room.y, w: wide, h: high };
+        if let Some(place) = node.and_then(manual) {
+            area = place.over(area, self.space);
+            area.x = area.x.min(self.space.right() - wide).max(self.space.x);
+        }
+        let over = node.is_some_and(|node| on(node, "overlay") == Some(true));
+        if !over && area.y - self.space.y < self.space.h * 0.3 {
+            let below = area.bottom() + self.line_height(&look) * 0.4;
+            let taken = (below - room.y).clamp(0.0, room.h * 0.7);
+            room.y += taken;
+            room.h -= taken;
+        }
+        Some((said, look, area, made))
+    }
+
+    /// The words of a `c:tx`, if it has any.
+    fn said(tx: Node<'n, 'p>) -> Option<Said<'n, 'p>> {
+        if let Some(rich) = child(tx, "rich") {
+            let has = children(rich, "p").any(|p| !paragraph_words(p).trim().is_empty());
+            return has.then_some(Said::Rich(tx));
+        }
+        let words: Vec<&str> = cache(Some(tx)).points.iter().map(|(_, words, _)| *words).collect();
+        let words = words.join("\n");
+        (!words.trim().is_empty()).then_some(Said::Plain(words))
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn legend(
+        &self,
+        node: Node<'n, 'p>,
+        groups: &[Group<'n, 'p>],
+        room: &mut Area,
+    ) -> (Node<'n, 'p>, Vec<Key<'n>>, Area, Level) {
+        let look = self.look(Some(node), &self.base);
+        let mut keys = Vec::new();
+        let place = says(node, "legendPos").unwrap_or("r");
+        let beside = !matches!(place, "t" | "b");
+        for group in groups {
+            let start = keys.len();
+            let round = matches!(group.kind, Kind::Pie | Kind::Ring);
+            if group.varied {
+                let names = self.names(std::slice::from_ref(&group));
+                let series = group.series.first();
+                let many = names.len().max(series.map_or(0, |s| s.values.len()));
+                for at in 0..many {
+                    let (name, made) = names.get(at).cloned().unwrap_or_else(|| ((at + 1).to_string(), true));
+                    let chain: Vec<Node> = series
+                        .into_iter()
+                        .flat_map(|s| s.points.get(&at).copied().into_iter().chain([s.node]))
+                        .collect();
+                    let of = series.map_or(many, |s| s.values.len());
+                    let paint = Some(self.paint(&chain, self.colour(at, of)));
+                    keys.push(Key { name, made, paint, line: None, marker: None });
+                }
+                if round {
+                    continue;
+                }
+            } else {
+                for series in &group.series {
+                    let own = self.own_colour(group, series, 0);
+                    let of_line = matches!(group.kind, Kind::Lines | Kind::Scatter);
+                    keys.push(Key {
+                        name: series.name.clone(),
+                        made: !series.named,
+                        paint: (!of_line).then(|| self.paint(&[series.node], own)),
+                        line: of_line.then(|| self.series_line(group, series, own)).flatten(),
+                        marker: of_line.then(|| self.marker(group, series, None, own)).flatten(),
+                    });
+                }
+            }
+            // Beside the plot, a stack's names are in the order of the stack.
+            if beside && group.kind == Kind::Bars && !group.lying && group.stack != Stack::None {
+                keys[start..].reverse();
+            }
+        }
+        let out: HashSet<usize> = children(node, "legendEntry")
+            .filter(|entry| on(*entry, "delete") == Some(true))
+            .filter_map(|entry| says(entry, "idx")?.trim().parse().ok())
+            .collect();
+        let mut at = 0;
+        keys.retain(|_| {
+            at += 1;
+            !out.contains(&(at - 1))
+        });
+        let (size, line) = (self.size(&look), self.line_height(&look) * 1.15);
+        let widest = keys.iter().map(|key| ems(&key.name) * size).fold(0.0, f64::max);
+        let one = widest * 1.1 + size * 2.4;
+        let gap = size * 0.6;
+        let area = if beside {
+            let wide = one.min(self.space.w * 0.4);
+            let high = (keys.len() as f64 * line).min(room.h);
+            let x = if place == "l" { room.x } else { room.right() - wide };
+            let y = if place == "tr" { room.y } else { room.middle().1 - high / 2.0 };
+            Area { x, y, w: wide, h: high }
+        } else {
+            let across = ((room.w / one).floor().max(1.0) as usize).min(keys.len().max(1));
+            let high = (keys.len().div_ceil(across) as f64 * line).min(room.h * 0.4);
+            let wide = (one * across as f64).min(room.w);
+            let y = if place == "t" { room.y } else { room.bottom() - high };
+            Area { x: room.middle().0 - wide / 2.0, y, w: wide, h: high }
+        };
+        if on(node, "overlay") != Some(true) && !keys.is_empty() {
+            match place {
+                "t" => (room.y, room.h) = (room.y + area.h + gap, room.h - area.h - gap),
+                "b" => room.h -= area.h + gap,
+                "l" => (room.x, room.w) = (room.x + area.w + gap, room.w - area.w - gap),
+                _ => room.w -= area.w + gap,
+            }
+        }
+        let area = manual(node).map_or(area, |place| place.over(area, self.space));
+        (node, keys, area, look)
+    }
+
+    fn legend_drawn(&mut self, node: Node<'n, 'p>, keys: &[Key<'n>], area: Area, look: &Level) {
+        if keys.is_empty() {
+            return;
+        }
+        self.boxed("Chart legend background", node, area);
+        let (mut size, mut line) = (self.size(look), self.line_height(look) * 1.15);
+        let widest = keys.iter().map(|key| ems(&key.name) * size).fold(0.0, f64::max);
+        let rows = ((area.h / line + 0.2).floor().max(1.0) as usize).min(keys.len());
+        // In as many columns as it takes, or as there is room for.
+        let room = (area.w / (widest * 1.1 + size * 2.4) + 0.05).floor().max(1.0) as usize;
+        let across = keys.len().div_ceil(rows).min(room.max(1));
+        let rows = keys.len().div_ceil(across);
+        let mut look = look.clone();
+        let high = area.h / rows as f64;
+        if high < line * 0.95 {
+            let less = (high / line).max(0.3);
+            look.size = Some(points(&look) * less);
+            (size, line) = (size * less, line * less);
+        }
+        let high = high.min(line * 1.6);
+        let top = area.middle().1 - high * rows as f64 / 2.0;
+        let wide = area.w / across as f64;
+        for (at, key) in keys.iter().enumerate() {
+            let (x, y) = (area.x + (at % across) as f64 * wide, top + ((at / across) as f64 + 0.5) * high);
+            let name = Self::named(&["legend", &key.name]);
+            let mut words = x + size * 1.1;
+            if let Some(paint) = &key.paint {
+                self.rectangle(&name, Area::around((x + size * 0.5, y), size * 0.55, size * 0.55), paint);
+            }
+            if let Some(line) = key.line {
+                self.line(&name, (x + size * 0.1, y), (x + size * 1.7, y), line);
+            }
+            if key.line.is_some() || key.marker.is_some() {
+                words = x + size * 2.0;
+            }
+            if let Some(marker) = &key.marker {
+                self.marked(&name, (x + size * 0.9, y), marker);
+            }
+            let area = Area { x: words, y: y - high / 2.0, w: (x + wide - words).max(size), h: high };
+            let stand = Stand { align: Align::Left, fit: true, made: key.made, ..MIDDLE };
+            self.say(name, &Said::Plain(key.name.clone()), &look, area, stand);
+        }
+    }
+
+    // ---- names, numbers and labels -----------------------------------------------------------
+
+    /// The names under a group's numbers, and whether each is made here from a number.
+    fn names(&self, groups: &[&Group<'n, 'p>]) -> Vec<(String, bool)> {
+        let all = groups.iter().flat_map(|group| &group.series).map(|series| cache(child(series.node, "cat")));
+        let Some(most) = all.max_by_key(|names| names.count) else { return Vec::new() };
+        let mut names = vec![(String::new(), false); most.count.min(MOST_POINTS)];
+        for (at, words, code) in &most.points {
+            let Some(name) = names.get_mut(*at) else { continue };
+            let number = words.trim().parse::<f64>().ok().filter(|v| v.is_finite() && most.are_numbers);
+            *name = match number {
+                Some(number) => (shown(number, code.unwrap_or(most.code), self.calendar), true),
+                None => (words.chars().take(LONGEST_NAME).collect(), most.are_numbers),
+            };
+        }
+        for (at, words, _) in most.outer.iter().flatten() {
+            if let Some((name, _)) = names.get_mut(*at) {
+                name.push('\n');
+                name.extend(words.chars().take(LONGEST_NAME));
+            }
+        }
+        names
+    }
+
+    /// The label of one number, if it has one: put beside a point, on the side that is `toward`.
+    #[allow(clippy::too_many_arguments)]
+    fn label(
+        &mut self,
+        group: &Group<'n, 'p>,
+        series: &Series<'n, 'p>,
+        at: usize,
+        name: &str,
+        value: f64,
+        share: f64,
+        place: impl Fn(&str) -> (Point, Point),
+    ) {
+        let own = series.labels.get(&at).copied();
+        let of_series = child(series.node, "dLbls");
+        let Some(all) = of_series.or_else(|| child(group.node, "dLbls")) else { return };
+        let speaks = own.filter(|own| on(*own, "delete").is_some() || SHOWS.iter().any(|s| child(*own, s).is_some()));
+        let from = speaks.unwrap_or(all);
+        let cell = series.cells.get(&at).copied();
+        let of_cells = |node: Node| {
+            let list = child(node, "extLst").into_iter().flat_map(|list| children(list, "ext"));
+            list.filter_map(|ext| on(ext, "showDataLabelsRange")).any(|shown| shown)
+        };
+        if !shows_something(from) && !(on(from, "delete") != Some(true) && of_cells(from) && cell.is_some()) {
+            return;
+        }
+        let first = |name: &'static str| own.and_then(|own| child(own, name)).or_else(|| child(all, name));
+        let code = first("numFmt").filter(|f| flag(*f, "sourceLinked") != Some(true));
+        let code = code.and_then(|f| f.attribute("formatCode"));
+        let source = series.codes.get(&at).copied().unwrap_or(series.code);
+        let number = shown(value, code.filter(|c| !c.contains('%') || share.is_nan()).unwrap_or(source), self.calendar);
+        let percent = shown(share, code.filter(|c| c.contains('%')).unwrap_or("0%"), self.calendar);
+        let mut look = self.look(own, &self.look(Some(all), &self.base));
+        let rich = own.and_then(|own| child(own, "tx")).filter(|tx| child(*tx, "rich").is_some());
+        let stand = Stand { made: true, ..MIDDLE };
+        let (said, stand) = match rich {
+            Some(tx) if !tx.descendants().any(stands_for) => {
+                let Some(said) = Self::said(tx) else { return };
+                (said, Stand { made: false, ..stand })
+            }
+            Some(tx) => {
+                let runs = tx.descendants().filter(|n| is(*n, "p")).map(|paragraph| {
+                    let runs =
+                        paragraph_parts(paragraph).into_iter().filter(|n| matches!(n.tag_name().name(), "r" | "fld"));
+                    runs.map(|run| match run.attribute("type").filter(|_| stands_for(run)) {
+                        Some("VALUE") => number.clone(),
+                        Some("CATEGORYNAME") => name.to_owned(),
+                        Some("SERIESNAME") => series.name.clone(),
+                        Some("PERCENTAGE") => percent.clone(),
+                        Some(_) => cell.unwrap_or("").chars().take(LONGEST_NAME).collect(),
+                        None => children(run, "t").filter_map(|t| t.text()).collect(),
+                    })
+                    .collect::<String>()
+                });
+                let words = runs.collect::<Vec<_>>().join("\n");
+                if let Some(said) = tx.descendants().find(|n| is(*n, "rPr")) {
+                    look.overlay_run(said, &self.cx.colours(), self.cx.theme);
+                }
+                // Those that are the file's own are counted there.
+                own_words(tx, &mut self.made, -1);
+                (Said::Plain(words), stand)
+            }
+            None => {
+                let shows = |name| on(from, name) == Some(true);
+                let words = [
+                    cell.filter(|_| of_cells(from)).unwrap_or(""),
+                    if shows("showSerName") { &series.name } else { "" },
+                    if shows("showCatName") { name } else { "" },
+                    if shows("showVal") { &number } else { "" },
+                    if shows("showPercent") && !share.is_nan() { &percent } else { "" },
+                ];
+                let between = child(from, "separator").or_else(|| child(all, "separator")).and_then(|s| s.text());
+                let words: Vec<&str> = words.into_iter().filter(|words| !words.is_empty()).collect();
+                (Said::Plain(words.join(between.filter(|b| b.len() <= 8).unwrap_or(", "))), stand)
+            }
+        };
+        let (wide, high) = self.measured(&said, &look, self.space.w * 0.25);
+        let (wide, high) = (wide * 1.1 + self.size(&look) * 0.5, high * 1.05);
+        let gap = self.size(&look) * 0.2;
+        let (point, toward) = place(first("dLblPos").and_then(|p| p.attribute("val")).unwrap_or(""));
+        let shift = own.and_then(manual);
+        let moved = |by: Option<f64>, long: f64| by.unwrap_or(0.0) * long;
+        let middle = (
+            point.0 + toward.0 * (wide / 2.0 + gap) + moved(shift.as_ref().and_then(|s| s.x), self.space.w),
+            point.1 + toward.1 * (high / 2.0 + gap) + moved(shift.as_ref().and_then(|s| s.y), self.space.h),
+        );
+        let area = Area::around(middle, wide, high);
+        let called = Self::named(&["label", &series.name, name]);
+        let behind = self.cx.look(&own.into_iter().chain([all]).collect::<Vec<_>>(), false);
+        self.rectangle(&called, area, &Paint { fill: behind.fill, stroke: behind.stroke });
+        self.say(called, &said, &look, area, stand);
+    }
+
+    /// A series' own line, if it shows.
+    fn series_line(&self, group: &Group, series: &Series, own: Rgba) -> Option<StrokeLook> {
+        let bare = group.kind == Kind::Scatter && says(group.node, "scatterStyle") == Some("marker");
+        if bare && child(series.node, "spPr").and_then(|p| child(p, "ln")).is_none() {
+            return None;
+        }
+        self.stroke(&[series.node], own, 2.25)
+    }
+
+    /// The mark on a series' numbers, or on one of them.
+    fn marker(&self, group: &Group, series: &Series<'n, 'p>, at: Option<usize>, own: Rgba) -> Option<Marker<'n>> {
+        const TURN: [&str; 9] = ["diamond", "square", "triangle", "x", "star", "circle", "plus", "dot", "dash"];
+        let of_series = child(series.node, "marker");
+        let point = at.and_then(|at| series.points.get(&at)).copied();
+        let of_point = point.and_then(|point| child(point, "marker"));
+        let first = |name| [of_point, of_series].into_iter().flatten().find_map(|marker| says(marker, name));
+        let shown = match group.kind {
+            Kind::Scatter => !matches!(says(group.node, "scatterStyle"), Some("line" | "smooth" | "none")),
+            _ => on(group.node, "marker") == Some(true),
+        };
+        let symbol = match first("symbol") {
+            Some("none") => return None,
+            Some("auto" | "picture") => TURN[series.index % TURN.len()],
+            Some(symbol) => symbol,
+            None if shown => TURN[series.index % TURN.len()],
+            None => return None,
+        };
+        let points = first("size").and_then(|size| size.trim().parse::<f64>().ok()).unwrap_or(5.0).clamp(2.0, 72.0);
+        // Its own look, else the colour of the number's or the series' line.
+        let line = point.into_iter().chain([series.node]).collect::<Vec<_>>();
+        let colour = self.stroke(&line, own, 1.0).map_or(own, |line| line.color);
+        let chain: Vec<Node> = [of_point, of_series].into_iter().flatten().collect();
+        let look = self.cx.look(&chain, false);
+        let paint = Paint { fill: Some(look.fill.unwrap_or(Fill::Solid(colour))), stroke: look.stroke };
+        Some(Marker { symbol, size: points * self.unit, paint })
+    }
+
+    fn marked(&mut self, name: &str, (x, y): Point, marker: &Marker) {
+        let (size, half) = (marker.size, marker.size / 2.0);
+        let whole = Area::around((x, y), size, size);
+        let shape = match marker.symbol {
+            "square" => Shape::Rectangle,
+            "diamond" => Shape::Rhombus,
+            "triangle" => Shape::Triangle,
+            "dash" => return self.rectangle(name, Area::around((x, y), size, size / 4.0), &marker.paint),
+            "dot" => return self.rectangle(name, Area::around((x, y), half, size / 4.0), &marker.paint),
+            "x" | "star" | "plus" => {
+                let filled = if let Some(Fill::Solid(colour)) = marker.paint.fill { Some(colour) } else { None };
+                let Some(color) = marker.paint.stroke.map(|s| s.color).or(filled) else { return };
+                let stroke = StrokeLook { width: (size / 6.0).max(1.0) as f32, color };
+                if marker.symbol != "plus" {
+                    self.line(name, (x - half, y - half), (x + half, y + half), stroke);
+                    self.line(name, (x - half, y + half), (x + half, y - half), stroke);
+                }
+                if marker.symbol != "x" {
+                    self.line(name, (x, y - half), (x, y + half), stroke);
+                }
+                if marker.symbol == "plus" {
+                    self.line(name, (x - half, y), (x + half, y), stroke);
+                }
+                return;
+            }
+            _ => Shape::Ellipse,
+        };
+        self.shape(name, whole, &marker.paint, shape);
+    }
+
+    // ---- axes --------------------------------------------------------------------------------
+
+    /// How names fit side by side, each with so much room: as they are, broken into lines, turned,
+    /// smaller, and only then some of them left out.
+    fn fitted(&self, axis: &Axis, band: f64, limit: f64) -> Fit {
+        let look = &axis.look;
+        let (size, line) = (self.size(look), self.line_height(look));
+        let own = points(look);
+        let said = axis.node.and_then(|node| number(node, "tickLblSkip")).filter(|n| *n >= 1.0).map(|n| n as usize);
+        let every = said.unwrap_or(1);
+        let room = band * every as f64;
+        let longest = axis.labels.iter().map(|(_, words, _)| broken(words, f64::MAX, size).0).fold(0.0, f64::max);
+        let fit = |turn: f64, less: f64, every: usize| {
+            let (sin, cos) = (turn.to_radians().sin().abs(), turn.to_radians().cos().abs());
+            Fit { turn, size: own * less, every, thick: ((longest * sin + line * cos) * less).min(limit) }
+        };
+        let left = |least: f64| if said.is_some() { every } else { (least / band).ceil().max(1.0) as usize };
+        match axis.node.and_then(Self::turn) {
+            Some(turn) if turn.abs() > 1.0 => {
+                let close = line * 0.8;
+                let less = (room / close).clamp(0.6, 1.0);
+                return fit(turn, less, if room < close * 0.6 { left(close * 0.6) } else { every });
+            }
+            _ => {}
+        }
+        let as_it_is = |less: f64| {
+            let widest = axis
+                .labels
+                .iter()
+                .flat_map(|(_, words, _)| words.split_whitespace())
+                .map(|word| ems(word) * size * less)
+                .fold(0.0, f64::max);
+            let lines =
+                axis.labels.iter().map(|(_, words, _)| broken(words, room * 0.95, size * less).1).max().unwrap_or(1);
+            (widest <= room * 0.97 && lines <= 4).then(|| Fit {
+                turn: 0.0,
+                size: own * less,
+                every,
+                thick: (lines as f64 * line * less).min(limit),
+            })
+        };
+        if let Some(fits) = as_it_is(1.0) {
+            return fits;
+        }
+        if axis.node.and_then(Self::turn).is_some() {
+            // The file says they aren't turned.
+            return as_it_is(0.75).unwrap_or_else(|| fit(0.0, 0.75, left(longest * 0.8)));
+        }
+        let close = line * 0.8;
+        if room >= line {
+            fit(-45.0, 1.0, every)
+        } else if room >= close * 0.6 {
+            fit(-90.0, (room / close).min(1.0), every)
+        } else {
+            fit(-90.0, 0.6, left(close * 0.6))
+        }
+    }
+
+    /// How much room an axis' title takes, with the gap to its words.
+    fn title_room(&self, axis: &Axis<'n, 'p>, long: f64) -> Option<(Said<'n, 'p>, Level, f64, f64)> {
+        let node = axis.node.filter(|_| !axis.gone).and_then(|node| child(node, "title"))?;
+        let said = Self::said(child(node, "tx")?)?;
+        let look = self.look(Some(node), &Level { bold: Some(true), ..self.base.clone() });
+        let turn = Self::turn(node).unwrap_or(if axis.flat { 0.0 } else { -90.0 });
+        let (wide, high) = self.measured(&said, &look, long);
+        let room = if (turn.abs() > 45.0) == axis.flat { wide } else { high };
+        Some((said, look, turn, room + self.size(&Level::default()) * GAP))
+    }
+
+    /// Gives each axis what it runs over, and the words along it.
+    fn scaled(&self, groups: &[Group<'n, 'p>], axes: &mut [Axis<'n, 'p>], room: Area) {
+        for at in 0..axes.len() {
+            let on_it: Vec<&Group> = groups.iter().filter(|group| group.along == at || group.up == at).collect();
+            let Some(first) = on_it.first() else { continue };
+            let along = first.along == at;
+            axes[at].flat = along != first.lying;
+            let node = axes[at].node;
+            if along && first.kind != Kind::Scatter {
+                let names = self.names(&on_it);
+                let numbers = on_it.iter().flat_map(|group| &group.series).map(|series| series.values.len()).max();
+                let count = names.len().max(numbers.unwrap_or(0));
+                let bars = on_it.iter().any(|group| group.kind == Kind::Bars);
+                let between = axes[first.up].node.and_then(|node| says(node, "crossBetween"));
+                let area = on_it.iter().all(|group| group.kind == Kind::Area);
+                let ends = !bars && between.map_or(area, |between| between == "midCat");
+                axes[at].along = Along::Names { count, ends };
+                axes[at].labels = (0..count)
+                    .map(|n| {
+                        let (name, made) = names.get(n).cloned().unwrap_or_else(|| {
+                            // With no names at all they are numbered.
+                            (if names.is_empty() { (n + 1).to_string() } else { String::new() }, true)
+                        });
+                        (n as f64, name, made)
+                    })
+                    .collect();
+                continue;
+            }
+            let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
+            let mut take = |value: f64| (low, high) = (low.min(value), high.max(value));
+            for group in &on_it {
+                if along {
+                    group.series.iter().flat_map(|series| &series.across).flatten().for_each(|x| take(*x));
+                } else {
+                    for (_, to) in spans(group).into_iter().flatten().flatten() {
+                        take(to);
+                    }
+                }
+            }
+            let scaling = node.and_then(|node| child(node, "scaling"));
+            let asked = Asked {
+                min: scaling.and_then(|s| number(s, "min")),
+                max: scaling.and_then(|s| number(s, "max")),
+                step: node.and_then(|node| number(node, "majorUnit")),
+                log: scaling.and_then(|s| number(s, "logBase")),
+            };
+            let shares = !along && on_it.iter().any(|group| group.stack == Stack::Shares);
+            let source = on_it.iter().flat_map(|group| &group.series).next();
+            let source = if along {
+                source.map_or("General", |series| cache(child(series.node, "xVal")).code)
+            } else {
+                source.map_or("General", |series| series.code)
+            };
+            let said = node.and_then(|node| child(node, "numFmt"));
+            axes[at].code = match said.and_then(|f| f.attribute("formatCode")) {
+                Some(code) if said.is_some_and(|f| flag(f, "sourceLinked") != Some(true)) => code.to_owned(),
+                _ if shares => "0%".to_owned(),
+                Some(code) if source == "General" => code.to_owned(),
+                _ => source.to_owned(),
+            };
+            let size = self.size(&axes[at].look);
+            let written = |value: f64| ems(&shown(value, &axes[at].code, self.calendar)) * size;
+            let most = if axes[at].flat {
+                let widest = if low <= high { written(low).max(written(high)) } else { size };
+                room.w * 0.9 / (widest + size * 1.2).max(size * 2.0)
+            } else {
+                room.h * 0.9 / (self.line_height(&axes[at].look) * 1.05)
+            };
+            let most = most.clamp(2.0, 10.0) as usize;
+            let zero = on_it.iter().any(|group| matches!(group.kind, Kind::Bars | Kind::Area));
+            let scale =
+                if shares { Scale::shares(most, asked) } else { Scale::new(low, high, zero && !along, most, asked) };
+            axes[at].along = Along::Numbers(scale);
+            axes[at].labels = scale
+                .steps()
+                .into_iter()
+                .map(|value| (value, shown(value, &axes[at].code, self.calendar), true))
+                .collect();
+        }
+        for group in groups {
+            let (along, up) = (group.along, group.up);
+            axes[along].crossing = axes[up].crossed_by(axes[along].node);
+            axes[up].crossing = axes[along].crossed_by(axes[up].node);
+        }
+        for axis in axes.iter_mut() {
+            if axis.gone || axis.label_place() == "none" {
+                axis.labels.clear();
+            }
+        }
+    }
+
+    /// The plot of bars, lines and the like, with its axes.
+    fn plot(
+        &mut self,
+        area: Node<'n, 'p>,
+        chart: Node<'n, 'p>,
+        groups: &[Group<'n, 'p>],
+        axes: &mut [Axis<'n, 'p>],
+        room: Area,
+    ) {
+        let place = manual(area);
+        let own = place.as_ref().map_or(room, |place| place.over(room, self.space));
+        self.scaled(groups, axes, own);
+        let inner = place.is_some_and(|place| place.inner);
+        let used: Vec<usize> =
+            (0..axes.len()).filter(|at| groups.iter().any(|group| group.along == *at || group.up == *at)).collect();
+        // What the words beside the plot need, then with the width that leaves, those under it.
+        let mut plot = own;
+        for flat in [false, true] {
+            let (mut before, mut after) = (0.0_f64, 0.0_f64);
+            let these: Vec<usize> = used.iter().copied().filter(|at| axes[*at].flat == flat).collect();
+            for at in these {
+                let axis = &axes[at];
+                let (long, across) = if flat { (plot.w, plot.h) } else { (plot.h, plot.w) };
+                let size = self.size(&axis.look);
+                let fit = if axis.labels.is_empty() {
+                    Fit { size: 1.0, every: 1, ..Fit::default() }
+                } else if matches!(axis.along, Along::Numbers(_)) {
+                    let widest = axis.labels.iter().map(|(_, words, _)| ems(words) * size).fold(0.0, f64::max);
+                    let thick = if flat { self.line_height(&axis.look) } else { widest * 1.08 };
+                    Fit { size: points(&axis.look), every: 1, thick, turn: 0.0 }
+                } else {
+                    let band = long / axis.labels.len().max(1) as f64;
+                    // Where the file says how large the plot is, there is the room beside it.
+                    let left = match (flat, axis.far()) {
+                        (true, false) => self.space.bottom() - plot.bottom(),
+                        (true, true) => plot.y - self.space.y,
+                        (false, false) => plot.x - self.space.x,
+                        (false, true) => self.space.right() - plot.right(),
+                    };
+                    let most = if flat { self.space.h * 0.45 } else { self.space.w * 0.38 };
+                    let limit = if inner { (left - size * GAP).max(size * 2.0).min(most) } else { most };
+                    if flat { self.fitted(axis, band, limit) } else { self.beside(axis, band, limit) }
+                };
+                let title = self.title_room(axis, long).map_or(0.0, |(.., room)| room);
+                let words = if fit.thick > 0.0 { fit.thick + size * GAP } else { 0.0 };
+                let far = axis.far();
+                // Words beside an axis inside the plot take less room at its edge.
+                let inside = match axis.label_place() {
+                    "nextTo" if far => (1.0 - axis.crossing) * across,
+                    "nextTo" => axis.crossing * across,
+                    _ => 0.0,
+                };
+                let taken = (words - inside).max(0.0) + title;
+                if far {
+                    after = after.max(taken)
+                } else {
+                    before = before.max(taken)
+                }
+                axes[at].fit = fit;
+            }
+            if inner {
+                continue;
+            }
+            // (The words at an axis' ends stick out by half.)
+            let half = self.size(&self.base) * 0.6;
+            if flat {
+                plot.y += after.max(half);
+                plot.h -= after.max(half) + before.max(half * 0.3);
+            } else {
+                plot.x += before;
+                plot.w -= before + after.max(half);
+            }
+            plot = plot.kept(own);
+        }
+        self.boxed("Chart plot background", area, plot);
+        for &at in &used {
+            self.grid(&axes[at], plot);
+        }
+        let blanks = says(chart, "dispBlanksAs").unwrap_or("gap");
+        for wanted in [Kind::Area, Kind::Bars] {
+            for group in groups.iter().filter(|group| group.kind == wanted) {
+                if wanted == Kind::Area { self.bands(group, axes, plot) } else { self.bars(group, axes, plot) }
+            }
+        }
+        for &at in &used {
+            self.axis_line(&axes[at], plot);
+        }
+        for group in groups.iter().filter(|group| matches!(group.kind, Kind::Lines | Kind::Scatter)) {
+            self.lines(group, axes, plot, blanks);
+        }
+        for &at in &used {
+            self.axis_words(&axes[at], plot);
+        }
+        for group in groups {
+            self.labels(group, axes, plot);
+        }
+    }
+
+    /// How the names beside a plot of lying bars fit.
+    fn beside(&self, axis: &Axis, band: f64, limit: f64) -> Fit {
+        let (size, line) = (self.size(&axis.look), self.line_height(&axis.look));
+        let said = axis.node.and_then(|node| number(node, "tickLblSkip")).filter(|n| *n >= 1.0).map(|n| n as usize);
+        let every = said.unwrap_or(1);
+        let less = (band * every as f64 / (line * 0.9)).clamp(0.6, 1.0);
+        let every = if said.is_none() { (line * 0.9 * 0.6 / band).ceil().max(1.0) as usize } else { every };
+        let widest = axis.labels.iter().map(|(_, words, _)| broken(words, f64::MAX, size * less).0).fold(0.0, f64::max);
+        let thick = (widest * 1.12 + size * 0.4).min(limit);
+        Fit { turn: 0.0, size: points(&axis.look) * less, every, thick }
+    }
+
+    fn point(axis: &Axis, plot: Area, along: f64, across: f64) -> Point {
+        if axis.flat {
+            (plot.x + along * plot.w, plot.bottom() - across * plot.h)
+        } else {
+            (plot.x + across * plot.w, plot.bottom() - along * plot.h)
+        }
+    }
+
+    /// Where the lines of the grid and the marks on an axis are.
+    fn stops(axis: &Axis) -> Vec<f64> {
+        match axis.along {
+            Along::Numbers(scale) => scale.steps().into_iter().map(|value| axis.at(value)).collect(),
+            Along::Names { count, ends } => {
+                let pieces = if ends { count.saturating_sub(1) } else { count };
+                (0..=pieces).map(|n| n as f64 / pieces.max(1) as f64).collect()
+            }
+        }
+    }
+
+    fn grid(&mut self, axis: &Axis<'n, 'p>, plot: Area) {
+        let Some(lines) = axis.node.and_then(|node| child(node, "majorGridlines")) else { return };
+        let Some(stroke) = self.stroke(&[lines], self.faint(), 0.75) else { return };
+        for at in Self::stops(axis).into_iter().filter(|at| (-1e-6..=1.0 + 1e-6).contains(at)) {
+            self.line("Chart grid line", Self::point(axis, plot, at, 0.0), Self::point(axis, plot, at, 1.0), stroke);
+        }
+    }
+
+    fn axis_line(&mut self, axis: &Axis<'n, 'p>, plot: Area) {
+        /// More marks than this are a smudge.
+        const MOST_MARKS: usize = 60;
+        let Some(node) = axis.node.filter(|_| !axis.gone) else { return };
+        let Some(stroke) = self.stroke(&[node], self.faint(), 0.75) else { return };
+        let q = axis.crossing;
+        self.line("Chart axis", Self::point(axis, plot, 0.0, q), Self::point(axis, plot, 1.0, q), stroke);
+        let kind = says(node, "majorTickMark").unwrap_or("out");
+        let stops = Self::stops(axis);
+        if kind == "none" || stops.len() > MOST_MARKS {
+            return;
+        }
+        let long = self.unit * 3.5 * if q > 0.99 { -1.0 } else { 1.0 };
+        let (from, to) = match kind {
+            "in" => (-long, 0.0),
+            "cross" => (-long, long),
+            _ => (0.0, long),
+        };
+        for at in stops {
+            let (x, y) = Self::point(axis, plot, at, q);
+            // Outwards is down, or to the left.
+            let moved = |by: f64| if axis.flat { (x, y + by) } else { (x - by, y) };
+            self.line("Chart axis mark", moved(from), moved(to), stroke);
+        }
+    }
+
+    /// The words along an axis, and its title.
+    fn axis_words(&mut self, axis: &Axis<'n, 'p>, plot: Area) {
+        let far = axis.far();
+        let q = match axis.label_place() {
+            "high" => 1.0,
+            "low" => 0.0,
+            _ => axis.crossing,
+        };
+        let look = Level { size: Some(axis.fit.size), ..axis.look.clone() };
+        let (size, line) = (self.size(&look), self.line_height(&look));
+        let gap = self.size(&axis.look) * GAP;
+        let out = if far { -1.0 } else { 1.0 };
+        let every = axis.fit.every.max(1);
+        let band = every as f64 / axis.labels.len().max(1) as f64;
+        let of_names = matches!(axis.along, Along::Names { .. });
+        let asked = axis.node.and_then(|node| number(node, "tickLblSkip")).map_or(1, |n| n.max(1.0) as usize);
+        for (n, (value, words, made)) in axis.labels.iter().enumerate() {
+            if n % every != 0 {
+                // One the file wants, but there is no room for it.
+                if !*made && n % asked == 0 {
+                    count_letters(words, -1, &mut self.made);
+                }
+                continue;
+            }
+            if words.trim().is_empty() {
+                continue;
+            }
+            let (x, y) = Self::point(axis, plot, axis.at(*value), q);
+            let stand = Stand { fit: of_names, made: *made, ..MIDDLE };
+            let (area, stand) = if !axis.flat {
+                let high = if of_names { (band * plot.h).max(line) } else { line };
+                let wide = axis.fit.thick.max(size);
+                let x = if far { x + gap } else { x - gap - wide };
+                let align = if far { Align::Left } else { Align::Right };
+                (Area { x, y: y - high / 2.0, w: wide, h: high }, Stand { align, ..stand })
+            } else if axis.fit.turn == 0.0 {
+                let wide = if of_names { band * plot.w } else { ems(words) * size * 1.3 + size };
+                let high = axis.fit.thick.max(line);
+                let y = if far { y - gap - high } else { y + gap };
+                let valign = if far { VAlign::Bottom } else { VAlign::Top };
+                (Area { x: x - wide / 2.0, y, w: wide, h: high }, Stand { valign, ..stand })
+            } else {
+                // Turned words end at their place, or start there when they run down from it.
+                let (sin, cos) = axis.fit.turn.to_radians().sin_cos();
+                let (wide, lines) = broken(words, f64::MAX, size);
+                let most = (axis.fit.thick - line * cos.abs()).max(line) / sin.abs().max(0.2);
+                let long = wide.min(most) * 1.12 + size * 0.3;
+                let from = (sin > 0.0) != far;
+                let to = if from { 1.0 } else { -1.0 };
+                let end = (x, y + out * (gap + line * 0.3 * cos.abs()));
+                let middle = (end.0 + to * cos * long / 2.0, end.1 + to * sin * long / 2.0);
+                let align = if from { Align::Left } else { Align::Right };
+                (Area::around(middle, long, line * lines as f64), Stand { align, turn: axis.fit.turn, ..stand })
+            };
+            self.say(Self::named(&["axis", words]), &Said::Plain(words.clone()), &look, area, stand);
+        }
+        let long = if axis.flat { plot.w } else { plot.h };
+        let Some((said, look, turn, _)) = self.title_room(axis, long) else { return };
+        let (wide, high) = self.measured(&said, &look, long);
+        let wide = wide * 1.12 + self.size(&look);
+        let thick = if (turn.abs() > 45.0) == axis.flat { wide } else { high };
+        let words = if axis.fit.thick > 0.0 { axis.fit.thick + gap } else { 0.0 };
+        // Outside the plot, past the words.
+        let edge = Self::point(axis, plot, 0.5, if far { 1.0 } else { 0.0 });
+        let past = out * (words + gap * 0.5 + thick / 2.0);
+        let mut area =
+            Area::around(if axis.flat { (edge.0, edge.1 + past) } else { (edge.0 - past, edge.1) }, wide, high);
+        let half = if turn.abs() > 45.0 { (high / 2.0, wide / 2.0) } else { (wide / 2.0, high / 2.0) };
+        if let Some(place) = axis.node.and_then(|node| child(node, "title")).and_then(manual)
+            && let (Some(x), Some(y), true) = (place.x, place.y, place.edges[0] && place.edges[1])
+        {
+            let corner = (self.space.x + x * self.space.w, self.space.y + y * self.space.h);
+            area = Area::around((corner.0 + half.0, corner.1 + half.1), wide, high);
+        }
+        // Not off the chart's edge.
+        let (x, y) = area.middle();
+        let within = |at: f64, half: f64, from: f64, long: f64| at.min(from + long - half).max(from + half);
+        let middle = (within(x, half.0, self.space.x, self.space.w), within(y, half.1, self.space.y, self.space.h));
+        let stand = Stand { turn, fit: true, ..MIDDLE };
+        self.say("Chart axis title".to_owned(), &said, &look, Area::around(middle, wide, high), stand);
+    }
+
+    // ---- series ------------------------------------------------------------------------------
+
+    /// The colour of a series, or of one of its numbers, when it says none.
+    fn own_colour(&self, group: &Group, series: &Series, at: usize) -> Rgba {
+        if group.varied { self.colour(at, series.values.len()) } else { self.colour(series.index, self.many) }
+    }
+
+    /// Where a bar is: its two corners.
+    fn bar(group: &Group, axes: &[Axis], at: usize, nth: usize, (from, to): (f64, f64)) -> [f64; 4] {
+        let (along, up) = (&axes[group.along], &axes[group.up]);
+        let Along::Names { count, .. } = along.along else { return [0.0; 4] };
+        let many = if group.stack == Stack::None { group.series.len().max(1) } else { 1 } as f64;
+        let share = |name, own: f64, low, high| number(group.node, name).unwrap_or(own).clamp(low, high) / 100.0;
+        let over = if many > 1.0 { share("overlap", 0.0, -100.0, 100.0) } else { 0.0 };
+        let band = 1.0 / count.max(1) as f64;
+        let wide = band / (many - (many - 1.0) * over + share("gapWidth", 150.0, 0.0, 500.0));
+        let all = wide * (many - (many - 1.0) * over);
+        let nth = if group.stack == Stack::None { nth } else { 0 } as f64;
+        let start = at as f64 * band + (band - all) / 2.0 + nth * wide * (1.0 - over);
+        let start = if along.turned { 1.0 - start - wide } else { start };
+        let foot = if group.stack == Stack::None { along.crossing } else { up.within(from) };
+        [start, start + wide, foot, up.within(to)]
+    }
+
+    fn bars(&mut self, group: &Group<'n, 'p>, axes: &[Axis<'n, 'p>], plot: Area) {
+        let names = &self.names(&[group]);
+        let along = &axes[group.along];
+        for (nth, (series, spans)) in group.series.iter().zip(spans(group)).enumerate() {
+            for (at, span) in spans.iter().enumerate() {
+                let Some(span) = *span else { continue };
+                let [a, b, foot, head] = Self::bar(group, axes, at, nth, span);
+                let (one, two) = (Self::point(along, plot, a, foot), Self::point(along, plot, b, head));
+                let area = Area {
+                    x: one.0.min(two.0),
+                    y: one.1.min(two.1),
+                    w: (one.0 - two.0).abs(),
+                    h: (one.1 - two.1).abs(),
+                };
+                if area.w < 0.05 || area.h < 0.05 {
+                    continue;
+                }
+                let own = self.own_colour(group, series, at);
+                let point = series.points.get(&at).copied();
+                let chain: Vec<Node> = point.into_iter().chain([series.node]).collect();
+                let mut paint = self.paint(&chain, own);
+                let turns =
+                    point.and_then(|p| on(p, "invertIfNegative")).or_else(|| on(series.node, "invertIfNegative"));
+                if span.1 < span.0
+                    && turns == Some(true)
+                    && let Some(Fill::Solid(colour)) = paint.fill
+                {
+                    // Below zero it is empty, with its colour round it.
+                    paint.fill = Some(Fill::Solid(self.scheme("bg1").unwrap_or(Rgba::WHITE)));
+                    paint.stroke.get_or_insert(StrokeLook { width: self.unit as f32, color: colour });
+                }
+                let name = names.get(at).map_or("", |(name, _)| name.as_str());
+                self.rectangle(&Self::named(&[&series.name, name]), area, &paint);
+            }
+        }
+    }
+
+    /// The areas under lines.
+    fn bands(&mut self, group: &Group<'n, 'p>, axes: &[Axis<'n, 'p>], plot: Area) {
+        let (along, up) = (&axes[group.along], &axes[group.up]);
+        for (series, spans) in group.series.iter().zip(spans(group)) {
+            let whole: Vec<(usize, (f64, f64))> =
+                spans.iter().enumerate().map(|(at, span)| (at, span.unwrap_or((0.0, 0.0)))).collect();
+            let row = |upper: bool| -> Vec<Point> {
+                let across = |span: (f64, f64)| match (upper, group.stack) {
+                    (true, _) => up.within(span.1),
+                    (false, Stack::None) => along.crossing,
+                    (false, _) => up.within(span.0),
+                };
+                whole.iter().map(|(at, span)| Self::point(along, plot, along.at(*at as f64), across(*span))).collect()
+            };
+            let paint = self.paint(&[series.node], self.own_colour(group, series, 0));
+            if paint.visible() && !whole.is_empty() {
+                let path = between(&row(true), &row(false));
+                self.items.push(Item::Path(Self::named(&[&series.name]), path, paint));
+            }
+        }
+    }
+
+    /// Where a series' numbers are on the plot, `None` for one that isn't there.
+    fn spots(group: &Group, axes: &[Axis], plot: Area, nth: usize, spans: &[Option<(f64, f64)>]) -> Vec<Option<Spot>> {
+        let (along, up) = (&axes[group.along], &axes[group.up]);
+        let across = &group.series[nth].across;
+        let one = |(at, span): (usize, &Option<(f64, f64)>)| {
+            let x = if group.kind == Kind::Scatter { (*across.get(at)?)? } else { at as f64 };
+            let (a, u) = (along.at(x), up.at((*span)?.1));
+            let near = |share: f64| (-1e-6..=1.0 + 1e-6).contains(&share);
+            Some(Spot { at: Self::point(along, plot, a, u), inside: near(a) && near(u) })
+        };
+        spans.iter().enumerate().map(one).collect()
+    }
+
+    /// A series' line and its marks.
+    fn lines(&mut self, group: &Group<'n, 'p>, axes: &[Axis<'n, 'p>], plot: Area, blanks: &str) {
+        let names = self.names(&[group]);
+        for (nth, (series, mut spans)) in group.series.iter().zip(spans(group)).enumerate() {
+            if blanks == "zero" && group.kind == Kind::Lines {
+                spans.iter_mut().for_each(|span| *span = span.or(Some((0.0, 0.0))));
+            }
+            let spots = Self::spots(group, axes, plot, nth, &spans);
+            let own = self.own_colour(group, series, 0);
+            let smooth = on(series.node, "smooth") == Some(true);
+            if let Some(stroke) = self.series_line(group, series, own) {
+                let mut runs: Vec<Vec<Spot>> = vec![Vec::new()];
+                for spot in &spots {
+                    match spot {
+                        Some(spot) => runs.last_mut().into_iter().for_each(|run| run.push(*spot)),
+                        None if blanks == "span" => {}
+                        None => runs.push(Vec::new()),
+                    }
+                }
+                let paint = Paint { fill: None, stroke: Some(stroke) };
+                for run in runs.iter().filter(|run| run.len() > 1) {
+                    let name = Self::named(&[&series.name]);
+                    if run.iter().all(|spot| spot.inside) {
+                        let points: Vec<Point> = run.iter().map(|spot| spot.at).collect();
+                        self.items.push(Item::Path(name, through(&points, smooth), paint.clone()));
+                        continue;
+                    }
+                    // Past the end of an axis it is cut off.
+                    for (from, to) in run.windows(2).filter_map(|two| cut(two[0].at, two[1].at, plot)) {
+                        self.items.push(Item::Path(name.clone(), through(&[from, to], false), paint.clone()));
+                    }
+                }
+            }
+            for (at, spot) in spots.iter().enumerate() {
+                let Some(spot) = spot.filter(|spot| spot.inside) else { continue };
+                if let Some(marker) = self.marker(group, series, Some(at), own) {
+                    let name = names.get(at).map_or("", |(name, _)| name.as_str());
+                    self.marked(&Self::named(&[&series.name, name]), spot.at, &marker);
+                }
+            }
+        }
+    }
+
+    /// The labels at a group's numbers.
+    fn labels(&mut self, group: &Group<'n, 'p>, axes: &[Axis<'n, 'p>], plot: Area) {
+        let names = self.names(&[group]);
+        let up = &axes[group.up];
+        for (nth, (series, spans)) in group.series.iter().zip(spans(group)).enumerate() {
+            let spots = Self::spots(group, axes, plot, nth, &spans);
+            for (at, span) in spans.iter().enumerate() {
+                let (Some(span), Some(Some(value))) = (*span, series.values.get(at)) else { continue };
+                let name = names.get(at).map_or("", |(name, _)| name.as_str());
+                if group.kind == Kind::Bars {
+                    let [a, b, foot, head] = Self::bar(group, axes, at, nth, span);
+                    let along = &axes[group.along];
+                    let (foot, head) =
+                        (Self::point(along, plot, (a + b) / 2.0, foot), Self::point(along, plot, (a + b) / 2.0, head));
+                    let below = (span.1 < span.0) != up.turned;
+                    let way = match (along.flat, below) {
+                        (true, false) => (0.0, -1.0),
+                        (true, true) => (0.0, 1.0),
+                        (false, false) => (1.0, 0.0),
+                        (false, true) => (-1.0, 0.0),
+                    };
+                    let stacked = group.stack != Stack::None;
+                    self.label(group, series, at, name, *value, f64::NAN, |place| match place {
+                        "inEnd" => (head, (-way.0, -way.1)),
+                        "inBase" => (foot, way),
+                        "outEnd" => (head, way),
+                        "ctr" => (((foot.0 + head.0) / 2.0, (foot.1 + head.1) / 2.0), (0.0, 0.0)),
+                        _ if stacked => (((foot.0 + head.0) / 2.0, (foot.1 + head.1) / 2.0), (0.0, 0.0)),
+                        _ => (head, way),
+                    });
+                    continue;
+                }
+                let Some(spot) = spots.get(at).copied().flatten().filter(|spot| spot.inside) else { continue };
+                self.label(group, series, at, name, *value, f64::NAN, |place| {
+                    let way = match place {
+                        "t" => (0.0, -1.0),
+                        "b" => (0.0, 1.0),
+                        "l" => (-1.0, 0.0),
+                        "ctr" => (0.0, 0.0),
+                        _ => (1.0, 0.0),
+                    };
+                    (spot.at, way)
+                });
+            }
+        }
+    }
+
+    /// Pies and rings.
+    fn pies(&mut self, area: Node<'n, 'p>, groups: &[Group<'n, 'p>], room: Area) {
+        let room = manual(area).map_or(room, |place| place.over(room, self.space));
+        self.boxed("Chart plot background", area, room);
+        for group in groups {
+            let names = self.names(&[group]);
+            let middle = room.middle();
+            let ring = group.kind == Kind::Ring;
+            // A pie shows its first series only, a ring each inside the next.
+            let shown = &group.series[..group.series.len().min(if ring { MOST_SERIES } else { 1 })];
+            let out = |node: Node| number(node, "explosion").unwrap_or(0.0).clamp(0.0, 400.0) / 100.0;
+            let furthest =
+                shown.iter().flat_map(|s| s.points.values().copied().chain([s.node])).map(out).fold(0.0, f64::max);
+            let outside = shown.iter().any(|series| {
+                let all = child(series.node, "dLbls").or_else(|| child(group.node, "dLbls"));
+                all.is_some_and(|all| says(all, "dLblPos") == Some("outEnd") && shows_something(all))
+            });
+            let whole = room.w.min(room.h) / 2.0 * if outside { 0.8 } else { 0.96 };
+            let radius = whole / (1.0 + furthest);
+            let hole = if ring { number(group.node, "holeSize").unwrap_or(50.0).clamp(1.0, 90.0) / 100.0 } else { 0.0 };
+            let wide = radius * (1.0 - hole) / shown.len().max(1) as f64;
+            for (nth, series) in shown.iter().enumerate() {
+                let inner = radius * hole + wide * nth as f64;
+                let outer = if ring { inner + wide } else { radius };
+                let sizes: Vec<f64> = series.values.iter().map(|value| value.unwrap_or(0.0).abs()).collect();
+                let all: f64 = sizes.iter().sum();
+                if all <= 0.0 {
+                    continue;
+                }
+                let mut angle = number(group.node, "firstSliceAng").unwrap_or(0.0).rem_euclid(360.0).to_radians();
+                let mut labels = Vec::new();
+                for (at, size) in sizes.iter().enumerate().filter(|(_, size)| **size > 0.0) {
+                    let share = size / all;
+                    let (from, to) = (angle, angle + share * std::f64::consts::TAU);
+                    angle = to;
+                    let half = (from + to) / 2.0;
+                    let point = series.points.get(&at).copied();
+                    let moved = point.map(out).filter(|by| *by > 0.0).unwrap_or_else(|| out(series.node));
+                    let middle = on_circle(middle, moved * radius, half);
+                    let chain: Vec<Node> = point.into_iter().chain([series.node]).collect();
+                    let paint = self.paint(&chain, self.own_colour(group, series, at));
+                    let name = names.get(at).map_or("", |(name, _)| name.as_str());
+                    let said = if ring { Self::named(&[&series.name, name]) } else { Self::named(&[name]) };
+                    if paint.visible() {
+                        self.items.push(Item::Path(
+                            said,
+                            slice(middle, outer, if ring { inner } else { 0.0 }, from, to),
+                            paint,
+                        ));
+                    }
+                    labels.push((at, share, middle, half));
+                }
+                for (at, share, middle, half) in labels {
+                    let name = names.get(at).map_or("", |(name, _)| name.as_str());
+                    let Some(value) = series.values[at] else { continue };
+                    self.label(group, series, at, name, value, share, |place| {
+                        let beside = (on_circle(middle, outer, half), (half.sin(), -half.cos()));
+                        let within = |far: f64| (on_circle(middle, inner + (outer - inner) * far, half), (0.0, 0.0));
+                        match place {
+                            _ if ring => within(0.5),
+                            "outEnd" => beside,
+                            "ctr" => (on_circle(middle, outer * 0.5, half), (0.0, 0.0)),
+                            "inEnd" => (on_circle(middle, outer * 0.8, half), (0.0, 0.0)),
+                            _ if share < 0.06 => beside,
+                            _ => (on_circle(middle, outer * 0.7, half), (0.0, 0.0)),
+                        }
+                    });
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Spot {
+    at: Point,
+    /// Not past the end of an axis.
+    inside: bool,
+}
+
+/// The part of a line that is inside an area.
+fn cut(from: Point, to: Point, area: Area) -> Option<(Point, Point)> {
+    let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+    let (mut start, mut end) = (0.0_f64, 1.0_f64);
+    for (way, room) in
+        [(-dx, from.0 - area.x), (dx, area.right() - from.0), (-dy, from.1 - area.y), (dy, area.bottom() - from.1)]
+    {
+        if way == 0.0 {
+            if room < 0.0 {
+                return None;
+            }
+        } else if way < 0.0 {
+            start = start.max(room / way);
+        } else {
+            end = end.min(room / way);
+        }
+    }
+    let at = |share: f64| (from.0 + dx * share, from.1 + dy * share);
+    (start < end).then(|| (at(start), at(end)))
+}
+
+/// From where to where each number of each series reaches: from nothing, or from the top of the
+/// one under it.
+fn spans(group: &Group) -> Vec<Vec<Option<(f64, f64)>>> {
+    let count = group.series.iter().map(|series| series.values.len()).max().unwrap_or(0);
+    let value = |series: &Series, at: usize| series.values.get(at).copied().flatten();
+    if group.stack == Stack::None {
+        let one = |series: &Series| (0..count).map(|at| value(series, at).map(|v| (0.0, v))).collect();
+        return group.series.iter().map(one).collect();
+    }
+    let mut found: Vec<Vec<Option<(f64, f64)>>> = vec![Vec::with_capacity(count); group.series.len()];
+    for at in 0..count {
+        let all: f64 = group.series.iter().filter_map(|series| value(series, at)).map(f64::abs).sum();
+        let part = if group.stack == Stack::Shares && all > 0.0 { 1.0 / all } else { 1.0 };
+        let (mut above, mut below) = (0.0, 0.0);
+        for (series, found) in group.series.iter().zip(&mut found) {
+            found.push(value(series, at).map(|v| {
+                let v = v * part;
+                // Bars below zero hang under it; lines go on from the one before.
+                let from = if v < 0.0 && group.kind == Kind::Bars { &mut below } else { &mut above };
+                let span = (*from, *from + v);
+                *from += v;
+                span
+            }));
+        }
+    }
+    found
+}
+
+impl SlideCx<'_, '_> {
+    /// A chart, drawn from its own part. Otherwise the letters of the words it shows, none of
+    /// which came in.
+    pub(super) fn chart(&mut self, frame: Node, boxed: [f64; 4], parts: &Parts, place: Place) -> Result<(), Letters> {
+        let reader = self.reader;
+        let link = frame.descendants().find(|n| is(*n, "chart")).and_then(|chart| r_attr(chart, "id"));
+        let path = link.and_then(|id| parts.rels.get(id)).filter(|(kind, _)| kind == "chart").map(|(_, path)| path);
+        // (A chart may be drawn upon, but with no chart.)
+        let Some(path) = path.filter(|_| !self.in_chart) else { return Err(Letters::new()) };
+        let Some(document) = reader.doc(path) else { return Err(Letters::new()) };
+        let root = document.root_element();
+        let widest = document.descendants().map(|node| node.children().count()).max().unwrap_or(0);
+        if widest > MOST_SIDE_BY_SIDE || document.descendants().count() > MOST_NODES {
+            return Err(Letters::new());
+        }
+        let rels = reader.rels(path);
+        let upon = child(root, "userShapes").and_then(|upon| rels.get(r_attr(upon, "id")?));
+        let upon = upon.filter(|(kind, _)| kind == "chartUserShapes").map(|(_, path)| path);
+        let drawn_on = upon.and_then(|path| Some((path, reader.doc(path)?)));
+        let mut letters = shown_words(root, drawn_on.as_ref().map(|(_, on)| on.root_element()));
+
+        // Its own colours, if it keeps those of the file it was made in.
+        let kept = related(&rels, "themeOverride").and_then(|path| reader.doc(&path)).map(|theme| read_theme(&theme));
+        let kept = kept.filter(|kept| !kept.colors.is_empty()).map(|kept| Theme {
+            colors: kept.colors,
+            major: if kept.major.is_empty() { self.theme.major.clone() } else { kept.major },
+            minor: if kept.minor.is_empty() { self.theme.minor.clone() } else { kept.minor },
+            lines: if kept.lines.is_empty() { self.theme.lines.clone() } else { kept.lines },
+            path: self.theme.path.clone(),
+        });
+        let map = match child(root, "clrMapOvr") {
+            Some(over) => over.attributes().map(|a| (a.name().to_owned(), a.value().to_owned())).collect(),
+            None => self.map.clone(),
+        };
+        let SlideRect { x, y, w, h } = self.geometry.rect(place.apply(boxed));
+        let space = Area { x: f64::from(x), y: f64::from(y), w: f64::from(w), h: f64::from(h) };
+        if ![space.x, space.y, space.w, space.h].iter().all(|v| v.is_finite() && v.abs() < 1e6)
+            || space.w < 1.0
+            || space.h < 1.0
+        {
+            return Err(letters);
+        }
+        let style = child(root, "AlternateContent")
+            .and_then(|two| number(child(two, "Choice")?, "style"))
+            .map(|style| style - 100.0)
+            .or_else(|| number(root, "style"))
+            .filter(|style| (1.0..=48.0).contains(style));
+        let mut plot = Plot {
+            cx: SlideCx {
+                reader,
+                geometry: self.geometry,
+                save: &mut *self.save,
+                theme: kept.as_ref().unwrap_or(self.theme),
+                map,
+                objects: Vec::new(),
+                flags: Vec::new(),
+                in_diagram: self.in_diagram,
+                diagram_words: HashMap::new(),
+                in_chart: true,
+                words_from: None,
+                group_fill: None,
+                behind: self.behind.clone(),
+                as_behind: HashSet::new(),
+                unbroken: HashMap::new(),
+                steps: Cell::new(self.steps.get()),
+                leaning: HashMap::new(),
+                still: HashSet::new(),
+                cell_look: None,
+                table_looks: tables::Looks::new(),
+                letters: Letters::new(),
+            },
+            rels: &rels,
+            space,
+            unit: f64::from(self.geometry.points(1.0)),
+            base: Level::default(),
+            calendar: Calendar {
+                from_1904: on(root, "date1904") == Some(true),
+                english: says(root, "lang").is_none_or(|lang| lang.starts_with("en")),
+            },
+            style: style.map_or(2, |style| style as usize),
+            many: 1,
+            items: Vec::new(),
+            made: Letters::new(),
+        };
+        plot.base = Level { size: Some(10.0), colour: Some(plot.dark()), ..Level::default() };
+        plot.base = plot.look(Some(root), &plot.base);
+        if plot.lay_out(root).is_none() {
+            return Err(letters);
+        }
+        let Plot { mut cx, items, made, .. } = plot;
+        // (Curves are drawn in pieces as long as there aren't too many.)
+        let curved = items.iter().map(|item| if let Item::Path(_, path, _) = item { path.0.len() } else { 0 }).sum();
+        let pieces = (MOST_POINTS * 2).checked_div(curved).unwrap_or(1).clamp(1, 8);
+        let mut objects = Vec::new();
+        for item in items {
+            match item {
+                Item::Object(object, still) => objects.push((*object, still)),
+                Item::Path(name, path, paint) => match outlined(&name, &path, &paint, pieces) {
+                    Some(drawn) => objects.extend(drawn.into_iter().map(|object| (object, false))),
+                    None => return Err(letters),
+                },
+            }
+        }
+        objects.into_iter().for_each(|(object, still)| cx.put_shadowed(object, still));
+        if let Some((path, on)) = &drawn_on {
+            cx.drawn_upon(on.root_element(), &reader.rels(path), space);
+        }
+        let SlideCx { mut objects, flags, letters: inside, as_behind, unbroken, steps, leaning, still, .. } = cx;
+        // What is known of the objects drawn on it is known by their place, which moves.
+        let before = self.objects.len();
+        self.as_behind.extend(as_behind.into_iter().map(|at| at + before));
+        self.unbroken.extend(unbroken.into_iter().map(|(at, wide)| (at + before, wide)));
+        self.steps.set(steps.get());
+        self.leaning.extend(leaning.into_iter().map(|(at, by)| (at + before, by)));
+        self.still.extend(still.into_iter().map(|at| at + before));
+        for (letter, count) in inside.into_iter().chain(made) {
+            *letters.entry(letter).or_default() += count;
+        }
+        for (letter, count) in letters {
+            *self.letters.entry(letter).or_default() += count;
+        }
+        self.objects.append(&mut objects);
+        flags.iter().for_each(|flag| self.flag(flag));
+        Ok(())
+    }
+
+    /// The boxes and lines drawn on a chart, each placed by shares of it.
+    fn drawn_upon(&mut self, drawing: Node, rels: &Rels, space: Area) {
+        let parts = Parts { rels, default_style: None, master_styles: None, layout: None, master: None };
+        let shares = |corner: Node| -> Option<Point> {
+            let share = |name| child(corner, name)?.text()?.trim().parse::<f64>().ok().filter(|v| v.abs() <= 10.0);
+            Some((share("x")?, share("y")?))
+        };
+        let g = self.geometry;
+        let emu = |(x, y): Point| {
+            let (x, y) = (space.x + x * space.w, space.y + y * space.h);
+            ((x - g.dx) / g.scale, (y - g.dy) / g.scale)
+        };
+        for anchor in drawing.children().filter(|n| matches!(n.tag_name().name(), "relSizeAnchor" | "absSizeAnchor")) {
+            let Some(from) = child(anchor, "from").and_then(shares).map(emu) else { continue };
+            let size = child(anchor, "ext").and_then(|ext| {
+                Some((num(ext, "cx")?, num(ext, "cy")?)).filter(|(w, h)| w.is_finite() && h.is_finite())
+            });
+            let to = child(anchor, "to").and_then(shares).map(emu);
+            let Some(to) = to.or_else(|| size.map(|(w, h)| (from.0 + w, from.1 + h))) else { continue };
+            for shape in anchor.children().filter(|n| matches!(n.tag_name().name(), "sp" | "pic" | "cxnSp" | "grpSp")) {
+                let own = xfrm_of(shape).and_then(box_of);
+                let Some([x, y, w, h]) = own.filter(|own| own.iter().all(|v| v.is_finite())) else { continue };
+                let times = |long: f64, own: f64| if own > 0.0 { long / own } else { 1.0 };
+                let (sx, sy) = (times(to.0 - from.0, w), times(to.1 - from.1, h));
+                let place = Place { sx, sy, tx: from.0 - x * sx, ty: from.1 - y * sy };
+                self.one_shape(shape, &parts, place, false, 1);
+            }
+        }
+    }
+
+    /// A chart in the newer of two forms of a thing, drawn; else false, and the older form is used.
+    pub(super) fn chart_in(&mut self, choice: Node, parts: &Parts, place: Place) -> bool {
+        let mut inside = choice.children().filter(Node::is_element);
+        let (Some(frame), None) = (inside.next(), inside.next()) else { return false };
+        if !is(frame, "graphicFrame") || hidden(frame) || frame_kind(frame) != "a chart" {
+            return false;
+        }
+        let boxed = child(frame, "xfrm").and_then(box_of);
+        boxed.is_some_and(|boxed| self.chart(frame, boxed, parts, place).is_ok())
+    }
+}
