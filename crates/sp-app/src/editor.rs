@@ -2629,6 +2629,9 @@ mod tests {
         d.slide.objects.insert(0, behind);
         assert_eq!(object_at(&d.slide, &theme, (600.0, 1006.0), 5.0), Some(id));
         assert_eq!(object_at(&d.slide, &theme, (600.0, 1012.0), 5.0), Some(box_id));
+        // Anything else, only where nothing is under the pointer.
+        assert_eq!(object_at(&d.slide, &theme, (500.0, 897.0), 5.0), Some(box_id));
+        assert_eq!(object_at(&d.slide, &theme, (500.0, 897.0), 0.0), None);
         d.slide.objects.reverse();
         assert_eq!(object_at(&d.slide, &theme, (600.0, 1000.0), 5.0), Some(box_id));
         d.slide.objects.reverse();
