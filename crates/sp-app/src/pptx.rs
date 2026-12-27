@@ -130,8 +130,8 @@ const MOST: Amounts = Amounts {
 const PATH_STEPS: usize = 3;
 
 /// The most of these on one slide. They are drawn again each time the slide is, and in each pass of
-/// a shadow, and the slide is to fit in the 1 MiB of a room's message.
-const MOST_SLIDE_STEPS: usize = 15_000;
+/// a shadow. And a room's message, of 1 MiB at the most, holds the slide and the one after it.
+const MOST_SLIDE_STEPS: usize = 7_000;
 
 /// Working out a formula, against looking at a node.
 const FORMULA_NODES: usize = 10;
@@ -5282,7 +5282,7 @@ pub(crate) mod tests {
     fn a_deck_of_the_most_steps_is_saved_and_opened_again() {
         // (Points a thousand boxes away have the longest numbers.)
         let point = |n: usize| format!("<a:pt x=\"-{0}\" y=\"-{0}\"/>", 123_456_789 + n % 97);
-        let curves = 7_490;
+        let curves = 3_493;
         let steps: String = (0..curves).map(|n| format!("<a:cubicBezTo>{0}{0}{0}</a:cubicBezTo>", point(n))).collect();
         let shape = format!(
             "<p:sp><p:nvSpPr><p:cNvPr id=\"4\" name=\"Leaf\"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>{}\
@@ -5291,7 +5291,8 @@ pub(crate) mod tests {
             xfrm(0, 0, 900, 900),
             point(0)
         );
-        let once = one_slide(&shape.repeat(2));
+        let words = format!("<a:p><a:r><a:t>{}</a:t></a:r></a:p>", "Благодать ".repeat(100));
+        let once = one_slide(&(shape.repeat(2) + &text_shape("T", "", &xfrm(0, 0, 900, 900), &words)));
         // The same slide until the deck has no room for another.
         let shown = MOST.steps / (2 * curves);
         let ids: String = (0..shown).map(|n| format!("<p:sldId id=\"{}\" r:id=\"rId2\"/>", 256 + n)).collect();
@@ -5305,8 +5306,15 @@ pub(crate) mod tests {
         let (read, held) = read_counted(&many, MOST, &on);
         let read = read.unwrap();
         assert!(read.check.is_empty() && held.steps > MOST.steps - MOST_SLIDE_STEPS, "{held:?} {:?}", read.check);
-        let one = serde_json::to_string(&read.slides[0]).unwrap().len();
-        assert!(one > 900_000 && one <= 1024 * 1024, "a slide in a room's message: {one}");
+        // Two such slides in a row, as a room is sent them.
+        let mut frame = crate::room::wire::tests::frame();
+        frame.slide = Some(std::sync::Arc::new(read.slides[0].clone()));
+        frame.next = Some(std::sync::Arc::new(read.slides[1].clone()));
+        let tee = crate::room::link::Tee::new().unwrap();
+        tee.take(&crate::output::OutputMsg::Show(frame));
+        let sent = tee.current().unwrap().text.clone();
+        assert!(sent.len() > 900_000 && sent.len() <= crate::room::wire::MOST_TEXT_BYTES, "{}", sent.len());
+        assert!(crate::room::wire::RoomMsg::parse(&sent).is_ok());
         let song = crate::deck::presentation("Deck".to_owned(), read.slides);
         let folder = std::env::temp_dir().join(format!("sp-most-steps-{}", sp_model::Uuid::new_v4()));
         std::fs::create_dir_all(&folder).unwrap();
