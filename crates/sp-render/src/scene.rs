@@ -1450,14 +1450,24 @@ fn draw_own_outline(scene: &mut Scene, placed: Affine, object: &Object, outline:
     let line = object.stroke.filter(|line| line.width > 0.0);
     let line_width = |path: &OutlinePath| line.filter(|_| path.line).map(|line| f64::from(line.width));
     let filled = |path: &OutlinePath| object.fill.is_some() && path.fill != PathFill::None;
+    let shadow = object.shadow.filter(|look| shadow_alpha(*look) > 0.0);
+    let drawn: Vec<_> = outline.paths().iter().map(|path| (path, own_path(&path.steps, bounds))).collect();
+    // Its dashes, or an unbroken line when they would take the scene past its most.
+    let pattern: Vec<f64> = line.zip(outline.look()).map_or_else(Vec::new, |(line, look)| {
+        look.dashes.iter().map(|length| f64::from(*length) * f64::from(line.width)).collect()
+    });
+    let along: f64 = drawn.iter().filter(|(path, _)| path.line).map(|(_, drawn)| longest(drawn)).sum();
+    let times = if shadow.is_some() { 2.0 } else { 1.0 };
+    let dashes = along / pattern.iter().sum::<f64>() * pattern.len() as f64 * times;
+    let dashed = !pattern.is_empty() && dashes + f64::from(scene.encoding().n_path_segments) <= MOST_WITH_DASHES;
+    let pattern = if dashed { pattern } else { Vec::new() };
+    let mut ends_left = MOST_LINE_ENDS;
     // Each path with what is filled of it, the line along it and that line's ends.
-    let paths: Vec<_> = outline
-        .paths()
-        .iter()
-        .map(|path| {
-            let drawn = own_path(&path.steps, bounds);
+    let paths: Vec<_> = drawn
+        .into_iter()
+        .map(|(path, drawn)| {
             let lined = match (line_width(path), outline.look()) {
-                (Some(width), Some(look)) => Lined::new(&drawn, look, width),
+                (Some(width), Some(look)) => Lined::new(&drawn, look, &pattern, width, &mut ends_left),
                 (width, _) => Lined { along: None, stroke: plain_line(width.unwrap_or(0.0)), ends: BezPath::new() },
             };
             (path, drawn, lined)
@@ -1469,42 +1479,40 @@ fn draw_own_outline(scene: &mut Scene, placed: Affine, object: &Object, outline:
             scene.fill(Fill::NonZero, placed, ink, None, &lined.ends);
         }
     };
-    if let Some(look) = object.shadow {
+    if let Some(look) = shadow {
         let alpha = shadow_alpha(look);
-        if alpha > 0.0 {
-            let shadowed = placed * shadow_offset(look);
-            let std_dev = f64::from(look.blur.max(0.0)) / 2.0;
-            let ink = color(Rgba { a: 255, ..look.color });
-            // As a form's shadow (see `draw_objects`), with fewer passes for an outline of many
-            // steps: each pass draws all of them again.
-            let steps: usize = outline.paths().iter().map(|path| path.steps.len()).sum();
-            let most = (MOST_SHADOW_STEPS / steps.max(1)).clamp(1, 24);
-            let count = if std_dev > 0.0 { shadow_layer_count(alpha, most) } else { 1 };
-            let whole = paths
-                .iter()
-                .map(|(_, path, lined)| path.control_box().union(lined.reach(path)))
-                .reduce(|a, b| a.union(b))
-                .unwrap_or(bounds);
-            let reach = 2.5 * std_dev + line.map_or(0.0, |line| f64::from(line.width));
-            scene.push_layer(Fill::NonZero, Mix::Normal, alpha, shadowed, &whole.inflate(reach, reach));
-            for (width, layer_alpha) in shadow_layers(std_dev, alpha, alpha, count).take(count - 1) {
-                for (path, drawn, _) in &paths {
-                    let round = Stroke::new(width + line_width(path).unwrap_or(0.0)).with_join(Join::Round);
-                    if filled(path) || line_width(path).is_some() {
-                        scene.stroke(&round, shadowed, ink.multiply_alpha(layer_alpha), None, drawn);
-                    }
+        let shadowed = placed * shadow_offset(look);
+        let std_dev = f64::from(look.blur.max(0.0)) / 2.0;
+        let ink = color(Rgba { a: 255, ..look.color });
+        // As a form's shadow (see `draw_objects`), with fewer passes for an outline of many
+        // steps: each pass draws all of them again.
+        let steps: usize = outline.paths().iter().map(|path| path.steps.len()).sum();
+        let most = (MOST_SHADOW_STEPS / steps.max(1)).clamp(1, 24);
+        let count = if std_dev > 0.0 { shadow_layer_count(alpha, most) } else { 1 };
+        let whole = paths
+            .iter()
+            .map(|(_, path, lined)| path.control_box().union(lined.reach(path)))
+            .reduce(|a, b| a.union(b))
+            .unwrap_or(bounds);
+        let reach = 2.5 * std_dev + line.map_or(0.0, |line| f64::from(line.width));
+        scene.push_layer(Fill::NonZero, Mix::Normal, alpha, shadowed, &whole.inflate(reach, reach));
+        for (width, layer_alpha) in shadow_layers(std_dev, alpha, alpha, count).take(count - 1) {
+            for (path, drawn, _) in &paths {
+                let round = Stroke::new(width + line_width(path).unwrap_or(0.0)).with_join(Join::Round);
+                if filled(path) || line_width(path).is_some() {
+                    scene.stroke(&round, shadowed, ink.multiply_alpha(layer_alpha), None, drawn);
                 }
             }
-            for (path, drawn, lined) in &paths {
-                if filled(path) {
-                    scene.fill(Fill::EvenOdd, shadowed, ink, None, drawn);
-                }
-                if line_width(path).is_some() {
-                    draw_line(scene, shadowed, ink, drawn, lined);
-                }
-            }
-            scene.pop_layer();
         }
+        for (path, drawn, lined) in &paths {
+            if filled(path) {
+                scene.fill(Fill::EvenOdd, shadowed, ink, None, drawn);
+            }
+            if line_width(path).is_some() {
+                draw_line(scene, shadowed, ink, drawn, lined);
+            }
+        }
+        scene.pop_layer();
     }
     for (path, drawn, lined) in &paths {
         if let Some(fill) = object.fill.filter(|_| filled(path)) {
@@ -1536,41 +1544,48 @@ struct Lined {
     ends: BezPath,
 }
 
-/// The most dashes of one path. With more it is drawn unbroken: they would be too small to see, or
-/// the path far too long.
-const MOST_DASHES: f64 = 10_000.0;
+/// The most a scene holds, in lines and curves, for one more outline to be dashed in it. Past it
+/// lines are drawn unbroken: each dash is worked out again every time the scene is built, so a
+/// small file could otherwise ask for millions.
+const MOST_WITH_DASHES: f64 = 20_000.0;
+
+/// The most ends one outline's lines have; the rest end plain.
+const MOST_LINE_ENDS: usize = 100;
+
+/// How long a path is at the most: from control point to control point.
+fn longest(drawn: &BezPath) -> f64 {
+    let length = |piece: PathSeg| match piece {
+        PathSeg::Line(line) => (line.p1 - line.p0).hypot(),
+        PathSeg::Quad(quad) => (quad.p1 - quad.p0).hypot() + (quad.p2 - quad.p1).hypot(),
+        PathSeg::Cubic(c) => (c.p1 - c.p0).hypot() + (c.p2 - c.p1).hypot() + (c.p3 - c.p2).hypot(),
+    };
+    drawn.segments().map(length).sum()
+}
 
 impl Lined {
-    fn new(drawn: &BezPath, look: &sp_model::LineLook, width: f64) -> Lined {
+    fn new(drawn: &BezPath, look: &sp_model::LineLook, pattern: &[f64], width: f64, ends_left: &mut usize) -> Lined {
         let mut stroke = plain_line(width);
-        if !look.dashes.is_empty() {
-            let pattern: Vec<f64> = look.dashes.iter().map(|length| f64::from(*length) * width).collect();
-            // At most as long as from control point to control point.
-            let length: f64 = drawn
-                .segments()
-                .map(|piece| match piece {
-                    PathSeg::Line(line) => (line.p1 - line.p0).hypot(),
-                    PathSeg::Quad(quad) => (quad.p1 - quad.p0).hypot() + (quad.p2 - quad.p1).hypot(),
-                    PathSeg::Cubic(c) => (c.p1 - c.p0).hypot() + (c.p2 - c.p1).hypot() + (c.p3 - c.p2).hypot(),
-                })
-                .sum();
-            if length / pattern.iter().sum::<f64>() * pattern.len() as f64 <= MOST_DASHES {
-                stroke = stroke.with_dashes(0.0, pattern);
-            }
+        if !pattern.is_empty() {
+            stroke = stroke.with_dashes(0.0, pattern.iter().copied());
         }
         if look.start.is_none() && look.end.is_none() {
             return Lined { along: None, stroke, ends: BezPath::new() };
         }
         let (mut along, mut ends) = (BezPath::new(), BezPath::new());
+        let mut take = |end: Option<sp_model::LineEnd>| {
+            let end = end.filter(|_| *ends_left > 0);
+            *ends_left -= usize::from(end.is_some());
+            end
+        };
         for piece in drawn.elements().chunk_by(|_, next| !matches!(next, PathEl::MoveTo(_))) {
             let mut pieces: Vec<PathSeg> = vello::kurbo::segments(piece.iter().copied()).collect();
             // (A piece that lies on one point has no direction.)
             pieces.retain(|piece| piece.start() != piece.end() || matches!(piece, PathSeg::Cubic(_)));
             if !matches!(piece.last(), Some(PathEl::ClosePath)) {
-                if let (Some(end), Some(last)) = (look.end, pieces.last_mut()) {
+                if let (Some(end), Some(last)) = (take(look.end), pieces.last_mut()) {
                     *last = line_end(&mut ends, end, width, *last);
                 }
-                if let (Some(start), Some(first)) = (look.start, pieces.first_mut()) {
+                if let (Some(start), Some(first)) = (take(look.start), pieces.first_mut()) {
                     *first = line_end(&mut ends, start, width, first.reverse()).reverse();
                 }
                 along.extend(BezPath::from_path_segments(pieces.into_iter()).elements().iter().copied());
@@ -5675,6 +5690,46 @@ mod tests {
                 }));
             }
         }
+    }
+
+    /// How many lines and curves a slide of these shapes comes to.
+    fn pieces(objects: Vec<Object>) -> u32 {
+        let scene = build_scene(&mut Fonts::new(), Some(&Slide::new(objects)), &Theme::builtin(), 1920, 1080).scene;
+        scene.encoding().n_path_segments
+    }
+
+    #[test]
+    fn dashes_and_line_ends_have_one_limit_over_all_paths_and_shapes_of_a_slide() {
+        use sp_model::{LineEnd, LineEndForm, LineLook, Outline};
+        let shape = |paths: usize, down: f32, shadow: bool, look: LineLook| {
+            let steps = vec![OutlineStep::Move([0.0, 0.0]), OutlineStep::Line([0.0, down])];
+            let path = OutlinePath { steps, fill: PathFill::None, line: true };
+            let mut object = Object::shape(Shape::Rectangle);
+            object.frame = Some(SlideRect { x: 0.0, y: 0.0, w: 1000.0, h: 1000.0 });
+            object.fill = None;
+            object.stroke = Some(sp_model::StrokeLook { width: 1.0, color: Rgba::WHITE });
+            object.shadow = shadow.then(sp_model::Shadow::default);
+            object.outline = Outline::new(vec![path; paths]).map(|outline| outline.with_look(look));
+            object
+        };
+        let dashes = || LineLook { dashes: vec![1.0, 1.0], ..LineLook::default() };
+        let most = MOST_WITH_DASHES as u32;
+        assert!(pieces(vec![shape(1, 1.0, false, dashes())]) >= 500, "one line of a thousand is dashed");
+        // Each path of these alone comes to 9,900 dashes and gaps, so one may be dashed.
+        for shadow in [false, true] {
+            let many = pieces(vec![shape(256, 9.9, shadow, dashes())]);
+            assert!(many < most, "256 long paths, shadow {shadow}: {many}");
+            let slide = pieces((0..500).map(|_| shape(1, 9.9, shadow, dashes())).collect());
+            // (Unbroken lines are never left out, nor the passes of their shadows.)
+            assert!(slide < most + 500 * 60, "500 shapes, shadow {shadow}: {slide}");
+        }
+        let arrow = LineEnd { form: LineEndForm::Triangle, width: 3.0, length: 3.0 };
+        let ends = |paths| {
+            let look = LineLook { end: Some(arrow), start: Some(arrow), ..LineLook::default() };
+            pieces(vec![shape(paths, 1.0, false, look)]) - pieces(vec![shape(paths, 1.0, false, LineLook::default())])
+        };
+        assert!(ends(1) > 0);
+        assert_eq!(ends(256), ends(50), "a hundred ends, of 50 lines with two each");
     }
 
     /// An outline with no height or width (a straight line across) and one at its limits still
