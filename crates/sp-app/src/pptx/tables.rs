@@ -878,7 +878,7 @@ impl SlideCx<'_, '_> {
         self.cell_look = Some(look);
         let text = self.text(&[cell.node], None, parts, frame);
         self.cell_look = None;
-        let (mut text, _) = text?;
+        let Words { object: mut text, .. } = text?;
         let properties = child(cell.node, "tcPr");
         let side = cell_side(properties.and_then(|p| p.attribute("vert")));
         if let ObjectKind::Text { style, .. } = &mut text.kind {

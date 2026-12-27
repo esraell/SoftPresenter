@@ -804,6 +804,59 @@ fn part_of_gradient(from: Rgba, gradient: Gradient, object: &Object, frame: Slid
     Fill::Gradient(at(share(middle - own)), Gradient { to: at(share(middle + own)), angle, ..gradient })
 }
 
+/// A shape's words, read.
+struct Words {
+    object: Object,
+    /// Their shadow falls one way whatever the box does.
+    still: bool,
+    /// How wide their box has to be for no line to break, where the file says none does.
+    unbroken: Option<f32>,
+}
+
+/// How wide a letter is at most in the usual typefaces, in heights of the letters.
+fn widest(letter: char) -> f64 {
+    match letter {
+        ' ' | '\u{a0}' | 'i' | 'j' | 'l' | 't' | 'f' | 'I' | '.' | ',' | ':' | ';' | '\'' | '!' | '|' | '(' | ')' => {
+            0.4
+        }
+        'm' | 'w' | 'M' | 'W' | '@' | '%' => 1.0,
+        '\u{1100}'.. => 1.05,
+        _ if letter.is_uppercase() => 0.8,
+        _ => 0.65,
+    }
+}
+
+/// Makes a box wide enough for the lines the file doesn't break, from the side its words stand at
+/// and along the way they run; at the slide's edge they break after all, to stay readable.
+fn widen(object: &mut Object, wide: f32) {
+    let ObjectKind::Text { style, .. } = &object.kind else { return };
+    let align = style.align;
+    let Some(frame) = &mut object.frame else { return };
+    let whole = sp_model::WHOLE_SLIDE;
+    let turned = object.rotation.rem_euclid(360.0);
+    let (before, after) = if turned.min(360.0 - turned) > 0.5 {
+        let room = (whole.w - frame.w).max(0.0);
+        (room, room)
+    } else {
+        ((frame.x - whole.x).max(0.0), (whole.x + whole.w - frame.x - frame.w).max(0.0))
+    };
+    let more = (wide - frame.w).max(0.0);
+    let (before, after) = match align {
+        Some(Align::Center) => {
+            let each = (more / 2.0).min(before).min(after);
+            (each, each)
+        }
+        Some(Align::Right) => (more.min(before), 0.0),
+        _ => (0.0, more.min(after)),
+    };
+    let (sin, cos) = turned.to_radians().sin_cos();
+    let along = (after - before) / 2.0;
+    let middle = frame.x + frame.w / 2.0 + along * cos;
+    frame.w += before + after;
+    frame.x = middle - frame.w / 2.0;
+    frame.y += along * sin;
+}
+
 /// All of a picture, as it is.
 const WHOLE: Shown = Shown { crop: None, opacity: 1.0, repeated: None };
 
@@ -1452,6 +1505,8 @@ struct SlideCx<'a, 'p> {
     /// The objects, by their place among `objects`, whose gradient is still the whole background's:
     /// each gets its part of it where it comes to stand.
     as_behind: HashSet<usize>,
+    /// How wide the boxes of words that don't break have to be, by their place among `objects`.
+    unbroken: HashMap<usize, f32>,
     /// The steps of its outlines so far (see [`Amounts::steps`]).
     steps: Cell<usize>,
     /// How much further than their shape the words of some objects are turned, by the object's
@@ -1896,6 +1951,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         if object.frame.is_some_and(|f| ![f.x, f.y, f.w, f.h].iter().all(|side| side.abs() <= 1e9)) {
             self.leaning.remove(&self.objects.len());
             self.still.remove(&self.objects.len());
+            self.unbroken.remove(&self.objects.len());
             self.flag(&could_not_come_in("something"));
             return;
         }
@@ -2366,7 +2422,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         let shape = format!("<sp><txBody><bodyPr><normAutofit/></bodyPr>{paragraphs}</txBody></sp>");
         let rect = self.geometry.rect(place.apply(boxed));
         let text = parse(&shape).and_then(|shape| self.text(&[shape.root_element()], None, parts, rect));
-        let Some((mut text, _)) = text else { return false };
+        let Some(Words { object: mut text, .. }) = text else { return false };
         text.name = name;
         self.put(text);
         self.flag(t("notices.pptx.diagram_words", "a diagram came in as its words only"));
@@ -2713,14 +2769,21 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         let leaning = words_turn + further + side;
         let words_turn = (rotation + leaning + if flip_v { 180.0 } else { 0.0 }) % 360.0;
         let words_in = if side == 0.0 { words_in } else { on_its_side(words_in) };
-        if let Some((mut text, words_still)) = self.text(&chain, key.as_ref(), parts, words_in) {
+        if let Some(words) = self.text(&chain, key.as_ref(), parts, words_in) {
+            let Words { object: mut text, still: words_still, unbroken } = words;
+            let unbroken = unbroken.filter(|wide| *wide > words_in.w);
             if let ObjectKind::Text { style, .. } = &mut text.kind {
                 style.margins = style.margins.map(|margins| margins_on_side(margins, side));
             }
             // The box stands as it is, whichever way its words are turned in it. (One of a single
             // colour looks the same turned with words that run down its side or upside down.)
+            // (One whose words may run past it stays as wide as it is, and they get a wider one.)
             let boxed = box_fill.is_some() || box_stroke.is_some();
-            if boxed && ((leaning - side) % 180.0 != 0.0 || (leaning % 360.0 != 0.0 && box_gradient.is_some())) {
+            if boxed
+                && (unbroken.is_some()
+                    || (leaning - side) % 180.0 != 0.0
+                    || (leaning % 360.0 != 0.0 && box_gradient.is_some()))
+            {
                 let mut object = base_object(&name, frame);
                 (object.fill, object.gradient) = (box_fill.take(), box_gradient.take());
                 object.stroke = box_stroke.take();
@@ -2735,6 +2798,9 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             text.stroke = box_stroke;
             if leaning != 0.0 {
                 self.leaning.insert(self.objects.len(), leaning);
+            }
+            if let Some(wide) = unbroken {
+                self.unbroken.insert(self.objects.len(), wide);
             }
             let mut still = words_still;
             if box_fill.is_some() {
@@ -2757,13 +2823,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
     }
 
     /// A shape's words as a text object, or `None` when it has none.
-    fn text(
-        &mut self,
-        chain: &[Node],
-        key: Option<&PlaceholderKey>,
-        parts: &Parts,
-        frame: SlideRect,
-    ) -> Option<(Object, bool)> {
+    fn text(&mut self, chain: &[Node], key: Option<&PlaceholderKey>, parts: &Parts, frame: SlideRect) -> Option<Words> {
         let body = child(chain[0], "txBody")?;
         // The weakest style first: the deck's, the master's for this kind of text, then the
         // master's, layout's and shape's own list styles.
@@ -2911,7 +2971,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         let first = first?;
         // The box: insets, anchor and fitting, from the shape or what it inherits.
         let mut inset = [91_440.0, 45_720.0, 91_440.0, 45_720.0];
-        let (mut anchor, mut fit, mut scale) = (None, None::<&str>, 1.0);
+        let (mut anchor, mut fit, mut scale, mut wrap) = (None, None::<&str>, 1.0, None);
         for node in chain.iter().rev() {
             let Some(properties) = child(*node, "txBody").and_then(|b| child(b, "bodyPr")) else { continue };
             for (at, name) in ["lIns", "tIns", "rIns", "bIns"].iter().enumerate() {
@@ -2920,6 +2980,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                 }
             }
             anchor = properties.attribute("anchor").or(anchor);
+            wrap = properties.attribute("wrap").or(wrap);
             let fitting = properties
                 .children()
                 .filter(Node::is_element)
@@ -2993,6 +3054,24 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             baseline: Some(0.0),
             ..TextStyle::default()
         };
+        let unbroken = (wrap == Some("none")).then(|| {
+            let mark = if style.list == Some(ListStyle::None) { 0.0 } else { 2.0 * size };
+            let (mut most, mut line, mut at) = (0.0_f64, 0.0, 0);
+            for (place, letter) in words.chars().enumerate() {
+                if letter == '\n' {
+                    line = 0.0;
+                    continue;
+                }
+                while runs.get(at).is_some_and(|(from, long, _)| from + long <= place) {
+                    at += 1;
+                }
+                let look = runs.get(at).filter(|(from, ..)| *from <= place).map_or(&dominant, |(.., look)| look);
+                let bold = if look.bold == Some(true) { 1.1 } else { 1.0 };
+                line += (widest(letter) * bold * look.size.unwrap_or(18.0) + look.apart.unwrap_or(0.0)) * scale;
+                most = most.max(line);
+            }
+            g.points(most + mark) + g.units(inset[0]) + g.units(inset[2])
+        });
         // Words whose run looks different from the box's keep their own look.
         let box_size = g.points(size).max(1.0);
         let face = |k: &Level| {
@@ -3031,7 +3110,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         if equations {
             self.flag(t("notices.pptx.equation_plain", "an equation came in as plain letters"));
         }
-        Some((object, dominant.shadow.flatten().is_some_and(|cast| cast.still)))
+        Some(Words { object, still: dominant.shadow.flatten().is_some_and(|cast| cast.still), unbroken })
     }
 }
 
@@ -3166,6 +3245,7 @@ fn read_slides(reader: &Reader, most: usize, save: &mut Save<'_>) -> Option<Read
             group_fill: None,
             behind: None,
             as_behind: HashSet::new(),
+            unbroken: HashMap::new(),
             steps: Cell::new(0),
             leaning: HashMap::new(),
             still: HashSet::new(),
@@ -3202,6 +3282,11 @@ fn read_slides(reader: &Reader, most: usize, save: &mut Save<'_>) -> Option<Read
         }
         cx.keep_shadows_still();
         cx.take_parts_of_background();
+        for (at, wide) in std::mem::take(&mut cx.unbroken) {
+            if let Some(object) = cx.objects.get_mut(at) {
+                widen(object, wide);
+            }
+        }
         for object in &cx.objects {
             if let ObjectKind::Text { text, .. } = &object.kind {
                 count_letters(text, -1, &mut cx.letters);
@@ -4834,6 +4919,49 @@ pub(crate) mod tests {
         let none = text_shape("T", "", &xfrm(0, 0, 4000000, 2000000), &empty.repeat(3));
         let read = read(&one_slide(&none), "L.pptx", 300, &mut numbered_saver(), &on).unwrap();
         assert_eq!(read.slides[0].objects.len(), 1);
+    }
+
+    #[test]
+    fn words_that_do_not_wrap_get_a_box_as_wide_as_their_lines() {
+        let come = |place: &str, wrap: &str, align: &str, words: &str, more: &str| {
+            let words =
+                format!("<a:p><a:pPr algn=\"{align}\"/><a:r><a:rPr sz=\"3200\"/><a:t>{words}</a:t></a:r></a:p>");
+            let shape = text_shape("T", "", &format!("{place}{more}"), &words);
+            let shape = shape
+                .replace("<a:bodyPr/>", &format!("<a:bodyPr{wrap}/>"))
+                .replace("<p:cNvSpPr/>", "<p:cNvSpPr txBox=\"1\"/>");
+            let read = read(&one_slide(&shape), "W.pptx", 300, &mut numbered_saver(), &on).unwrap();
+            read.slides[0].objects[1..].to_vec()
+        };
+        let line = "Amazing grace, how sweet the sound";
+        let none = " wrap=\"none\"";
+        // In the middle of the slide, a third of its width.
+        let place = xfrm(3048000, 2000000, 3048000, 600000);
+        let was = SlideRect { x: 640.0, y: 420.0, w: 640.0, h: 126.0 };
+        let near = |a: f32, b: f32| (a - b).abs() < 0.5;
+        let frame = |objects: &[Object]| objects.last().unwrap().frame.unwrap();
+        let same = |a: SlideRect, b: SlideRect| near(a.x, b.x) && near(a.w, b.w);
+        assert!(same(frame(&come(&place, "", "l", line, "")), was), "one that wraps stays as it is");
+        assert!(same(frame(&come(&place, none, "l", "Amen", "")), was), "so does one with room");
+        let left = frame(&come(&place, none, "l", line, ""));
+        assert!(near(left.x, 640.0) && left.w > 1000.0, "{left:?}");
+        let right = frame(&come(&place, none, "r", line, ""));
+        assert!(near(right.x + right.w, 1280.0) && right.w > 1000.0, "{right:?}");
+        let middle = frame(&come(&place, none, "ctr", line, ""));
+        assert!(near(middle.x + middle.w / 2.0, 960.0) && middle.w > 1000.0, "{middle:?}");
+        // Never past the slide: there it breaks.
+        let long = frame(&come(&place, none, "l", &line.repeat(4), ""));
+        assert!(near(long.x, 640.0) && near(long.x + long.w, 1920.0), "{long:?}");
+        // On its side it grows along its words, from where they begin: here downwards.
+        let turned = frame(&come(&place.replace("<a:xfrm>", "<a:xfrm rot=\"5400000\">"), none, "l", line, ""));
+        assert!(turned.w > 1000.0 && near(turned.x + turned.w / 2.0, 960.0), "{turned:?}");
+        let top = |frame: SlideRect| frame.y + (frame.h - frame.w) / 2.0;
+        assert!(near(top(turned), top(was)), "{turned:?}");
+        // A filled box stays as wide as it is, under the words.
+        let filled = come(&place, none, "l", line, &format!("<a:prstGeom prst=\"rect\"/>{RED_FILL}"));
+        let [under, words] = &filled[..] else { panic!("two") };
+        assert!(same(under.frame.unwrap(), was) && under.fill.is_some() && words.fill.is_none());
+        assert_eq!(come(&place, none, "l", "Amen", &format!("<a:prstGeom prst=\"rect\"/>{RED_FILL}")).len(), 1);
     }
 
     #[test]
