@@ -1513,7 +1513,7 @@ struct Kept(std::path::PathBuf);
 
 impl Kept {
     fn new() -> Kept {
-        let folder = std::env::temp_dir().join(format!("sp-everything-{}", sp_model::Uuid::new_v4()));
+        let folder = crate::test_folder::folder().join(format!("sp-everything-{}", sp_model::Uuid::new_v4()));
         std::fs::create_dir_all(&folder).unwrap();
         Kept(folder)
     }
