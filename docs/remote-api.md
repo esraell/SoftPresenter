@@ -728,7 +728,9 @@ The page's files are in `crates/sp-app/src/remote/page/` (`index.html`, `app.js`
 `fonts/`, and the sign-in page `login.html` with `login.js`), compiled in and served from a fixed
 table of exact names (`page_file` in `server.rs`); nothing is looked up by a path from a
 request. Every file carries an `ETag` from its bytes and `Cache-Control: no-cache`, so a browser
-asks once whether it changed (304), and fetches the fonts once. The page names its script and
+asks once whether it changed (304), and fetches the fonts once. The text files (HTML, script, style
+sheet, licences) are sent packed with gzip to a browser that accepts it (`Accept-Encoding`), with an
+`ETag` of their own; no other answer is packed. The page names its script and
 style by relative address, and its fonts from the style sheet by `fonts/…`. The sign-in
 page's script posts to `/api/login` as above (the Sign In button stays disabled until the script
 runs), and its form is `method="post"`, so a Return pressed early can't send the password in the
@@ -1246,8 +1248,14 @@ operator's own Program preview shows of the audience screens, read back on the s
 thread, so it costs the screens nothing. It stays the audience's while the operator's preview
 looks at the stage, and while the audience screens are switched off it is what they would
 show (a video plays on in it). It is sent when it changes, at most ten a second (a playing
-video, a fade), only the newest (a slow page skips pictures rather than falling behind), and
-nothing while nobody watches.
+video, a fade), only the newest, and nothing while nobody watches.
+
+One picture is on its way at a time. The server's one WebSocket ping (always empty) follows each
+picture, and the next picture goes when the page has answered it (a browser does so by itself), or
+after 5 seconds without an answer.
+So a slow line gets fewer pictures, about one for each round trip, and replies and changes don't
+wait behind a queue of them. Ask for the picture only while the page shows it: a phone's page
+that hides it sends `"preview": false`.
 
     socket.binaryType = "blob";
     // on a Blob message: first byte 1 → URL.createObjectURL(blob.slice(1, blob.size, "image/jpeg"))
@@ -2120,8 +2128,8 @@ A press from a page that is a moment behind never throws the show back. When Nex
 aimed at an item whose slide was on screen in the state the page has received, or has been since,
 and the show has meanwhile gone on to another item, it goes on from the one on screen now: two quick
 presses go two steps, and so do two phones pressing at once. The app learns what a page has
-received from WebSocket pings, sent after a `snapshot`, a change of `live` and each heartbeat, one
-at a time: an answer says that what was sent before that ping has come. The pings are empty (older
+received from WebSocket pings, sent after a `snapshot`, a change of `live`, a picture of the live
+preview and each heartbeat, one at a time: an answer says that what was sent before that ping has come. The pings are empty (older
 Chrome writes a ping's bytes over the message before it). Browsers and WebSocket libraries answer
 pings by themselves; a program that handles them itself must answer each with an empty pong. One
 that never answers has its aim taken as it stands. With something from outside the playlist on screen by then (a reading, a

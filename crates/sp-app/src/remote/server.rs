@@ -109,6 +109,9 @@ pub const PREVIEW_EVERY: Duration = Duration::from_millis(100);
 /// longest that wait grows to, doubling with each read after it that gives nothing either.
 const PREVIEW_AGAIN_AFTER: Duration = Duration::from_millis(250);
 const PREVIEW_AGAIN_MOST: Duration = Duration::from_secs(2);
+/// How long the live preview's next picture waits for the page to say that the last has come. A
+/// page that never says so still sees the picture move.
+const PICTURE_WAITS: Duration = Duration::from_secs(5);
 /// Slide pictures being drawn for pages at once, and the bytes of them kept.
 pub const MOST_DRAWING: usize = 2;
 pub const THUMB_CACHE_BYTES: usize = 24 * 1024 * 1024;
@@ -287,6 +290,42 @@ fn in_language(path: &str, body: &'static [u8], language: Language) -> Sent {
         made.insert(key, sent.clone());
     }
     sent
+}
+
+/// Whether the browser says it can unpack gzip (`Accept-Encoding`); not when it says so with `q=0`.
+fn takes_gzip(parts: &Parts) -> bool {
+    let said = parts.headers.get_all(header::ACCEPT_ENCODING).iter().filter_map(|value| value.to_str().ok());
+    said.flat_map(|value| value.split(',')).any(|one| {
+        let mut words = one.split(';').map(str::trim);
+        words.next().is_some_and(|name| name.eq_ignore_ascii_case("gzip"))
+            && !words.any(|word| {
+                word.split_once('=').is_some_and(|(name, much)| {
+                    name.trim().eq_ignore_ascii_case("q") && much.trim().parse::<f32>().is_ok_and(|much| much <= 0.0)
+                })
+            })
+    })
+}
+
+/// A built-in file packed with gzip, made once per file and language (`tag` stands for both): the
+/// page's script and style sheet are 1.9 MB, and about 0.5 MB packed. Only for the files built into
+/// the app, which are the same for everyone; an answer that carries anything of this church's or
+/// this device's is never packed. `None` if it can't be made, and the file goes as it is.
+async fn packed(tag: &str, body: &Bytes) -> Option<Bytes> {
+    static MADE: OnceLock<Mutex<HashMap<String, Bytes>>> = OnceLock::new();
+    let made = MADE.get_or_init(Default::default);
+    if let Some(kept) = made.lock().ok().and_then(|made| made.get(tag).cloned()) {
+        return Some(kept);
+    }
+    let body = body.clone();
+    let pack = move || {
+        let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        std::io::Write::write_all(&mut gzip, &body).and_then(|()| gzip.finish()).ok()
+    };
+    let bytes = Bytes::from(tokio::task::spawn_blocking(pack).await.ok().flatten()?);
+    if let Ok(mut made) = made.lock() {
+        made.insert(tag.to_owned(), bytes.clone());
+    }
+    Some(bytes)
 }
 
 /// A tag for a file built into the app: the same bytes give the same tag, so a browser that has
@@ -1679,16 +1718,32 @@ async fn page_at(State(shared): State<Arc<Shared>>, request: Request) -> Respons
     }
     // In the app's language; the tag is the bytes sent, so a page cached in another language
     // is sent again.
-    let (body, tag) = in_language(path, body, shared.language());
+    let (body, mut tag) = in_language(path, body, shared.language());
+    // The words of the page are sent packed to a browser that takes it; the fonts are packed
+    // already. The tag says which of the two was sent.
+    let words = kind.starts_with("text/");
+    let mut gzip = None;
+    if words && takes_gzip(&parts) {
+        gzip = packed(&tag, &body).await;
+        if gzip.is_some() {
+            tag.insert_str(tag.len() - 1, "-gzip");
+        }
+    }
     let fresh = parts.headers.get(header::IF_NONE_MATCH).and_then(|value| value.to_str().ok()) == Some(tag.as_str());
-    let builder = Response::builder()
+    let mut builder = Response::builder()
         .header(header::CONTENT_TYPE, kind)
         .header(header::ETAG, tag)
         .header(header::CACHE_CONTROL, "no-cache");
+    if words {
+        builder = builder.header(header::VARY, "Accept-Encoding");
+    }
     let response = if fresh {
         builder.status(StatusCode::NOT_MODIFIED).body(Body::empty())
     } else {
-        builder.body(Body::from(body))
+        if gzip.is_some() {
+            builder = builder.header(header::CONTENT_ENCODING, "gzip");
+        }
+        builder.body(Body::from(gzip.unwrap_or(body)))
     };
     finish(response.unwrap_or_default(), &gate.host)
 }
@@ -3209,6 +3264,11 @@ impl ExpectLimit {
 /// over the end of the message before it when the two reach it cut apart there, and the page
 /// can't read that message. So the version isn't in the ping: one ping at a time is on its way,
 /// and what was sent before it is noted here.
+///
+/// The live preview's pictures go by the same ping: one goes behind each picture, and the next
+/// picture waits for the answer. A picture counted as sent once it was written waits in the
+/// computer's own network queue, where nothing can go past it: on a slow line a playing video
+/// filled that queue, and the answer to a tap came seconds later.
 #[derive(Default)]
 struct Seen {
     version: Option<u64>,
@@ -3221,6 +3281,14 @@ struct Seen {
     /// Ask what it has: a change of what is on screen went out, or a heartbeat is due. It stays
     /// until the ping on its way is answered.
     ask: bool,
+    /// Until when the live preview's next picture waits for the answer to the ping on its way
+    /// ([`PICTURE_WAITS`]); `None` when it may go.
+    ///
+    /// One ping serves pictures and changes alike, so while a video plays one is nearly always on
+    /// its way, and a change that comes meanwhile is asked about only after its answer. The page
+    /// then counts as behind for up to one round trip more. At worst a Next aimed on purpose at the
+    /// item just left, within that time, goes on from what is on screen: the safe side.
+    picture_waits: Option<Instant>,
 }
 
 impl Seen {
@@ -3233,7 +3301,16 @@ impl Seen {
         }
         self.ask = false;
         self.asked = Some(version);
+        self.picture_waits = Some(Instant::now() + PICTURE_WAITS);
         Some(Message::Ping(Bytes::new()))
+    }
+
+    /// A picture of the live preview went out: the ping to send right behind it. None when one is
+    /// still unanswered (the picture went all the same, after [`PICTURE_WAITS`]).
+    fn picture_sent(&mut self, version: Option<u64>) -> Option<Message> {
+        self.ask = true;
+        self.picture_waits = Some(Instant::now() + PICTURE_WAITS);
+        self.ping(version)
     }
 
     /// An answer. One with bytes in it answers no ping of ours.
@@ -3242,6 +3319,7 @@ impl Seen {
             return;
         }
         let Some(version) = self.asked.take() else { return };
+        self.picture_waits = None;
         self.version = Some(version);
         self.answers = true;
         self.waiting = self.ask.then(Instant::now);
@@ -3490,7 +3568,9 @@ async fn page(shared: Arc<Shared>, mut socket: WebSocket, caller: Caller) {
                     break;
                 }
             }
-            changed = frames.changed(), if registered.watching => {
+            // One picture at a time ([`Seen`]), and an answer that is ready goes first. Only the
+            // newest picture waits (`preview_frame`).
+            changed = frames.changed(), if registered.watching && state.seen.picture_waits.is_none() && replies.is_empty() => {
                 if changed.is_err() {
                     break;
                 }
@@ -3499,11 +3579,19 @@ async fn page(shared: Arc<Shared>, mut socket: WebSocket, caller: Caller) {
                     break;
                 }
                 let frame = frames.borrow_and_update().clone();
-                if let Some(frame) = frame
-                    && !say(&mut socket, Message::Binary(frame)).await
-                {
-                    break;
+                if let Some(frame) = frame {
+                    if !say(&mut socket, Message::Binary(frame)).await {
+                        break;
+                    }
+                    if let Some(ping) = state.seen.picture_sent(state.version)
+                        && !say(&mut socket, ping).await
+                    {
+                        break;
+                    }
                 }
+            }
+            _ = tokio::time::sleep_until(state.seen.picture_waits.unwrap_or_else(Instant::now).into()), if state.seen.picture_waits.is_some() => {
+                state.seen.picture_waits = None;
             }
             _ = &mut hello_check, if state.version.is_none() => {
                 close_with(&mut socket, close::TOO_SLOW, "Say hello first.").await;

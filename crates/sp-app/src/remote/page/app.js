@@ -10395,9 +10395,9 @@ function remoteConnect() {
   ws.addEventListener('open', () => {
     if (REMOTE.socket !== ws) return ws.close();
     ws.opened = true; REMOTE.retry = 500; REMOTE.lastBeat = REMOTE.since = Date.now(); REMOTE.quickTries = 0;
-    const hello = { type: 'hello', preview: true, page: REMOTE.page };      // the same name when it connects again by itself: disconnected at the computer while the network was silent, it is told then
+    const hello = { type: 'hello', preview: remoteWatches(), page: REMOTE.page };      // the same name when it connects again by itself: disconnected at the computer while the network was silent, it is told then
     if (REMOTE.epoch) hello.resume = { epoch: REMOTE.epoch, version: REMOTE.version };
-    ws.send(JSON.stringify(hello));
+    ws.watches = hello.preview; ws.send(JSON.stringify(hello));
   });
   ws.addEventListener('message', e => {
     if (REMOTE.socket !== ws) return;      // let go of (remoteWatch)
@@ -10495,6 +10495,14 @@ function remoteClock(now) {
 // The app started again: what was read from the one before is dropped and read again. Its slides' pictures have new addresses,
 // so a slide kept from before would show a picture that is no longer there (the app's test, 14 December).
 function remoteForget() { REMOTE.slides.clear(); for (const s of DOC.songs) s.same = ''; REMOTE.queue.length = 0; REMOTE.loading.clear(); REMOTE.libs = {}; REMOTE.library = null; REMOTE.found = null; REMOTE.find = null; REMOTE.lists = {}; REMOTE.tracks = null; REMOTE.tracksAsked = false; }
+// The picture is asked for only while the page has a place that shows it: on a phone's narrow page it is hidden, and on a slow line a playing
+// video's pictures would hold up everything else. Asked for again, the newest comes at once; until then the slide's own picture stands there, not an old one.
+const remoteWatches = () => { const m = document.querySelector('.monitor'); return !!m && m.getClientRects().length > 0; };
+function remoteWatchAsk() {
+  const ws = REMOTE.socket, on = remoteWatches(); if (!ws || !ws.opened || ws.readyState !== 1 || ws.watches === on) return;
+  ws.watches = on; ws.send(JSON.stringify({ type: 'preview', on }));
+  if (!on && REMOTE.preview) { URL.revokeObjectURL(REMOTE.preview); REMOTE.preview = null; remotePaintPreview(); }
+}
 // The live preview: the first byte says what the picture is (1: what the audience sees), a JPEG after it.
 function remotePicture(blob) {
   blob.slice(0, 1).arrayBuffer().then(head => {
@@ -10502,7 +10510,7 @@ function remotePicture(blob) {
     // A frame is decoded before it is shown, and goes into the picture already there: the picture is never rebuilt and never
     // empty, so nothing flickers while a video plays or a slide fades (the owner saw the picture's label flash between frames).
     const url = URL.createObjectURL(blob.slice(1, blob.size, 'image/jpeg')), seq = REMOTE.frame = (REMOTE.frame || 0) + 1, next = new Image();
-    const show = () => { if (seq < (REMOTE.shownFrame || 0)) return URL.revokeObjectURL(url);      // a later frame is up already
+    const show = () => { if (seq < (REMOTE.shownFrame || 0) || (REMOTE.socket && REMOTE.socket.watches === false)) return URL.revokeObjectURL(url);      // a later frame is up already, or none is wanted any more
       const old = REMOTE.preview, img = document.querySelector('#monLayers img.rm-preview'); REMOTE.shownFrame = seq; REMOTE.preview = url;
       if (img) { img.src = url; const kept = typeof monLast !== 'undefined' && monLast && monLast.querySelector('img.rm-preview'); if (kept) kept.src = url; } else remotePaintPreview();
       if (old) setTimeout(() => URL.revokeObjectURL(old), 1000); };
@@ -11353,6 +11361,7 @@ remoteWrap('monitorHTML', orig => {
   return html`<img class="rm-preview" src="${REMOTE.preview}" alt="" aria-label="What the audience sees" data-say draggable="false">${state.audience ? '' : html`<div class="off">The audience screens are off</div>`}`;
 });
 function remotePaintPreview() { if (REMOTE.on) renderMonitor(); }
+new ResizeObserver(remoteWatchAsk).observe(document.querySelector('.monitor'));      // hidden, it has no size
 
 
 // The tabs whose state the page isn't sent yet say so, rather than show anything that isn't the app's.
@@ -11379,6 +11388,7 @@ class FixtureSocket extends EventTarget {
       if (md === 'audio' && AU.snapshotAudio) { this.emit(JSON.stringify(AU.snapshotAudio)); if (m.preview) this.picture(); return; }      // a test sends a change or an error
       this.emit(JSON.stringify(first ? (es ? first.snapshotSpanish : first.snapshot) : es && F.snapshotSpanish ? F.snapshotSpanish : F.snapshot)); if (m.preview) this.picture(); return; }
     if (m.type === 'beat') return this.emit(JSON.stringify({ type: 'beat', now: Date.now(), id: m.id }));
+    if (m.type === 'preview') { if (m.on) this.picture(); return; }
     if (m.type !== 'command') return;
     const a = m.args, reply = r => this.emit(JSON.stringify({ type: 'reply', id: m.id, reply: r }));
     // The app publishes its state right after a command, so a change often reaches the page before the command's reply

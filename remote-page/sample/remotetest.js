@@ -37,7 +37,12 @@
     ok('the playlist in front, with its items', playlist().name === 'Sunday Morning' && playlist().items.length === 6 && playlist().items[0].kind === 'header');
     ok('what is on screen comes from the app', state.on && state.on.title === 'Harbour Lights' && state.on.n === 1 && state.message === DOC.messages[0].id && DOC.messages[0].name === 'Parking');
     ok('the song’s slides come when it is in view, as the app’s pictures', await until(() => all(`[data-a^="go:${HK()},"] .sl-img`).length === 2) && q(`[data-a^="go:${HK()},"] .sl-img`).getAttribute('src').startsWith('/thumb/'));
-    ok('the live preview is the app’s picture', await until(() => !!q('#monLayers img.rm-preview') && q('#monLayers img.rm-preview').src.startsWith('blob:')) && q('#monLayers').children.length === 1);
+    // Asked for only where the page shows it: a playing video's pictures nobody sees held up a phone's taps on a slow line (26 December)
+    const shown = () => !!q('#monLayers img.rm-preview') && q('#monLayers img.rm-preview').src.startsWith('blob:') && q('#monLayers').children.length === 1, mon = q('.monitor');
+    if (!mon.getClientRects().length) { await wait(300); ok('a page that hides the live preview doesn’t ask for it', REMOTE.socket.watches === false && !REMOTE.preview && !q('#monLayers img.rm-preview')); }
+    else { ok('the live preview is the app’s picture', await until(shown) && REMOTE.socket.watches === true);
+      mon.style.display = 'none'; ok('hidden, it is no longer asked for, and the old picture goes', await until(() => REMOTE.socket.watches === false && !REMOTE.preview) && !q('#monLayers img.rm-preview'));
+      mon.style.display = ''; ok('shown again, it is asked for and comes', await until(() => REMOTE.socket.watches === true && shown())); }
     ok('opening the page sent the app nothing but questions', REMOTE.sent.every(a => ['slides', 'songs', 'groups'].includes(String(a[0])) || (a[0] === 'playlist' && a.length <= 2 && a[1] !== 'open')) && !REMOTE.sent.some(a => ['go', 'next', 'previous', 'clear', 'media'].includes(String(a[0]))));
     const t = DOC.timers[0]; ok('a running timer is worked out from when it started, on the app’s clock', t && t.run && t.left > 280 && t.left <= 300);
     { const had = DOC.timers, bar = on => { DOC.timers = [{ id: 'w', name: 'Doors', kind: 'to', left: 60, run: true, app: { by_itself: true, on_screen: on } }]; paintClock(); return !q('#runTimer').hidden; };

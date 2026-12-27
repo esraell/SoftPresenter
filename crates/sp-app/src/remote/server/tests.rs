@@ -1962,6 +1962,145 @@ fn the_live_preview_reaches_every_page_watching_and_is_never_read_for_nobody() {
     });
 }
 
+/// One picture is on its way to a page at a time: the next goes when the page has answered the
+/// ping behind the last, it is the newest there is, and a reply doesn't wait for either.
+#[test]
+fn the_next_live_preview_waits_until_the_page_has_the_last() {
+    let test = start_test("preview-one");
+    let token = test.token();
+    let shade = Arc::new(AtomicUsize::new(10));
+    let read = shade.clone();
+    test.shared.set_preview_read(Some(Arc::new(move || {
+        let shade = read.load(Ordering::Acquire) as u8;
+        Some(Rgba { width: 16, height: 9, pixels: vec![shade; 16 * 9 * 4] })
+    })));
+    let picture = |shade: u8| {
+        let jpeg = jpeg(&Rgba { width: 16, height: 9, pixels: vec![shade; 16 * 9 * 4] }, 72).expect("a JPEG");
+        [&[1], jpeg.as_slice()].concat()
+    };
+    test.runtime.block_on(async {
+        // (This socket answers a ping when it is read the next time.)
+        let mut page = test.socket(&token, Some(&test.origin())).await.expect("connected");
+        page.send(tungstenite::Message::text(r#"{"type":"hello","preview":true}"#)).await.expect("sent");
+        assert_eq!(next_binary(&mut page).await, picture(10));
+        // Not read any further, so its ping isn't answered yet. Three more are drawn meanwhile.
+        for next in [60, 120, 200] {
+            shade.store(next, Ordering::Release);
+            test.shared.preview_drawn(next as u64);
+            tokio::time::sleep(PREVIEW_EVERY * 2).await;
+        }
+        // Read again, the page answers, and is sent the last of the three, not all.
+        assert_eq!(next_binary(&mut page).await, picture(200));
+    });
+}
+
+/// With pictures and changes going out together every ping is still empty (older Chrome would write
+/// its bytes over the picture, [`Seen`]), and what the page has is known to the last change.
+#[test]
+fn the_pings_behind_pictures_are_empty_and_the_last_change_is_asked_about() {
+    let test = start_test("preview-pings");
+    let token = test.token();
+    test.shared.set_preview_read(Some(Arc::new(|| Some(Rgba { width: 16, height: 9, pixels: vec![200; 16 * 9 * 4] }))));
+    let publish =
+        |slide: u32| test.shared.engine.publish([("live", format!(r#"{{"slide":{slide}}}"#))]).expect("a new version");
+    // Reads until nothing comes for so many milliseconds, answering each ping as it reads on.
+    async fn read(page: &mut WebSocketStream<TlsStream<TcpStream>>, quiet: u64, pictures: &mut u32) {
+        while let Ok(Some(message)) = tokio::time::timeout(Duration::from_millis(quiet), page.next()).await {
+            match message.expect("a message") {
+                tungstenite::Message::Ping(bytes) => assert!(bytes.is_empty(), "a ping with {bytes:?} in it"),
+                tungstenite::Message::Binary(_) => *pictures += 1,
+                _ => {}
+            }
+        }
+    }
+    publish(1);
+    test.runtime.block_on(async {
+        let mut page = test.socket(&token, Some(&test.origin())).await.expect("connected");
+        page.send(tungstenite::Message::text(r#"{"type":"hello","preview":true}"#)).await.expect("sent");
+        let (mut last, mut pictures) = (0, 0);
+        for round in 1..5 {
+            // Not read, so not answered, while two pictures and two changes are made.
+            for step in 0..2 {
+                test.shared.preview_drawn(round * 10 + step);
+                last = publish(round as u32 * 10 + step as u32);
+                tokio::time::sleep(PREVIEW_EVERY).await;
+            }
+            read(&mut page, 5, &mut pictures).await;
+        }
+        read(&mut page, 400, &mut pictures).await;
+        assert!(pictures > 1, "{pictures} pictures");
+        page.send(tungstenite::Message::text(r#"{"type":"command","id":1,"args":["next"]}"#)).await.expect("sent");
+        while tokio::time::timeout(Duration::from_millis(300), page.next()).await.is_ok() {}
+        assert_eq!(*test.fake.seen.lock().unwrap(), [Some(last)]);
+    });
+}
+
+/// Pictures and changes share one ping at a time, so a browser that answers only the newest of
+/// several, as it may, has none to pass over. The next picture may go once it is answered, whichever it went out
+/// behind; and all the same after a while to a page that never answers.
+#[test]
+fn a_picture_waits_for_the_one_ping_on_its_way() {
+    // Behind a picture, then a change goes out: no second ping, and the answer is for the version
+    // before it.
+    let mut seen = Seen::default();
+    assert!(seen.picture_sent(Some(4)).is_some());
+    seen.ask = true;
+    assert!(seen.ping(Some(5)).is_none(), "one at a time");
+    seen.pong(&4_u64.to_be_bytes());
+    assert!(seen.picture_waits.is_some(), "not an answer to an empty ping");
+    seen.pong(b"");
+    assert_eq!((seen.now(), seen.picture_waits), (Some(4), None));
+    // Behind a change: a picture waits for its answer too, and then may go.
+    assert!(seen.ping(Some(5)).is_some());
+    assert!(seen.picture_waits.is_some());
+    seen.pong(b"");
+    assert_eq!((seen.now(), seen.picture_waits), (Some(5), None));
+    // Never answered: given up on, the next goes without another ping, and the one after waits again.
+    assert!(seen.picture_sent(Some(5)).is_some());
+    seen.picture_waits = None;
+    assert!(seen.picture_sent(Some(6)).is_none());
+    assert!(seen.picture_waits.is_some());
+    // Answered at last: that says no more than what went out before that ping.
+    seen.pong(b"");
+    assert_eq!(seen.now(), Some(5));
+    assert!(seen.ping(Some(6)).is_some());
+}
+
+/// The page's text files are sent packed to a browser that takes gzip, and to no other; the fonts
+/// and every other answer never are.
+#[test]
+fn the_pages_text_files_are_packed_for_a_browser_that_takes_it() {
+    let test = start_test("packed");
+    let token = test.token();
+    let cookie = format!("{COOKIE}={token}");
+    let get = |path: &str, more: &[(&str, &str)]| {
+        let headers = [&[("Cookie", cookie.as_str())], more].concat();
+        test.runtime.block_on(test.http("GET", path, &headers, b""))
+    };
+    for path in ["/", "/app.js", "/style.css", "/login", "/login.js", "/fonts/OFL.txt"] {
+        let plain = get(path, &[]);
+        let gzip = get(path, &[("Accept-Encoding", "gzip, deflate, br")]);
+        assert_eq!((plain.status, gzip.status), (200, 200), "{path}");
+        assert_eq!((plain.header("content-encoding"), gzip.header("content-encoding")), (None, Some("gzip")), "{path}");
+        assert_eq!((plain.header("vary"), gzip.header("vary")), (Some("Accept-Encoding"), Some("Accept-Encoding")));
+        assert_eq!(plain.header("content-type"), gzip.header("content-type"), "{path}");
+        assert!(gzip.body.len() < plain.body.len(), "{path}: {} packed, {} not", gzip.body.len(), plain.body.len());
+        let mut open = Vec::new();
+        std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(gzip.body.as_slice()), &mut open).expect("gzip");
+        assert!(open == plain.body, "{path}: the same words");
+        // Each has its own tag, and asked again with it neither is sent again.
+        let (one, two) = (plain.header("etag").expect("a tag"), gzip.header("etag").expect("a tag"));
+        assert_ne!(one, two, "{path}");
+        assert_eq!(get(path, &[("If-None-Match", one)]).status, 304, "{path}");
+        let again = get(path, &[("Accept-Encoding", "gzip"), ("If-None-Match", two)]);
+        assert_eq!((again.status, again.body.len(), again.header("content-encoding")), (304, 0, None), "{path}");
+        assert_eq!(get(path, &[("Accept-Encoding", "gzip;q=0, br")]).header("content-encoding"), None, "{path}");
+    }
+    for path in ["/fonts/InterVariable.woff2", "/nothing-here"] {
+        assert_eq!(get(path, &[("Accept-Encoding", "gzip")]).header("content-encoding"), None, "{path}");
+    }
+}
+
 /// A read of the live preview that gives nothing (a graphics chip, or a processor drawing in
 /// its place, that took too long to hand the picture back) is tried again for the pages
 /// watching, with no other picture drawn: the picture on the screens may stand for minutes, and
