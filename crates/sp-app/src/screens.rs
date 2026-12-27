@@ -872,6 +872,36 @@ pub fn identify_color(place: usize) -> sp_model::Rgba {
     IDENTIFY_COLORS[place % IDENTIFY_COLORS.len()]
 }
 
+/// What a screen says while screens are identified: its name and, where it fills a display, that
+/// display's under it as the lists of displays say it, so a person sees which one it is.
+pub fn identify_words(screen: &Screen, place: &Placed, displays: &[DisplayInfo]) -> String {
+    let display = match place {
+        Placed::Fullscreen(index) => displays.iter().find(|display| display.index == *index),
+        _ => None,
+    };
+    match display.map(|display| shown_name(&display.name, displays)) {
+        Some(display) if display != screen.name => format!("{}\n{display}", screen.name),
+        _ => screen.name.clone(),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn an_identified_screen_says_its_name_and_the_display_as_the_lists_do() {
+    let display = |index, name: &str| DisplayInfo { index, name: name.to_owned(), ..Default::default() };
+    let displays = [display(0, "Built-in Display"), display(1, "EPSON PJ"), display(2, r"\\.\DISPLAY3")];
+    let screen = Screen::new("Screen 1".to_owned(), Output::Off);
+    let says = |place| identify_words(&screen, &place, &displays);
+    assert_eq!(says(Placed::Fullscreen(1)), "Screen 1\nEPSON PJ");
+    assert_eq!(says(Placed::Fullscreen(2)), format!("Screen 1\n{}", shown_name(r"\\.\DISPLAY3", &displays)));
+    assert_eq!(says(Placed::Fullscreen(2)), "Screen 1\nDisplay 3");
+    for place in [Placed::Window, Placed::Fullscreen(7), Placed::Nothing(String::new())] {
+        assert_eq!(says(place), "Screen 1");
+    }
+    let named = Screen::new("EPSON PJ".to_owned(), Output::Off);
+    assert_eq!(identify_words(&named, &Placed::Fullscreen(1), &displays), "EPSON PJ", "said once");
+}
+
 /// A name no screen in the list has for a new screen of a kind: "Screen 3" when there are two
 /// audience screens, "Stage Screen 1" for the first stage screen, and so on.
 pub fn next_name(screens: &[Screen], kind: Kind) -> String {

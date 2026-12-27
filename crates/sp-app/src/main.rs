@@ -17445,11 +17445,16 @@ impl App {
             running.stage_sent = Some(stage);
         }
 
-        // Identify Screens: every screen shows its own name, in its own colour, while it is on.
+        // Identify Screens: every screen shows its own name and its display's, in its own colour,
+        // while it is on.
         let names: Option<Vec<(Uuid, String, sp_model::Rgba)>> = home_state.identify.then(|| {
             list.iter()
+                .zip(&placed)
                 .enumerate()
-                .map(|(place, screen)| (screen.id, screen.name.clone(), screens::identify_color(place)))
+                .map(|(at, (screen, place))| {
+                    let words = screens::identify_words(screen, place, &home_state.displays);
+                    (screen.id, words, screens::identify_color(at))
+                })
                 .collect()
         });
         if names != *identify_sent {
