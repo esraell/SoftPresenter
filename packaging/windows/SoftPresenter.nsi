@@ -90,6 +90,19 @@ UninstPage custom un.ConfirmPage un.ConfirmPageLeave
   VIAddVersionKey /LANG=${LANG_ENGLISH} "LegalCopyright" "GPL-3.0-or-later"
 !endif
 
+; NSIS's own sentences for the pages above, where they say Sie or usted: the app says du and tú.
+; (Their buttons and the rest of its words are as NSIS has them. The last text given counts.)
+!pragma warning disable 6030
+LangString MUI_TEXT_INSTALLING_SUBTITLE ${LANG_GERMAN} "Einen Moment, SoftPresenter wird installiert."
+LangString MUI_TEXT_INSTALLING_SUBTITLE ${LANG_SPANISH} "Espera mientras se instala SoftPresenter."
+LangString MUI_TEXT_ABORTWARNING ${LANG_GERMAN} "Möchtest du die Installation von SoftPresenter wirklich abbrechen?"
+LangString MUI_TEXT_ABORTWARNING ${LANG_SPANISH} "¿Seguro que quieres salir de la instalación de SoftPresenter?"
+LangString MUI_UNTEXT_UNINSTALLING_SUBTITLE ${LANG_GERMAN} "Einen Moment, SoftPresenter wird entfernt."
+LangString MUI_UNTEXT_UNINSTALLING_SUBTITLE ${LANG_SPANISH} "Espera mientras se desinstala SoftPresenter."
+LangString ^FileError ${LANG_GERMAN} "Diese Datei konnte nicht geschrieben werden:$\r$\n$\r$\n$0$\r$\n$\r$\nWähle Abbrechen, um die Installation zu beenden,$\r$\nWiederholen, um es noch einmal zu versuchen, oder$\r$\nIgnorieren, um diese Datei auszulassen."
+LangString ^FileError ${LANG_SPANISH} "No se pudo escribir este archivo:$\r$\n$\r$\n$0$\r$\n$\r$\nElige Anular para detener la instalación,$\r$\nReintentar para probar de nuevo u$\r$\nOmitir para saltar este archivo."
+!pragma warning default 6030
+
 ; The words. The design session owns them (design-requests/windows-installer-2026-12-16.md).
 LangString T_TITLE ${LANG_ENGLISH} "Install SoftPresenter"
 LangString T_TITLE ${LANG_SPANISH} "Instalar SoftPresenter"
@@ -98,7 +111,7 @@ LangString T_TITLE ${LANG_RUSSIAN} "Установка SoftPresenter"
 LangString T_TITLE ${LANG_UKRAINIAN} "Встановлення SoftPresenter"
 LangString T_READY ${LANG_ENGLISH} "SoftPresenter is installed for you only, in your own folder:$\r$\n$INSTDIR$\r$\n$\r$\nNo administrator password is needed. Songs, Bibles and settings you already have stay as they are."
 LangString T_READY ${LANG_SPANISH} "SoftPresenter se instala solo para ti, en tu propia carpeta:$\r$\n$INSTDIR$\r$\n$\r$\nNo hace falta la contraseña de administrador. Las canciones, Biblias y ajustes que ya tienes se quedan como están."
-LangString T_READY ${LANG_GERMAN} "SoftPresenter wird nur für dich installiert, in deinem eigenen Ordner:$\r$\n$INSTDIR$\r$\n$\r$\nEin Administratorkennwort ist nicht nötig. Lieder, Bibeln und Einstellungen, die du schon hast, bleiben, wie sie sind."
+LangString T_READY ${LANG_GERMAN} "SoftPresenter wird nur für dich installiert, in deinem eigenen Ordner:$\r$\n$INSTDIR$\r$\n$\r$\nEin Administratorpasswort ist nicht nötig. Lieder, Bibeln und Einstellungen, die du schon hast, bleiben, wie sie sind."
 LangString T_READY ${LANG_RUSSIAN} "SoftPresenter устанавливается только для вас, в вашу собственную папку:$\r$\n$INSTDIR$\r$\n$\r$\nПароль администратора не нужен. Песни, Библии и настройки, которые у вас уже есть, останутся как есть."
 LangString T_READY ${LANG_UKRAINIAN} "SoftPresenter встановлюється лише для вас, у вашу власну теку:$\r$\n$INSTDIR$\r$\n$\r$\nПароль адміністратора не потрібен. Пісні, Біблії та налаштування, які у вас уже є, залишаться як є."
 LangString T_DESKTOP ${LANG_ENGLISH} "Put SoftPresenter on the desktop"
