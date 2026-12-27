@@ -1436,10 +1436,9 @@ pub mod tests {
     fn the_copies_of_a_file_changed_elsewhere_have_a_most() {
         let dir = TestDir::new("most");
         let path = dir.0.join("timers.json");
-        let copy = |n: usize| {
-            let when = crate::when::now().strftime("%Y-%m-%d").to_string();
-            dir.0.join(format!("timers (changed elsewhere {when} 00.00.00 {n:03}).json"))
-        };
+        // The day once: asked for at each name, it changed part of the way at midnight.
+        let when = crate::when::now().strftime("%Y-%m-%d").to_string();
+        let copy = |n: usize| dir.0.join(format!("timers (changed elsewhere {when} 00.00.00 {n:03}).json"));
         (1..=CHANGED_MOST + 4).for_each(|n| std::fs::write(copy(n), "today's").unwrap());
         let_old_copies_go(&path, &copy(1));
         let left: Vec<usize> = (1..=CHANGED_MOST + 4).filter(|n| copy(*n).is_file()).collect();
