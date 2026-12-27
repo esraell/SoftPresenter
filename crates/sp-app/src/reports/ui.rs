@@ -184,30 +184,7 @@ pub fn setup_fold(ui: &mut egui::Ui, state: &mut HomeState, may_send: bool) {
         super::ask_preview();
         ui.data_mut(|data| data.insert_temp(asked_id(), true));
     }
-    match super::preview() {
-        Some(report) => {
-            let words = t("reports.copy", "Copy");
-            let key = parts::key_size(ui, words);
-            ui.horizontal_top(|ui| {
-                let width = ui.available_width() - key.x - 10.0;
-                ui.allocate_ui(egui::vec2(width, 150.0), |ui| {
-                    egui::ScrollArea::vertical()
-                        .id_salt("setup anonymous report")
-                        .max_height(150.0)
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| parts::code(ui, &report));
-                });
-                let (place, _) = ui.allocate_exact_size(key, egui::Sense::hover());
-                if parts::key(ui, place, ui.scope_id().with("setup report copy"), words, false).clicked() {
-                    ui.ctx().copy_text(report);
-                }
-            });
-        }
-        None => {
-            parts::note(ui, t("reports.see.making", "Making it\u{2026}"));
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
-        }
-    }
+    setup_report(ui, super::preview());
     ui.add_space(8.0);
     let hint = t("quickhelp.reports.privacy", "Open the privacy page in your browser.");
     if crate::setup::link(ui, t("reports.privacy.read", "Read the privacy page"), hint).clicked() {
@@ -217,6 +194,38 @@ pub fn setup_fold(ui: &mut egui::Ui, state: &mut HomeState, may_send: bool) {
         ui.add_space(6.0);
         parts::note(ui, test_copy_words());
     }
+}
+
+/// How high the report stands in the setup, and the words in its place while it is made: a
+/// list that has gone to the open fold isn't pushed out of view when the report comes.
+const SETUP_REPORT_HEIGHT: f32 = 150.0;
+
+/// The setup's report with its Copy key, or that it is being made.
+pub(crate) fn setup_report(ui: &mut egui::Ui, report: Option<String>) {
+    let Some(report) = report else {
+        ui.allocate_ui(egui::vec2(ui.available_width(), SETUP_REPORT_HEIGHT), |ui| {
+            ui.set_min_height(SETUP_REPORT_HEIGHT);
+            parts::note(ui, t("reports.see.making", "Making it\u{2026}"));
+        });
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+        return;
+    };
+    let words = t("reports.copy", "Copy");
+    let key = parts::key_size(ui, words);
+    ui.horizontal_top(|ui| {
+        let width = ui.available_width() - key.x - 10.0;
+        ui.allocate_ui(egui::vec2(width, SETUP_REPORT_HEIGHT), |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("setup anonymous report")
+                .max_height(SETUP_REPORT_HEIGHT)
+                .auto_shrink([false, true])
+                .show(ui, |ui| parts::code(ui, &report));
+        });
+        let (place, _) = ui.allocate_exact_size(key, egui::Sense::hover());
+        if parts::key(ui, place, ui.scope_id().with("setup report copy"), words, false).clicked() {
+            ui.ctx().copy_text(report);
+        }
+    });
 }
 
 /// The setup was finished on its Ready step, where the Reports line stands: the person has seen

@@ -592,6 +592,9 @@ fn ready_folds_what_the_system_asks_one_open_at_a_time() {
             draw(&ctx, &mut state, &env);
         }
         assert!(press(&ctx, &mut state, &env, "What the reports send"));
+        for _ in 0..40 {
+            draw(&ctx, &mut state, &env);
+        }
         let other = draw(&ctx, &mut state, &env);
         assert!(!said(&other, "Local Network") && said(&other, "The next report, as it stands now"), "{other:?}");
         assert!(said(&other, "Read the privacy page") && said(&other, "This is a test copy"));
@@ -800,6 +803,31 @@ fn what_opens_on_ready_comes_on_view_in_the_smallest_window() {
             }
         });
     }
+}
+
+/// The report is made on another thread, and on a slow computer comes after the list has gone to
+/// it: what stands there meanwhile is as high, so nothing is pushed out of view.
+#[test]
+fn the_report_comes_without_moving_what_is_under_it() {
+    let ctx = egui::Context::default();
+    let env = env(System::Windows);
+    let mut state = home("report-height");
+    // Drawn once: the setup's fonts and looks are set.
+    state.setup = Some(Setup::opened_at("ready"));
+    drawn_smallest(&ctx, &mut state, &env);
+    let height = |report: Option<&str>| {
+        let mut height = 0.0;
+        for _ in 0..3 {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let report = report.map(str::to_owned);
+                height = ui.scope(|ui| crate::reports::ui::setup_report(ui, report)).response.rect.height();
+            });
+            output.textures_delta.clear();
+        }
+        height
+    };
+    let (making, made) = (height(None), height(Some(&"\"v\": 1,\n".repeat(60))));
+    assert!((making - made).abs() < 0.5, "{making} while it is made, {made} with it");
 }
 
 /// The middle of the key `key` on the line of Ready's list that says `line`.
