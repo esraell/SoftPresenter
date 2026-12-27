@@ -1043,6 +1043,13 @@
     try { await wait(); await f(); } finally { for (let k = inner.length - 1; k >= 0; k--) sheet.deleteRule(at + k); await wait(); }
   };
   const box = n => (n = typeof n === 'string' ? q(n) : n) && n.getBoundingClientRect();
+  await run('The four-place view: a page opens at its start, however far the list was scrolled', () => atComputer(async app => {
+    if (!phNew()) return;
+    const all = [...'ABCDEFGHIJKLMNOPQRST']; for (const k of all) app.songs[k] = [1, 2, 3].map(n => ({ id: app.slide(k, n), group: `Verse ${n}`, words: `${k} ${n}` })); app.put(all); for (const k of 'KL') await app.read(k); click(phHome); await wait(80); const b = q('#left'), row = k => q(`#left [data-a="openItem:ru${app.uid(k)}"]`);
+    b.scrollTop = 1e5; await wait(80); const far = b.scrollTop; row('K').scrollIntoView({ block: 'center' }); await wait(300); const at = b.scrollTop; ok(`the list is scrolled (${Math.round(at)} of ${Math.round(far)})`, at > 100);
+    click(`#left [data-a="openItem:ru${app.uid('K')}"]`); await wait(200); ok(`the page of an item is at its start, its first line in sight (${b.scrollTop})`, b.scrollTop === 0 && !!q('#left .pn-line'));
+    click('pnBack'); await wait(200); ok(`and back, the list stands where it stood (${Math.round(b.scrollTop)})`, Math.abs(b.scrollTop - at) < 3);
+  }));
   await run('The four-place view: Next says what it brings', () => atComputer(async app => {
     if (!phNew()) return;
     app.put(['A', 'B', 'C']); for (const k of 'ABC') await app.read(k); click(phHome); await wait(80);

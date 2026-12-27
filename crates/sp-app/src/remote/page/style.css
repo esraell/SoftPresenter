@@ -4374,7 +4374,7 @@ body.role-room [data-a="mode:settings"] { display: none !important; }
   body.ph2.pn .pn-after { margin-top: 14px; }
   body.ph2.pn .pn-tile { display: block; width: 100%; padding: 0; border: 0; background: none; color: var(--ink); text-align: left; }
   body.ph2.pn .pn-im { display: grid; place-items: center; width: 100%; max-height: 46dvh; aspect-ratio: 16 / 9; border-radius: 12px; overflow: hidden; color: var(--faint); } body.ph2.pn .pn-im img { width: 100%; height: 100%; object-fit: cover; }
-  body.ph2.pn .pn-tile.live .pn-im { box-shadow: 0 0 0 3px var(--hot); }
+  body.ph2.pn .pn-tile.live { padding-top: 3px; } body.ph2.pn .pn-tile.live .pn-im { box-shadow: 0 0 0 3px var(--hot); }
   body.ph2.pn .pn-tn { display: flex; justify-content: space-between; gap: 10px; padding: 9px 2px 6px; font: 600 16px/20px var(--font); }
   /* Bible */
   body.ph2.pn #phBible .pn-ph { position: static; padding: 6px 0; }

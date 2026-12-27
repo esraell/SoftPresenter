@@ -13362,7 +13362,9 @@ const phSvcBox = () => { for (let e = $('left'); e && e !== document.body; e = e
 // to it. Where not all of it stands together any more, most of it stays, and a press that comes at once shows nothing (`early`, in main.js).
 const svcRows = box => { const b = box.getBoundingClientRect(); return [...box.querySelectorAll('#left .item > .rowbtn, #left .pn-line')].map(e => [e.dataset.a, e.getBoundingClientRect()]).filter(([, r]) => r.height && r.bottom > b.top && r.top < b.bottom).map(([a, r]) => [a, r.top]); };
 const svcRowsOf = () => phLinesHere() && state.phTab === 'playlist' && state.src.type === 'pl' ? `${state.src.id} ${state.filter} ${JSON.stringify(state.pnPage || '')}` : '';
-function phRowsStand() { const of = svcRowsOf(), box = of && phSvcBox(); return box ? { of, box, rows: svcRows(box) } : null; }
+// Only on the page they were drawn on: another item's page ends with the name of what follows, a key the list has too
+const svcDrawn = () => { const e = $('left').firstElementChild, p = phPageOf(); return ((e && e.dataset.of) || '') === (p ? p.song || p.key : ''); };
+function phRowsStand() { const of = svcDrawn() && svcRowsOf(), box = of && phSvcBox(); return box ? { of, box, rows: svcRows(box) } : null; }
 function phRowsStay(p) {
   if (!p || p.of !== svcRowsOf() || !p.box.isConnected) return;
   const now = new Map([...document.querySelectorAll('#left .item > .rowbtn, #left .pn-line')].map(e => [e.dataset.a, e])), by = p.rows.map(([a, top]) => now.has(a) ? now.get(a).getBoundingClientRect().top - top : null), there = by.filter(d => d !== null).sort((a, b) => a - b), most = there[there.length >> 1] || 0;
