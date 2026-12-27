@@ -1123,25 +1123,23 @@ fn the_foot_keys_keep_their_places_and_sizes_on_every_step() {
                     centre(on_words(step, false, false))
                         .unwrap_or_else(|| panic!("{language:?} {step:?} has no way on")),
                 );
-                let back = if step == Step::Welcome { skip_setup_words() } else { t("setup.back", "Back") };
-                backs.push((step, centre(back).unwrap_or_else(|| panic!("{language:?} {step:?} has no {back}"))));
-                if !matches!(step, Step::Welcome | Step::Ready) {
-                    skips.push(
-                        centre(t("setup.skip_step", "Skip"))
-                            .unwrap_or_else(|| panic!("{language:?} {step:?} has no Skip")),
-                    );
+                if step != Step::Welcome {
+                    let back = centre(t("setup.back", "Back"));
+                    backs.push(back.unwrap_or_else(|| panic!("{language:?} {step:?} has no Back")));
                 }
+                let beside = match step {
+                    Step::Welcome => skip_setup_words(),
+                    Step::Ready => test_slide_words(),
+                    _ => t("setup.skip_step", "Skip"),
+                };
+                skips.push(centre(beside).unwrap_or_else(|| panic!("{language:?} {step:?} has no {beside}")));
             }
             // Words in the middle of one key share a middle, to within what their letters' shapes differ by.
             let same = |a: egui::Pos2, b: egui::Pos2| (a.x - b.x).abs() < 2.0 && (a.y - b.y).abs() < 2.0;
             assert!(cards.windows(2).all(|pair| pair[0] == pair[1]), "{language:?}: the card changes size: {cards:?}");
             assert!(ons.windows(2).all(|pair| same(pair[0], pair[1])), "{language:?}: the way on moves: {ons:?}");
             assert!(skips.windows(2).all(|pair| same(pair[0], pair[1])), "{language:?}: Skip moves: {skips:?}");
-            // Back keeps its place on every step that has Skip beside it (Ready has Show a Test
-            // Slide there, which is wider).
-            let middle: Vec<egui::Pos2> =
-                backs.iter().filter(|(step, _)| *step != Step::Ready).map(|(_, at)| *at).collect();
-            assert!(middle.windows(2).all(|pair| same(pair[0], pair[1])), "{language:?}: Back moves: {backs:?}");
+            assert!(backs.windows(2).all(|pair| same(pair[0], pair[1])), "{language:?}: Back moves: {backs:?}");
             // Every wording of the way on fits its key, and every side key's fits its own.
             let whole = cards[0];
             assert!(ons[0].x < whole.max.x && ons[0].y < whole.max.y);

@@ -512,8 +512,18 @@ fn on_wordings() -> [&'static str; 4] {
     ]
 }
 
-fn side_wordings() -> [&'static str; 4] {
-    [skip_setup_words(), t("setup.close", "Close"), t("setup.back", "Back"), t("setup.skip_step", "Skip")]
+fn side_wordings() -> [&'static str; 5] {
+    [
+        skip_setup_words(),
+        t("setup.close", "Close"),
+        t("setup.back", "Back"),
+        t("setup.skip_step", "Skip"),
+        test_slide_words(),
+    ]
+}
+
+fn test_slide_words() -> &'static str {
+    t("setup.done.test_slide", "Show a Test Slide")
 }
 
 /// The widest of `wordings` in `font`, with `pad` each side, `least` at least.
@@ -521,9 +531,9 @@ fn key_width(ui: &egui::Ui, wordings: &[&str], font: &FontId, pad: f32, least: f
     crate::studio::flat_button_width(ui, wordings, font, pad).max(least).ceil()
 }
 
-/// The keys at the foot, the same sizes and places on every step: Back (Skip Setup or Close on
-/// the welcome), Skip (Show a Test Slide on Ready), and the way on at the right; what is
-/// downloading at the left.
+/// The keys at the foot, the same sizes and places on every step, from the right: the way on;
+/// beside it Skip (Skip Setup or Close on the welcome, Show a Test Slide on Ready); and Back,
+/// which the welcome doesn't have. What is downloading is at the left.
 fn foot_keys(ui: &mut egui::Ui, foot: Rect, setup: &Setup, state: &HomeState, show: &Show) -> Option<Pressed> {
     let step = setup.step;
     let plain = FontId::proportional(13.0);
@@ -555,73 +565,47 @@ fn foot_keys(ui: &mut egui::Ui, foot: Rect, setup: &Setup, state: &HomeState, sh
     if on_button.clicked() {
         pressed = Some(Pressed::On);
     }
-    // The key beside it: Skip on the middle steps, Show a Test Slide on Ready, none on the welcome.
-    let mut left = on.min.x - 8.0;
-    match step {
-        Step::Welcome => {}
-        Step::Ready => {
-            let words = t("setup.done.test_slide", "Show a Test Slide");
-            let width = key_width(ui, &[words], &plain, 13.0, 88.0);
-            let rect = Rect::from_min_max(pos2(left - width, foot.min.y), pos2(left, foot.max.y));
-            let can = !show.presentations().is_empty();
-            if crate::studio::flat_button(
-                ui,
-                rect,
-                ui.scope_id().with("setup test"),
-                words,
-                plain.clone(),
-                Flat::Plain,
-                can,
-            )
-            .hint(t("quickhelp.setup.test_slide", "Put the first slide of the presentation open on the screens."))
-            .clicked()
-            {
-                pressed = Some(Pressed::TestSlide);
-            }
-            left = rect.min.x - 8.0;
-        }
-        _ => {
-            let rect = Rect::from_min_max(pos2(left - side_width, foot.min.y), pos2(left, foot.max.y));
-            let words = t("setup.skip_step", "Skip");
-            if crate::studio::flat_button(
-                ui,
-                rect,
-                ui.scope_id().with("setup skip"),
-                words,
-                plain.clone(),
-                Flat::Plain,
-                true,
-            )
-            .hint(t("quickhelp.setup.skip_step", "Go on without answering this step."))
-            .clicked()
-            {
-                pressed = Some(Pressed::Skip);
-            }
-            left = rect.min.x - 8.0;
-        }
-    }
-    // Back, in one place on every step: beside Skip's place, whether or not Skip is there.
-    let back_right = on.min.x - 8.0 - side_width - 8.0;
-    let back_right = if step == Step::Ready { left } else { back_right };
-    let rect = Rect::from_min_max(pos2(back_right - side_width, foot.min.y), pos2(back_right, foot.max.y));
-    let (words, what) = match step {
-        Step::Welcome if setup.again() => (t("setup.close", "Close"), Pressed::Leave),
-        Step::Welcome => (skip_setup_words(), Pressed::Leave),
-        _ => (t("setup.back", "Back"), Pressed::Back),
+    // The key beside it.
+    let beside = Rect::from_min_max(pos2(on.min.x - 8.0 - side_width, foot.min.y), pos2(on.min.x - 8.0, foot.max.y));
+    let leave_hint = t("quickhelp.setup.skip", "Close the setup. Settings has it again, as Set up SoftPresenter.");
+    let (id, words, hint, what) = match step {
+        Step::Welcome if setup.again() => ("setup leave", t("setup.close", "Close"), leave_hint, Pressed::Leave),
+        Step::Welcome => ("setup leave", skip_setup_words(), leave_hint, Pressed::Leave),
+        Step::Ready => (
+            "setup test",
+            test_slide_words(),
+            t("quickhelp.setup.test_slide", "Put the first slide of the presentation open on the screens."),
+            Pressed::TestSlide,
+        ),
+        _ => (
+            "setup skip",
+            t("setup.skip_step", "Skip"),
+            t("quickhelp.setup.skip_step", "Go on without answering this step."),
+            Pressed::Skip,
+        ),
     };
-    let back_hint = match what {
-        Pressed::Leave => t("quickhelp.setup.skip", "Close the setup. Settings has it again, as Set up SoftPresenter."),
-        _ => t("quickhelp.setup.back", "Go back a step."),
-    };
-    if crate::studio::flat_button(ui, rect, ui.scope_id().with("setup back"), words, plain, Flat::Plain, true)
-        .hint(back_hint)
+    let can = step != Step::Ready || !show.presentations().is_empty();
+    if crate::studio::flat_button(ui, beside, ui.scope_id().with(id), words, plain.clone(), Flat::Plain, can)
+        .hint(hint)
         .clicked()
     {
         pressed = Some(what);
     }
+    let mut left = beside.min.x;
+    if step != Step::Welcome {
+        let back = Rect::from_min_max(pos2(left - 8.0 - side_width, foot.min.y), pos2(left - 8.0, foot.max.y));
+        let words = t("setup.back", "Back");
+        if crate::studio::flat_button(ui, back, ui.scope_id().with("setup back"), words, plain, Flat::Plain, true)
+            .hint(t("quickhelp.setup.back", "Go back a step."))
+            .clicked()
+        {
+            pressed = Some(Pressed::Back);
+        }
+        left = back.min.x;
+    }
     // What is downloading, at the left, on every step.
     if let Some(words) = songs::downloading_words(state) {
-        let room = rect.min.x - foot.min.x - 12.0;
+        let room = left - foot.min.x - 12.0;
         let galley = crate::home::settings::parts::one_line(ui, &words, FontId::proportional(12.0), TEXT_DIM, room);
         ui.painter().galley(pos2(foot.min.x, foot.center().y - galley.size().y / 2.0), galley, TEXT_DIM);
     }
