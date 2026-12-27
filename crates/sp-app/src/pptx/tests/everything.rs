@@ -683,7 +683,10 @@ fn unsaid() -> Vec<Case> {
             Came::In,
         )
         .links(green)
-        .look(has_green),
+        .look(|seen| {
+            lost_unless(seen.pictures().iter().any(|(_, c)| *c == GREEN), "the picture in the shape")?;
+            lost_unless(seen.slide.objects.iter().any(|o| o.stroke.is_some()), "the outline")
+        }),
         Case::new(
             "B3a",
             "fill taken from the group",
@@ -697,11 +700,16 @@ fn unsaid() -> Vec<Case> {
             "shape with a gradient outline",
             &[],
             sp(32, "Outlined", &at(), &form("rect"), &format!("<a:noFill/><a:ln w=\"38100\">{gradient}</a:ln>"), ""),
-            Came::In,
+            Came::Wrong,
         )
-        .look(|seen| lost_unless(seen.slide.objects.iter().any(|o| o.stroke.is_some()), "the outline")),
-        Case::new("B3c", "line with a gradient", &[], connector(gradient), Came::In)
-            .look(|seen| lost_unless(seen.slide.objects.iter().any(|o| o.name == "Line"), "the line")),
+        .look(|seen| {
+            lost_unless(seen.slide.objects.iter().any(|o| o.stroke.is_some()), "the outline")?;
+            Err(Wrong("the outline has one colour"))
+        }),
+        Case::new("B3c", "line with a gradient", &[], connector(gradient), Came::Wrong).look(|seen| {
+            lost_unless(seen.slide.objects.iter().any(|o| o.name == "Line"), "the line")?;
+            Err(Wrong("the line has one colour"))
+        }),
         Case::new("B3d", "plain line", &[], connector(RED), Came::In)
             .look(|seen| lost_unless(seen.slide.objects.iter().any(|o| o.name == "Line"), "the line")),
         Case::new(
@@ -737,8 +745,9 @@ fn unsaid() -> Vec<Case> {
             // What was on the left of the group is now at its top, in its middle.
             let unit = 1920.0 / 9_144_000.0;
             let middle = seen.with("TurnedGroup").and_then(|o| o.frame).map(|f| (f.x + f.w / 2.0, f.y + f.h / 2.0));
+            let turned = seen.with("TurnedGroup").is_some_and(|o| near(o.rotation, 90.0));
             wrong_unless(
-                middle.is_some_and(|(x, y)| near(x, 4_000_000.0 * unit) && near(y, 1_000_000.0 * unit)),
+                turned && middle.is_some_and(|(x, y)| near(x, 4_000_000.0 * unit) && near(y, 1_000_000.0 * unit)),
                 "the group isn't turned",
             )
         }),
@@ -931,7 +940,7 @@ fn looks() -> Vec<Case> {
             wrong_unless(spans > 0, "they are as large and as high as the rest")
         }),
         Case::new("C4", "words turned by their box (vert)", &["UpwardWords"], text_box(10, 1_500_000, "<a:bodyPr vert=\"vert270\"/>", &plain("UpwardWords")), Came::In)
-            .look(|seen| wrong_unless(seen.with("UpwardWords").is_some_and(|o| o.rotation != 0.0), "the words lie flat")),
+            .look(|seen| wrong_unless(seen.with("UpwardWords").is_some_and(|o| near(o.rotation, 270.0)), "the words don't run up")),
         Case::new(
             "C5",
             "words in two columns",
@@ -963,7 +972,7 @@ fn looks() -> Vec<Case> {
             .look(|seen| wrong_unless(seen.style("SmallCapitals").and_then(|s| s.caps) != Some(Caps::None), "plain letters")),
         Case::new("C10a", "half see-through picture", &[], picture(24, "rId2", "<a:alphaModFix amt=\"50000\"/>", &form("rect")), Came::In)
             .links(green)
-            .look(|seen| wrong_unless(seen.pictures().iter().any(|(o, _)| o.opacity < 0.9), "the picture is solid")),
+            .look(|seen| wrong_unless(seen.pictures().iter().any(|(o, _)| (o.opacity - 0.5).abs() < 0.01), "the picture isn't half see-through")),
         Case::new("C10b", "picture made grey", &[], picture(24, "rId2", "<a:grayscl/>", &form("rect")), Came::Wrong)
             .links(green)
             .look(|seen| wrong_unless(seen.pictures().iter().any(|(_, [r, g, b])| r == g && g == b), "the picture keeps its colours")),
@@ -1572,6 +1581,42 @@ fn files_table() -> Vec<Line> {
     lines
 }
 
+/// What the slide or the file says of each thing that is marked: another mark on the same slide
+/// says nothing of it.
+#[rustfmt::skip]
+const SAID: &[(&str, &str)] = &[
+    ("A1b", "a diagram came in as its words only"),
+    ("A2a", "a table couldn't come in, some words couldn't come in"),
+    ("A2b", "a table couldn't come in, some words couldn't come in"),
+    ("A3a", "a chart couldn't come in"),
+    ("A3b", "a chart couldn't come in"),
+    ("A3c", "a chart couldn't come in"),
+    ("A3d", "a chart came in as its picture"),
+    ("A4a", "a shape couldn't be drawn"),
+    ("A4b", "a shape couldn't be drawn"),
+    ("A4c", "a shape couldn't be drawn"),
+    ("A4d", "a shape couldn't be drawn"),
+    ("A4e", "a shape couldn't be drawn"),
+    ("A4f", "a shape couldn't be drawn"),
+    ("A4g", "a shape couldn't be drawn"),
+    ("A4h", "a shape couldn't be drawn"),
+    ("A5a", "a picture couldn't be read"),
+    ("A5b", "a picture couldn't be read"),
+    ("A5c", "a picture couldn't be read"),
+    ("A6a", "embedded sound or video didn't come in"),
+    ("A6b", "embedded sound or video didn't come in"),
+    ("B1a", "an equation came in as its picture"),
+    ("B1b", "an equation came in as its picture"),
+    ("B2a", "a shape couldn't be drawn"),
+    ("B6a", "an embedded object came in as its picture"),
+    ("B6b", "something couldn't come in"),
+    ("B6c", "something couldn't come in, some words couldn't come in"),
+    ("B7", "what comes and goes by animation shows all at once"),
+    ("B8a", "some words couldn't come in"),
+    ("B8b", "a picture has no place on its slide"),
+    ("D4", "locked.pptx has a password. Save a copy without one, then import that."),
+];
+
 /// Each thing a deck can hold comes to what the lists above say it does. When a change of the
 /// reader makes this fail for the better, the list is what to change.
 #[test]
@@ -1583,6 +1628,14 @@ fn everything_a_deck_can_hold_comes_to_what_is_written_here() {
         .map(|line| format!("{} {}: {:?}, not {:?} ({})", line.id, line.what, line.came, line.today, line.why))
         .collect();
     assert!(changed.is_empty(), "\n{}", changed.join("\n"));
+    let said: Vec<(&str, String)> = slides_table()
+        .iter()
+        .chain(&files_table())
+        .filter(|line| line.came == Came::Marked)
+        .filter_map(|line| Some((line.id, line.why.split_once("says: ")?.1.to_owned())))
+        .collect();
+    let said: Vec<(&str, &str)> = said.iter().map(|(id, why)| (*id, why.as_str())).collect();
+    assert_eq!(said, SAID);
 }
 
 /// Testing aid: prints the whole table.

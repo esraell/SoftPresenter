@@ -664,23 +664,38 @@ const WIDEST_REPEATED: f32 = 4096.0;
 
 /// A picture repeated over a box of so many dots, each `tile` large and the first at `from`.
 fn repeat(
-    picture: &image::RgbaImage,
+    picture: image::RgbaImage,
     [wide, high]: [u32; 2],
     tile: [f64; 2],
     from: [f64; 2],
     mirrored: [bool; 2],
 ) -> image::RgbaImage {
-    let whole = tile.map(|side| side.round().clamp(1.0, f64::from(WIDEST_REPEATED)) as u32);
-    let one = image::imageops::resize(picture, whole[0], whole[1], image::imageops::FilterType::Triangle);
-    let along = |at: u32, from: f64, tile: f64, dots: u32, mirrored: bool| {
-        let place = (f64::from(at) + 0.5 - from) / tile;
+    // Made smaller first where the tile is, never larger: enlarged, a small file could fill the
+    // memory. (To a thousandth at most, as far as the sums of `thumbnail` reach.)
+    let own = [picture.width(), picture.height()];
+    let less = |side: usize| own[side].min((tile[side].ceil().min(1e9) as u32).max(own[side].div_ceil(1_000)));
+    let whole = [less(0), less(1)];
+    let one = if whole == own { picture } else { image::imageops::thumbnail(&picture, whole[0], whole[1]) };
+    // The two dots each place lies between, and how far it is to the second.
+    let along = |at: u32, side: usize| {
+        let place = (f64::from(at) + 0.5 - from[side]) / tile[side];
         let inside = place - place.floor();
-        let inside = if mirrored && place.floor().rem_euclid(2.0) == 1.0 { 1.0 - inside } else { inside };
-        ((inside * f64::from(dots)) as u32).min(dots - 1)
+        let back = mirrored[side] && place.floor().rem_euclid(2.0) == 1.0;
+        let inside = if back { 1.0 - inside } else { inside };
+        let dot = (inside * f64::from(whole[side]) - 0.5).clamp(0.0, f64::from(whole[side] - 1));
+        (dot as u32, (dot as u32 + 1).min(whole[side] - 1), dot.fract() as f32)
     };
-    let columns: Vec<u32> = (0..wide).map(|x| along(x, from[0], tile[0], whole[0], mirrored[0])).collect();
-    let rows: Vec<u32> = (0..high).map(|y| along(y, from[1], tile[1], whole[1], mirrored[1])).collect();
-    image::RgbaImage::from_fn(wide, high, |x, y| *one.get_pixel(columns[x as usize], rows[y as usize]))
+    let columns: Vec<_> = (0..wide).map(|x| along(x, 0)).collect();
+    let rows: Vec<_> = (0..high).map(|y| along(y, 1)).collect();
+    image::RgbaImage::from_fn(wide, high, |x, y| {
+        let ((left, right, over), (top, bottom, down)) = (columns[x as usize], rows[y as usize]);
+        let four = [(left, top), (right, top), (left, bottom), (right, bottom)].map(|(x, y)| one.get_pixel(x, y).0);
+        image::Rgba(std::array::from_fn(|part| {
+            let [a, b, c, d] = four.map(|dot| f32::from(dot[part]));
+            let (above, below) = (a + (b - a) * over, c + (d - c) * over);
+            (above + (below - above) * down).round() as u8
+        }))
+    })
 }
 
 /// All of a picture, as it is.
@@ -974,6 +989,13 @@ impl Geometry {
         let (w, h) = (f64::from(sp_model::SLIDE_WIDTH), f64::from(sp_model::SLIDE_HEIGHT));
         let scale = (w / cx).min(h / cy);
         Geometry { scale, dx: (w - cx * scale) / 2.0, dy: (h - cy * scale) / 2.0 }
+    }
+
+    /// The deck's own slide, in the middle of ours.
+    fn slide(&self) -> SlideRect {
+        let (w, h) = (f64::from(sp_model::SLIDE_WIDTH), f64::from(sp_model::SLIDE_HEIGHT));
+        let [x, y, w, h] = [self.dx, self.dy, w - 2.0 * self.dx, h - 2.0 * self.dy].map(|side| side as f32);
+        SlideRect { x, y, w, h }
     }
 
     fn rect(&self, [x, y, w, h]: [f64; 4]) -> SlideRect {
@@ -1312,7 +1334,9 @@ fn number_or_date(shape: Node) -> bool {
             let body = child(shape, "txBody").into_iter().flat_map(|body| children(body, "p"));
             body.flat_map(move |paragraph| children(paragraph, name))
         };
-        !runs("fld").any(field_left_out)
+        // ("Page" beside the slide's number says nothing without it.)
+        let counted = |field: Node| field.attribute("type").is_some_and(|kind| kind.starts_with("slidenum"));
+        !runs("fld").any(counted)
             && runs("r").any(|run| child(run, "t").and_then(|t| t.text()).is_some_and(|words| !words.trim().is_empty()))
     };
     ph.and_then(|ph| ph.attribute("type")).is_some_and(|kind| matches!(kind, "sldNum" | "dt")) && !words(shape)
@@ -1407,14 +1431,12 @@ fn things_replace_each_other(slide: &Document, place_of: impl Fn(Node) -> Option
     let mut coming: HashSet<&str> = HashSet::new();
     // The last node of the last effect looked into: those within one are looked at with it.
     let mut seen = None;
-    for effect in timing.descendants().filter(|n| matches!(n.tag_name().name(), "cTn" | "subTnLst")) {
-        if is(effect, "subTnLst") {
-            // Hidden once it has been shown, or at the next click.
-            if effect.descendants().any(|n| is(n, "attrName") && n.text() == Some("style.visibility")) {
-                return true;
-            }
-            continue;
-        }
+    // Hidden once it has been shown, or at the next click.
+    let mut seeing = timing.descendants().filter(|n| is(*n, "attrName") && n.text() == Some("style.visibility"));
+    if seeing.any(|n| n.ancestors().any(|above| is(above, "subTnLst"))) {
+        return true;
+    }
+    for effect in timing.descendants().filter(|n| is(*n, "cTn")) {
         match effect.attribute("presetClass") {
             Some("exit") => return true,
             Some("entr") if coming.len() <= MOST && seen.is_none_or(|last| effect.id().get() > last) => {
@@ -1428,6 +1450,14 @@ fn things_replace_each_other(slide: &Document, place_of: impl Fn(Node) -> Option
     let shapes: Vec<(&str, [f64; 4], bool, bool)> = tree_of(slide)
         .into_iter()
         .flat_map(|tree| tree.children())
+        // (A newer chart or an equation has two forms, of which the first says what it is.)
+        .flat_map(|n| {
+            if is(n, "AlternateContent") {
+                child(n, "Choice").into_iter().flat_map(|c| c.children()).collect()
+            } else {
+                vec![n]
+            }
+        })
         .filter(|n| matches!(n.tag_name().name(), "sp" | "pic" | "grpSp" | "graphicFrame") && !hidden(*n))
         .filter_map(|n| {
             let id = n.children().filter(Node::is_element).find_map(|c| child(c, "cNvPr"))?.attribute("id")?;
@@ -1519,6 +1549,13 @@ impl<'a, 'p> SlideCx<'a, 'p> {
 
     /// Puts an object on the slide.
     fn put(&mut self, object: Object) {
+        // (A place that is no number would be saved as nothing, and the whole file refused for it
+        // at the next start.)
+        if object.frame.is_some_and(|f| ![f.x, f.y, f.w, f.h].iter().all(|side| side.is_finite())) {
+            self.leaning.remove(&self.objects.len());
+            self.flag(&could_not_come_in("something"));
+            return;
+        }
         if self.reader.counts.add(|now| &mut now.objects, 1) {
             self.objects.push(object);
         }
@@ -1580,7 +1617,13 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         let size = [frame.w.round() as u32, frame.h.round() as u32];
         // One a master's shape has is asked for again on every slide.
         let part = crop.map_or([u32::MAX; 4], |crop| crop.map(f32::to_bits));
-        let how_bits = [how.scale, how.from, how.corner].map(|pair| pair.map(f64::to_bits));
+        // The slide's own box for a background, which on a slide of another shape is not all of
+        // the screen: the pictures start at its corner.
+        let own = if frame == sp_model::WHOLE_SLIDE { self.geometry.slide() } else { frame };
+        let corner = [own.x - frame.x + own.w * how.corner[0] as f32, own.y - frame.y + own.h * how.corner[1] as f32];
+        let corner: [f64; 2] =
+            std::array::from_fn(|side| f64::from(corner[side]) + how.from[side] * self.geometry.scale);
+        let how_bits = [how.scale, corner, how.corner].map(|pair| pair.map(f64::to_bits));
         let key = (path.to_owned(), part, size, how_bits, how.mirrored);
         if let Some(found) = self.reader.repeated.borrow().get(&key) {
             return found.clone();
@@ -1596,20 +1639,19 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             let way = crate::picture_reading::Way::Stored;
             let picture = crate::picture_reading::pixels(std::io::Cursor::new(bytes), 0, way, &bounds).ok()?;
             let [left, top, right, bottom] = crop.unwrap_or([0.0; 4]);
-            let at = |share: f32, dots: u32| ((share * dots as f32) as u32).min(dots - 1);
-            let (x, y) = (at(left, wide), at(top, high));
-            let (w, h) = (at(1.0 - left - right, wide).max(1), at(1.0 - top - bottom, high).max(1));
+            let part = |from: f32, to: f32, dots: u32| {
+                let first = ((from * dots as f32).round() as u32).min(dots - 1);
+                (first, (((1.0 - to) * dots as f32).round() as u32).clamp(first + 1, dots) - first)
+            };
+            let ((x, w), (y, h)) = (part(left, right, wide), part(top, bottom, high));
             let picture = if crop.is_some() { picture.crop_imm(x, y, w, h) } else { picture }.into_rgba8();
             let (own, inch) = (picture.dimensions(), dots_an_inch(bytes));
             let long = |dots: u32, inch: f64, share: f64| {
                 (f64::from(dots) / inch * 914_400.0 * share * self.geometry.scale).max(1.0)
             };
             let tile = [long(own.0, inch[0], how.scale[0]), long(own.1, inch[1], how.scale[1])];
-            let first = |side: usize, box_side: f32| {
-                (f64::from(box_side) - tile[side]) * how.corner[side] + how.from[side] * self.geometry.scale
-            };
-            let from = [first(0, frame.w), first(1, frame.h)];
-            let all = repeat(&picture, size, tile, from, how.mirrored);
+            let start = std::array::from_fn(|side| corner[side] - tile[side] * how.corner[side]);
+            let all = repeat(picture, size, tile, start, how.mirrored);
             let mut png = std::io::Cursor::new(Vec::new());
             all.write_to(&mut png, image::ImageFormat::Png).ok()?;
             (self.save)(png.get_ref(), "png", None).ok()
@@ -1816,10 +1858,10 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                 self.flag(&came_in_as_picture(what));
                 let from = self.objects.len();
                 self.shapes(f, parts, place, is_slide, depth + 1);
-                if let Some(choice) = choice
-                    && self.objects.iter().skip(from).any(|o| matches!(o.kind, ObjectKind::Image { .. }))
-                {
-                    // What didn't come in as words is in the picture.
+                if let Some(choice) = choice {
+                    // What didn't come in as words is in the picture, if there is one. What the
+                    // newer form doesn't say isn't missed in its place.
+                    let pictured = self.objects.iter().skip(from).any(|o| matches!(o.kind, ObjectKind::Image { .. }));
                     let mut drawn = Letters::new();
                     count_words(choice, 1, &mut drawn);
                     for object in self.objects.iter().skip(from) {
@@ -1827,7 +1869,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                             count_letters(text, -1, &mut drawn);
                         }
                     }
-                    for (letter, times) in drawn.into_iter().filter(|(_, times)| *times > 0) {
+                    for (letter, times) in drawn.into_iter().filter(|(_, times)| pictured || *times < 0) {
                         *self.letters.entry(letter).or_default() -= times;
                     }
                 }
@@ -2151,10 +2193,10 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                 style.margins =
                     Some(if side == 90.0 { [top, right, bottom, left] } else { [bottom, left, top, right] });
             }
-            // The box stands as it is, whichever way its words are turned in it. (Turned a quarter,
-            // one of a single colour looks the same.)
+            // The box stands as it is, whichever way its words are turned in it. (One of a single
+            // colour looks the same turned with words that run down its side or upside down.)
             let boxed = box_fill.is_some() || box_stroke.is_some();
-            if boxed && (leaning % 90.0 != 0.0 || (leaning % 360.0 != 0.0 && box_gradient.is_some())) {
+            if boxed && ((leaning - side) % 180.0 != 0.0 || (leaning % 360.0 != 0.0 && box_gradient.is_some())) {
                 let mut object = base_object(&name, frame);
                 (object.fill, object.gradient) = (box_fill.take(), box_gradient.take());
                 object.stroke = box_stroke.take();
@@ -2670,13 +2712,17 @@ pub(crate) mod tests {
     /// The parts every deck here has: a master with a title and a body (a bullet list), a layout
     /// that moves the title, and a theme.
     fn frame(slides: &[TestSlide], extra: Vec<(String, Vec<u8>)>) -> Vec<u8> {
+        frame_so_high(5_143_500, slides, extra)
+    }
+
+    fn frame_so_high(cy: usize, slides: &[TestSlide], extra: Vec<(String, Vec<u8>)>) -> Vec<u8> {
         let ids: String =
             (0..slides.len()).map(|n| format!("<p:sldId id=\"{}\" r:id=\"rId{}\"/>", 256 + n, n + 2)).collect();
         let mut parts = vec![
             part(
                 "ppt/presentation.xml",
                 &format!(
-                    "<p:presentation {NS}><p:sldIdLst>{ids}</p:sldIdLst><p:sldSz cx=\"9144000\" cy=\"5143500\"/>\
+                    "<p:presentation {NS}><p:sldIdLst>{ids}</p:sldIdLst><p:sldSz cx=\"9144000\" cy=\"{cy}\"/>\
                      <p:defaultTextStyle><a:lvl1pPr><a:defRPr sz=\"1800\"/></a:lvl1pPr></p:defaultTextStyle></p:presentation>"
                 ),
             ),
@@ -3409,12 +3455,16 @@ pub(crate) mod tests {
     fn a_box_whose_words_are_turned_in_it_stands_as_it_is() {
         let fill = "<a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill>";
         let shape = text_shape("T", "", &(xfrm(0, 0, 2000000, 800000) + fill), "<a:p><a:r><a:t>Lean</a:t></a:r></a:p>")
-            .replace("<p:cNvSpPr/>", "<p:cNvSpPr txBox=\"1\"/>")
-            .replace("<a:bodyPr/>", "<a:bodyPr rot=\"2700000\"/>");
-        let read = read(&one_slide(&shape), "B.pptx", 300, &mut numbered_saver(), &on).unwrap();
-        let [_, under, words] = &read.slides[0].objects[..] else { panic!("{:?}", read.slides[0].objects) };
-        assert_eq!((under.fill, under.rotation), (Some(Rgba::rgb(255, 0, 0)), 0.0));
-        assert_eq!((words.fill, words.rotation), (None, 45.0));
+            .replace("<p:cNvSpPr/>", "<p:cNvSpPr txBox=\"1\"/>");
+        for (body, turn) in
+            [("rot=\"2700000\"", 45.0), ("rot=\"5400000\"", 90.0), ("rot=\"5400000\" vert=\"vert\"", 180.0)]
+        {
+            let shape = shape.replace("<a:bodyPr/>", &format!("<a:bodyPr {body}/>"));
+            let read = read(&one_slide(&shape), "B.pptx", 300, &mut numbered_saver(), &on).unwrap();
+            let [_, under, words] = &read.slides[0].objects[..] else { panic!("{:?}", read.slides[0].objects) };
+            assert_eq!((under.fill, under.rotation), (Some(Rgba::rgb(255, 0, 0)), 0.0));
+            assert_eq!((words.fill, words.rotation), (None, turn));
+        }
     }
 
     #[test]
@@ -3473,6 +3523,11 @@ pub(crate) mod tests {
         assert_eq!(check(&shape(4, "One"), &come(4, "")), Vec::<String>::new());
         let over = shape(4, "One") + &grouped("", &shape(5, "Two"));
         assert_eq!(check(&over, &come(30, "")), named, "a group comes over the words before it");
+        let two = shape(5, "Two");
+        let forms = format!(
+            "<mc:AlternateContent><mc:Choice>{two}</mc:Choice><mc:Fallback>{two}</mc:Fallback></mc:AlternateContent>"
+        );
+        assert_eq!(check(&(shape(4, "One") + &forms), &come(5, "")), named, "so does what is written in two forms");
     }
 
     #[test]
@@ -3486,6 +3541,10 @@ pub(crate) mod tests {
         };
         assert_eq!(date("<a:r><a:t>Harvest Sunday</a:t></a:r>"), 1);
         assert_eq!(date("<a:fld type=\"datetime1\"><a:t>1/1/2026</a:t></a:fld>"), 0);
+        assert_eq!(
+            date("<a:r><a:t>Harvest Sunday </a:t></a:r><a:fld type=\"datetime1\"><a:t>1/1/2026</a:t></a:fld>"),
+            1
+        );
     }
 
     #[test]
@@ -3509,7 +3568,7 @@ pub(crate) mod tests {
     fn a_diagrams_words_of_too_many_lines_and_a_links_endless_name_are_let_go() {
         let data = String::from_utf8(diagram_data(1, "none").1).unwrap();
         let first = data.find("<a:t>").unwrap() + 5;
-        let long = format!("{}{}{}", &data[..first], "x\n".repeat(300_000), &data[first..]);
+        let long = format!("{}{}{}", &data[..first], "x\n".repeat(30_000), &data[first..]);
         let links = vec![("rIdD1", "diagramData", "../diagrams/data1.xml")];
         let deck = frame(
             &[(String::new(), slide("", "", &diagram_frame(1)), links)],
@@ -3555,13 +3614,106 @@ pub(crate) mod tests {
         );
         assert_eq!(dots_an_inch(b"\x89PNG....pHYs\0\0\x0b\x13\0\0\x0b\x13\x01").map(f64::round), [72.0, 72.0]);
         let mirrored = repeat(
-            &image::RgbaImage::from_fn(2, 1, |x, _| image::Rgba([x as u8 * 255; 4])),
+            image::RgbaImage::from_fn(2, 1, |x, _| image::Rgba([x as u8 * 255; 4])),
             [4, 1],
             [2.0, 1.0],
             [0.0, 0.0],
             [true, false],
         );
         assert_eq!(mirrored.pixels().map(|p| p[0]).collect::<Vec<_>>(), [0, 255, 255, 0]);
+    }
+
+    /// What a picture repeated behind a slide so high comes to.
+    fn repeated_behind(cy: usize, picture: &image::RgbaImage, cut: &str, tile: &str) -> image::RgbaImage {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        picture.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        let background = format!(
+            "<p:bg><p:bgPr><a:blipFill><a:blip r:embed=\"rId2\"/>{cut}<a:tile {tile}/></a:blipFill><a:effectLst/></p:bgPr></p:bg>"
+        );
+        let deck = frame_so_high(
+            cy,
+            &[(String::new(), slide("", &background, ""), vec![("rId2", "image", "../media/image1.png")])],
+            vec![("ppt/media/image1.png".to_owned(), bytes.into_inner())],
+        );
+        let mut kept = Vec::new();
+        let mut save = |bytes: &[u8], ending: &str, _: Option<[f32; 4]>| {
+            kept.push(bytes.to_vec());
+            Ok((format!("p.{ending}"), bytes.len() as u64))
+        };
+        let read = read(&deck, "T.pptx", 300, &mut save, &on).unwrap();
+        assert!(read.check.is_empty(), "{:?}", read.check);
+        image::load_from_memory(&kept[0]).unwrap().into_rgba8()
+    }
+
+    #[test]
+    fn a_repeated_background_starts_at_the_corner_of_the_decks_own_slide() {
+        // As large as a slide of 4 to 3, which stands from 240 to 1680 of ours: dark on its left.
+        let picture = image::RgbaImage::from_fn(960, 720, |x, _| image::Rgba([if x < 480 { 0 } else { 255 }; 4]));
+        let picture = image::RgbaImage::from_fn(960, 720, |x, y| {
+            let [r, g, b, _] = picture.get_pixel(x, y).0;
+            image::Rgba([r, g, b, 255])
+        });
+        let drawn = repeated_behind(6_858_000, &picture, "", "algn=\"tl\"");
+        let dark = |x: u32| drawn.get_pixel(x, 500)[0] < 128;
+        assert_eq!(
+            [dark(230), dark(250), dark(950), dark(970), dark(1670), dark(1690)],
+            [false, true, true, false, false, true]
+        );
+    }
+
+    #[test]
+    fn a_cut_picture_that_is_repeated_keeps_its_last_column() {
+        let picture = image::RgbaImage::from_fn(10, 10, |x, _| image::Rgba([if x == 9 { 255 } else { 0 }, 0, 0, 255]));
+        let tile = "sx=\"1000000\" sy=\"1000000\" algn=\"tl\"";
+        let drawn = repeated_behind(5_143_500, &picture, "<a:srcRect t=\"10000\"/>", tile);
+        // Each dot is 20 units wide.
+        let red = |x: u32| drawn.get_pixel(x, 5)[0] > 128;
+        assert_eq!([red(170), red(190), red(210), red(370), red(390)], [false, true, false, false, true]);
+    }
+
+    #[test]
+    fn a_picture_that_is_repeated_is_never_made_larger_than_it_is() {
+        // One dot high and very wide, each repeated 200 units high: enlarged first, it took 16
+        // bytes for each of its dots 200 times over.
+        let wide = image::RgbaImage::from_pixel(2_000_000, 1, image::Rgba([9, 9, 9, 255]));
+        let drawn = repeat(wide, [4, 4], [4_000_000.0, 200.0], [0.0, 0.0], [false, false]);
+        assert!(drawn.pixels().all(|dot| dot.0 == [9, 9, 9, 255]));
+        // Far smaller than it is: the mean of its dots, not one of them.
+        let fine = image::RgbaImage::from_fn(200, 200, |x, _| image::Rgba([(x % 2) as u8 * 255; 4]));
+        let drawn = repeat(fine, [8, 8], [4.0, 4.0], [0.0, 0.0], [false, false]);
+        assert!(drawn.pixels().all(|dot| (120..=135).contains(&dot[0])), "{:?}", drawn.get_pixel(3, 3));
+    }
+
+    #[test]
+    fn words_only_the_older_form_has_do_not_stand_for_others_that_are_missing() {
+        let picture = format!(
+            "<p:pic><p:nvPicPr><p:cNvPr id=\"7\" name=\"P\"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed=\"rId2\"/></p:blipFill><p:spPr>{}</p:spPr></p:pic>",
+            xfrm(0, 0, 1000000, 1000000)
+        );
+        let said =
+            |place: &str, words: &str| text_shape("T", "", place, &format!("<a:p><a:r><a:t>{words}</a:t></a:r></a:p>"));
+        let newer = "<p:contentPart r:id=\"rId9\"/>";
+        for older in [picture.clone(), String::new()] {
+            let shapes = format!(
+                "<mc:AlternateContent><mc:Choice Requires=\"x\">{newer}</mc:Choice><mc:Fallback>{older}{}</mc:Fallback></mc:AlternateContent>{}",
+                said(&xfrm(0, 0, 4000000, 800000), "This chart is not available"),
+                said("", "chart")
+            );
+            let deck = frame(
+                &[(String::new(), slide("", "", &shapes), vec![("rId2", "image", "../media/image1.png")])],
+                vec![("ppt/media/image1.png".to_owned(), picture_bytes())],
+            );
+            assert!(check_of(&deck).iter().any(|why| why == "some words couldn't come in"), "{:?}", check_of(&deck));
+        }
+    }
+
+    #[test]
+    fn a_shape_too_far_away_for_a_slide_is_left_out_and_named() {
+        let place = xfrm(0, 0, 1000000, 1000000).replace("x=\"0\"", "x=\"1e300\"");
+        let shape = text_shape("T", "", &place, "<a:p><a:r><a:t>Far</a:t></a:r></a:p>");
+        let read = read(&one_slide(&shape), "F.pptx", 300, &mut numbered_saver(), &on).unwrap();
+        assert_eq!(read.slides[0].objects.len(), 1);
+        assert_eq!(read.check[0].1, ["something couldn't come in", "some words couldn't come in"]);
     }
 
     #[test]
