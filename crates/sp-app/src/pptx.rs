@@ -4773,6 +4773,27 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn words_in_a_shape_filled_with_a_picture_behind_it_do_not_cast_its_shadow() {
+        let casts = |filled: &str| {
+            let deck = sample();
+            let slide = unzip_all(&deck).into_iter().find(|(name, _)| name == "ppt/slides/slide2.xml").unwrap().1;
+            let slide = String::from_utf8(slide).unwrap();
+            let end = "cx=\"3000000\" cy=\"800000\"/></a:xfrm>";
+            assert!(slide.contains(end) && slide.contains("<p:sp>"));
+            let shadow =
+                "<a:effectLst><a:outerShdw dist=\"25400\"><a:srgbClr val=\"000000\"/></a:outerShdw></a:effectLst>";
+            let slide = slide.replacen("<p:sp>", filled, 1).replace(end, &format!("{end}{shadow}"));
+            let deck = with_part(&deck, "ppt/slides/slide2.xml", &slide);
+            let read = read(&deck, "Sample.pptx", 300, &mut numbered_saver(), &on).unwrap();
+            let words = &read.slides[1].objects[1];
+            let marked = read.check.iter().any(|(n, _)| *n == 2);
+            (words.shadow.is_some() || text_of(words).1.shadow == Some(true), marked)
+        };
+        assert_eq!(casts("<p:sp>"), (true, false), "without a fill the words cast it");
+        assert_eq!(casts("<p:sp useBgFill=\"1\">"), (false, true));
+    }
+
+    #[test]
     fn one_letters_own_look_is_not_the_whole_boxes() {
         let look = "<a:rPr spc=\"600\"><a:effectLst><a:outerShdw><a:srgbClr val=\"000000\"/></a:outerShdw></a:effectLst></a:rPr>";
         let run = |look: &str, words: &str| format!("<a:r>{look}<a:t>{words}</a:t></a:r>");
@@ -5405,7 +5426,8 @@ pub(crate) mod tests {
         std::fs::write(&file, sp_model::to_library_json(&song)).unwrap();
         let size = std::fs::metadata(&file).unwrap().len();
         assert!((9_000_000..11_000_000).contains(&size), "{size}: with room left for the deck's words");
-        let ((text, _), ()) = crate::load::read_text(&file, |_| ()).unwrap_or_else(|_| panic!("it isn't opened"));
+        let ((text, _), ()) =
+            crate::load::read_library_text(&file, |_| ()).unwrap_or_else(|_| panic!("it isn't opened"));
         assert_eq!(sp_model::from_json(&text).unwrap(), song);
         std::fs::remove_dir_all(folder).unwrap();
     }
