@@ -21,6 +21,8 @@
 //!   said; the save goes on (`whole_file::keep_changed_elsewhere`).
 //! - **Never over a settings file the start couldn't read** and couldn't keep aside
 //!   (`whole_file::refuses`): it is left as it was until the app starts again ([`Done::NotRead`]).
+//! - **Never a song larger than the library's readers take** (`whole_file::LARGEST_SONG`), which would be
+//!   gone from the library at the next start: its file is left as it was ([`Done::TooLarge`]).
 //! - **At quit** the app waits until everything handed over is written. If it is killed, what
 //!   was still waiting is lost, as a save under way would have been before.
 //!
@@ -163,6 +165,9 @@ pub enum Done {
     /// Left undone: a settings file there at the start that could be neither read nor kept
     /// aside, never saved over this run (`whole_file::refuses`).
     NotRead { path: PathBuf, seq: u64, kind: Kind },
+    /// Left undone: a song larger than the library's readers take (`whole_file::LARGEST_SONG`). The
+    /// file is as it was. The rest as in [`Done::Failed`].
+    TooLarge { path: PathBuf, seq: u64, keep_old_in: Option<PathBuf>, import: bool },
     /// Couldn't be written. `keep_old_in` is the folder the file as it was was to be copied
     /// into first (the library tidy's backup), for a save tried again to keep it too; `import`,
     /// whether it was an import's ([`Save::import`]).
@@ -818,16 +823,28 @@ pub struct Retries {
     files: HashMap<PathBuf, Retry>,
 }
 
-/// A file whose save failed: how many saves of it have failed in a row, when the next try is due
-/// (`None` while one is on its way), what it is (which says how the app makes its save again),
+/// A file whose save failed: how many saves of it have failed in a row, when the next try is due,
+/// what it is (which says how the app makes its save again),
 /// the folder the file as it was is to be copied into first (the library tidy's backup),
-/// which every try keeps, and whether every save that failed was an import's.
+/// which every try keeps, and whether every save that failed was an import's. `too_large`: the last
+/// one was refused for that.
 struct Retry {
     tries: u32,
-    due: Option<Instant>,
+    due: When,
+    too_large: bool,
     kind: Kind,
     keep_old_in: Option<PathBuf>,
     import: bool,
+}
+
+/// When a file whose save failed is tried again.
+#[derive(Clone, Copy)]
+enum When {
+    At(Instant),
+    /// Only as the app quits: until the song is changed, which saves it anyway, it is as too large as it was.
+    AtQuit,
+    /// A try is on its way.
+    Underway,
 }
 
 /// A file whose next try is due ([`Retries::due`]).
@@ -852,16 +869,32 @@ impl Retries {
         keep_old_in: Option<PathBuf>,
         import: bool,
     ) -> bool {
-        let first = Retry { tries: 0, due: None, kind, keep_old_in: None, import };
+        let (retry, first) = self.once_more(path, kind, keep_old_in, import);
+        retry.due = When::At(now + retry_after(retry.tries));
+        // (Too large before: it can't be saved for another reason now.)
+        std::mem::take(&mut retry.too_large) || first
+    }
+
+    /// A save of `path`, a song, was refused as too large ([`Done::TooLarge`]): the song's next change
+    /// saves it, and a quit tries it once more. True the first time in a row, to tell the operator.
+    pub fn too_large(&mut self, path: &Path, keep_old_in: Option<PathBuf>, import: bool) -> bool {
+        let (retry, _) = self.once_more(path, Kind::Song, keep_old_in, import);
+        retry.due = When::AtQuit;
+        !std::mem::replace(&mut retry.too_large, true)
+    }
+
+    /// One more save of `path` that failed, and whether it is the first in a row.
+    fn once_more(&mut self, path: &Path, kind: Kind, keep_old_in: Option<PathBuf>, import: bool) -> (&mut Retry, bool) {
+        let first = Retry { tries: 0, due: When::Underway, too_large: false, kind, keep_old_in: None, import };
         let retry = self.files.entry(path.to_path_buf()).or_insert(first);
         retry.tries += 1;
-        retry.due = Some(now + retry_after(retry.tries));
         retry.kind = kind;
         retry.import &= import;
         if keep_old_in.is_some() {
             retry.keep_old_in = keep_old_in;
         }
-        retry.tries == 1
+        let first = retry.tries == 1;
+        (retry, first)
     }
 
     /// A save of `path` was written, or it is no longer the app's to write (deleted, read again
@@ -891,8 +924,13 @@ impl Retries {
     pub fn due(&mut self, now: Instant, at_once: bool) -> Vec<Due> {
         let mut due = Vec::new();
         for (path, retry) in &mut self.files {
-            if retry.due.is_some_and(|at| at_once || at <= now) {
-                retry.due = None;
+            let is_due = match retry.due {
+                When::At(at) => at_once || at <= now,
+                When::AtQuit => at_once,
+                When::Underway => false,
+            };
+            if is_due {
+                retry.due = When::Underway;
                 due.push(Due {
                     path: path.clone(),
                     kind: retry.kind,
@@ -907,7 +945,8 @@ impl Retries {
 
     /// When the next try is due.
     pub fn next(&self) -> Option<Instant> {
-        self.files.values().filter_map(|retry| retry.due).min()
+        let at = |retry: &Retry| if let When::At(at) = retry.due { Some(at) } else { None };
+        self.files.values().filter_map(at).min()
     }
 }
 
@@ -1069,6 +1108,11 @@ fn write_one(seq: u64, save: Save, left: &mut HashMap<PathBuf, Left>, slow: Opti
         crate::gear::here::stand_still("songs");
     }
     let bytes = content();
+    if kind == Kind::Song && bytes.len() as u64 > crate::whole_file::largest_song() {
+        let size = bytes.len();
+        crate::applog::problem("saving", &format!("did not write {}: too large ({size} bytes)", path.display()));
+        return Done::TooLarge { path, seq, keep_old_in, import };
+    }
     let temporary = kind.temporary(&path);
     let written = (|| {
         if let Some(folder) = &keep_old_in
@@ -1662,6 +1706,19 @@ mod tests {
         // Written at last: no more tries, and how many failed is said.
         assert_eq!(retries.done(song), Some(2));
         assert_eq!(retries.done(song), None);
+        // A song too large isn't tried by the clock, as it is no smaller for that, only as the app
+        // quits. Told once, and so is another trouble after it.
+        assert!(retries.too_large(song, None, false), "told");
+        assert!(!retries.too_large(song, None, false), "once");
+        assert!(retries.waits(song) && retries.any_change(), "its change isn't saved");
+        assert_eq!(retries.next(), None);
+        assert!(retries.due(at + Duration::from_secs(3600), false).is_empty());
+        assert_eq!(retries.due(at, true), [due(song, Kind::Song, None)]);
+        assert!(retries.due(at, true).is_empty(), "never twice at once");
+        assert!(retries.failed(song, at, Kind::Song, None, false), "a full disk, say");
+        assert!(retries.next().is_some());
+        assert!(retries.too_large(song, None, false), "told, whatever failed before");
+        assert_eq!(retries.done(song), Some(4));
         // Failing again later starts from a second, and is told again.
         assert!(retries.failed(song, at, Kind::Song, None, false));
         assert_eq!(retries.next(), Some(at + Duration::from_secs(1)));

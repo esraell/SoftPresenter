@@ -30,7 +30,7 @@ pub const BACKUP_FOLDER: &str = "Backup before song ids";
 const INDEX_FILE: &str = "song-ids-index.json";
 // Bump when an existing entry can no longer stand in for a song read by settle.
 const INDEX_VERSION: u32 = 2;
-const MAX_JSON_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_JSON_BYTES: u64 = crate::whole_file::LARGEST_SONG;
 
 /// The key a song is known by: its id for a song in the library's Songs folder, its file's
 /// path (without the ending) for one opened from elsewhere, its title for one with no file.

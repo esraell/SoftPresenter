@@ -353,6 +353,53 @@ fn let_go(read: impl Iterator<Item = SongRead>) {
     }
 }
 
+/// Leaves out the songs read since the `first` that are too large to come into the library
+/// (`whole_file::may_come_in`), each said by its file's name, or by its title where its file holds more.
+fn leave_out_too_large(
+    songs: &mut Vec<SongRead>,
+    first: usize,
+    done: &mut Imported,
+    may_come_in: &dyn Fn(&Presentation) -> bool,
+) {
+    let mut refuse = |name: &str, path: &Path| {
+        let said = crate::whole_file::too_large_to_come_in(name);
+        done.refuse(&said, path);
+        done.problems.push(said);
+    };
+    let alone = songs.len() - first == 1;
+    let mut rest = songs.split_off(first);
+    let left_out = rest.extract_if(.., |read| match read {
+        SongRead::Document { read, path, .. } => {
+            let fits = may_come_in(&read.song) && read.as_written.as_deref().is_none_or(may_come_in);
+            if !fits {
+                refuse(&name_of(path), path);
+            }
+            !fits
+        }
+        SongRead::Song { song: Ok(song), path, .. } => {
+            let fits = may_come_in(song);
+            if !fits {
+                refuse(&if alone { name_of(path) } else { song.title.clone() }, path);
+            }
+            !fits
+        }
+        SongRead::Bundle { opened, path, .. } => {
+            let had = opened.songs.len();
+            opened.songs.retain(|read| {
+                let fits = may_come_in(&read.song);
+                if !fits {
+                    refuse(&if had == 1 { name_of(path) } else { read.song.title.clone() }, path);
+                }
+                fits
+            });
+            had > 0 && opened.songs.is_empty()
+        }
+        SongRead::Song { song: Err(_), .. } => false,
+    });
+    let_go(left_out);
+    songs.append(&mut rest);
+}
+
 /// Reads the files, one after another, until `stop`. One that makes a reader panic is told of
 /// like any other that can't be read, and the others come in; so do those besides one there is no
 /// more room for ([`Room`]).
@@ -377,6 +424,7 @@ fn read_within(asked: Asked, until: &dyn Fn() -> bool, mut room: Room) -> Read {
         let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             crate::file_import::pretend_import_panic(&name_of(path));
             read_file(path, folder.as_ref(), mode, data.as_deref(), until, &mut songs, &mut done);
+            leave_out_too_large(&mut songs, first, &mut done, &crate::whole_file::may_come_in);
             // (One file alone is held to its own limits: it can't be imported in parts.)
             let size = songs[first..].iter().map(held_by).sum();
             if files.len() > 1 && !room.takes(size) {
@@ -718,6 +766,33 @@ mod tests {
         // By itself it comes in, as the words say.
         let read = read_within(asked(&files[1]), &|| false, Room::of(most));
         assert_eq!((titles(&read).len(), read.done.problems.len()), (1, 0));
+    }
+
+    /// What wouldn't open again once saved doesn't come into the library: it is left out and said, by its
+    /// file's name, or by its title where its file holds other songs that come in.
+    #[test]
+    fn a_song_too_large_to_open_again_is_left_out_and_said() {
+        let song = |title: &str| {
+            let song = sp_model::parse_song_text(title, "Words\n");
+            SongRead::Song { song: Ok(song), path: PathBuf::from("Hymns.sps"), library: None }
+        };
+        let document = |title: &str| {
+            let read = load::ImportedFile::words(sp_model::parse_song_text(title, "Words\n"));
+            SongRead::Document { read: Box::new(read), path: PathBuf::from(format!("{title}.pro")), library: None }
+        };
+        let said = |mut songs: Vec<SongRead>, first: usize| {
+            let mut done = Imported::default();
+            leave_out_too_large(&mut songs, first, &mut done, &|song| !song.title.starts_with("Large"));
+            assert_eq!(done.refused, done.problems.len());
+            (songs.len(), done.problems)
+        };
+        let too_large = |name: &str| vec![crate::whole_file::too_large_to_come_in(name)];
+        assert_eq!(said(vec![document("Harbour")], 0), (1, vec![]));
+        assert_eq!(said(vec![document("Harbour"), document("Large")], 1), (1, too_large("Large.pro")));
+        assert_eq!(said(vec![song("One"), song("Large Two"), song("Three")], 0), (2, too_large("Large Two")));
+        assert_eq!(said(vec![song("Large")], 0), (0, too_large("Hymns.sps")));
+        // (Read before this file: looked at with their own.)
+        assert_eq!(said(vec![document("Large"), document("Harbour")], 1), (2, vec![]));
     }
 
     #[test]

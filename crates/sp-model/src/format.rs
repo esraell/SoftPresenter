@@ -30,6 +30,17 @@ struct File {
     presentation: Presentation,
 }
 
+/// What is written: as [`File`], of a presentation that isn't copied for it.
+#[derive(Serialize)]
+struct Written<'a> {
+    format: &'static str,
+    version: u32,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    lyrics_references_checked: bool,
+    #[serde(flatten)]
+    presentation: &'a Presentation,
+}
+
 /// Writes a presentation as a JSON document, laid out to be read by people too.
 pub fn to_json(presentation: &Presentation) -> String {
     write_json(presentation, false)
@@ -41,7 +52,36 @@ pub fn to_library_json(presentation: &Presentation) -> String {
     write_json(presentation, presentation.lyrics_have_references())
 }
 
+/// Whether a library song's file ([`to_library_json`]) would be of `most` bytes at the most. The file
+/// isn't made for it, and a larger one is counted only that far.
+pub fn library_json_fits(presentation: &Presentation, most: u64) -> bool {
+    /// Counts what is written, and takes no more than there is room `left` for.
+    struct Room {
+        left: u64,
+    }
+    impl std::io::Write for Room {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.left = self.left.checked_sub(bytes.len() as u64).ok_or(std::io::ErrorKind::FileTooLarge)?;
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut room = Room { left: most };
+    let written = written(presentation, presentation.lyrics_have_references());
+    // (And the end of its last line.)
+    serde_json::to_writer_pretty(&mut room, &written).is_ok() && room.left > 0
+}
+
 fn write_json(presentation: &Presentation, lyrics_references_checked: bool) -> String {
+    // A presentation has no value that JSON cannot hold, so this cannot fail.
+    let mut text = serde_json::to_string_pretty(&written(presentation, lyrics_references_checked)).unwrap_or_default();
+    text.push('\n');
+    text
+}
+
+fn written(presentation: &Presentation, lyrics_references_checked: bool) -> Written<'_> {
     let goes_to_songs = presentation
         .slides()
         .any(|(_, slide)| slide.actions.iter().any(|action| matches!(action, crate::ShowAction::Song { .. })));
@@ -65,12 +105,7 @@ fn write_json(presentation: &Presentation, lyrics_references_checked: bool) -> S
     } else {
         1
     };
-    let file =
-        File { format: FORMAT_NAME.to_owned(), version, lyrics_references_checked, presentation: presentation.clone() };
-    // A presentation has no value that JSON cannot hold, so this cannot fail.
-    let mut text = serde_json::to_string_pretty(&file).unwrap_or_default();
-    text.push('\n');
-    text
+    Written { format: FORMAT_NAME, version, lyrics_references_checked, presentation }
 }
 
 /// Reads a presentation from a JSON document. The error says why not, for the operator.
@@ -128,6 +163,19 @@ mod tests {
         p.groups[0].slides[1].notes = Some("Wait for the band".to_owned());
         p.groups[1].slides[0].enabled = false;
         p
+    }
+
+    #[test]
+    fn whether_a_song_fits_goes_by_its_library_file_to_the_byte() {
+        // (One whose words have a reference, which its file marks.)
+        let mut marked = song();
+        marked.title = "Утро &#39;".to_owned();
+        marked.groups[0].slides[0].objects[0].set_text("It&#39;s");
+        for song in [song(), marked] {
+            let size = to_library_json(&song).len() as u64;
+            assert!(library_json_fits(&song, size) && library_json_fits(&song, size + 1));
+            assert!(!library_json_fits(&song, size - 1) && !library_json_fits(&song, 0));
+        }
     }
 
     #[test]

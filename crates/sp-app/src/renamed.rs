@@ -81,7 +81,7 @@ pub(crate) fn repoint(folder: &Path, old: &str, new: &str) -> usize {
                 .extension()
                 .and_then(|ext| ext.to_str())
                 .is_some_and(|ext| matches!(ext, "json" | "txt" | "pcpres" | "sppres" | "pctheme" | "sptheme"));
-            if !meta.is_file() || !text_file || meta.len() > 64 * 1024 * 1024 {
+            if !meta.is_file() || !text_file || meta.len() > crate::whole_file::LARGEST_SONG {
                 continue;
             }
             let Ok(text) = std::fs::read_to_string(&path) else { continue };

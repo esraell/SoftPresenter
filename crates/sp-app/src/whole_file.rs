@@ -57,6 +57,33 @@ use crate::outside::{self, Stamp};
 /// 5 MB, 10,000 audio tracks 3 MB, one large theme 2 MB.
 pub const LARGEST_OWN: u64 = 512 * 1024 * 1024;
 
+/// The most read of a song file of the library, by whatever reads them (the start, Reload, the look for
+/// changes made outside, the tidy, the ids), and the most written of one (`writer`): one saved all day
+/// opens at the next start. A song is a few kilobytes, a presentation of tables some 2 kB a cell.
+/// What comes from outside the library has smaller limits of its own.
+pub const LARGEST_SONG: u64 = 64 * 1024 * 1024;
+
+/// [`LARGEST_SONG`]. Testing aid: SOFTPRESENTER_LARGEST_SONG=<bytes> takes it to be this instead.
+pub fn largest_song() -> u64 {
+    crate::testing_aids::var("SOFTPRESENTER_LARGEST_SONG").and_then(|most| most.parse().ok()).unwrap_or(LARGEST_SONG)
+}
+
+/// Whether a song (a presentation) isn't too large to be brought into the library: it takes at most
+/// three quarters of [`largest_song`], so that what is changed in it afterwards has room, and what its
+/// slides show may be called something else here.
+pub fn may_come_in(song: &sp_model::Presentation) -> bool {
+    sp_model::library_json_fits(song, largest_song() / 4 * 3)
+}
+
+/// What is said of a file, or of a song in one, that may not ([`may_come_in`]).
+pub fn too_large_to_come_in(name: &str) -> String {
+    tf(
+        "notices.import.too_large_to_keep",
+        "{name} was not imported: it holds too much for one presentation. Split it into smaller files and import those.",
+        &[("name", name)],
+    )
+}
+
 /// Bytes as whole megabytes, for a notice's number.
 fn megabytes(bytes: u64) -> String {
     crate::i18n::count(bytes.div_ceil(1024 * 1024))
@@ -699,6 +726,15 @@ pub fn trying_again(problem: &str) -> String {
         "SoftPresenter tries again in a moment; if it still can't when it quits, it keeps the change in the library's Not saved folder.",
     );
     format!("{problem} {then}")
+}
+
+/// What the operator is told, once, of a song that has become too large to save ([`LARGEST_SONG`]).
+pub fn song_too_large(name: &str) -> String {
+    tf(
+        "notices.save.song_too_large",
+        "{name} is too large to save now, so your last changes to it aren't saved. Undo them, or delete some of its slides: then it is saved by itself.",
+        &[("name", name)],
+    )
 }
 
 /// What the operator is told once a save that failed is written.

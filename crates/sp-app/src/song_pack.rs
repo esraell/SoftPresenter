@@ -438,7 +438,7 @@ impl SongFiles {
             if let Some(text) = had {
                 return (see(&file.path, Ok(text)), None);
             }
-            match load::read_text(&file.path, Look::of_open) {
+            match load::read_library_text(&file.path, Look::of_open) {
                 Ok(((text, stamp), look)) => {
                     (see(&file.path, Ok((&text, stamp))), Some((at, Taken { text, stamp, look })))
                 }
@@ -534,7 +534,7 @@ fn read_one(file: &Listed, pack: Option<&Pack>) -> Result<Read, NotRead> {
     {
         return Ok(Read { song, text: None, packed: true });
     }
-    let ((text, stamp), look) = load::read_text(&file.path, Look::of_open)?;
+    let ((text, stamp), look) = load::read_library_text(&file.path, Look::of_open)?;
     let song = load::song_of(&file.path, &text, stamp, true)?;
     let may_join = file.may_join(look, &text);
     Ok(Read { song, text: may_join.then_some(text), packed: false })

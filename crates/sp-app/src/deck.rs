@@ -543,7 +543,12 @@ fn lay_out_pptx(path: &Path, stop: &AtomicBool) -> Result<Laid, String> {
     mark_to_check(&mut slides, &read.check);
     let cut = first_came_in(&title, Of::Slides, slides.len(), read.all);
     let said = Some(came_in_note(&title, slides.len(), cut, &read.check));
-    Ok(Laid { presentation: presentation(title, slides), said, pending: Pending::Nothing })
+    let presentation = presentation(title, slides);
+    // (The pictures written for it go with the library's tidy, as nothing shows them.)
+    if !crate::whole_file::may_come_in(&presentation) {
+        return Err(crate::whole_file::too_large_to_come_in(&name));
+    }
+    Ok(Laid { presentation, said, pending: Pending::Nothing })
 }
 
 /// Reads a `.pptx` into slides, its pictures kept in `folder`: all of them, or none when it

@@ -2282,6 +2282,120 @@ fn a_failed_save_is_tried_again_and_kept_in_not_saved_if_it_still_fails_at_quit(
     );
 }
 
+/// A presentation that would be too large to open at the next start never becomes the library's file:
+/// one imported is refused before anything is saved, and one changed until it is too large keeps its
+/// file, which is said once, until it is small enough again. A quit keeps the change in "Not saved".
+/// (Too large is some 24 kB here.)
+#[test]
+fn a_song_too_large_to_open_again_is_refused_and_its_last_good_file_is_kept() {
+    let name = "a_song_too_large_to_open_again_is_refused_and_its_last_good_file_is_kept";
+    let Some(run) = Run::new(name) else { return };
+    let aid = [("SOFTPRESENTER_LARGEST_SONG", "24000")];
+    let copy = run.start(&aid);
+    let notices = |words: &str| {
+        let list = copy.ok(&["notices"]).data;
+        let said = |notice: &&Value| notice["text"].as_str().is_some_and(|text| text.contains(words));
+        list.as_array().into_iter().flatten().filter(said).count()
+    };
+    let soon = |what: &str, ready: &dyn Fn() -> bool| wait_until(&run, what, Duration::from_secs(15), ready);
+
+    // Imported: refused, and nothing of it is in the library.
+    const REFUSED: &str = "was not imported: it holds too much for one presentation.";
+    let long = run.file("Long.txt");
+    let words: String = (0..200).map(|n| format!("Line {n}\n\n")).collect();
+    std::fs::write(&long, words).expect("the long song's file");
+    copy.refused(&["song", "import", &long.to_string_lossy()], &format!("Long.txt {REFUSED}"));
+    let table = run.file("Table.pptx");
+    write_presentation_of_boxes(&table, 200);
+    copy.sp(&["song", "import", &table.to_string_lossy()]);
+    soon("the presentation refused", &|| notices(&format!("Table.pptx {REFUSED}")) == 1);
+    assert_eq!(own_song_files(&run.data), Vec::<PathBuf>::new(), "nothing was saved{}", run.context());
+
+    // Changed until it is too large: said once, and its file stays as it was.
+    let file = run.file("Harbour Lights.txt");
+    std::fs::write(&file, song_text(&[("Verse 1", "Lanterns on the water"), ("Chorus", "Bring the boats home")]))
+        .expect("the song's file");
+    copy.ok(&["song", "import", &file.to_string_lossy()]);
+    soon("the song's file", &|| song_file(&run.data, "Lanterns on the water").is_some());
+    let song = song_file(&run.data, "Lanterns on the water").expect("the song's file");
+    let on_disk = || std::fs::read_to_string(&song).unwrap_or_default();
+    let refusals = || run.log().matches("too large (").count();
+    const TOO_LARGE: &str = "\u{201c}Harbour Lights\u{201d} is too large to save now";
+    let good = on_disk();
+    let long_words = |word: &str| format!("{word} ").repeat(26_000 / (word.len() + 1));
+    copy.ok(&["slide", "text", "Harbour Lights", "2", &long_words("tonight")]);
+    soon("the refusal said", &|| notices(TOO_LARGE) == 1);
+    copy.ok(&["slide", "text", "Harbour Lights", "2", &long_words("tomorrow")]);
+    soon("the second refusal", &|| refusals() == 2);
+    // (Not tried again and again meanwhile.)
+    std::thread::sleep(Duration::from_millis(2500));
+    assert_eq!((notices(TOO_LARGE), refusals()), (1, 2), "said once{}", run.context());
+    assert_eq!(on_disk(), good, "the last good file is kept");
+
+    // Undone, it is saved by itself.
+    let words = |copy: &Copy| copy.ok(&["slides", "Harbour Lights"]).data.to_string();
+    copy.ok(&["undo"]);
+    if !words(&copy).contains("Bring the boats home") {
+        copy.ok(&["undo"]);
+    }
+    soon("the song saved", &|| notices("\u{201c}Harbour Lights\u{201d} is saved now.") == 1);
+    assert_eq!((notices(TOO_LARGE), on_disk()), (0, good.clone()), "{}", run.context());
+
+    // Too large still as the app quits: the change is kept beside the library's songs, never over one.
+    let before = refusals();
+    copy.ok(&["slide", "text", "Harbour Lights", "2", &long_words("at dawn")]);
+    soon("the change refused", &|| refusals() > before);
+    copy.quit().assert_clean(&run);
+    assert_eq!(on_disk(), good, "the last good file is kept");
+    let kept = songs_on_disk(&run.data.join("Not saved"));
+    assert_eq!(kept.len(), 1, "kept once{}", run.context());
+    assert!(kept[0].1.contains("at dawn at dawn"), "the change is kept in Not saved");
+    let copy = run.start(&aid);
+    let shown = words(&copy);
+    assert!(shown.contains("Bring the boats home") && !shown.contains("at dawn"), "{shown}");
+    copy.quit().assert_clean(&run);
+}
+
+/// A presentation file of one slide with so many boxes of words.
+fn write_presentation_of_boxes(path: &Path, boxes: usize) {
+    const NAMESPACES: &str = "xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" \
+        xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" \
+        xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\"";
+    let cells: String = (0..boxes)
+        .map(|n| {
+            format!(
+                "<p:sp><p:nvSpPr><p:cNvPr id=\"{}\" name=\"Box {n}\"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm>\
+                 <a:off x=\"{}\" y=\"0\"/><a:ext cx=\"900000\" cy=\"400000\"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/>\
+                 <a:p><a:r><a:t>Row {n}</a:t></a:r></a:p></p:txBody></p:sp>",
+                n + 2,
+                n * 1000,
+            )
+        })
+        .collect();
+    let parts = [
+        (
+            "ppt/presentation.xml",
+            format!(
+                "<p:presentation {NAMESPACES}><p:sldIdLst><p:sldId id=\"256\" r:id=\"rId1\"/></p:sldIdLst>\
+                 <p:sldSz cx=\"9144000\" cy=\"5143500\"/></p:presentation>"
+            ),
+        ),
+        (
+            "ppt/_rels/presentation.xml.rels",
+            "<Relationships><Relationship Id=\"rId1\" Target=\"slides/slide1.xml\" \
+             Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide\"/></Relationships>"
+                .to_owned(),
+        ),
+        ("ppt/slides/slide1.xml", format!("<p:sld {NAMESPACES}><p:cSld><p:spTree>{cells}</p:spTree></p:cSld></p:sld>")),
+    ];
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(path).expect("the presentation file"));
+    for (name, text) in parts {
+        zip.start_file(name, zip::write::SimpleFileOptions::default()).expect("a part");
+        zip.write_all(text.as_bytes()).expect("its text");
+    }
+    zip.finish().expect("the zip");
+}
+
 /// A settings file whose save fails (another program holds it for a moment; here a folder stands
 /// where its save is written, which fails on every system) is said once and tried again, made
 /// from what the app has then, until it is written, and that is said too; one still failing at

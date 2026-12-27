@@ -13709,6 +13709,7 @@ impl App {
                         if let Some(name) = self.saved_name(&path)
                             && let Some(running) = self.running.as_mut()
                         {
+                            running.home_state.notices.withdraw(&whole_file::song_too_large(&name));
                             running.home_state.notices.info(whole_file::saved_now(&name));
                         }
                     }
@@ -13761,6 +13762,19 @@ impl App {
                         // (An import's report never goes in "Not saved", which this says.)
                         if kind == writer::Kind::ImportReport { problem } else { whole_file::trying_again(&problem) }
                     }
+                }
+                // A song that would be gone from the library at the next start: its file stays as it
+                // was, and what is changed is saved once the song is smaller. Said the first time.
+                writer::Done::TooLarge { path, seq, keep_old_in, import } => {
+                    self.stamps.written(&path, seq, None);
+                    let name = self.saved_name(&path).unwrap_or_default();
+                    if self.quitting.is_some() {
+                        self.retries.done(&path);
+                        self.keep_failed_aside(&path, writer::Kind::Song, seq, import);
+                    } else if !self.retries.too_large(&path, keep_old_in, import) {
+                        continue;
+                    }
+                    whole_file::song_too_large(&name)
                 }
                 // A settings file the start could neither read nor keep aside: said the first
                 // time, unless the start's notice said so already.
