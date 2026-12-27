@@ -2539,8 +2539,12 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             child(*n, "spPr")?.children().find(|c| matches!(c.tag_name().name(), "prstGeom" | "custGeom"))
         });
         let preset = form.and_then(|form| form.attribute("prst")).unwrap_or("rect");
-        let custom = form.filter(|form| {
-            if is(*form, "custGeom") { !is_whole_box(*form) } else { crate::pptx_outline::NAMED.contains(&preset) }
+        // (A star without a number is ours: how the usual one looks was not seen.)
+        let adjusted = |name: &str| form.is_some_and(|form| crate::pptx_outline::is_adjusted(form, name, 50_000.0));
+        let custom = form.filter(|form| match preset {
+            _ if is(*form, "custGeom") => !is_whole_box(*form),
+            "star5" => crate::pptx_outline::is_adjusted(*form, "adj", -1.0),
+            _ => crate::pptx_outline::NAMED.contains(&preset),
         });
         let corner = (preset == "roundRect").then(|| corner_of(form));
         let text_box = key.is_some()
@@ -2565,13 +2569,12 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             "rect" | "flowChartProcess" => Some(Shape::Rectangle),
             "roundRect" => Some(Shape::RoundedRect),
             "ellipse" | "flowChartConnector" => Some(Shape::Ellipse),
-            "triangle" => Some(Shape::Triangle),
+            // (One with its tip to a side is marked.)
+            "triangle" if !adjusted("adj") => Some(Shape::Triangle),
             "rtTriangle" => Some(Shape::RightTriangle),
             "diamond" => Some(Shape::Rhombus),
-            "pentagon" => Some(Shape::Polygon),
             "star5" => Some(Shape::Star),
-            "rightArrow" => Some(Shape::Arrow),
-            "leftRightArrow" => Some(Shape::DoubleArrow),
+            "leftRightArrow" if !adjusted("adj1") && !adjusted("adj2") => Some(Shape::DoubleArrow),
             _ => None,
         }
         .filter(|_| custom.is_none());
@@ -5350,13 +5353,59 @@ pub(crate) mod tests {
         assert_eq!(again(200) - again(100), 100 * (1 + FORMULA_NODES));
     }
 
+    /// A rounded box's corners are the file's, through our own setting; what can't be drawn as the
+    /// file has it is marked.
+    #[test]
+    fn named_shapes_we_have_ourselves_take_the_files_numbers() {
+        let come = |form: &str, values: &str, (w, h): (i64, i64)| {
+            let shape = format!(
+                "<p:sp><p:nvSpPr><p:cNvPr id=\"4\" name=\"Flag\"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>{}\
+                 <a:prstGeom prst=\"{form}\"><a:avLst>{values}</a:avLst></a:prstGeom>{RED_FILL}</p:spPr></p:sp>",
+                xfrm(1000000, 1000000, w, h)
+            );
+            let read = read_counted(&one_slide(&shape), MOST, &on).0.unwrap();
+            let flag = read.slides[0].objects.iter().find(|object| object.name == "Flag").cloned();
+            assert_eq!(flag.is_none(), !read.check.is_empty(), "{form} {values}");
+            flag.map(|flag| {
+                assert!(flag.outline.is_none() && flag.fill == Some(Rgba::rgb(255, 0, 0)));
+                let ObjectKind::Shape { shape, corner } = flag.kind else { panic!("{form}") };
+                (shape, corner)
+            })
+        };
+        let adj = |name: &str, value: &str| format!("<a:gd name=\"{name}\" fmla=\"val {value}\"/>");
+        for size in [(3_000_000, 1_000_000), (1_000_000, 3_000_000)] {
+            let corner = |value: &str| come("roundRect", &adj("adj", value), size).unwrap();
+            // Half the shorter side is a pill, lying or standing.
+            assert_eq!(corner("50000"), (Shape::RoundedRect, Some(0.5)));
+            assert_eq!(corner("99999999"), (Shape::RoundedRect, Some(0.5)));
+            assert_eq!(corner("10000"), (Shape::RoundedRect, Some(0.1)));
+            assert_eq!(corner("0"), (Shape::RoundedRect, Some(0.0)));
+            assert_eq!(corner("nan"), (Shape::RoundedRect, Some(0.166_67)));
+            assert_eq!(come("roundRect", "", size), Some((Shape::RoundedRect, Some(0.166_67))));
+        }
+        let square = (2_000_000, 2_000_000);
+        assert_eq!(come("star5", "", square), Some((Shape::Star, None)));
+        for (form, name, kind) in [("triangle", "adj", Shape::Triangle), ("leftRightArrow", "adj2", Shape::DoubleArrow)]
+        {
+            assert_eq!(come(form, "", square), Some((kind, None)));
+            assert_eq!(come(form, &adj(name, "50000"), square), Some((kind, None)));
+            assert_eq!(come(form, &adj(name, "20000"), square), None);
+        }
+    }
+
     /// The named shapes we have an outline for, as they stand, turned and mirrored.
     #[test]
     fn named_shapes_are_drawn_turned_and_mirrored() {
         let set = |values: &[(&str, i64)]| -> String {
             values.iter().map(|(name, value)| format!("<a:gd fmla=\"val {value}\" name=\"{name}\"/>")).collect()
         };
-        for (form, values) in [("hexagon", String::new()), ("octagon", set(&[("adj", 40_000)]))] {
+        for (form, values) in [
+            ("hexagon", String::new()),
+            ("octagon", set(&[("adj", 40_000)])),
+            ("rightArrow", set(&[("adj1", 60_000)])),
+            ("pentagon", String::new()),
+            ("star5", set(&[("adj", 11_728), ("hf", 105_146), ("vf", 110_557)])),
+        ] {
             let come = |more: &str| {
                 let place = xfrm(1000000, 1000000, 2000000, 2000000).replace("<a:xfrm>", &format!("<a:xfrm {more}>"));
                 let shape = format!(

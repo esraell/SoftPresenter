@@ -103,7 +103,7 @@ pub fn connector(geometry: Node, (w, h): (f64, f64)) -> Option<Outline> {
 }
 
 /// The named shapes (`a:prstGeom`) [`named`] can draw.
-pub const NAMED: [&str; 2] = ["hexagon", "octagon"];
+pub const NAMED: [&str; 5] = ["hexagon", "octagon", "rightArrow", "pentagon", "star5"];
 
 /// The outline of one of [`NAMED`] on a shape of this width and height. What each adjustment means,
 /// and what it is where the file doesn't say, was measured on the pictures of their first slide that
@@ -144,6 +144,39 @@ pub fn named(geometry: Node, (w, h): (f64, f64)) -> Option<Outline> {
                 pen.line(to);
             }
         }
+        // How wide its shaft is, of the height, and how long its head, of the shorter side. tdf144616
+        // (1139483 by 886265, none given): 0.50 and 0.50; cool15967 (469248 by 548932) and cool16121,
+        // both 60000 and 50000: 0.58 and 0.50.
+        "rightArrow" => {
+            let shaft = share("adj1", Some(50_000.0))?.clamp(0.0, 1.0) * h;
+            let neck = w - (share("adj2", Some(50_000.0))?.max(0.0) * short).min(w);
+            let (above, below) = ((h - shaft) / 2.0, (h + shaft) / 2.0);
+            pen.go((0.0, above));
+            for to in [(neck, above), (neck, 0.0), (w, h / 2.0), (neck, h), (neck, below), (0.0, below)] {
+                pen.line(to);
+            }
+        }
+        // A regular one, drawn out until it fills its box, which `hf` and `vf` say with their usual
+        // values (others were not seen). shape-text-rotate (1417740 by 1317072): 0.04 beside the
+        // picture, and 0.28 where it doesn't fill it; tdf84205, a star (2233748 by 1763486), the same.
+        // The star's inner points: 11728 is 0.12 of the side, the outer ones being at a half. How far
+        // in they are without a number was not seen.
+        "pentagon" | "star5" => {
+            if given("hf", Some(105_146.0))? != 105_146.0 || given("vf", Some(110_557.0))? != 110_557.0 {
+                return None;
+            }
+            let star = geometry.attribute("prst") == Some("star5");
+            let inner = if star { share("adj", None)?.clamp(0.0, 0.5) } else { 0.5 };
+            let point = |n: usize| {
+                let (sin, cos) = (TAU * n as f64 / 10.0).sin_cos();
+                let radius = if star && n % 2 == 1 { inner } else { 0.5 };
+                (w * (0.5 + radius * sin * 1.05146), h * (0.552_785 - radius * cos * 1.10557))
+            };
+            pen.go(point(0));
+            for n in (1..10).filter(|n| star || n % 2 == 0) {
+                pen.line(point(n));
+            }
+        }
         _ => return None,
     }
     pen.close();
@@ -161,6 +194,11 @@ fn given(geometry: Node, name: &str, usual: Option<f64>) -> Option<f64> {
             value.filter(|value| value.is_finite())
         }
     }
+}
+
+/// Whether the file gives a named shape a number other than `usual`.
+pub fn is_adjusted(geometry: Node, name: &str, usual: f64) -> bool {
+    given(geometry, name, Some(usual)) != Some(usual)
 }
 
 /// How a line (`a:ln`) is dashed, and what it begins and ends with. `thin`: how many times its width
@@ -537,6 +575,21 @@ mod tests {
         };
         about(&named_ends("octagon", &[], wide).unwrap(), &eight(0.146_4, 0.292_9));
         about(&named_ends("octagon", &[("adj", 50_000.0)], wide).unwrap(), &eight(0.25, 0.5));
+        let right = |above: f32, neck: f32| {
+            let below = 1.0 - above;
+            [[0.0, above], [neck, above], [neck, 0.0], [1.0, 0.5], [neck, 1.0], [neck, below], [0.0, below]]
+        };
+        about(&named_ends("rightArrow", &[], wide).unwrap(), &right(0.25, 0.75));
+        about(&named_ends("rightArrow", &[("adj1", 60_000.0), ("adj2", 20_000.0)], wide).unwrap(), &right(0.2, 0.9));
+
+        // It reaches all four sides, as a star does.
+        let five = [[0.5, 0.0], [1.0, 0.382], [0.809, 1.0], [0.191, 1.0], [0.0, 0.382]];
+        about(&named_ends("pentagon", &[], wide).unwrap(), &five);
+        let star = named_ends("star5", &[("adj", 11_728.0)], wide).unwrap();
+        about(&star.iter().copied().step_by(2).collect::<Vec<_>>(), &five);
+        about(&star[5..6], &[[0.5, 0.682_4]]);
+        assert_eq!(named_ends("star5", &[], wide), None, "nothing shows how far in its points usually are");
+        assert_eq!(named_ends("pentagon", &[("hf", 90_000.0)], wide), None);
     }
 
     /// Whatever numbers a file gives, a named shape is an outline or none.
