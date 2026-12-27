@@ -821,17 +821,19 @@ pub fn retry_after(tries: u32) -> Duration {
 #[derive(Default)]
 pub struct Retries {
     files: HashMap<PathBuf, Retry>,
+    /// See [`Retries::no_longer_too_large`].
+    no_longer_too_large: Vec<String>,
 }
 
 /// A file whose save failed: how many saves of it have failed in a row, when the next try is due,
 /// what it is (which says how the app makes its save again),
 /// the folder the file as it was is to be copied into first (the library tidy's backup),
 /// which every try keeps, and whether every save that failed was an import's. `too_large`: the last
-/// one was refused for that.
+/// one was refused for that, which was said of the song by this name.
 struct Retry {
     tries: u32,
     due: When,
-    too_large: bool,
+    too_large: Option<String>,
     kind: Kind,
     keep_old_in: Option<PathBuf>,
     import: bool,
@@ -872,20 +874,26 @@ impl Retries {
         let (retry, first) = self.once_more(path, kind, keep_old_in, import);
         retry.due = When::At(now + retry_after(retry.tries));
         // (Too large before: it can't be saved for another reason now.)
-        std::mem::take(&mut retry.too_large) || first
+        let other_reason = retry.too_large.take();
+        let told = other_reason.is_some() || first;
+        self.no_longer_too_large.extend(other_reason);
+        told
     }
 
     /// A save of `path`, a song, was refused as too large ([`Done::TooLarge`]): the song's next change
-    /// saves it, and a quit tries it once more. True the first time in a row, to tell the operator.
-    pub fn too_large(&mut self, path: &Path, keep_old_in: Option<PathBuf>, import: bool) -> bool {
+    /// saves it, and a quit tries it once more. True the first time in a row, to tell the operator, by this
+    /// `name`.
+    pub fn too_large(&mut self, path: &Path, name: &str, keep_old_in: Option<PathBuf>, import: bool) -> bool {
         let (retry, _) = self.once_more(path, Kind::Song, keep_old_in, import);
         retry.due = When::AtQuit;
-        !std::mem::replace(&mut retry.too_large, true)
+        let first = retry.too_large.is_none();
+        retry.too_large.get_or_insert_with(|| name.to_owned());
+        first
     }
 
     /// One more save of `path` that failed, and whether it is the first in a row.
     fn once_more(&mut self, path: &Path, kind: Kind, keep_old_in: Option<PathBuf>, import: bool) -> (&mut Retry, bool) {
-        let first = Retry { tries: 0, due: When::Underway, too_large: false, kind, keep_old_in: None, import };
+        let first = Retry { tries: 0, due: When::Underway, too_large: None, kind, keep_old_in: None, import };
         let retry = self.files.entry(path.to_path_buf()).or_insert(first);
         retry.tries += 1;
         retry.kind = kind;
@@ -901,7 +909,22 @@ impl Retries {
     /// from its file, held for a change made outside): no more tries. How many saves of it had
     /// failed, if any.
     pub fn done(&mut self, path: &Path) -> Option<u32> {
-        self.files.remove(path).map(|retry| retry.tries)
+        let retry = self.files.remove(path)?;
+        self.no_longer_too_large.extend(retry.too_large);
+        Some(retry.tries)
+    }
+
+    /// The songs that were told as too large and aren't waiting for that any more, by the names they were told
+    /// by, once: what was told of them goes. (Not one another song still has.)
+    pub fn no_longer_too_large(&mut self) -> Vec<String> {
+        let mut names = std::mem::take(&mut self.no_longer_too_large);
+        names.retain(|name| !self.files.values().any(|retry| retry.too_large.as_ref() == Some(name)));
+        names
+    }
+
+    /// The song files whose save waits to be tried again.
+    pub fn songs(&self) -> impl Iterator<Item = &Path> {
+        self.files.iter().filter(|(_, retry)| retry.kind == Kind::Song).map(|(path, _)| path.as_path())
     }
 
     /// Whether the last save of `path` failed, and it is to be tried again.
@@ -1708,17 +1731,25 @@ mod tests {
         assert_eq!(retries.done(song), None);
         // A song too large isn't tried by the clock, as it is no smaller for that, only as the app
         // quits. Told once, and so is another trouble after it.
-        assert!(retries.too_large(song, None, false), "told");
-        assert!(!retries.too_large(song, None, false), "once");
+        assert!(retries.too_large(song, "Tables", None, false), "told");
+        assert!(!retries.too_large(song, "Tables, renamed", None, false), "once");
+        assert_eq!(retries.no_longer_too_large(), [""; 0]);
         assert!(retries.waits(song) && retries.any_change(), "its change isn't saved");
         assert_eq!(retries.next(), None);
         assert!(retries.due(at + Duration::from_secs(3600), false).is_empty());
         assert_eq!(retries.due(at, true), [due(song, Kind::Song, None)]);
         assert!(retries.due(at, true).is_empty(), "never twice at once");
         assert!(retries.failed(song, at, Kind::Song, None, false), "a full disk, say");
+        assert_eq!(retries.no_longer_too_large(), ["Tables"], "by the name it was told by");
         assert!(retries.next().is_some());
-        assert!(retries.too_large(song, None, false), "told, whatever failed before");
+        assert!(retries.too_large(song, "Tables", None, false), "told, whatever failed before");
+        let other = Path::new("/l/Songs/c.sppres");
+        assert!(retries.too_large(other, "Tables", None, false), "another of the same name");
         assert_eq!(retries.done(song), Some(4));
+        assert_eq!(retries.no_longer_too_large(), [""; 0], "still so of the other");
+        retries.done(other);
+        assert_eq!(retries.no_longer_too_large(), ["Tables"]);
+        assert_eq!(retries.no_longer_too_large(), [""; 0], "once");
         // Failing again later starts from a second, and is told again.
         assert!(retries.failed(song, at, Kind::Song, None, false));
         assert_eq!(retries.next(), Some(at + Duration::from_secs(1)));

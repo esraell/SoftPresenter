@@ -228,9 +228,6 @@ pub const SONG_PACK_ENDING: &str = "qsp";
 pub const SONGBOOK_ZIP_ENDING: &str = "zip";
 /// A song file is a few kilobytes; anything far bigger is not one, and isn't read into memory.
 const LARGEST_SONG_FILE: u64 = 4 * 1024 * 1024;
-/// One of SoftPresenter's own from outside the library may be larger, as its text is laid out to be read.
-/// (The library's own: `whole_file::LARGEST_SONG`.)
-const LARGEST_OWN_FROM_OUTSIDE: u64 = 4 * LARGEST_SONG_FILE;
 
 /// Whether an import takes this file of a library's folder by itself, so that the library's reader
 /// leaves it to that. One only in the cloud (`cloud`) isn't opened: its name says it.
@@ -1020,13 +1017,9 @@ fn document_text(_path: &Path) -> Result<String, String> {
     .to_owned())
 }
 
-/// Reads one of SoftPresenter's own song files, from outside the library.
+/// Reads one of SoftPresenter's own song files, in the library or from outside it (a copy from "Not saved",
+/// one from another computer): what a library holds, any other takes.
 pub fn read_song_file(path: &Path) -> Result<Presentation, String> {
-    read_song_of(path, LARGEST_OWN_FROM_OUTSIDE, false).map(|loaded| loaded.song).map_err(|why| why.words())
-}
-
-/// Reads a song file of the library.
-pub fn read_library_song(path: &Path) -> Result<Presentation, String> {
     read_song(path, false).map(|loaded| loaded.song).map_err(|why| why.words())
 }
 
@@ -1068,34 +1061,22 @@ impl NotRead {
     }
 }
 
-/// [`read_library_song`], with why it couldn't be read not said yet, and the file's stamp from
+/// [`read_song_file`], with why it couldn't be read not said yet, and the file's stamp from
 /// what the system said of it before it was read (`outside::stamp_of`).
 fn read_song(path: &Path, repair_lyrics: bool) -> Result<Loaded, NotRead> {
-    read_song_of(path, crate::whole_file::largest_song(), repair_lyrics)
-}
-
-fn read_song_of(path: &Path, most: u64, repair_lyrics: bool) -> Result<Loaded, NotRead> {
-    let (text, stamp) = read_text(path, most, |_| ())?.0;
+    let (text, stamp) = read_library_text(path, |_| ())?.0;
     song_of(path, &text, stamp, repair_lyrics)
 }
 
-/// The text of a song file of the library ([`read_text`]).
+/// A song file's text and its stamp from before it was read, and what `look` says of the open
+/// file before it is read. One larger than a library's may be isn't read. The file is opened once: on Windows
+/// each opening of a file is what costs a large library its start.
 pub(crate) fn read_library_text<L>(
     path: &Path,
     look: impl FnOnce(&std::fs::File) -> L,
 ) -> Result<((String, Option<crate::outside::Stamp>), L), NotRead> {
-    read_text(path, crate::whole_file::largest_song(), look)
-}
-
-/// A song file's text and its stamp from before it was read, and what `look` says of the open
-/// file before it is read. One larger than `most` isn't read. The file is opened once: on Windows
-/// each opening of a file is what costs a large library its start.
-fn read_text<L>(
-    path: &Path,
-    most: u64,
-    look: impl FnOnce(&std::fs::File) -> L,
-) -> Result<((String, Option<crate::outside::Stamp>), L), NotRead> {
     let system = |e: std::io::Error| NotRead::System(e.to_string());
+    let most = crate::whole_file::largest_song();
     #[cfg(test)]
     opened::count(path);
     let mut file = std::fs::File::open(path).map_err(system)?;
@@ -1115,7 +1096,7 @@ fn read_text<L>(
     Ok(((text, stamp), looked))
 }
 
-/// How many times [`read_text`] has opened files of each folder, on whichever thread.
+/// How many times [`read_library_text`] has opened files of each folder, on whichever thread.
 #[cfg(test)]
 pub(crate) mod opened {
     use std::collections::HashMap;
@@ -2124,15 +2105,13 @@ pub(crate) mod tests {
         assert!(matches!(save(Guard::Unchanged(stamp), Box::new(|| b"{}".to_vec())), Done::Written { .. }));
     }
 
-    /// What is read from outside the library has its own, smaller limit.
+    /// A file larger than a library's songs may be isn't read at all.
     #[test]
-    fn a_song_file_from_outside_is_not_read_past_its_own_limit() {
+    fn a_song_file_larger_than_any_song_is_not_read() {
         let dir = TempDir::new("large-from-outside");
         let file = dir.0.join(format!("Large.{SONG_EXTENSION}"));
-        std::fs::File::create(&file).unwrap().set_len(LARGEST_OWN_FROM_OUTSIDE + 1).unwrap();
+        std::fs::File::create(&file).unwrap().set_len(crate::whole_file::LARGEST_SONG + 1).unwrap();
         assert_eq!(read_song_file(&file).unwrap_err(), "too large to be a song file");
-        // (The library's reader takes it, to find that it is no song.)
-        assert!(!read_library_song(&file).unwrap_err().contains("too large"));
     }
 
     /// A library made for the tests, in the order its files are read: `good` songs, and spread

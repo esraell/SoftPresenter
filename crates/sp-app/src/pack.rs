@@ -1301,7 +1301,7 @@ pub(crate) fn open_until(path: &Path, staging: &Path, stop: &AtomicBool) -> Resu
                     refused.push(Refused::new(&raw, Some(kind), Why::SecondCopyOf(song.title)));
                 }
                 // (Laid out as the library's files are, it would be too large for one.)
-                Ok(song) if !crate::whole_file::may_come_in(&song) => {
+                Ok(song) if !crate::whole_file::may_come_in(&song, true) => {
                     refuse(kind, t("notices.pack.too_large", "too large").to_owned().into());
                 }
                 Ok(song) => opened.songs.push(song),

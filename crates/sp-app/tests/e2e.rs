@@ -2341,9 +2341,20 @@ fn a_song_too_large_to_open_again_is_refused_and_its_last_good_file_is_kept() {
     soon("the song saved", &|| notices("\u{201c}Harbour Lights\u{201d} is saved now.") == 1);
     assert_eq!((notices(TOO_LARGE), on_disk()), (0, good.clone()), "{}", run.context());
 
-    // Too large still as the app quits: the change is kept beside the library's songs, never over one.
+    // Called something else while it is too large, and small enough again: what was said of it goes.
+    copy.ok(&["slide", "text", "Harbour Lights", "2", &long_words("tonight")]);
+    soon("the refusal said again", &|| notices(TOO_LARGE) == 1);
+    copy.ok(&["song", "rename", "Harbour Lights", "to", "Evening Lights"]);
+    copy.ok(&["slide", "text", "Evening Lights", "2", "Bring the boats home"]);
+    soon("the song saved under its new name", &|| notices("\u{201c}Evening Lights\u{201d} is saved now.") == 1);
+    assert_eq!(notices("is too large to save now"), 0, "{}", run.context());
+    let good = on_disk();
+    assert!(good.contains("Evening Lights"), "{good}");
+
+    // Too large still as the app quits: the change is kept beside the library's songs, never over one,
+    // and the next start says so.
     let before = refusals();
-    copy.ok(&["slide", "text", "Harbour Lights", "2", &long_words("at dawn")]);
+    copy.ok(&["slide", "text", "Evening Lights", "2", &long_words("at dawn")]);
     soon("the change refused", &|| refusals() > before);
     copy.quit().assert_clean(&run);
     assert_eq!(on_disk(), good, "the last good file is kept");
@@ -2351,8 +2362,23 @@ fn a_song_too_large_to_open_again_is_refused_and_its_last_good_file_is_kept() {
     assert_eq!(kept.len(), 1, "kept once{}", run.context());
     assert!(kept[0].1.contains("at dawn at dawn"), "the change is kept in Not saved");
     let copy = run.start(&aid);
-    let shown = words(&copy);
+    let list = || copy.ok(&["notices"]).data.to_string();
+    let shown = copy.ok(&["slides", "Evening Lights"]).data.to_string();
     assert!(shown.contains("Bring the boats home") && !shown.contains("at dawn"), "{shown}");
+    let said = "\u{201c}Evening Lights\u{201d} was too large to save, so your last changes to it weren't saved.";
+    soon("the next start says it", &|| list().contains(said));
+
+    // Deleted while it is too large: its file goes, and nothing is said of a song that is gone.
+    let before = refusals();
+    copy.ok(&["slide", "text", "Evening Lights", "2", &long_words("at noon")]);
+    soon("the change refused once more", &|| refusals() > before);
+    copy.ok(&["song", "delete", "Evening Lights", "--yes"]);
+    soon("its file gone", &|| !song.exists());
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!list().contains("too large to save now"), "{}", run.context());
+    copy.quit().assert_clean(&run);
+    let copy = run.start(&aid);
+    assert!(!copy.ok(&["notices"]).data.to_string().contains("too large to save"), "said once{}", run.context());
     copy.quit().assert_clean(&run);
 }
 

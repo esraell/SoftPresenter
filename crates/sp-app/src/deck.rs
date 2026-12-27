@@ -545,7 +545,7 @@ fn lay_out_pptx(path: &Path, stop: &AtomicBool) -> Result<Laid, String> {
     let said = Some(came_in_note(&title, slides.len(), cut, &read.check));
     let presentation = presentation(title, slides);
     // (The pictures written for it go with the library's tidy, as nothing shows them.)
-    if !crate::whole_file::may_come_in(&presentation) {
+    if !crate::whole_file::may_come_in(&presentation, false) {
         return Err(crate::whole_file::too_large_to_come_in(&name));
     }
     Ok(Laid { presentation, said, pending: Pending::Nothing })

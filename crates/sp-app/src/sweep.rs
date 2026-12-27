@@ -772,7 +772,7 @@ fn may_name_something(leftover: &Path) -> bool {
 
 /// Reads a song file for names; it must open as a song.
 fn read_song(path: &Path, names: &mut Names) -> Result<(), String> {
-    crate::load::read_library_song(path).map_err(|why| format!("does not open as a song: {why}"))?;
+    crate::load::read_song_file(path).map_err(|why| format!("does not open as a song: {why}"))?;
     let text = std::fs::read_to_string(path).map_err(|e| format!("could not be read ({e})"))?;
     note_text(&text, names)
 }

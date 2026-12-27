@@ -13556,28 +13556,30 @@ impl App {
     /// instead, once for each change handed over (`seq`, the failed save's number), so the change
     /// is kept: a song or theme named by its title and the time, any other (a settings file, the
     /// playlists…) by its own name and the time, as the app has it now. The log says where, or why
-    /// it couldn't be.
-    fn keep_failed_aside(&mut self, path: &std::path::Path, kind: writer::Kind, seq: u64, import: bool) {
+    /// it couldn't be. Whether it was, now.
+    fn keep_failed_aside(&mut self, path: &std::path::Path, kind: writer::Kind, seq: u64, import: bool) -> bool {
         let (title, ending, bytes) = match self.whose_file(path) {
             Some(Saved::Song(index)) => {
-                let Some(song) = self.show.presentations().get(index) else { return };
+                let Some(song) = self.show.presentations().get(index) else { return false };
                 (song.title.clone(), load::SONG_EXTENSION.to_owned(), sp_model::to_json(song).into_bytes())
             }
             Some(Saved::Theme(index)) => {
-                let Some(theme) = self.themes.get(index) else { return };
+                let Some(theme) = self.themes.get(index) else { return false };
                 (theme.name.clone(), "sptheme".to_owned(), theme.to_json().into_bytes())
             }
             None => {
-                let Some(Ok(save)) = self.current_save(kind) else { return };
+                let Some(Ok(save)) = self.current_save(kind) else { return false };
                 let stem = path.file_stem().map_or_else(|| file_name(path), |stem| stem.to_string_lossy().into_owned());
                 let ending = path.extension().map_or_else(|| "json".to_owned(), |e| e.to_string_lossy().into_owned());
                 (stem, ending, (save.content)())
             }
         };
         if !self.kept_failed.is_new(path, seq, self.writer.handed()) {
-            return;
+            return false;
         }
-        match keep_in_not_saved(&title, &ending, &bytes) {
+        let kept = keep_in_not_saved(&title, &ending, &bytes);
+        let is_kept = kept.is_ok();
+        match kept {
             Ok(kept) => {
                 self.slow_saves.settled(path);
                 applog::problem(
@@ -13593,6 +13595,7 @@ impl App {
                 applog::problem("saving", &format!("{title}: changes not saved ({e})"));
             }
         }
+        is_kept
     }
 
     /// Hands a song to the library's writer, to be written to its file; a song with no file yet
@@ -13709,7 +13712,6 @@ impl App {
                         if let Some(name) = self.saved_name(&path)
                             && let Some(running) = self.running.as_mut()
                         {
-                            running.home_state.notices.withdraw(&whole_file::song_too_large(&name));
                             running.home_state.notices.info(whole_file::saved_now(&name));
                         }
                     }
@@ -13767,11 +13769,24 @@ impl App {
                 // was, and what is changed is saved once the song is smaller. Said the first time.
                 writer::Done::TooLarge { path, seq, keep_old_in, import } => {
                     self.stamps.written(&path, seq, None);
-                    let name = self.saved_name(&path).unwrap_or_default();
-                    if self.quitting.is_some() {
+                    // (Deleted meanwhile: its last good file went, and there is nothing left to save.)
+                    let title = match self.whose_file(&path) {
+                        Some(Saved::Song(at)) => self.show.presentations().get(at).map(|song| song.title.clone()),
+                        _ => None,
+                    };
+                    let Some(name) = title.map(|title| crate::i18n::quoted(&title)) else {
                         self.retries.done(&path);
-                        self.keep_failed_aside(&path, writer::Kind::Song, seq, import);
-                    } else if !self.retries.too_large(&path, keep_old_in, import) {
+                        continue;
+                    };
+                    if self.quitting.is_some() {
+                        // There is no window left to say it in: the next start does.
+                        self.retries.done(&path);
+                        if self.keep_failed_aside(&path, writer::Kind::Song, seq, import) {
+                            whole_file::say(whole_file::song_too_large_at_quit(&name));
+                        }
+                        continue;
+                    }
+                    if !self.retries.too_large(&path, &name, keep_old_in, import) {
                         continue;
                     }
                     whole_file::song_too_large(&name)
@@ -13796,6 +13811,11 @@ impl App {
             problems.push(said);
         }
         self.timelychurch_files_written(&written);
+        for name in self.retries.no_longer_too_large() {
+            if let Some(running) = self.running.as_mut() {
+                running.home_state.notices.withdraw(&whole_file::song_too_large(&name));
+            }
+        }
         // Many at once (a full disk) are one notice; the log has each.
         let Some(first) = problems.first() else { return };
         let said = match problems.len() {
@@ -20730,7 +20750,7 @@ impl App {
         if self.quitting.is_none()
             && self.quit_stopped.is_none_or(|at| at.elapsed() >= QUIT_ANYWAY)
             && self.has_changes_not_saved()
-            && let Err(error) = room_in_not_saved()
+            && let Err(error) = room_in_not_saved(self.largest_song_waiting())
         {
             self.quit_stopped = Some(Instant::now());
             applog::problem("quit", &format!("not quitting: changes can't be saved, nor kept in Not saved ({error})"));
@@ -20762,6 +20782,17 @@ impl App {
                 let state = &running.home_state;
                 self.playlist_save.pending(&state.services) || state.libraries_changed || state.has_words_typed()
             })
+    }
+
+    /// How large a copy the "Not saved" folder may have to take: of the largest song with changes not in its file.
+    fn largest_song_waiting(&self) -> u64 {
+        let tried = self.retries.songs().filter_map(|path| match self.whose_file(path) {
+            Some(Saved::Song(at)) => Some(at),
+            _ => None,
+        });
+        let songs = self.unsaved.iter().chain(&self.held_songs).copied().chain(tried);
+        let size = |at: usize| self.show.presentations().get(at).map(|song| sp_model::to_json(song).len() as u64);
+        songs.filter_map(size).max().unwrap_or(0)
     }
 
     /// The replies held for something still to come (a track asked to play, a save) are sent now, as the app
@@ -23016,14 +23047,15 @@ const QUIT_ANYWAY: Duration = Duration::from_secs(5 * 60);
 /// screens as they are.
 const ROOM_WITHIN: Duration = Duration::from_secs(2);
 
-/// Whether the library's "Not saved" folder can take the copies a quit keeps there ([`try_room`]).
+/// Whether the library's "Not saved" folder can take the copies a quit keeps there, one of them of `bytes`
+/// ([`try_room`]).
 /// Tried on a thread of its own, as a network folder may never answer: no answer in time stops no
 /// quit, which then closes the screens and waits for the saves.
-fn room_in_not_saved() -> std::io::Result<()> {
+fn room_in_not_saved(bytes: u64) -> std::io::Result<()> {
     let (tell, told) = std::sync::mpsc::channel();
     std::thread::Builder::new().name("room to save".to_owned()).spawn(move || {
         gear::here::stand_still("room");
-        let _ = tell.send(try_room());
+        let _ = tell.send(try_room(bytes));
     })?;
     // (Not said in the log: it may be in the same folder, and the screens are still up.)
     told.recv_timeout(ROOM_WITHIN).unwrap_or(Ok(()))
@@ -23032,14 +23064,14 @@ fn room_in_not_saved() -> std::io::Result<()> {
 /// The file [`try_room`] writes: blanks, and left behind only if the app ends as it does.
 pub(crate) const ROOM_TRIED: &str = ".room.part";
 
-/// A file of a megabyte, more than any song's, is written and deleted again. The "Not saved" folder
-/// is made for the copies only: without it, the library's own folder is tried.
-fn try_room() -> std::io::Result<()> {
+/// A file of these `bytes`, and of a megabyte at least, more than most songs', is written and deleted
+/// again. The "Not saved" folder is made for the copies only: without it, the library's own folder is tried.
+fn try_room(bytes: u64) -> std::io::Result<()> {
     let library = bible_store::data_dir().ok_or_else(|| std::io::Error::other("no library folder"))?;
     let kept = library.join("Not saved");
     let file = if kept.is_dir() { kept } else { library }.join(ROOM_TRIED);
     let tried = std::fs::File::create(&file).and_then(|mut file| {
-        std::io::Write::write_all(&mut file, &vec![b' '; 1 << 20])?;
+        std::io::copy(&mut std::io::Read::take(std::io::repeat(b' '), bytes.max(1 << 20)), &mut file)?;
         file.sync_all()
     });
     let _ = std::fs::remove_file(&file);

@@ -359,7 +359,7 @@ fn leave_out_too_large(
     songs: &mut Vec<SongRead>,
     first: usize,
     done: &mut Imported,
-    may_come_in: &dyn Fn(&Presentation) -> bool,
+    may_come_in: &dyn Fn(&Presentation, bool) -> bool,
 ) {
     let mut refuse = |name: &str, path: &Path| {
         let said = crate::whole_file::too_large_to_come_in(name);
@@ -370,14 +370,16 @@ fn leave_out_too_large(
     let mut rest = songs.split_off(first);
     let left_out = rest.extract_if(.., |read| match read {
         SongRead::Document { read, path, .. } => {
-            let fits = may_come_in(&read.song) && read.as_written.as_deref().is_none_or(may_come_in);
+            let own = load::is_song_file(path);
+            let fits =
+                may_come_in(&read.song, own) && read.as_written.as_deref().is_none_or(|song| may_come_in(song, own));
             if !fits {
                 refuse(&name_of(path), path);
             }
             !fits
         }
         SongRead::Song { song: Ok(song), path, .. } => {
-            let fits = may_come_in(song);
+            let fits = may_come_in(song, false);
             if !fits {
                 refuse(&if alone { name_of(path) } else { song.title.clone() }, path);
             }
@@ -386,7 +388,7 @@ fn leave_out_too_large(
         SongRead::Bundle { opened, path, .. } => {
             let had = opened.songs.len();
             opened.songs.retain(|read| {
-                let fits = may_come_in(&read.song);
+                let fits = may_come_in(&read.song, false);
                 if !fits {
                     refuse(&if had == 1 { name_of(path) } else { read.song.title.clone() }, path);
                 }
@@ -782,17 +784,41 @@ mod tests {
         };
         let said = |mut songs: Vec<SongRead>, first: usize| {
             let mut done = Imported::default();
-            leave_out_too_large(&mut songs, first, &mut done, &|song| !song.title.starts_with("Large"));
+            leave_out_too_large(&mut songs, first, &mut done, &|song, own| own || !song.title.starts_with("Large"));
             assert_eq!(done.refused, done.problems.len());
             (songs.len(), done.problems)
         };
         let too_large = |name: &str| vec![crate::whole_file::too_large_to_come_in(name)];
         assert_eq!(said(vec![document("Harbour")], 0), (1, vec![]));
         assert_eq!(said(vec![document("Harbour"), document("Large")], 1), (1, too_large("Large.pro")));
+        let own = SongRead::Document {
+            read: Box::new(load::ImportedFile::words(sp_model::parse_song_text("Large", "Words\n"))),
+            path: PathBuf::from(format!("Large 2026-12-27.{}", load::SONG_EXTENSION)),
+            library: None,
+        };
+        assert_eq!(said(vec![own], 0), (1, vec![]), "one of the app's own has more room");
         assert_eq!(said(vec![song("One"), song("Large Two"), song("Three")], 0), (2, too_large("Large Two")));
         assert_eq!(said(vec![song("Large")], 0), (0, too_large("Hymns.sps")));
         // (Read before this file: looked at with their own.)
         assert_eq!(said(vec![document("Large"), document("Harbour")], 1), (2, vec![]));
+    }
+
+    /// What a quit or a Reload kept in "Not saved" opens again up to the size a library's song may have, more
+    /// than what other programs made may.
+    #[test]
+    fn a_large_copy_from_not_saved_comes_in_again() {
+        let tree = Tree::new("large-not-saved");
+        std::fs::create_dir_all(tree.0.join("Not saved")).unwrap();
+        for mebibytes in [20, 40] {
+            let mut song = sp_model::parse_song_text("Tables", "Words\n");
+            song.groups[0].slides[0].objects[0].set_text(&"Amen. ".repeat((mebibytes << 20) / 6));
+            let copy = tree.0.join(format!("Not saved/Tables {mebibytes}.{}", load::SONG_EXTENSION));
+            std::fs::write(&copy, sp_model::to_json(&song)).unwrap();
+            let read = read_within(asked(&copy), &|| false, Room::here());
+            assert_eq!(read.done.problems, Vec::<String>::new(), "{mebibytes} MiB");
+            assert_eq!(titles(&read), ["Tables"], "{mebibytes} MiB");
+            assert_eq!(crate::whole_file::may_come_in(&song, false), mebibytes == 20);
+        }
     }
 
     #[test]

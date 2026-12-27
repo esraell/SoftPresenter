@@ -610,7 +610,7 @@ impl Tools {
             needs_ffmpeg: Box::new(crate::media::needs_missing_ffmpeg),
             sound: Box::new(sound::look),
             free: Box::new(|| crate::pack::free_space(&crate::bible_store::data_dir()?)),
-            save: Box::new(|| crate::room_in_not_saved().map_err(|error| crate::notices::write_problem(&error))),
+            save: Box::new(|| crate::room_in_not_saved(0).map_err(|error| crate::notices::write_problem(&error))),
             fonts: Box::new(sp_render::Fonts::new),
             camera: Box::new(|| sp_capture::access(false, false)),
         }
