@@ -531,13 +531,13 @@ pub fn words(offer: &Offer) -> Vec<String> {
     let to = if offer.to.system {
         t(
             "install.to.system",
-            "Move it to the Applications folder, where it opens from Launchpad and updates can replace it.",
+            "Move it to the Applications folder, where it opens like your other apps and updates can replace it.",
         )
         .to_owned()
     } else {
         tf(
             "install.to.user",
-            "Move it to your own Applications folder ({folder}), where it opens from Launchpad and updates can replace it: this account can\u{2019}t add apps to the Mac\u{2019}s Applications folder.",
+            "Move it to your own Applications folder ({folder}), where it opens like your other apps and updates can replace it: this account can\u{2019}t add apps to the Mac\u{2019}s Applications folder.",
             &[("folder", &crate::cli_install::shown(&offer.to.folder))],
         )
     };
