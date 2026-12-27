@@ -373,8 +373,7 @@ pub fn show(
         // The words and their looks as they were, for Escape; the caret where the box was
         // pressed, or at the end of its words.
         let object = draft.slide.objects.iter().find(|object| object.id == id);
-        draft.typing_backup =
-            object.map(|object| (object.as_text().unwrap_or_default().to_owned(), object.spans().to_vec()));
+        draft.typing_backup = object.map(crate::editor::kept_words);
         caret = match pressed {
             Some(at) => {
                 let (x, y) = at_pointer(&laid, at);

@@ -686,6 +686,7 @@ fn words_at(words: &TextBox, frame: SlideRect, size: [f64; 2]) -> Object {
             text: words.text.trim().to_owned(),
             style: TextStyle { size: own, ..TextStyle::default() },
             spans: Vec::new(),
+            paragraphs: Vec::new(),
         },
         ..Object::text(Role::primary(), "")
     }

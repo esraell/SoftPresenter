@@ -84,8 +84,12 @@ impl Presentation {
         }
         for slide in self.groups.iter_mut().flat_map(|group| &mut group.slides) {
             for object in &mut slide.objects {
-                if let ObjectKind::Text { text, spans, .. } = &mut object.kind {
+                if let ObjectKind::Text { text, spans, paragraphs, .. } = &mut object.kind {
                     changed |= decode_box(text, spans);
+                    // A reference may stand for a line break: then nobody knows which line had which look.
+                    if crate::paragraphs::sound(paragraphs, text).is_empty() {
+                        paragraphs.clear();
+                    }
                 }
             }
         }

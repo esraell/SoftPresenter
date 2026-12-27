@@ -223,9 +223,20 @@ fn assign(spans: &mut Vec<TextSpan>, start: usize, end: usize, style: Option<Spa
 /// they replace, or when they replace none (typing) of the character before them, as a word
 /// processor does, so typing at the end of a bold word continues it and typing at the start of
 /// one does not.
-pub fn edit_text(text: &mut String, spans: &mut Vec<TextSpan>, start: usize, end: usize, with: &str) {
+///
+/// `paragraphs`, the looks of whole lines, move with their lines
+/// ([`crate::paragraphs`]).
+pub fn edit_text(
+    text: &mut String,
+    spans: &mut Vec<TextSpan>,
+    paragraphs: &mut Vec<crate::ParagraphStyle>,
+    start: usize,
+    end: usize,
+    with: &str,
+) {
     let length = text.chars().count();
     let (start, end) = (start.min(length), end.min(length).max(start.min(length)));
+    crate::paragraphs::edit(paragraphs, text, start, end, with);
     let byte = |at: usize| text.char_indices().nth(at).map_or(text.len(), |(i, _)| i);
     let (from, to) = (byte(start), byte(end));
     text.replace_range(from..to, with);
@@ -484,7 +495,7 @@ mod tests {
     #[test]
     fn typing_before_a_span_moves_it_and_does_not_join_it() {
         let (mut text, mut spans) = words();
-        edit_text(&mut text, &mut spans, 0, 0, "ab ");
+        edit_text(&mut text, &mut spans, &mut Vec::new(), 0, 0, "ab ");
         assert_eq!(text, "ab one two three");
         assert_eq!(spans, vec![span(7, 10, bold())]);
     }
@@ -492,7 +503,7 @@ mod tests {
     #[test]
     fn typing_at_the_start_of_a_span_stays_outside_it() {
         let (mut text, mut spans) = words();
-        edit_text(&mut text, &mut spans, 4, 4, "X");
+        edit_text(&mut text, &mut spans, &mut Vec::new(), 4, 4, "X");
         assert_eq!(text, "one Xtwo three");
         assert_eq!(spans, vec![span(5, 8, bold())]);
     }
@@ -500,7 +511,7 @@ mod tests {
     #[test]
     fn typing_inside_a_span_grows_it() {
         let (mut text, mut spans) = words();
-        edit_text(&mut text, &mut spans, 5, 5, "--");
+        edit_text(&mut text, &mut spans, &mut Vec::new(), 5, 5, "--");
         assert_eq!(text, "one t--wo three");
         assert_eq!(spans, vec![span(4, 9, bold())]);
     }
@@ -508,7 +519,7 @@ mod tests {
     #[test]
     fn typing_at_the_end_of_a_span_continues_it() {
         let (mut text, mut spans) = words();
-        edit_text(&mut text, &mut spans, 7, 7, "s");
+        edit_text(&mut text, &mut spans, &mut Vec::new(), 7, 7, "s");
         assert_eq!(text, "one twos three");
         assert_eq!(spans, vec![span(4, 8, bold())]);
     }
@@ -516,7 +527,7 @@ mod tests {
     #[test]
     fn typing_after_a_span_and_a_space_is_plain() {
         let (mut text, mut spans) = words();
-        edit_text(&mut text, &mut spans, 8, 8, "very ");
+        edit_text(&mut text, &mut spans, &mut Vec::new(), 8, 8, "very ");
         assert_eq!(text, "one two very three");
         assert_eq!(spans, vec![span(4, 7, bold())]);
     }
@@ -526,7 +537,7 @@ mod tests {
         let mut text = "aaa bbb ccc ddd".to_owned();
         let mut spans = vec![span(0, 3, bold()), span(8, 11, italic())];
         // From the middle of the first span to the middle of the second.
-        edit_text(&mut text, &mut spans, 1, 9, "");
+        edit_text(&mut text, &mut spans, &mut Vec::new(), 1, 9, "");
         assert_eq!(text, "acc ddd");
         assert_eq!(spans, vec![span(0, 1, bold()), span(1, 3, italic())]);
     }
@@ -534,7 +545,7 @@ mod tests {
     #[test]
     fn deleting_a_whole_span_removes_it() {
         let (mut text, mut spans) = words();
-        edit_text(&mut text, &mut spans, 3, 8, "");
+        edit_text(&mut text, &mut spans, &mut Vec::new(), 3, 8, "");
         assert_eq!(text, "onethree");
         assert!(spans.is_empty());
     }
@@ -542,12 +553,12 @@ mod tests {
     #[test]
     fn replacing_everything_leaves_the_look_of_the_first_replaced_letter() {
         let (mut text, mut spans) = words();
-        edit_text(&mut text, &mut spans, 0, 13, "fresh");
+        edit_text(&mut text, &mut spans, &mut Vec::new(), 0, 13, "fresh");
         assert_eq!(text, "fresh");
         assert!(spans.is_empty(), "the first letter had no span");
         let mut text = "bold start".to_owned();
         let mut spans = vec![span(0, 4, bold())];
-        edit_text(&mut text, &mut spans, 0, 10, "new words");
+        edit_text(&mut text, &mut spans, &mut Vec::new(), 0, 10, "new words");
         assert_eq!(spans, vec![span(0, 9, bold())]);
     }
 
@@ -556,15 +567,15 @@ mod tests {
         // A Cyrillic word (2 bytes a letter), an emoji (4 bytes, 2 UTF-16 units) and a plain word.
         let mut text = "мир \u{1F600} end".to_owned();
         let mut spans = vec![span(4, 5, bold()), span(6, 9, italic())];
-        edit_text(&mut text, &mut spans, 3, 3, "!");
+        edit_text(&mut text, &mut spans, &mut Vec::new(), 3, 3, "!");
         assert_eq!(text, "мир! \u{1F600} end");
         assert_eq!(spans, vec![span(5, 6, bold()), span(7, 10, italic())]);
         // Taking the emoji out takes its span with it, and the next one moves by one.
-        edit_text(&mut text, &mut spans, 5, 6, "");
+        edit_text(&mut text, &mut spans, &mut Vec::new(), 5, 6, "");
         assert_eq!(text, "мир!  end");
         assert_eq!(spans, vec![span(6, 9, italic())]);
         // Offsets past the end are the end: typing there continues the last word's look.
-        edit_text(&mut text, &mut spans, 99, 200, "?");
+        edit_text(&mut text, &mut spans, &mut Vec::new(), 99, 200, "?");
         assert!(text.ends_with("end?"));
         assert_eq!(spans, vec![span(6, 10, italic())]);
     }

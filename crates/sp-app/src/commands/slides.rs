@@ -745,12 +745,17 @@ fn build(desk: &impl Desk, at: usize, song: &Arc<Presentation>, edit: &Edit) -> 
                 };
                 let Some(which) = which else { continue };
                 touched.push(*index);
-                let ObjectKind::Text { text, style, spans } = &mut changed.objects[which].kind else {
+                let ObjectKind::Text { text, style, spans, paragraphs } = &mut changed.objects[which].kind else {
                     return Err(format!("Object {} has no words to style.", which + 1));
                 };
                 said = match chars {
                     Some((from, to)) => style_words(text.chars().count(), spans, *from, *to, settings)?,
-                    None => apply_settings(style, settings)?,
+                    None => {
+                        let before = style.clone();
+                        let said = apply_settings(style, settings)?;
+                        sp_model::paragraphs::follow_box(paragraphs, &before, style);
+                        said
+                    }
                 };
                 name = object_name(&changed.objects[which]);
                 changed_song = changed_song.with_slide(*index, changed).ok_or("No such slide.")?;

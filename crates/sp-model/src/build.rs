@@ -184,9 +184,11 @@ impl Slide {
 }
 
 /// How many paragraphs a text object built paragraph by paragraph has: one more than its line
-/// breaks. `None` for an object that isn't text.
+/// breaks, but for lines that go on with the paragraph above them. `None` for an object that isn't
+/// text.
 fn paragraphs(object: &Object) -> Option<usize> {
-    object.as_text().map(|text| text.trim_end().matches('\n').count() + 1)
+    let last = object.as_text()?.trim_end().matches('\n').count();
+    Some(crate::paragraphs::paragraph_of(object.paragraphs(), last) + 1)
 }
 
 /// How many clicks an object's build in takes: one, or one for each paragraph.
@@ -269,6 +271,13 @@ mod tests {
         assert_eq!((at(1).hidden, at(1).shown_paragraphs), (false, Some(1)));
         assert_eq!(at(2).shown_paragraphs, Some(2));
         assert_eq!((at(3).hidden, at(3).shown_paragraphs), (false, None), "all three: shown whole");
+        // A line that goes on with the paragraph above it comes in with that one.
+        let mut on = slide.clone();
+        if let crate::ObjectKind::Text { paragraphs, .. } = &mut on.objects[0].kind {
+            *paragraphs = vec![crate::ParagraphStyle::default(); 3];
+            paragraphs[1].continued = true;
+        }
+        assert_eq!(on.click_steps().len(), 2);
         // With the slide: one paragraph each turn of its time.
         let mut timed = Object::text(Role::primary(), "One\nTwo");
         timed.build_in = Some(Build { seconds: 1.0, by_paragraph: true, ..Build::of(BuildEffect::Dissolve) });

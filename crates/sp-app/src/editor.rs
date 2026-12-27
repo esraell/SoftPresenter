@@ -541,11 +541,12 @@ pub fn settle_boxes(template: &sp_model::ThemeTemplate, before: &Slide, slide: &
             Some(_) => {}
         }
         if object.role.is_none()
-            && let ObjectKind::Text { text, style, spans } = &mut object.kind
+            && let ObjectKind::Text { text, style, spans, paragraphs } = &mut object.kind
         {
             if look_of.is_some() && is_sample_words(text) {
                 text.clear();
                 spans.clear();
+                paragraphs.clear();
             }
             if let Some(look) = template.text_style(look_of.as_ref(), style) {
                 *style = TextStyle::all(&look);
@@ -635,8 +636,8 @@ pub struct EditDraft {
     /// The caret among the words being typed, and the end the selection began at
     /// (`typing_range` is its two ends in order, for the inspector).
     pub typing_caret: crate::type_on_slide::Caret,
-    /// The words and spans of the box when typing in it began, for Escape.
-    pub typing_backup: Option<(String, Vec<sp_model::TextSpan>)>,
+    /// The words of the box when typing in it began, with their looks and their lines', for Escape.
+    pub typing_backup: Option<KeptWords>,
     pub drag: Option<Drag>,
     undo: Vec<Slide>,
     redo: Vec<Slide>,
@@ -696,6 +697,13 @@ pub fn apply_to_whole_box(
         look.fill = target.fill;
         clear(spans, length, |s| s.fill = None);
     }
+}
+
+/// The words of a box, with their looks and their lines'.
+pub type KeptWords = (String, Vec<sp_model::TextSpan>, Vec<sp_model::ParagraphStyle>);
+
+pub fn kept_words(object: &Object) -> KeptWords {
+    (object.as_text().unwrap_or_default().to_owned(), object.spans().to_vec(), object.paragraphs().to_vec())
 }
 
 /// A change made to the whole box: the settings it changed are no longer set word by word, so
@@ -988,10 +996,10 @@ impl EditDraft {
         if let Some(id) = typing {
             let words = |slide: &Slide| {
                 let object = slide.objects.iter().find(|object| object.id == id);
-                object.map(|object| (object.as_text().unwrap_or_default().to_owned(), object.spans().to_vec()))
+                object.map(kept_words)
             };
             let (now, before) = (words(&self.slide), words(&was.slide));
-            let same = now.as_ref().map(|(text, _)| text) == before.as_ref().map(|(text, _)| text);
+            let same = now.as_ref().map(|(text, ..)| text) == before.as_ref().map(|(text, ..)| text);
             self.typing = Some(id);
             self.typing_started = was.typing_started;
             self.typing_refocus = was.typing_refocus;
@@ -1160,6 +1168,7 @@ impl EditDraft {
                 text: if self.layered { String::new() } else { sample_words().to_owned() },
                 style: TextStyle::default(),
                 spans: Vec::new(),
+                paragraphs: Vec::new(),
             },
         };
         self.selected = Some(object.id);
@@ -1606,7 +1615,7 @@ impl EditDraft {
             // The look it has with no settings of its own: its box's, or for words with no
             // box to wait for (a template's fixed text) the plain look they are drawn with.
             let Some(base) = template.text_style(object.role.as_ref(), &TextStyle::default()) else { continue };
-            let ObjectKind::Text { text, style, spans } = &mut object.kind else { continue };
+            let ObjectKind::Text { text, style, spans, paragraphs } = &mut object.kind else { continue };
             let before_spans = spans.clone();
             let box_look = style.over(&base);
             let mut look = box_look.clone();
@@ -1635,6 +1644,7 @@ impl EditDraft {
             }
             let own = TextStyle::between(&base, &look);
             if own != *style || *spans != before_spans {
+                sp_model::paragraphs::follow_box(paragraphs, style, &own);
                 *style = own;
                 changed = true;
             }
@@ -3382,14 +3392,22 @@ mod tests {
         let first = d.slide.clone();
         for (i, now) in [10.0, 10.3, 10.6, 10.9].into_iter().enumerate() {
             let before = d.slide.clone();
-            d.slide.objects[0].kind =
-                ObjectKind::Text { text: "a".repeat(i + 1), style: TextStyle::default(), spans: Vec::new() };
+            d.slide.objects[0].kind = ObjectKind::Text {
+                text: "a".repeat(i + 1),
+                style: TextStyle::default(),
+                spans: Vec::new(),
+                paragraphs: Vec::new(),
+            };
             d.record_run(before, now);
         }
         // A pause, then more typing: a second step.
         let before = d.slide.clone();
-        d.slide.objects[0].kind =
-            ObjectKind::Text { text: "later".to_owned(), style: TextStyle::default(), spans: Vec::new() };
+        d.slide.objects[0].kind = ObjectKind::Text {
+            text: "later".to_owned(),
+            style: TextStyle::default(),
+            spans: Vec::new(),
+            paragraphs: Vec::new(),
+        };
         d.record_run(before, 13.0);
         assert!(d.undo());
         assert_eq!(d.slide.objects[0].as_text(), Some("aaaa"));
@@ -3410,7 +3428,7 @@ mod tests {
         was.selected = Some(id);
         was.typing_caret = crate::type_on_slide::Caret { anchor: 1, focus: 3, ..Default::default() };
         was.typing_range = Some((1, 3));
-        was.typing_backup = Some(("Before".to_owned(), Vec::new()));
+        was.typing_backup = Some(("Before".to_owned(), Vec::new(), Vec::new()));
         let again = |was: &EditDraft, change: &dyn Fn(&mut Slide)| {
             let mut now = draft();
             now.slide = was.slide.clone();
@@ -3421,7 +3439,7 @@ mod tests {
         let now = again(&was, &|slide| slide.objects.last_mut().expect("the bar").opacity = 0.5);
         assert_eq!((now.typing, now.selected, now.typing_range), (Some(id), Some(id), Some((1, 3))));
         assert_eq!((now.typing_caret.anchor, now.typing_caret.focus), (1, 3));
-        assert_eq!(now.typing_backup, Some(("Before".to_owned(), Vec::new())), "Escape as before");
+        assert_eq!(now.typing_backup, Some(("Before".to_owned(), Vec::new(), Vec::new())), "Escape as before");
         assert_eq!(now.slide.objects.last().expect("the bar").opacity, 0.5);
         // Its own words changed by the command: Escape goes back to those, not to older ones.
         let now = again(&was, &|slide| {
@@ -3429,7 +3447,7 @@ mod tests {
                 "New".clone_into(text);
             }
         });
-        assert_eq!((now.typing, now.typing_backup), (Some(id), Some(("New".to_owned(), Vec::new()))));
+        assert_eq!((now.typing, now.typing_backup), (Some(id), Some(("New".to_owned(), Vec::new(), Vec::new()))));
         // Only picked, nothing typed: still picked, so Escape lets go of it and doesn't clear.
         let typing = was.typing.take();
         was.also = vec![other.id];

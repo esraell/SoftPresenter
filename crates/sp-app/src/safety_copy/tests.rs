@@ -1122,6 +1122,9 @@ fn all_filled() -> Vec<(&'static str, Value)> {
             "value_links": {"fill": {"value": "fund.raised", "out_of": "fund.goal"}}},
         {"id": id(3), "name": "Phone", "kind": "mirror", "sound": true},
         {"id": id(4), "name": "Camera", "kind": "ndi", "source": "PC (Camera)", "sound": true},
+        {"id": id(6), "name": "Points", "kind": "text", "text": "Hope\nin him\nПесня", "style": {"align": "left"},
+            "paragraphs": [{"list": "bullets", "indent": 40.0, "hang": 40.0}, {"continued": true},
+                {"align": "right", "before": 12.0}]},
     ]))
     .unwrap();
     let mut slide = sp_model::Slide::new(objects.clone());
@@ -1327,6 +1330,35 @@ fn what_was_cleared_in_the_older_version_stays_cleared() {
     let (said, log) = at_start(&library, "1.1.0", Some("1.0.2"), NOW + 2 * DAY, &free);
     assert_eq!(said, [Said::BroughtBack], "{log:?}");
     assert_eq!(value(&library, SONG), expected, "the links and the round picture only");
+}
+
+/// The looks of single lines come back to the words they were given to, and to no others: not where
+/// the older version changed the words, took a line out or put one in, or changed the box's look.
+#[test]
+fn looks_of_lines_never_come_back_to_other_lines() {
+    let library = library("lines");
+    let song = all_filled().swap_remove(0).1;
+    let points = format!("{SLIDE}/objects/4");
+    let came_back = |change: &dyn Fn(&mut Value)| {
+        put(&library, SONG, &song.to_string());
+        went(&library, "1.2.0", "1.1.0", NOW);
+        let mut older = song.clone();
+        let object = older.pointer_mut(&points).unwrap();
+        assert!(object.as_object_mut().unwrap().remove("paragraphs").is_some());
+        change(object);
+        let words = object["text"].clone();
+        put(&library, SONG, &older.to_string());
+        at_start(&library, "1.2.0", Some("1.1.0"), NOW + DAY, &free);
+        let object = value(&library, SONG).pointer(&points).unwrap().clone();
+        assert_eq!(object["text"], words, "every word as it was left");
+        serde_json::from_value::<sp_model::Object>(object).unwrap().paragraphs().len()
+    };
+    assert_eq!(came_back(&|_| {}), 3);
+    assert_eq!(came_back(&|object| object["name"] = json!("Three points")), 3);
+    for words in ["Hope\nПесня", "Hope\nin him\nand\nПесня", "Песня\nHope\nin him"] {
+        assert_eq!(came_back(&|object| object["text"] = json!(words)), 0, "{words}");
+    }
+    assert_eq!(came_back(&|object| object["style"] = json!({"align": "center"})), 0);
 }
 
 /// An outline comes back with the colour written beside it, but not over a colour or another shape

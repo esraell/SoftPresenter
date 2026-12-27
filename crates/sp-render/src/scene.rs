@@ -839,7 +839,7 @@ fn song_words_box<'a>(
     at: usize,
     object: &'a Object,
 ) -> Option<crate::fonts::WordsBox<'a>> {
-    let ObjectKind::Text { text, style, spans } = &object.kind else { return None };
+    let ObjectKind::Text { text, style, spans, .. } = &object.kind else { return None };
     let straight = object.rotation == 0.0 && !object.flip_h && !object.flip_v;
     if object.hidden || !straight || !object.holds_song_words() {
         return None;
@@ -3005,7 +3005,7 @@ pub fn measure_words(
     }
     let plan = slide.end_mark.map(|floor| end_mark_plan(fonts, slide, template, &theme.end_look, floor, 0.0));
     slide.objects.iter().enumerate().filter(|(_, object)| !object.hidden).any(|(at, object)| {
-        let ObjectKind::Text { text, style, spans } = &object.kind else { return false };
+        let ObjectKind::Text { text, style, spans, .. } = &object.kind else { return false };
         let look = if object.is_linked_text() {
             template.object_text_base(object).map(|base| style.over(&base))
         } else {
@@ -3109,7 +3109,7 @@ pub(crate) fn place_object_words(
     let shown = template.shown(slide);
     let slide: &Slide = &shown;
     let (at, object) = slide.objects.iter().enumerate().find(|(_, object)| object.id == id)?;
-    let ObjectKind::Text { text, style, spans } = &object.kind else { return None };
+    let ObjectKind::Text { text, style, spans, .. } = &object.kind else { return None };
     let look = template.text_style(object.role.as_ref(), style)?;
     let rect = object.frame.unwrap_or_else(|| template.place_for(object.role.as_ref()));
     let rect = if look.scaling == Scaling::ContainerUpOrDown {

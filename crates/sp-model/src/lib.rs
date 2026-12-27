@@ -17,6 +17,7 @@ mod marked_set;
 mod marked_song;
 mod names;
 mod outline;
+pub mod paragraphs;
 mod pro_file;
 mod reading;
 mod reason;
@@ -90,6 +91,7 @@ pub mod songbook_examples {
     /// One exported songbook, "Zpěvník pro zkoušku", 7 songs.
     pub const SONGBOOK: &[u8] = include_bytes!("../tests/songbooks/songbook.sps");
 }
+pub use paragraphs::{MOST_PARAGRAPHS, ParagraphStyle};
 #[cfg(any(test, feature = "test-documents"))]
 #[doc(hidden)]
 pub use song_database::example as song_database_example;

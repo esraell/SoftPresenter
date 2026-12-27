@@ -428,7 +428,10 @@ impl Object {
         // The box with no words, and the look all its words have over the box's.
         let bare = |object: &Object| {
             let mut bare = Object { id: other.id, name: String::new(), ..object.clone() };
-            let ObjectKind::Text { text, spans, .. } = &mut bare.kind else { return None };
+            let ObjectKind::Text { text, spans, paragraphs, .. } = &mut bare.kind else { return None };
+            if !paragraphs.is_empty() {
+                return None;
+            }
             let over = match spans.as_slice() {
                 [] => None,
                 [all] if all.start == 0 && all.end >= text.chars().count() => Some(all.style.clone()),

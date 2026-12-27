@@ -441,7 +441,7 @@ fn with_path(fill: Fill, rels: &Rels) -> Fill {
 /// About how much smaller words have to be to fit their box, for when no more can be laid out: each
 /// letter is taken to be as wide as wide ones are.
 fn guessed_share(object: &Object) -> f32 {
-    let (Some(frame), ObjectKind::Text { text, style, spans }) = (object.frame, &object.kind) else { return 1.0 };
+    let (Some(frame), ObjectKind::Text { text, style, spans, .. }) = (object.frame, &object.kind) else { return 1.0 };
     let [left, top, right, bottom] = style.margins.unwrap_or_default();
     let (w, h) = (frame.w - left - right, frame.h - top - bottom);
     let sizes = spans.iter().filter_map(|span| span.style.size).chain(style.size);
@@ -471,7 +471,8 @@ fn guessed_share(object: &Object) -> f32 {
 
 /// Makes the words of a text object smaller, all of them by the same share.
 fn make_smaller(object: &mut Object, share: f32) {
-    let ObjectKind::Text { style, spans, .. } = &mut object.kind else { return };
+    let ObjectKind::Text { style, spans, paragraphs, .. } = &mut object.kind else { return };
+    sp_model::paragraphs::scale(paragraphs, share);
     let sizes = [&mut style.size, &mut style.letter_spacing, &mut style.paragraph_spacing];
     let own = spans.iter_mut().map(|span| &mut span.style.size);
     sizes.into_iter().chain(own).flatten().for_each(|size| *size *= share);
@@ -559,7 +560,7 @@ impl<'p> Reader<'p> {
     /// Leaves out the empty lines above and below words that are made smaller to fit their box, when
     /// they don't all fit it at about their size: the lines would take room from the words.
     pub(super) fn leave_out_lines_that_only_shrink(&self, object: &mut Object) {
-        let ObjectKind::Text { text, spans, style } = &object.kind else { return };
+        let ObjectKind::Text { text, spans, style, .. } = &object.kind else { return };
         if style.scaling != Some(Scaling::TextDown) {
             return;
         }

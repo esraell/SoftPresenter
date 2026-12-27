@@ -365,7 +365,8 @@ Settings for object set and object add (key=value):
             box_shadow=on|off   box_shadow_color=   box_shadow_opacity=0-100
             box_shadow_angle=0-360   box_shadow_offset=0-200   box_shadow_blur=0-200
             name=NAME   hidden=on|off   locked=on|off
-  text      text=WORDS (\\n starts a new line), and every slide style key (sp slide style keys)
+  text      text=WORDS (\\n starts a new line; words that stay keep their looks), and every
+            slide style key (sp slide style keys)
   shape     shape=rectangle|rounded_rect|ellipse|triangle|right_triangle|rhombus|polygon|star|
             double_arrow|arrow   corners=0-100 (a rectangle's)
   media     fit=fit|fill|stretch
@@ -431,7 +432,7 @@ pub fn set_link(
         LinkPlace::StageItem(item) => Some(item),
         _ => None,
     };
-    let ObjectKind::Text { text, spans, .. } = &mut object.kind else {
+    let ObjectKind::Text { text, spans, paragraphs, .. } = &mut object.kind else {
         return Err("Only a text box shows linked text.".to_owned());
     };
     let mut said = Vec::new();
@@ -466,7 +467,7 @@ pub fn set_link(
                     Some(crate::inspector::link_taken(object.link, offered[at].0))
                 };
                 if link != object.link {
-                    crate::inspector::relink(text, spans, &mut object.link, link, item.is_some());
+                    crate::inspector::relink(text, spans, paragraphs, &mut object.link, link, item.is_some());
                 }
                 said.push(match object.link {
                     Some(_) => format!("shows {}", offered_name(choices, object.link)),
@@ -946,9 +947,9 @@ pub fn set(object: &mut Object, place: SlideRect, settings: &[String]) -> Result
                 object.locked = on_off(&key, value)?;
                 said.push((if object.locked { "locked" } else { "unlocked" }).to_owned());
             }
-            ("text" | "words", ObjectKind::Text { text, spans, .. }) if object.link.is_none() => {
+            ("text" | "words", ObjectKind::Text { .. }) if object.link.is_none() => {
                 let words = value.replace("\\n", "\n");
-                sp_model::edit_text(text, spans, 0, usize::MAX, &words);
+                object.set_text(&words);
                 said.push(format!("says \"{}\"", words.replace('\n', " / ")));
             }
             ("shape", ObjectKind::Shape { shape, .. }) => {

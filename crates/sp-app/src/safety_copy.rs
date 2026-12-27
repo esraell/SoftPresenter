@@ -1150,7 +1150,7 @@ enum Holder {
 /// `mirror.json`): an older version drops it only as AirPlay's settings are changed there, and off
 /// is then somebody's choice, which stays; that file never goes back. And a video's `fit_by_shape`,
 /// which 1.0.2 added and 1.0.1 drops: `media-scaling.json` keeps what it says (`media.rs`).
-static ADDED: [Added; 24] = [
+static ADDED: [Added; 25] = [
     Added { version: "1.1.0-0", of: Holder::Object, field: "value_links" },
     Added { version: "1.1.0-0", of: Holder::ObjectOf("image"), field: "mask" },
     Added { version: "1.1.0-0", of: Holder::ObjectOf("image"), field: "corner" },
@@ -1164,6 +1164,7 @@ static ADDED: [Added; 24] = [
     Added { version: "1.1.0-0", of: Holder::Preferences, field: "packs_part_in" },
     Added { version: "1.1.0-0", of: Holder::Preferences, field: "pack_folder" },
     Added { version: "1.2.0-0", of: Holder::Object, field: "outline" },
+    Added { version: "1.2.0-0", of: Holder::ObjectOf("text"), field: "paragraphs" },
     Added { version: "1.2.0-0", of: Holder::Preferences, field: "slow_screens_closed" },
     Added { version: "1.2.0-0", of: Holder::Screen, field: "last_row" },
     Added { version: "1.2.0-0", of: Holder::Screen, field: "seen" },
@@ -1202,6 +1203,10 @@ impl Added {
                 list == "objects" && ["kind", "shape", "corner"].into_iter().all(same)
             }
             Holder::Object => list == "objects" && same("kind"),
+            // (The looks of single lines are for the words they were given to, and for the box's look.)
+            Holder::ObjectOf("text") if self.field == "paragraphs" => {
+                list == "objects" && ["kind", "text", "style"].into_iter().all(same)
+            }
             Holder::ObjectOf(kind) => {
                 list == "objects" && same("kind") && was.get("kind").and_then(Value::as_str) == Some(kind)
             }

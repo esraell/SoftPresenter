@@ -687,7 +687,12 @@ fn measuring_words_ends_and_rows_then_stay_as_the_file_has_them() {
     assert!(reader.may_measure(&long));
     assert!(!reader.may_measure(&long));
     let mut object = Object::shape(Shape::Rectangle);
-    object.kind = ObjectKind::Text { text: "Word".to_owned(), style: TextStyle::default(), spans: Vec::new() };
+    object.kind = ObjectKind::Text {
+        text: "Word".to_owned(),
+        style: TextStyle::default(),
+        spans: Vec::new(),
+        paragraphs: Vec::new(),
+    };
     assert!(reader.measured(&object, Scaling::None, |_, _| ()).is_none());
     assert!(reader.tables.measure.borrow().is_none(), "no typefaces are looked for");
 }

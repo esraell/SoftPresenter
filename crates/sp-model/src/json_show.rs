@@ -851,6 +851,7 @@ fn words_in_place(words: String, item: &Value, size: [f64; 2]) -> Object {
             text: words,
             style: TextStyle { size: own, ..TextStyle::default() },
             spans: Vec::new(),
+            paragraphs: Vec::new(),
         },
         ..Object::text(Role::primary(), "")
     }

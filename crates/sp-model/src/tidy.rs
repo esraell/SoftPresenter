@@ -604,7 +604,10 @@ fn tidy_slide(mut slide: Slide, chars: &mut CharFixes) -> (Vec<Slide>, Outcome) 
     if translations.len() > 1 {
         return (vec![slide], Outcome::Whole(WholeWhy::Boxes));
     }
-    let styled = primaries.iter().chain(&translations).any(|&at| !slide.objects[at].spans().is_empty());
+    let styled = primaries
+        .iter()
+        .chain(&translations)
+        .any(|&at| !slide.objects[at].spans().is_empty() || !slide.objects[at].paragraphs().is_empty());
     if styled {
         return (vec![slide], Outcome::Whole(WholeWhy::Styled));
     }

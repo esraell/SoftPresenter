@@ -240,6 +240,7 @@ pub(crate) fn link_taken(link: Option<sp_model::TextLink>, option: sp_model::Tex
 pub(crate) fn relink(
     text: &mut String,
     spans: &mut Vec<sp_model::TextSpan>,
+    paragraphs: &mut Vec<sp_model::ParagraphStyle>,
     linked: &mut Option<sp_model::TextLink>,
     link: Option<sp_model::TextLink>,
     item: bool,
@@ -249,13 +250,16 @@ pub(crate) fn relink(
     match link {
         Some(_) if item => {}
         Some(chosen) if placeholder => {
-            sp_model::edit_text(text, spans, 0, usize::MAX, &crate::links::placeholder(chosen));
+            sp_model::edit_text(text, spans, paragraphs, 0, usize::MAX, &crate::links::placeholder(chosen));
         }
-        None if placeholder => sp_model::edit_text(text, spans, 0, usize::MAX, crate::editor::sample_words()),
+        None if placeholder => {
+            sp_model::edit_text(text, spans, paragraphs, 0, usize::MAX, crate::editor::sample_words())
+        }
         _ => {}
     }
     if link.is_some() {
         spans.clear();
+        paragraphs.clear();
     }
     *linked = link;
 }
@@ -3234,7 +3238,7 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
     }
     let column = caption_column(ui, &captions);
 
-    let ObjectKind::Text { text, style, spans } = &mut object.kind else { return };
+    let ObjectKind::Text { text, style, spans, paragraphs } = &mut object.kind else { return };
     let picked = words_selected.filter(|(id, ..)| *id == object_id);
     // What the rows below change: the words picked, or the whole box.
     match picked {
@@ -3276,6 +3280,7 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
     }
     if wanted != shown || recoloured {
         let length = text.chars().count();
+        let before = style.clone();
         match picked {
             Some((_, from, to)) => {
                 sp_model::restyle_range(spans, from, to, length, &box_look, |look| {
@@ -3304,6 +3309,7 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
                 *style = TextStyle::between(&base, &whole);
             }
         }
+        sp_model::paragraphs::follow_box(paragraphs, &before, style);
         // A switch or a choice is a step of its own; dragging a size or a colour is one run.
         inspector.new_step = wanted.weight != shown.weight
             || wanted.italic != shown.italic
@@ -3364,7 +3370,7 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
             None => shows_menu(ui, room, &mut link, &timers),
         });
         if link != object.link {
-            relink(text, spans, &mut object.link, link, item.is_some());
+            relink(text, spans, paragraphs, &mut object.link, link, item.is_some());
             // A new link is an undo step of its own, as a new look is.
             inspector.new_step = true;
         }
@@ -6564,7 +6570,7 @@ mod tests {
     fn text_colour(state: &HomeState, theme: &Theme) -> Rgba {
         let draft = state.editing.as_ref().expect("editing");
         let object = draft.selected_object().expect("a box picked");
-        let ObjectKind::Text { text, style, spans } = &object.kind else { panic!("text") };
+        let ObjectKind::Text { text, style, spans, .. } = &object.kind else { panic!("text") };
         let base =
             theme.template_for(&draft.slide).and_then(|t| t.text_style(object.role.as_ref(), &TextStyle::default()));
         let box_look = style.over(&base.expect("a theme look"));

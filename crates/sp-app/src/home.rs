@@ -7435,11 +7435,12 @@ fn edit_view(
                     // The words and their looks go back as they were when typing began, as
                     // Undo would put them (the one place the words are set whole).
                     let object = draft.typing.and_then(|id| draft.slide.objects.iter_mut().find(|o| o.id == id));
-                    if let (Some((words, saved)), Some(sp_model::ObjectKind::Text { text, spans, .. })) =
-                        (draft.typing_backup.take(), object.map(|object| &mut object.kind))
+                    if let (
+                        Some((words, saved, lines)),
+                        Some(sp_model::ObjectKind::Text { text, spans, paragraphs, .. }),
+                    ) = (draft.typing_backup.take(), object.map(|object| &mut object.kind))
                     {
-                        *text = words;
-                        *spans = saved;
+                        (*text, *spans, *paragraphs) = (words, saved, lines);
                     }
                     draft.typing = None;
                 }

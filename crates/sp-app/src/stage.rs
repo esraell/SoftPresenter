@@ -411,14 +411,14 @@ pub fn with_slide(layout: &ThemeTemplate, slide: &Slide) -> ThemeTemplate {
         link_item(&mut kept);
         kept.shown_paragraphs = None;
         let item = item_of(object);
-        if let ObjectKind::Text { text, style, spans } = &mut kept.kind {
+        if let ObjectKind::Text { text, style, spans, paragraphs } = &mut kept.kind {
             let role = object.role.clone().unwrap_or_else(Role::primary);
             let rect = object.frame.unwrap_or(SlideRect { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 });
             let min_size = layout.style_for(&role).map_or(30.0, |style| style.min_size);
             let look = style.over(&editor_box(role.clone(), rect, min_size));
             *style = TextStyle::all(&look);
             if let Some(item) = item {
-                sp_model::edit_text(text, spans, 0, usize::MAX, "");
+                sp_model::edit_text(text, spans, paragraphs, 0, usize::MAX, "");
                 if !boxes.iter().any(|have| have.role.0 == item) {
                     let mut mirror = layout
                         .style_for(&role)

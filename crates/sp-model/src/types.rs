@@ -77,6 +77,11 @@ pub enum ObjectKind {
         style: TextStyle,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         spans: Vec<crate::TextSpan>,
+        /// What single lines have over the box's look: one for each line, or none at all
+        /// ([`crate::paragraphs`]). Read them with [`Object::paragraphs`]. A version from before them
+        /// leaves them out, and shows every line as the box has it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        paragraphs: Vec<crate::ParagraphStyle>,
     },
     /// A drawn shape filling the object's place, in the object's fill colour.
     Shape {
@@ -172,6 +177,8 @@ enum ObjectKindIn {
         style: TextStyle,
         #[serde(default, deserialize_with = "crate::TextSpan::lenient")]
         spans: Vec<crate::TextSpan>,
+        #[serde(default, deserialize_with = "crate::paragraphs::lenient")]
+        paragraphs: Vec<crate::ParagraphStyle>,
     },
     Shape {
         shape: Shape,
@@ -221,10 +228,11 @@ enum ObjectKindIn {
 impl From<ObjectKindIn> for ObjectKind {
     fn from(read: ObjectKindIn) -> ObjectKind {
         match read {
-            ObjectKindIn::Text { text, style, spans } => {
+            ObjectKindIn::Text { text, style, spans, paragraphs } => {
                 let spans =
                     if spans.is_empty() { spans } else { crate::TextSpan::normalize(spans, text.chars().count()) };
-                ObjectKind::Text { text, style, spans }
+                let paragraphs = crate::paragraphs::normalize(paragraphs, &text);
+                ObjectKind::Text { text, style, spans, paragraphs }
             }
             // Only a rounded rectangle has a corner of its own, a number within its range.
             ObjectKindIn::Shape { shape, corner } => ObjectKind::Shape {
@@ -878,7 +886,12 @@ impl Object {
             shows: StageShows::default(),
             gradient: None,
             shown_paragraphs: None,
-            kind: ObjectKind::Text { text: text.into(), style: TextStyle::default(), spans: Vec::new() },
+            kind: ObjectKind::Text {
+                text: text.into(),
+                style: TextStyle::default(),
+                spans: Vec::new(),
+                paragraphs: Vec::new(),
+            },
         }
     }
 
@@ -1022,11 +1035,19 @@ impl Object {
         }
     }
 
+    /// What a text object's single lines have over the box's look: one for each line, or none.
+    pub fn paragraphs(&self) -> &[crate::ParagraphStyle] {
+        match &self.kind {
+            ObjectKind::Text { text, paragraphs, .. } => crate::paragraphs::sound(paragraphs, text),
+            _ => &[],
+        }
+    }
+
     /// Replaces the characters from `start` to `end` of a text object's words with `with`,
     /// moving its spans to follow ([`crate::edit_text`]). Does nothing to other objects.
     pub fn replace_text(&mut self, start: usize, end: usize, with: &str) {
-        if let ObjectKind::Text { text, spans, .. } = &mut self.kind {
-            crate::edit_text(text, spans, start, end, with);
+        if let ObjectKind::Text { text, spans, paragraphs, .. } = &mut self.kind {
+            crate::edit_text(text, spans, paragraphs, start, end, with);
         }
     }
 
@@ -1035,17 +1056,21 @@ impl Object {
     /// stay stay with them. Every writer of a text object's words that has
     /// the whole new text, not an edit, comes here. Does nothing to other objects.
     pub fn set_text(&mut self, new: &str) {
-        let ObjectKind::Text { text, spans, .. } = &mut self.kind else { return };
-        if spans.is_empty() {
+        let ObjectKind::Text { text, spans, paragraphs, .. } = &mut self.kind else { return };
+        // Lines keep their looks where there are as many as before, and are found again otherwise.
+        let same_lines = paragraphs.is_empty() || text.matches('\n').count() == new.matches('\n').count();
+        if spans.is_empty() && same_lines {
             if text != new {
                 new.clone_into(text);
             }
-        } else if text.chars().count() == new.chars().count() {
+        } else if same_lines && text.chars().count() == new.chars().count() {
             // Letters swapped for letters (capitals, a corrected word): each stays as styled as
             // it was.
             new.clone_into(text);
         } else if let Some((start, end, with)) = crate::smallest_edit(text, new) {
-            crate::edit_text(text, spans, start, end, with);
+            let (start, end) =
+                if with.is_empty() { crate::paragraphs::whole_lines(text, start, end) } else { (start, end) };
+            crate::edit_text(text, spans, paragraphs, start, end, with);
         }
     }
 
@@ -1333,9 +1358,12 @@ impl Slide {
             .iter()
             .map(|object| {
                 let kind = match &object.kind {
-                    ObjectKind::Text { style, .. } => {
-                        ObjectKind::Text { text: String::new(), style: style.clone(), spans: Vec::new() }
-                    }
+                    ObjectKind::Text { style, .. } => ObjectKind::Text {
+                        text: String::new(),
+                        style: style.clone(),
+                        spans: Vec::new(),
+                        paragraphs: Vec::new(),
+                    },
                     other @ (ObjectKind::Shape { .. }
                     | ObjectKind::Image { .. }
                     | ObjectKind::Web { .. }
@@ -1628,9 +1656,10 @@ impl Presentation {
                 slide.actions.shrink_to_fit();
                 slide.macros.shrink_to_fit();
                 for object in &mut slide.objects {
-                    if let ObjectKind::Text { text, spans, .. } = &mut object.kind {
+                    if let ObjectKind::Text { text, spans, paragraphs, .. } = &mut object.kind {
                         text.shrink_to_fit();
                         spans.shrink_to_fit();
+                        paragraphs.shrink_to_fit();
                     }
                 }
             }

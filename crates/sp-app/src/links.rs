@@ -132,11 +132,11 @@ pub fn fill<'s>(slide: &'s Slide, values: &Values) -> Cow<'s, Slide> {
 pub fn fill_object(object: &mut sp_model::Object, slide: &Slide, values: &Values) {
     match object.link {
         Some(TextLink::Fields) => {
-            let sp_model::ObjectKind::Text { text, spans, .. } = &mut object.kind else { return };
+            let sp_model::ObjectKind::Text { text, spans, paragraphs, .. } = &mut object.kind else { return };
             // From the last field back, so each field's place is still where it was found.
             for field in crate::live_values::fields(text).iter().rev() {
                 let shown = crate::live_values::field_text(field, values.live_values);
-                sp_model::edit_text(text, spans, field.start, field.end, &shown);
+                sp_model::edit_text(text, spans, paragraphs, field.start, field.end, &shown);
             }
         }
         Some(link) => object.set_text(&value(link, slide, values)),

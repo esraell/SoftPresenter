@@ -893,7 +893,7 @@ fn describe(slide: &Slide, number: usize, object: &Object, theme: &Theme) -> (St
         "frame": {"x": place.x, "y": place.y, "w": place.w, "h": place.h, "own": object.frame.is_some()},
     });
     match &object.kind {
-        ObjectKind::Text { text: words, style, spans } => {
+        ObjectKind::Text { text: words, style, spans, .. } => {
             text.push_str(&format!(": \"{}\"", words.replace('\n', " / ")));
             text.push_str(&format!(
                 "\n    at x={:.0} y={:.0} w={:.0} h={:.0} ({whose_place})",
@@ -903,6 +903,9 @@ fn describe(slide: &Slide, number: usize, object: &Object, theme: &Theme) -> (St
             data["text"] = serde_json::json!(words);
             if !spans.is_empty() {
                 data["spans"] = serde_json::to_value(spans).unwrap_or_default();
+            }
+            if !object.paragraphs().is_empty() {
+                data["paragraphs"] = serde_json::to_value(object.paragraphs()).unwrap_or_default();
             }
             if let Some(look) = theme.text_style_on(slide, object.role.as_ref(), style) {
                 let own = serde_json::to_value(style).unwrap_or_default();

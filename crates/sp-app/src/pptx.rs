@@ -3278,7 +3278,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             .collect();
         let spans = sp_model::TextSpan::normalize(spans, words.chars().count());
         let mut object = base_object("Text", frame);
-        object.kind = ObjectKind::Text { text: words, style, spans };
+        object.kind = ObjectKind::Text { text: words, style, spans, paragraphs: Vec::new() };
         if equations {
             self.flag(t("notices.pptx.equation_plain", "an equation came in as plain letters"));
         }
@@ -5305,7 +5305,7 @@ pub(crate) mod tests {
         let come = |body: &str| {
             let shape = text_shape("T", "", &xfrm(0, 0, 4000000, 2000000), body);
             let read = read(&one_slide(&shape), "D.pptx", 300, &mut numbered_saver(), &on).unwrap();
-            let ObjectKind::Text { text, style, spans } = read.slides[0].objects[1].kind.clone() else {
+            let ObjectKind::Text { text, style, spans, .. } = read.slides[0].objects[1].kind.clone() else {
                 panic!("no words")
             };
             let bold = spans.iter().filter(|span| span.style.weight == Some(700)).map(|span| (span.start, span.end));
