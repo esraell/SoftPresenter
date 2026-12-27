@@ -1147,6 +1147,28 @@ fn the_foot_keys_keep_their_places_and_sizes_on_every_step() {
     }
 }
 
+#[test]
+fn what_yes_keeps_is_one_line_in_every_language_and_yes_and_no_stand_apart() {
+    for language in EVERY_LANGUAGE {
+        with_language(language, || {
+            for system in SYSTEMS {
+                for again in [false, true] {
+                    let ctx = egui::Context::default();
+                    let mut state = home("from-line");
+                    state.setup_done = again;
+                    let words = draw(&ctx, &mut state, &env(system));
+                    let what = format!("{language:?} {system:?} again={again}");
+                    let line = at_exactly(&words, from_softprojector_words(system));
+                    assert!(line.height() < FROM_LINE * 1.5, "{what}: more than one line: {line:?}");
+                    // Its middle is the step's.
+                    let whole = card(&ctx);
+                    assert!((line.center().x - whole.center().x).abs() < 2.0, "{what}: {line:?} in {whole:?}");
+                }
+            }
+        });
+    }
+}
+
 /// Where each text stands in a drawing, with where its own words end.
 fn at_exactly(words: &[(String, Rect)], wanted: &str) -> Rect {
     let found = words.iter().find(|(text, _)| text == wanted).map(|(_, at)| *at);
@@ -1398,7 +1420,7 @@ fn coming_from_softprojector_changes_the_keys_only_at_the_end_and_only_when_answ
         assert!(said(&words, "Coming from SoftProjector?"));
         assert!(said(
             &words,
-            "Yes selects the Like SoftProjector key layout (Esc clears the slide, F5 shows, F2 adds to the playlist), a double-click to show a slide, and *\u{a0}*\u{a0}* under"
+            "Yes keeps SoftProjector\u{2019}s keys, double-click and *\u{a0}*\u{a0}*. You can change it later in Settings."
         ));
         assert_eq!(state.setup.as_ref().unwrap().from_softprojector, None);
         assert!(press(&ctx, &mut state, &env, "Yes"));
@@ -1456,10 +1478,8 @@ fn coming_from_softprojector_changes_the_keys_only_at_the_end_and_only_when_answ
         let mut state = home("from-mac");
         let mac = draw(&ctx, &mut state, &Env { system: System::Mac, ..env.clone() });
         assert!(
-            said(
-                &mac,
-                "Yes selects the Like SoftProjector key layout (Esc clears the slide), a double-click to show a slide"
-            ) && !said(&mac, "F5")
+            said(&mac, "Yes keeps SoftProjector\u{2019}s Esc, double-click and *\u{a0}*\u{a0}*.")
+                && !said(&mac, "SoftProjector\u{2019}s keys")
         );
     });
 }

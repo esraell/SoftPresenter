@@ -806,6 +806,9 @@ pub(crate) fn slide_picture(ui: &mut egui::Ui, width: f32, lines: &[(String, f32
     place
 }
 
+/// How tall the line under Yes and No is.
+const FROM_LINE: f32 = 17.0;
+
 /// What the welcome says under its title: on a first start, what the minute is for; opened
 /// again, that the answers stand.
 fn welcome_words(again: bool) -> (&'static str, &'static str) {
@@ -874,11 +877,11 @@ fn from_softprojector_words(system: System) -> &'static str {
     match system {
         System::Mac => t(
             "setup.from.line.mac",
-            "Yes selects the Like SoftProjector key layout (Esc clears the slide), a double-click to show a slide, and *\u{a0}*\u{a0}* under a song\u{2019}s last slide. All can be changed in Settings \u{203a} Keys and Settings \u{203a} Slides.",
+            "Yes keeps SoftProjector\u{2019}s Esc, double-click and *\u{a0}*\u{a0}*. You can change it later in Settings.",
         ),
         System::Windows | System::Linux => t(
             "setup.from.line",
-            "Yes selects the Like SoftProjector key layout (Esc clears the slide, F5 shows, F2 adds to the playlist), a double-click to show a slide, and *\u{a0}*\u{a0}* under a song\u{2019}s last slide. All can be changed in Settings \u{203a} Keys and Settings \u{203a} Slides.",
+            "Yes keeps SoftProjector\u{2019}s keys, double-click and *\u{a0}*\u{a0}*. You can change it later in Settings.",
         ),
     }
 }
@@ -912,7 +915,7 @@ fn welcome(ui: &mut egui::Ui, setup: &mut Setup, env: &Env) {
         12.0 + 22.0 + 4.0 + galley.size().y + 18.0
     });
     let height =
-        54.0 + 12.0 + 42.0 + 10.0 + lead_galley.size().y + 14.0 + 30.0 + 10.0 + 30.0 + 6.0 + 34.0 + note_height;
+        54.0 + 12.0 + 42.0 + 10.0 + lead_galley.size().y + 14.0 + 30.0 + 10.0 + 30.0 + 6.0 + FROM_LINE + note_height;
     ui.add_space(((room - height) / 2.0).max(0.0));
     ui.vertical_centered(|ui| {
         ui.set_width(ui.available_width());
@@ -939,7 +942,7 @@ fn welcome(ui: &mut egui::Ui, setup: &mut Setup, env: &Env) {
                 crate::home::language_menu(ui);
             });
         });
-        // Coming from SoftProjector? Yes or No, and under them what Yes keeps (two lines' room).
+        // Coming from SoftProjector? Yes or No, and under them what Yes keeps, in one line.
         ui.add_space(10.0);
         ui.allocate_ui(vec2(ui.available_width(), 30.0), |ui| {
             ui.horizontal(|ui| {
@@ -948,10 +951,10 @@ fn welcome(ui: &mut egui::Ui, setup: &mut Setup, env: &Env) {
                 let label_width = ui.painter().layout_no_wrap(label.to_owned(), font.clone(), TEXT_DIM).size().x;
                 let answers = [(true, t("setup.from.yes", "Yes")), (false, t("setup.from.no", "No"))];
                 let key = key_width(ui, &[answers[0].1, answers[1].1], &font, 14.0, 78.0);
-                ui.add_space(((ui.available_width() - label_width - 12.0 - key * 2.0 - 2.0) / 2.0).max(0.0));
+                ui.add_space(((ui.available_width() - label_width - 12.0 - key * 2.0 - 8.0) / 2.0).max(0.0));
                 ui.label(egui::RichText::new(label).size(13.0).color(TEXT_DIM));
                 ui.add_space(4.0);
-                ui.spacing_mut().item_spacing.x = 2.0;
+                ui.spacing_mut().item_spacing.x = 8.0;
                 for (yes, words) in answers {
                     let (place, _) = ui.allocate_exact_size(vec2(key, 28.0), Sense::hover());
                     let look = if setup.from_softprojector == Some(yes) { Flat::On } else { Flat::Plain };
@@ -971,22 +974,24 @@ fn welcome(ui: &mut egui::Ui, setup: &mut Setup, env: &Env) {
             });
         });
         ui.add_space(6.0);
-        ui.allocate_ui_with_layout(vec2(width, 34.0), egui::Layout::top_down(egui::Align::Center), |ui| {
-            ui.set_width(width);
+        // As wide as the step, so it is one line in every language.
+        let line_width = ui.available_width();
+        ui.allocate_ui_with_layout(vec2(line_width, FROM_LINE), egui::Layout::top_down(egui::Align::Center), |ui| {
+            ui.set_width(line_width);
             let galley = {
                 let mut job = egui::text::LayoutJob::default();
                 let format = egui::TextFormat {
                     font_id: FontId::proportional(12.0),
                     color: TEXT_FAINT,
-                    line_height: Some(17.0),
+                    line_height: Some(FROM_LINE),
                     ..Default::default()
                 };
                 job.append(from_softprojector_words(env.system), 0.0, format);
-                job.wrap.max_width = width;
+                job.wrap.max_width = line_width;
                 job.halign = egui::Align::Center;
                 ui.ctx().fonts_mut(|fonts| fonts.layout_job(job))
             };
-            let (place, _) = ui.allocate_exact_size(vec2(width, galley.size().y.max(34.0)), Sense::hover());
+            let (place, _) = ui.allocate_exact_size(vec2(line_width, galley.size().y), Sense::hover());
             ui.painter().galley(pos2(place.center().x, place.min.y), galley, TEXT_FAINT);
         });
         // A pre-release says so, calmly, in a small card at the foot (the owner, 2026-11-25).
