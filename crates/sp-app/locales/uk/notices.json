@@ -225,6 +225,7 @@
   "notices.pptx.table_cell": "{table}, рядок {row}, стовпець {column}",
   "notices.pptx.table_line": "{table}, лінія {n}",
   "notices.pptx.table_background": "{table}, фон",
+  "notices.pptx.table_small": "деякі слова таблиці вставлено дуже дрібно",
   "notices.pptx.kind.table": "таблиця",
   "notices.pptx.kind.chart": "діаграма",
   "notices.pptx.kind.diagram": "схема",

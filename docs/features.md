@@ -613,12 +613,20 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     behind the slide. Speaker notes come into the slide's notes, and hidden slides come in
     disabled. A diagram (SmartArt) comes in as the words it was last drawn with and those of its
     shapes that SoftPresenter can draw, each an object to edit; when the file keeps no drawing of it, its words come in as a list in the
-    diagram's place, and the slide is named. A chart, table or embedded object is drawn from the
-    picture the file keeps for it if it keeps one (often beside the object), otherwise left out; embedded sound
+    diagram's place, and the slide is named. A table comes in as its cells: each cell with words is a
+    text box in the cell's place with its fill, margins and look, an empty one its fill alone, and
+    the borders are lines on top, one for each run of borders that look alike (dotted, dashed and
+    double ones as plain lines). Merged cells, tables from right to left and words up or down a
+    cell's side are kept, and what a cell leaves unsaid comes from the table's style, the file's own
+    or one PowerPoint has built in. A word wider than its column is made smaller until it fits, and
+    so are words a little too large for their row; the slide is named if they come in at less than
+    half their size. A table of more than 10,000 cells is left out. A chart or embedded object is
+    drawn from the picture the file keeps for it if it keeps one (often beside the object), otherwise
+    left out; embedded sound
     and video aren't brought in (a video's poster picture is). A box that mixes looks takes
     the look most of its letters have, and the words whose run differs (bold, italic,
     underline, strike-through, size, colour or typeface) keep their own as styled words. Every
-    slide that has a chart, table or other thing that can't be drawn is named when the import is
+    slide that has a chart or other thing that can't be drawn is named when the import is
     done, and so is one some of whose words are seen to be missing, one with an equation (it comes in as
     its picture, or as plain letters in a row), and one where things are found to take each
     other's place by animation, as here they show all at once. A picture repeated over the slide

@@ -238,6 +238,10 @@ fn a_table_from_right_to_left_starts_at_the_right() {
     assert_eq!(whole(at(&slide, 1, 2))[0], 210);
     assert_eq!(at(&slide, 1, 1).fill, Some(ACCENT));
     assert_eq!(counted(&slide), (2, 3));
+    // A margin is on the side it is named for.
+    let one = cell("", "<a:tcPr marL=\"0\" marR=\"228600\"/>", "One");
+    let (slide, _) = read_one(&table("rtl=\"1\"", "", 1, &[one]));
+    assert_eq!(text_of(at(&slide, 1, 1)).1.margins.map(|m| [m[0].round(), m[2].round()]), Some([0.0, 48.0]));
 }
 
 #[test]
@@ -373,6 +377,200 @@ fn words_up_a_cells_side_are_made_smaller_and_the_row_stays() {
     assert!(text_of(object).1.size.unwrap() < 47.0);
 }
 
+/// Whether all the words of a slide fit their boxes as they are drawn.
+fn all_fit(slide: &Slide) -> bool {
+    let mut fonts = sp_render::Fonts::new();
+    !sp_render::measure_words(&mut fonts, slide, &sp_model::Theme::builtin(), &mut |_, words| words.overflow)
+}
+
+const SMALL: &str = "some words in a table came in very small";
+
+#[test]
+fn a_word_too_long_for_its_column_is_made_smaller_until_it_fits() {
+    for (word, small) in
+        [("Gemeinden", false), ("Donaudampfschifffahrtsgesellschaft", true), ("Достопримечательность", true)]
+    {
+        let (slide, check) = read_one(&table("", USUAL, 2, &[plain(&[word, "Beside"]), plain(&["Below", ""])]));
+        let long = at(&slide, 1, 1);
+        assert!(all_fit(&slide), "{word}: {:?}", text_of(long).1.size);
+        assert_eq!((text_of(long).0, whole(long)), (word, [210, 105, 210, 105]), "the row stays");
+        assert!(text_of(long).1.size < text_of(at(&slide, 1, 2)).1.size);
+        assert_eq!(check, if small { vec![SMALL.to_owned()] } else { Vec::new() }, "{word}");
+    }
+    // With other words, which then need a higher row all the same.
+    let more = format!("Gottesdienst{}", " um zehn Uhr".repeat(20));
+    let (mut slide, _) = read_one(&table("", USUAL, 1, &[plain(&[&more])]));
+    assert!(whole(at(&slide, 1, 1))[3] > 300, "{:?}", whole(at(&slide, 1, 1)));
+    // (Its place is in whole units, so it may be half of one lower than the words.)
+    slide.objects.iter_mut().filter_map(|object| object.frame.as_mut()).for_each(|frame| frame.h += 1.0);
+    assert!(all_fit(&slide));
+}
+
+#[test]
+fn long_words_up_a_cells_side_fit_it_too() {
+    let up = cell("", "<a:tcPr vert=\"vert270\"/>", "Donaudampfschifffahrtsgesellschaft");
+    let (slide, check) = read_one(&table("", USUAL, 1, &[up]));
+    assert!(all_fit(&slide));
+    assert_eq!((whole(at(&slide, 1, 1)), check), ([263, 53, 105, 210], vec![SMALL.to_owned()]));
+}
+
+#[test]
+fn words_no_more_can_be_measured_of_still_fit_their_cells() {
+    let deck =
+        one_slide(&table("", USUAL, 2, &[plain(&["Donaudampfschifffahrtsgesellschaft", &"Many words ".repeat(9)])]));
+    let (read, held) = read_counted(&deck, Amounts { measured: 0, ..MOST }, &on);
+    let read = read.unwrap();
+    assert!(held.measured > 0 && all_fit(&read.slides[0]));
+    assert_eq!(whole(at(&read.slides[0], 1, 1))[3], 105);
+    assert_eq!(read.check[0].1, [SMALL]);
+    // Words with room enough keep their size.
+    let (read, _) =
+        read_counted(&one_slide(&table("", "", 1, &[plain(&["Day"])])), Amounts { measured: 0, ..MOST }, &on);
+    let read = read.unwrap();
+    assert_eq!(text_of(at(&read.slides[0], 1, 1)).1.size.map(f32::round), Some(48.0));
+}
+
+#[test]
+fn a_size_no_letters_have_gives_heights_a_slide_can_have() {
+    for odd in ["1e60", "-1e60", "1e300", "0"] {
+        let words = format!(
+            "<a:tc><a:txBody><a:bodyPr/><a:p><a:r><a:rPr sz=\"{odd}\"/><a:t>Word</a:t></a:r></a:p></a:txBody></a:tc>"
+        );
+        let empty = format!("<a:tc><a:txBody><a:bodyPr/><a:p><a:endParaRPr sz=\"{odd}\"/></a:p></a:txBody></a:tc>");
+        let (slide, _) = read_one(&framed(2_000_000, "", USUAL, 1, &[(500_000, words), (500_000, empty)]));
+        assert_eq!(words_on(&slide), ["Word"], "{odd}");
+        assert!(text_of(at(&slide, 1, 1)).1.size.unwrap().is_finite(), "{odd}");
+        assert!(slide.objects.iter().filter_map(|o| o.frame).all(|f| f.h.is_finite() && f.y.is_finite()), "{odd}");
+    }
+}
+
+/// The same deck, its theme with these fills and lines among its styles.
+fn with_theme(deck: &[u8], lists: &str) -> Vec<u8> {
+    let mut parts = unzip_all(deck);
+    let theme = parts.iter_mut().find(|(name, _)| name == "ppt/theme/theme1.xml").unwrap();
+    let written = String::from_utf8(theme.1.clone()).unwrap();
+    let start = "<a:fmtScheme name=\"x\">";
+    assert!(written.contains(start));
+    theme.1 = written.replace(start, &format!("{start}{lists}")).into_bytes();
+    zipped(&parts)
+}
+
+#[test]
+fn a_style_takes_the_themes_own_lines_and_fills() {
+    // "Light Style 2 - Accent 1": the theme's first line around it, and its first fill in the first row.
+    let id = "<a:tableStyleId>{69012ECD-51FC-41F1-AA8D-1B2483CD663E}</a:tableStyleId>";
+    let table = table("firstRow=\"1\"", id, 1, &[plain(&["Head"]), plain(&["Body"])]);
+    let theme = "<a:fillStyleLst><a:solidFill><a:schemeClr val=\"phClr\"><a:satMod val=\"50000\"/></a:schemeClr></a:solidFill></a:fillStyleLst>\
+                 <a:lnStyleLst><a:ln w=\"50800\"/><a:ln w=\"12700\"/></a:lnStyleLst>";
+    let (slide, _) = read_deck(&with_theme(&one_slide(&table), theme));
+    // The accent with half its strength of colour.
+    let fill = at(&slide, 1, 1).fill.unwrap();
+    let near = |is: u8, wanted: u8| is.abs_diff(wanted) <= 1;
+    assert!(near(fill.r, 0x6B) && near(fill.g, 0x84) && near(fill.b, 0xA2), "{fill:?}");
+    assert_eq!(at(&slide, 2, 1).fill, None);
+    let lines = lines(&slide);
+    assert_eq!(lines.len(), 4);
+    assert!(lines.iter().all(|([_, _, w, h], colour)| (*w.min(h), *colour) == (11, ACCENT)), "{lines:?}");
+}
+
+#[test]
+fn a_theme_line_that_says_no_width_keeps_its_place_and_none_is_endless() {
+    let theme = |lines: &str| {
+        let written = format!("<theme><lnStyleLst>{lines}</lnStyleLst></theme>");
+        read_theme(&parse(&written).unwrap()).lines
+    };
+    assert_eq!(theme("<ln/><ln w=\"25400\"/><ln w=\"1e60\"/><ln w=\"-5\"/>"), [9_525.0, 25_400.0, 1e8, 0.0]);
+}
+
+#[test]
+fn the_last_row_other_columns_and_corners_have_the_look_the_style_gives_them() {
+    let rows = |count: usize| (0..count).map(|_| plain(&["A", "B", "C"])).collect::<Vec<_>>();
+    let (slide, _) = read_one(&table("firstRow=\"1\" lastRow=\"1\" bandCol=\"1\"", USUAL, 3, &rows(4)));
+    let fill = |row, column| at(&slide, row, column).fill.unwrap();
+    let (dark, light) = (Rgba::rgb(0xD0, 0xD8, 0xE8), Rgba::rgb(0xE9, 0xED, 0xF4));
+    assert_eq!([fill(2, 1), fill(2, 2), fill(2, 3), fill(3, 1)], [dark, light, dark, dark]);
+    assert_eq!((fill(4, 2), text_of(at(&slide, 4, 2)).1.weight), (ACCENT, Some(700)));
+    // "Medium Style 3 - Accent 1": the words of the last row's corners are black, not white like those
+    // of the columns they are in.
+    let id = "<a:tableStyleId>{6E25E649-3F16-4E02-A733-19D2CDBF48F0}</a:tableStyleId>";
+    let asked = "firstRow=\"1\" lastRow=\"1\" firstCol=\"1\" lastCol=\"1\"";
+    let (slide, _) = read_one(&table(asked, id, 3, &rows(3)));
+    let words = |row, column| text_of(at(&slide, row, column)).1.fill.unwrap();
+    assert_eq!([words(2, 1), words(2, 3), words(1, 1)], [Rgba::WHITE; 3]);
+    assert_eq!([words(3, 1), words(3, 3)], [Rgba::BLACK; 2]);
+    // Each corner has its own.
+    let corner = |name: &str, colour: &str| {
+        format!(
+            "<a:{name}><a:tcStyle><a:fill><a:solidFill><a:srgbClr val=\"{colour}\"/></a:solidFill></a:fill></a:tcStyle></a:{name}>"
+        )
+    };
+    let own = [("nwCell", "010000"), ("neCell", "020000"), ("swCell", "030000"), ("seCell", "040000")];
+    let own: String = own.iter().map(|(name, colour)| corner(name, colour)).collect();
+    let own = format!("<a:tblStyle styleId=\"{{A}}\">{own}</a:tblStyle>");
+    let table = table(asked, "<a:tableStyleId>{A}</a:tableStyleId>", 3, &rows(3));
+    let (slide, _) = read_deck(&with_styles(&table, &own));
+    let red = |row, column| at(&slide, row, column).fill.map(|fill| fill.r);
+    assert_eq!([red(1, 1), red(1, 3), red(3, 1), red(3, 3), red(2, 2)], [Some(1), Some(2), Some(3), Some(4), None]);
+}
+
+#[test]
+fn a_styles_picture_is_one_of_the_links_of_the_part_it_is_in() {
+    let picture = |path: &str| (path.to_owned(), picture_bytes());
+    let links = |target: &str| {
+        format!("<Relationships><Relationship Id=\"rId7\" Type=\"{REL}/image\" Target=\"{target}\"/></Relationships>")
+    };
+    let pictured = format!("<a:blipFill><a:blip xmlns:r=\"{R_NS}\" r:embed=\"rId7\"/></a:blipFill>");
+    // The file's own style.
+    let own = format!(
+        "<a:tblStyle styleId=\"{{A}}\"><a:wholeTbl><a:tcStyle><a:fill>{pictured}</a:fill></a:tcStyle></a:wholeTbl></a:tblStyle>"
+    );
+    let one = table("", "<a:tableStyleId>{A}</a:tableStyleId>", 1, &[plain(&["A"])]);
+    let mut parts = unzip_all(&with_styles(&one, &own));
+    parts.push(part("ppt/_rels/tableStyles.xml.rels", &links("media/a.png")));
+    parts.push(picture("ppt/media/a.png"));
+    let (slide, check) = read_deck(&zipped(&parts));
+    assert!(check.is_empty(), "{check:?}");
+    assert!(matches!(slide.objects[1].kind, ObjectKind::Image { .. }));
+    // One of the theme's, in the first row of "Light Style 2 - Accent 1".
+    let id = "<a:tableStyleId>{69012ECD-51FC-41F1-AA8D-1B2483CD663E}</a:tableStyleId>";
+    let one = table("firstRow=\"1\"", id, 1, &[plain(&["A"])]);
+    let deck = with_theme(&one_slide(&one), &format!("<a:fillStyleLst>{pictured}</a:fillStyleLst>"));
+    let mut parts = unzip_all(&deck);
+    parts.push(part("ppt/theme/_rels/theme1.xml.rels", &links("../media/a.png")));
+    parts.push(picture("ppt/media/a.png"));
+    let (slide, check) = read_deck(&zipped(&parts));
+    assert!(check.is_empty(), "{check:?}");
+    assert!(matches!(slide.objects[1].kind, ObjectKind::Image { .. }));
+}
+
+#[test]
+fn words_an_older_table_hides_do_not_stand_for_others_that_are_missing() {
+    let sum = "<a14:m xmlns:a14=\"a14\"><m:oMathPara xmlns:m=\"m\"><m:oMath><m:r><m:t>x=3</m:t></m:r></m:oMath></m:oMathPara></a14:m>";
+    let with_sum = format!("<a:tc><a:txBody><a:bodyPr/><a:p>{sum}</a:p></a:txBody></a:tc>");
+    let pictured = cell("", "<a:tcPr><a:blipFill><a:blip r:embed=\"rId2\"/></a:blipFill></a:tcPr>", " ");
+    let form = |last: &str| {
+        let hidden = cell("gridSpan=\"2\"", "", "Across") + &cell("hMerge=\"1\"", "", "Inner");
+        table("", "", 2, &[hidden, plain(&["Sum"]) + last])
+    };
+    let both = format!(
+        "<mc:AlternateContent><mc:Choice Requires=\"a14\">{}</mc:Choice><mc:Fallback>{}</mc:Fallback></mc:AlternateContent>",
+        form(&with_sum),
+        form(&pictured)
+    );
+    let read_all = |shapes: &str| {
+        let slides = [(String::new(), slide("", "", shapes), vec![("rId2", "image", "../media/a.png")])];
+        read_deck(&frame(&slides, vec![("ppt/media/a.png".to_owned(), picture_bytes())]))
+    };
+    let as_picture = "an equation came in as its picture";
+    let (slide, check) = read_all(&both);
+    assert_eq!((words_on(&slide), check), (vec!["Across", "Sum"], vec![as_picture.to_owned()]));
+    // The same word is missing elsewhere on the slide: it is in a table within a cell.
+    let inner = "<a:tbl><a:tr><a:tc><a:txBody><a:p><a:r><a:t>Inner</a:t></a:r></a:p></a:txBody></a:tc></a:tr></a:tbl>";
+    let outer = format!("<a:tc><a:txBody><a:bodyPr/><a:p><a:r><a:t>Outer</a:t></a:r></a:p>{inner}</a:txBody></a:tc>");
+    let (_, check) = read_all(&(both + &table("", "", 1, &[outer])));
+    assert_eq!(check, [as_picture, "some words couldn't come in"]);
+}
+
 // ---- limits ------------------------------------------------------------------------------
 
 #[test]
@@ -460,14 +658,22 @@ fn a_table_within_a_cell_is_not_followed_but_named() {
 }
 
 #[test]
-fn a_decks_styles_are_read_once_and_each_use_of_one_is_counted() {
+fn a_style_is_read_once_for_all_the_tables_of_a_slide() {
     let junk = "<a:band2H/>".repeat(1_000);
     let style = format!("<a:tblStyle styleId=\"{{A}}\">{junk}</a:tblStyle>");
     let one = table("", "<a:tableStyleId>{A}</a:tableStyleId>", 1, &[plain(&["A"])]);
     let held = |tables: usize| read_counted(&with_styles(&one.repeat(tables), &style), MOST, &on).1;
     let (few, many) = (held(1), held(11));
     assert_eq!(few.kept, many.kept);
-    assert!(many.again - few.again >= 10 * 1_000, "{few:?} {many:?}");
+    // (Each cell looks a few levels of its words' look up again.)
+    assert!(many.again - few.again < 100, "{few:?} {many:?}");
+    let without = read_counted(&with_styles("", &style), MOST, &on).1;
+    assert!(few.again - without.again >= 1_000, "{few:?} {without:?}");
+    // And a built-in one.
+    let one = table("", USUAL, 1, &[plain(&["A"])]);
+    let again = |tables: usize| read_counted(&one_slide(&one.repeat(tables)), MOST, &on).1.again;
+    let style = parse(&table_styles::built_in(&USUAL[16..54]).unwrap()).unwrap().descendants().len();
+    assert!(again(1) - again(0) >= style && again(11) - again(1) < 2 * style, "{style}");
 }
 
 #[test]
@@ -475,11 +681,44 @@ fn measuring_words_ends_and_rows_then_stay_as_the_file_has_them() {
     let package = Package { xml: HashMap::new(), media: HashMap::new() };
     let counts = Counts::new(MOST, &on);
     let reader = Reader::new(&package, &counts);
-    let long = "x".repeat(MOST_MEASURED / 2);
+    let long = "x".repeat(MOST.measured / 2);
     assert!(reader.may_measure(&long));
     assert!(!reader.may_measure(&long));
     let mut object = Object::shape(Shape::Rectangle);
     object.kind = ObjectKind::Text { text: "Word".to_owned(), style: TextStyle::default(), spans: Vec::new() };
     assert!(reader.measured(&object, Scaling::None, |_, _| ()).is_none());
     assert!(reader.tables.measure.borrow().is_none(), "no typefaces are looked for");
+}
+
+#[test]
+fn a_long_id_in_a_style_is_not_kept_for_each_cell() {
+    let long = "x".repeat(1_000_000);
+    let own = format!(
+        "<a:tblStyle styleId=\"{{A}}\"><a:wholeTbl><a:tcStyle><a:fill><a:blipFill><a:blip r:embed=\"{long}\"/></a:blipFill></a:fill></a:tcStyle></a:wholeTbl></a:tblStyle>"
+    );
+    let rows = vec![cell("", "", "").repeat(100); 100];
+    let table = table("", "<a:tableStyleId>{A}</a:tableStyleId>", 100, &rows);
+    let deck = with_styles(&table, &own);
+    let (slide, check) = read_deck(&deck);
+    assert_eq!((slide.objects.len(), check), (1, vec!["a picture couldn't be read".to_owned()]));
+}
+
+#[test]
+fn stopping_ends_the_reading_within_a_table() {
+    let deck = one_slide(&table("", USUAL, 20, &vec![plain(&["Several words that take more lines"; 20]); 20]));
+    let asked = Cell::new(0);
+    let (read, whole) = read_counted(&deck, MOST, &|| {
+        asked.set(asked.get() + 1);
+        false
+    });
+    assert!(read.is_ok());
+    let half = asked.get() / 2;
+    asked.set(0);
+    let (stopped, held) = read_counted(&deck, MOST, &|| {
+        asked.set(asked.get() + 1);
+        asked.get() > half
+    });
+    assert_eq!(stopped.unwrap_err(), "Stopped: nothing came in from Deck.pptx.");
+    assert_eq!(asked.get(), half + 1, "it ends the first time it is told to");
+    assert!(held.measured > 0 && held.measured < whole.measured, "while its words are measured: {held:?}");
 }

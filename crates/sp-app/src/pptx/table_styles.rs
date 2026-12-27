@@ -187,12 +187,23 @@ fn part(name: &str, bold: bool, words: &str, lines: &[(&str, &str)], fill: &str)
     format!("<{name}><tcTxStyle{bold}>{words}</tcTxStyle><tcStyle><tcBdr>{lines}</tcBdr>{fill}</tcStyle></{name}>")
 }
 
+/// The family and accent of a built-in style, and its id as it is written here.
+fn find(id: &str) -> Option<(Family, usize, &'static str)> {
+    let id = id.trim().trim_matches(['{', '}']);
+    IDS.iter().find_map(|(family, ids)| {
+        let accent = ids.iter().position(|at| !at.is_empty() && at.eq_ignore_ascii_case(id))?;
+        Some((*family, accent, ids[accent]))
+    })
+}
+
+/// The id of a built-in style as it is written here, if there is one with this id.
+pub(super) fn known(id: &str) -> Option<&'static str> {
+    find(id).map(|(.., id)| id)
+}
+
 /// A built-in style, written as a file that holds it would.
 pub(super) fn built_in(id: &str) -> Option<String> {
-    let id = id.trim().trim_matches(['{', '}']);
-    let (family, accent) = IDS.iter().find_map(|(family, ids)| {
-        ids.iter().position(|at| !at.is_empty() && at.eq_ignore_ascii_case(id)).map(|accent| (*family, accent))
-    })?;
+    let (family, accent, _) = find(id)?;
     let light = matches!(family, Family::Light1 | Family::Light2 | Family::Light3 | Family::Themed1 | Family::Themed2);
     let main = match accent {
         0 if light => "tx1".to_owned(),
@@ -399,7 +410,7 @@ mod tests {
         styles.sort();
         styles.dedup();
         assert_eq!(styles.len(), 74);
-        assert!(built_in(GRID).is_some());
+        assert!(built_in(GRID).is_some() && known(GRID).is_some_and(|id| built_in(id) == built_in(GRID)));
         assert!(built_in("").is_none() && built_in("{}").is_none() && built_in("Table Grid").is_none());
     }
 }

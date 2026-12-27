@@ -12,6 +12,7 @@
 //! height it came to only for the table as a whole (its frame), so which rows grew is found by
 //! measuring their words.
 
+use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::ops::Range;
 
@@ -19,16 +20,20 @@ use super::*;
 
 /// The most cells of a table that is read. (PowerPoint makes none of more than 75 by 75.)
 const MOST_CELLS: usize = 10_000;
-/// The most measuring of words for one deck: each box counts for its bytes and [`BOX`] more. Past
-/// that, rows keep the heights the file gives them and words are made to fit.
-const MOST_MEASURED: usize = 5_000_000;
+/// What measuring a box counts for, besides the bytes of its words.
 const BOX: usize = 32;
 /// Words that would fit their cell at this share of their size are drawn a little smaller, as the
 /// typeface found here may be wider than the one the table was made with. Words that need more room
 /// than that make their row higher.
 const A_LITTLE_SMALLER: f32 = 0.8;
-/// The same for words written up or down a cell's side, which don't make its row higher here.
+/// Words that come in smaller than this share of their size are named. A word wider than its column
+/// is made as much smaller as it takes: PowerPoint breaks it anywhere, which can't be done here. So are
+/// words written up or down a cell's side, which don't make its row higher here.
 const MUCH_SMALLER: f32 = 0.5;
+/// No words are made smaller than this share of their size.
+const SMALLEST: f32 = 0.05;
+/// Higher than any cell: for words of which only the width matters.
+const VERY_HIGH: f32 = 1e6;
 /// The width of a line that doesn't say its own, in EMU.
 const ONE_POINT: f64 = EMU_PER_POINT;
 
@@ -88,8 +93,8 @@ impl Line {
 }
 
 /// A length in EMU that can be added up: not below nothing, and no longer than any slide is.
-fn amount(node: Node, name: &str) -> Option<f64> {
-    num(node, name).filter(|length| length.is_finite()).map(|length| length.clamp(0.0, 1e8))
+pub(super) fn amount(node: Node, name: &str) -> Option<f64> {
+    num(node, name).map(|length| length.clamp(0.0, 1e8))
 }
 
 /// One part of a table's style.
@@ -100,8 +105,9 @@ struct Part {
     lines: [Line; 6],
 }
 
-/// A table's style, in the colours of the slide it is on.
-struct TableStyle {
+/// A table's style, in the colours of the slide it is on. (A picture among its fills is named by its
+/// path: its id would be one of the links of the part the style is in.)
+pub(super) struct TableStyle {
     background: Option<Fill>,
     parts: Vec<Part>,
 }
@@ -111,6 +117,17 @@ struct TableStyle {
 pub(super) struct Styles<'p> {
     document: Option<Doc<'p>>,
     by_id: HashMap<String, NodeId>,
+    rels: Rels,
+}
+
+/// The styles the tables of one slide have, each read once.
+pub(super) type Looks = HashMap<Which, Rc<TableStyle>>;
+
+/// Where a table's style is.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Which {
+    InTheFile(NodeId),
+    BuiltIn(&'static str),
 }
 
 /// What reading the tables of a deck keeps from one to the next.
@@ -118,8 +135,6 @@ pub(super) struct Styles<'p> {
 pub(super) struct Kept<'p> {
     styles: OnceCell<Styles<'p>>,
     measure: RefCell<Option<Measure>>,
-    /// How much has been measured, up to [`MOST_MEASURED`].
-    measured: Cell<usize>,
 }
 
 struct Measure {
@@ -402,6 +417,47 @@ fn empty_height(cell: Node) -> f64 {
     sizes.filter(|size| size.is_finite()).map(|size| size.clamp(0.0, 4_000.0) * SINGLE).sum()
 }
 
+/// A fill with its picture named by its path, from the links of the part it is in.
+fn with_path(fill: Fill, rels: &Rels) -> Fill {
+    match fill {
+        Fill::Picture(id, shown) => {
+            Fill::Picture(rels.get(&id).map(|(_, path)| path.clone()).unwrap_or_default(), shown)
+        }
+        other => other,
+    }
+}
+
+/// About how much smaller words have to be to fit their box, for when no more can be laid out: each
+/// letter is taken to be as wide as wide ones are.
+fn guessed_share(object: &Object) -> f32 {
+    let (Some(frame), ObjectKind::Text { text, style, spans }) = (object.frame, &object.kind) else { return 1.0 };
+    let [left, top, right, bottom] = style.margins.unwrap_or_default();
+    let (w, h) = (frame.w - left - right, frame.h - top - bottom);
+    let sizes = spans.iter().filter_map(|span| span.style.size).chain(style.size);
+    let size = sizes.fold(1.0, f32::max);
+    let long = |words: &str| {
+        let letters = words.chars().map(|c| match c {
+            '\0'..='\x7f' => 0.6,
+            '\u{80}'..='\u{10ff}' => 0.75,
+            _ => 1.0,
+        });
+        letters.sum::<f32>() * size
+    };
+    let widest = text.split_whitespace().map(long).fold(0.0, f32::max);
+    let lines: Vec<f32> = text.lines().map(long).collect();
+    let line = style.line_height.unwrap_or(1.2).max(1.2) * size;
+    let mut share = 1.0;
+    let fits = |share: f32| {
+        // (Lines end where a word does, so not all of the width is used.)
+        let rows: f32 = lines.iter().map(|long| (long * share / (w * 0.8)).ceil().max(1.0)).sum();
+        widest * share <= w && rows * line * share <= h
+    };
+    while share > SMALLEST && !fits(share) {
+        share = (share * 0.9).max(SMALLEST);
+    }
+    share
+}
+
 /// Makes the words of a text object smaller, all of them by the same share.
 fn make_smaller(object: &mut Object, share: f32) {
     let ObjectKind::Text { style, spans, .. } = &mut object.kind else { return };
@@ -441,20 +497,23 @@ impl<'p> Reader<'p> {
     /// The table styles the deck holds, read once.
     fn table_styles(&self) -> &Styles<'p> {
         self.tables.styles.get_or_init(|| {
-            let path = related(&self.rels("ppt/presentation.xml"), "tableStyles");
-            let Some(document) = path.and_then(|path| self.doc_to_keep(&path)) else { return Styles::default() };
+            let Some(path) = related(&self.rels("ppt/presentation.xml"), "tableStyles") else {
+                return Styles::default();
+            };
+            let Some(document) = self.doc_to_keep(&path) else { return Styles::default() };
             let by_id = children(document.root_element(), "tblStyle")
                 .filter_map(|style| Some((style.attribute("styleId")?.to_ascii_uppercase(), style.id())))
                 .collect();
-            Styles { document: Some(document), by_id }
+            Styles { document: Some(document), by_id, rels: self.rels(&path) }
         })
     }
 
     /// Whether so many words may still be measured.
     fn may_measure(&self, words: &str) -> bool {
-        let measured = self.tables.measured.get().saturating_add(words.len() + BOX);
-        self.tables.measured.set(measured);
-        measured <= MOST_MEASURED && self.counts.goes_on()
+        let (mut now, most) = (self.counts.now.get(), self.counts.most.measured);
+        now.measured = now.measured.saturating_add(words.len() + BOX);
+        self.counts.now.set(now);
+        now.measured <= most && self.counts.goes_on()
     }
 
     /// Lays out the words of a text object as they will be drawn, and answers what is asked of them.
@@ -480,20 +539,64 @@ impl<'p> Reader<'p> {
         });
         answer
     }
+
+    /// The share of their size, `lowest` or more, at which words fit their box. `Some(None)` when they
+    /// don't even then, and `None` when no more can be measured.
+    fn share_that_fits(&self, object: &Object, lowest: f32) -> Option<Option<f32>> {
+        let fits = self.measured(object, Scaling::None, |fonts, words| {
+            let ObjectKind::Text { text, .. } = &words.object.kind else { return None };
+            let mut share = 1.0;
+            while !sp_render::words_fit_at(fonts, words, words.size * share) {
+                if share <= lowest {
+                    return Some(None);
+                }
+                if !self.may_measure(text) {
+                    return None;
+                }
+                let step = if share > A_LITTLE_SMALLER { sp_render::SHRINK_STEP } else { 0.9 };
+                share = (share * step).max(lowest);
+            }
+            Some(Some(share))
+        });
+        fits.flatten()
+    }
+
+    /// How a cell's words fit their box: the share of their size they are to have, and how much higher
+    /// their row then has to be. `None` when no more can be measured.
+    fn fitted(&self, text: &Object) -> Option<(f32, f32)> {
+        if text.rotation != 0.0 {
+            return Some((self.share_that_fits(text, SMALLEST)?.unwrap_or(SMALLEST), 0.0));
+        }
+        if let Some(share) = self.share_that_fits(text, A_LITTLE_SMALLER)? {
+            return Some((share, 0.0));
+        }
+        // Too many for the row, or a word too long for the column, which no height helps.
+        let there = text.frame?.h;
+        let mut high = text.clone();
+        high.frame.as_mut()?.h = VERY_HIGH;
+        let share = self.share_that_fits(&high, SMALLEST)?.unwrap_or(SMALLEST);
+        make_smaller(&mut high, share);
+        let need = self.measured(&high, Scaling::ContainerUpOrDown, |_, words| words.rect.h)?;
+        let more = need - there;
+        Some((share, if more.is_finite() { more.max(0.0) } else { 0.0 }))
+    }
 }
 
 impl SlideCx<'_, '_> {
     /// The fill a style's part or background has: its own, or one of the theme's.
-    fn styled_fill(&self, holder: Node) -> Option<Fill> {
+    fn styled_fill(&self, holder: Node, rels: &Rels) -> Option<Fill> {
         if let Some(fill) = child(holder, "fill") {
-            return read_fill(fill, &self.colours());
+            return read_fill(fill, &self.colours()).map(|fill| with_path(fill, rels));
         }
         let reference = child(holder, "fillRef")?;
         let nth = (num(reference, "idx")? as usize).checked_sub(1)?;
-        self.theme_fill("fillStyleLst", nth, reference)
+        let fill = self.theme_fill("fillStyleLst", nth, reference)?;
+        let pictured = matches!(fill, Fill::Picture(..));
+        Some(if pictured { with_path(fill, &self.reader.rels(&self.theme.path)) } else { fill })
     }
 
-    fn table_style(&self, style: Node) -> TableStyle {
+    /// Reads a style from a part with these links.
+    fn table_style(&self, style: Node, rels: &Rels) -> TableStyle {
         self.reader.counts.add(|now| &mut now.again, style.descendants().len());
         let colours = self.colours();
         let line = |holder: Node| {
@@ -530,7 +633,7 @@ impl SlideCx<'_, '_> {
                 };
             }
             if let Some(looks) = child(element, "tcStyle") {
-                part.fill = self.styled_fill(looks);
+                part.fill = self.styled_fill(looks, rels);
                 for side in child(looks, "tcBdr").into_iter().flat_map(|all| all.children()).filter(Node::is_element) {
                     if let Some(which) = LINES.iter().position(|name| is(side, name)) {
                         part.lines[which] = line(side);
@@ -538,30 +641,43 @@ impl SlideCx<'_, '_> {
                 }
             }
         }
-        TableStyle { background: child(style, "tblBg").and_then(|holder| self.styled_fill(holder)), parts }
+        TableStyle { background: child(style, "tblBg").and_then(|holder| self.styled_fill(holder, rels)), parts }
     }
 
     /// The style a table names: the file's, or else a built-in one, or else plain lines.
-    fn style_of_table(&self, properties: Option<Node>) -> TableStyle {
+    fn style_of_table(&mut self, properties: Option<Node>, parts: &Parts) -> Rc<TableStyle> {
         if let Some(own) = properties.and_then(|p| child(p, "tableStyle")) {
-            return self.table_style(own);
+            return Rc::new(self.table_style(own, parts.rels));
         }
         let id = properties.and_then(|p| child(p, "tableStyleId")).and_then(|id| id.text()).unwrap_or("").trim();
         let styles = self.reader.table_styles();
-        let held = styles.by_id.get(&id.to_ascii_uppercase());
-        if let Some(style) = held.and_then(|at| styles.document.as_ref()?.get_node(*at)) {
-            return self.table_style(style);
+        let which = match styles.by_id.get(&id.to_ascii_uppercase()) {
+            Some(at) => Which::InTheFile(*at),
+            None => Which::BuiltIn(table_styles::known(id).unwrap_or(table_styles::GRID)),
+        };
+        if let Some(read) = self.table_looks.get(&which) {
+            return read.clone();
         }
-        let written = table_styles::built_in(id).or_else(|| table_styles::built_in(table_styles::GRID));
-        let written = written.unwrap_or_default();
-        match parse(&written) {
-            Some(document) => self.table_style(document.root_element()),
-            None => TableStyle { background: None, parts: PARTS.iter().map(|_| Part::default()).collect() },
-        }
+        let style = match which {
+            Which::InTheFile(at) => {
+                let held = styles.document.as_ref().and_then(|document| document.get_node(at));
+                held.map(|style| self.table_style(style, &styles.rels))
+            }
+            Which::BuiltIn(id) => {
+                let written = table_styles::built_in(id).unwrap_or_default();
+                parse(&written).map(|document| self.table_style(document.root_element(), &Rels::new()))
+            }
+        };
+        let style = style
+            .unwrap_or_else(|| TableStyle { background: None, parts: PARTS.iter().map(|_| Part::default()).collect() });
+        let style = Rc::new(style);
+        self.table_looks.insert(which, style.clone());
+        style
     }
 
-    /// Puts a box with a fill on the slide, unless there is nothing to see of it.
-    fn filled_box(&mut self, name: &str, frame: SlideRect, fill: &Fill, parts: &Parts) {
+    /// Puts a box with a fill (its picture named by its path) on the slide, unless there is nothing to
+    /// see of it.
+    fn filled_box(&mut self, name: &str, frame: SlideRect, fill: &Fill) {
         let object = match fill {
             Fill::None => return,
             Fill::Solid(colour) | Fill::Gradient(colour, _) => {
@@ -572,10 +688,7 @@ impl SlideCx<'_, '_> {
                 }
                 Some(object)
             }
-            Fill::Picture(id, shown) => {
-                let path = parts.rels.get(id).map(|(_, path)| path.clone());
-                path.and_then(|path| self.picture_object(name, frame, &path, *shown))
-            }
+            Fill::Picture(path, shown) => self.picture_object(name, frame, path, *shown),
         };
         match object {
             Some(object) => self.put(object),
@@ -601,7 +714,7 @@ impl SlideCx<'_, '_> {
         if places == 0 {
             return true;
         }
-        let style = self.style_of_table(properties);
+        let style = self.style_of_table(properties, parts);
         let (grid, under) = Grid::read(table, columns, rows, &self.colours());
         // Words under a cell that spreads over theirs aren't seen in PowerPoint either.
         under.iter().for_each(|cell| count_words(*cell, -1, &mut self.letters));
@@ -663,71 +776,62 @@ impl SlideCx<'_, '_> {
                     Some(g.points(empty_height(cell.node)) + g.units(margins[1] + margins[3]))
                 }
             };
-            needs.extend(need.map(|need| (cell.rows.clone(), need)));
+            needs.extend(need.filter(|need| need.is_finite()).map(|need| (cell.rows.clone(), need)));
             words.push(text);
         }
         let mut heights = row_heights(&said, whole.h, &needs);
         // Words that still have too little room.
-        let reader = self.reader;
+        let mut small = false;
         for (cell, text) in grid.cells.iter().zip(&mut words) {
             let Some(text) = text else { continue };
-            let turned = text.rotation != 0.0;
             let there: f32 = heights[cell.rows.clone()].iter().sum();
             // (Half a unit more: a row made just as high as its words need is high enough.)
-            let frame = SlideRect { h: there.max(1.0) + 0.5, ..rect(cell, &ys) };
-            text.frame = Some(if turned { on_its_side(frame) } else { frame });
-            let lowest = if turned { MUCH_SMALLER } else { A_LITTLE_SMALLER };
-            let share = reader.measured(text, Scaling::None, |fonts, words| {
-                let ObjectKind::Text { text, .. } = &words.object.kind else { return None };
-                let mut share = 1.0;
-                while share >= lowest && !sp_render::words_fit_at(fonts, words, words.size * share) {
-                    if !reader.may_measure(text) {
-                        return None;
-                    }
-                    share *= sp_render::SHRINK_STEP;
+            let frame = |more: f32| SlideRect { h: there.max(1.0) + more, ..rect(cell, &ys) };
+            text.frame = Some(if text.rotation != 0.0 { on_its_side(frame(0.0)) } else { frame(0.5) });
+            let (share, more) = self.reader.fitted(text).unwrap_or_else(|| {
+                // What the guess leaves is made to fit as it is drawn, as far as that goes.
+                if let ObjectKind::Text { style, .. } = &mut text.kind {
+                    style.scaling = Some(Scaling::TextDown);
                 }
-                Some((share >= lowest || turned).then_some(share.max(lowest)))
+                (guessed_share(text), 0.0)
             });
-            match share.flatten() {
-                Some(Some(share)) if share < 1.0 => make_smaller(text, share),
-                Some(Some(_)) => {}
-                Some(None) => {
-                    let need = reader.measured(text, Scaling::ContainerUpOrDown, |_, words| words.rect.h);
-                    heights[cell.rows.end - 1] += need.map_or(0.0, |need| (need - there).max(0.0));
-                }
-                // Not measured: they are made to fit as they are drawn, as far as that goes.
-                None => {
-                    if let ObjectKind::Text { style, .. } = &mut text.kind {
-                        style.scaling = Some(Scaling::TextDown);
-                    }
-                }
+            if share < 1.0 {
+                make_smaller(text, share);
             }
+            small |= share < MUCH_SMALLER;
+            heights[cell.rows.end - 1] += more;
+        }
+        if small {
+            self.flag(t("notices.pptx.table_small", "some words in a table came in very small"));
         }
         let ys = ends(whole.y, &heights);
 
         // What is put on the slide: the table's background, its cells row by row, and its lines on top.
         let name = Some(name_of(frame)).filter(|name| !name.trim().is_empty() && placeholder_of(frame).is_none());
         let name = name.unwrap_or_else(|| t("notices.pptx.table", "Table").to_owned());
-        let fills: Vec<Fill> = grid
+        // (A style's fill is the same one for all the cells that have it.)
+        let own = |properties: Option<Node>| {
+            properties.and_then(|p| read_fill(p, &self.colours())).map(|fill| Cow::Owned(with_path(fill, parts.rels)))
+        };
+        let fills: Vec<Cow<Fill>> = grid
             .cells
             .iter()
             .map(|cell| {
-                let own = child(cell.node, "tcPr").and_then(|properties| read_fill(properties, &self.colours()));
-                own.or_else(|| cell.areas.iter().find_map(|area| style.parts[area.part].fill.clone()))
-                    .unwrap_or(Fill::None)
+                let styled = || cell.areas.iter().find_map(|area| style.parts[area.part].fill.as_ref());
+                own(child(cell.node, "tcPr")).or_else(|| styled().map(Cow::Borrowed)).unwrap_or(Cow::Owned(Fill::None))
             })
             .collect();
-        let background = properties.and_then(|p| read_fill(p, &self.colours())).or(style.background.clone());
+        let background = own(properties).or_else(|| style.background.as_ref().map(Cow::Borrowed));
         let covers = |fill: &Fill| match fill {
             Fill::Solid(colour) => colour.a == 255,
             Fill::Gradient(from, gradient) => from.a == 255 && gradient.to.a == 255,
             Fill::None | Fill::Picture(..) => false,
         };
-        if let Some(fill) = background.filter(|_| !fills.iter().all(covers)) {
+        if let Some(fill) = background.filter(|_| !fills.iter().all(|fill| covers(fill))) {
             let frame =
                 SlideRect { x: xs[0], y: ys[0], w: (xs[columns] - xs[0]).max(1.0), h: (ys[rows] - ys[0]).max(1.0) };
             let named = tf("notices.pptx.table_background", "{table}, background", &[("table", &name)]);
-            self.filled_box(&named, frame, &fill, parts);
+            self.filled_box(&named, frame, &fill);
         }
         for ((cell, text), fill) in grid.cells.iter().zip(words).zip(&fills) {
             let frame = rect(cell, &ys);
@@ -738,16 +842,16 @@ impl SlideCx<'_, '_> {
                 &[("table", &name), ("row", &row), ("column", &column)],
             );
             let Some(mut text) = text else {
-                self.filled_box(&named, frame, fill, parts);
+                self.filled_box(&named, frame, fill);
                 continue;
             };
             let turned = text.rotation != 0.0;
-            match fill {
+            match &**fill {
                 Fill::Solid(colour) => text.fill = Some(*colour),
                 Fill::Gradient(from, gradient) if !turned => {
                     (text.fill, text.gradient) = (Some(*from), Some(*gradient));
                 }
-                other => self.filled_box(&named, frame, other, parts),
+                other => self.filled_box(&named, frame, other),
             }
             text.name = named;
             text.frame = Some(if turned { on_its_side(frame) } else { frame });

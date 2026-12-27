@@ -225,6 +225,7 @@
   "notices.pptx.table_cell": "{table}, Zeile {row}, Spalte {column}",
   "notices.pptx.table_line": "{table}, Linie {n}",
   "notices.pptx.table_background": "{table}, Hintergrund",
+  "notices.pptx.table_small": "einige Wörter einer Tabelle sind sehr klein geworden",
   "notices.pptx.kind.table": "eine Tabelle",
   "notices.pptx.kind.chart": "ein Diagramm",
   "notices.pptx.kind.diagram": "ein Schaubild",

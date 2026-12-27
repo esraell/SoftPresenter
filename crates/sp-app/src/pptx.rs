@@ -92,6 +92,10 @@ struct Amounts {
     cut: usize,
     unpacked: usize,
     cut_size: usize,
+    /// The bytes of the words of tables laid out to see how much room they need, each time they are.
+    /// A deck with more isn't refused: its rows keep the heights the file gives them, and how large
+    /// their words can be is guessed.
+    measured: usize,
 }
 
 /// The most a deck may hold, far past any presentation. 300 slides (as many as are read) with 60
@@ -113,6 +117,7 @@ const MOST: Amounts = Amounts {
     cut: 5_000,
     unpacked: 50_000_000,
     cut_size: 8 * 1024 * 1024 * 1024,
+    measured: 5_000_000,
 };
 
 /// Why a deck stops being read.
@@ -601,7 +606,8 @@ fn read_theme(document: &Document) -> Theme {
         } else if is(node, "minorFont") {
             theme.minor = child(node, "latin").and_then(font_in).unwrap_or("").to_owned();
         } else if is(node, "lnStyleLst") {
-            theme.lines = children(node, "ln").take(MOST_LEVELS).filter_map(|line| num(line, "w")).collect();
+            let width = |line| tables::amount(line, "w").unwrap_or(9525.0);
+            theme.lines = children(node, "ln").take(MOST_LEVELS).map(width).collect();
         }
     }
     theme
@@ -936,7 +942,8 @@ impl Level {
     /// Puts on top what a run-properties element (`rPr`, `defRPr`) says.
     fn overlay_run(&mut self, node: Node, colours: &Colours, theme: &Theme) {
         if let Some(sz) = num(node, "sz") {
-            self.size = Some(sz / 100.0);
+            // (From 1 to 4,000 points, as the format has it.)
+            self.size = Some(sz.clamp(100.0, 400_000.0) / 100.0);
         }
         self.bold = flag(node, "b").or(self.bold);
         self.italic = flag(node, "i").or(self.italic);
@@ -1388,6 +1395,8 @@ struct SlideCx<'a, 'p> {
     still: HashSet<usize>,
     /// While a table's cell is read: what the table's style says of its words.
     cell_look: Option<Level>,
+    /// The styles of the slide's tables.
+    table_looks: tables::Looks,
     /// The letters of what was read, less those seen in a picture drawn in its stead.
     letters: Letters,
 }
@@ -2163,12 +2172,18 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                 };
                 self.flag(&came_in_as_picture(what));
                 let from = self.objects.len();
+                let letters = std::mem::take(&mut self.letters);
                 self.shapes(f, parts, place, is_slide, depth + 1);
+                // What the older form itself left out, or drew as a picture, is settled already.
+                let settled = std::mem::replace(&mut self.letters, letters);
+                for (letter, times) in &settled {
+                    *self.letters.entry(*letter).or_default() += times;
+                }
                 if let Some(choice) = choice {
                     // What didn't come in as words is in the picture, if there is one. What the
                     // newer form doesn't say isn't missed in its place.
                     let pictured = self.objects.iter().skip(from).any(|o| matches!(o.kind, ObjectKind::Image { .. }));
-                    let mut drawn = Letters::new();
+                    let mut drawn = settled;
                     count_words(choice, 1, &mut drawn);
                     for object in self.objects.iter().skip(from) {
                         if let ObjectKind::Text { text, .. } = &object.kind {
@@ -2280,7 +2295,6 @@ impl<'a, 'p> SlideCx<'a, 'p> {
     /// and what can't be read as its picture if the file keeps one.
     fn frame(&mut self, frame: Node, parts: &Parts, place: Place, depth: usize) {
         let what = frame_kind(frame);
-
         let Some(boxed) = child(frame, "xfrm").and_then(box_of) else {
             self.flag(&could_not_come_in(what));
             return;
@@ -2941,6 +2955,7 @@ fn read_slides(reader: &Reader, most: usize, save: &mut Save<'_>) -> Option<Read
             leaning: HashMap::new(),
             still: HashSet::new(),
             cell_look: None,
+            table_looks: tables::Looks::new(),
             letters: Letters::default(),
         };
 
@@ -3953,7 +3968,13 @@ pub(crate) mod tests {
         );
         assert_eq!(read(&deck, "D.pptx", 300, &mut numbered_saver(), &on).unwrap().slides[0].objects.len(), 1);
         let fill = format!("<a:blipFill {NS}><a:blip r:embed=\"{}\"/></a:blipFill>", "r".repeat(100_000));
-        let theme = Theme { colors: HashMap::new(), major: String::new(), minor: String::new(), path: String::new() };
+        let theme = Theme {
+            colors: HashMap::new(),
+            major: String::new(),
+            minor: String::new(),
+            path: String::new(),
+            ..Theme::default()
+        };
         let colours = Colours { theme: &theme, map: &HashMap::new(), placeholder: None };
         let Some(Fill::Picture(id, _)) = read_fill_element(parse(&fill).unwrap().root_element(), &colours) else {
             panic!("a picture")
