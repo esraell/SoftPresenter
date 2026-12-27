@@ -2873,8 +2873,21 @@ pub(crate) mod tests {
                 })
                 .collect();
             assert_eq!(ahead.len(), 9, "it moved eight times");
-            let step = (ahead[8] - ahead[0]) / 8.0;
+            let step = a_move(&ahead);
             assert!(step.abs() < 1.5, "parts of {part} ms: {step:.2} ms a move: {ahead:.1?} ms ahead of its clock");
+            // One output the stand-in looked at late is let be, and told of; two, or one by 30 ms, are
+            // not. A start out of place by itself is also told, in its own time, by
+            // `a_video_waits_for_an_output_just_opened_and_not_for_one_that_takes_no_sound`.
+            let off = out_of_place(&ahead);
+            assert!(
+                off.len() < 2 && off.iter().all(|(_, by)| by.abs() < 30.0),
+                "parts of {part} ms: out of place, and by how many ms: {off:.1?}, of {ahead:.1?} ms ahead of its clock"
+            );
+            if let [(at, by)] = off[..] {
+                crate::skipped_in_part(&format!(
+                    "the place of output {at} of eight moves, {by:.1} ms from the others', in parts of {part} ms: looked at late"
+                ));
+            }
             true
         });
         if !in_time {
@@ -2884,6 +2897,42 @@ pub(crate) mod tests {
         moves_eight_times(&fake, Counted::new(false), part, in_hand);
         let heard = frames_heard(&fake, 1);
         assert!(heard.windows(2).all(|two| two[1].1 - two[0].1 == 1), "none missing, none twice");
+    }
+
+    /// How much is added at each move: the middle one of the steps between every two outputs. A
+    /// busy computer can put one output's place wrong (a stand-in output looked at 20 ms late has it
+    /// wrong by as much, less than the wait allowed above). Told from the first and the last alone,
+    /// one such place was 2.6 ms a move with the eight after it level (26 December).
+    fn a_move(ahead: &[f64]) -> f64 {
+        let mut steps: Vec<f64> = (0..ahead.len())
+            .flat_map(|at| (at + 1..ahead.len()).map(move |to| (ahead[to] - ahead[at]) / (to - at) as f64))
+            .collect();
+        steps.sort_by(f64::total_cmp);
+        steps[steps.len() / 2]
+    }
+
+    /// The outputs more than 15 ms from the middle one's place, counted from 0, and by how much.
+    fn out_of_place(ahead: &[f64]) -> Vec<(usize, f64)> {
+        let mut sorted = ahead.to_vec();
+        sorted.sort_by(f64::total_cmp);
+        let middle = sorted[sorted.len() / 2];
+        ahead.iter().map(|ahead| ahead - middle).enumerate().filter(|(_, by)| by.abs() > 15.0).collect()
+    }
+
+    #[test]
+    fn what_adds_up_is_told_from_one_output_that_was_late() {
+        let late_at_first = [24.6, 4.5, 1.5, 3.8, 1.7, 3.9, 6.4, 3.7, 3.5];
+        assert!(a_move(&late_at_first).abs() < 0.5, "{}", a_move(&late_at_first));
+        let off = out_of_place(&late_at_first);
+        assert!(matches!(off[..], [(0, by)] if (20.0..22.0).contains(&by)), "{off:?}");
+        assert_eq!(out_of_place(&[4.0, 4.0, 24.0, 4.0, 4.0, 4.0, -16.0, 4.0, 4.0]), [(2, 20.0), (6, -20.0)]);
+        for each in [2.0, -2.0] {
+            for late in 0..9 {
+                let mut ahead: Vec<f64> = (0..9).map(|at| 4.0 + each * f64::from(at)).collect();
+                ahead[late] += 25.0;
+                assert!((a_move(&ahead) - each).abs() < 0.5, "{each} a move, output {late} late: {}", a_move(&ahead));
+            }
+        }
     }
 
     fn moves_eight_times(fake: &Fake, plays: Counted, part: u64, in_hand: u64) {
