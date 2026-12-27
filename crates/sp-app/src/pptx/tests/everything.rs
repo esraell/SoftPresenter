@@ -486,11 +486,11 @@ fn left_out() -> Vec<Case> {
         )
     };
     let mut all = vec![
-        Case::new("A1a", "diagram, with its drawing kept", &["DrawnFirst", "DrawnSecond", "DrawnUnder"], diagram_frame(), Came::Marked)
+        Case::new("A1a", "diagram, with its drawing kept", &["DrawnFirst", "DrawnSecond", "DrawnUnder"], diagram_frame(), Came::In)
             .links(&diagram("../diagrams/data1.xml", Some("../diagrams/drawing1.xml"))),
         Case::new("A1b", "diagram, no drawing kept", &["UndrawnFirst", "UndrawnSecond", "UndrawnUnder"], diagram_frame(), Came::Marked)
             .links(&diagram("../diagrams/data2.xml", None)),
-        Case::new("A1c", "diagram in a group", &["GroupedFirst", "GroupedSecond", "GroupedUnder"], group("", "", &diagram_frame()), Came::Marked)
+        Case::new("A1c", "diagram in a group", &["GroupedFirst", "GroupedSecond", "GroupedUnder"], group("", "", &diagram_frame()), Came::In)
             .links(&diagram("../diagrams/data3.xml", Some("../diagrams/drawing3.xml"))),
         Case::new(
             "A2a",
@@ -628,7 +628,7 @@ fn unsaid() -> Vec<Case> {
                 )),
                 &sp(10, "Equation", &at(), &form("rect"), pictured, ""),
             ),
-            Came::Lost,
+            Came::Marked,
         )
         .links(green),
         Case::new(
@@ -640,7 +640,7 @@ fn unsaid() -> Vec<Case> {
                 &words(&format!("<a:p>{}</a:p>", equation("AloneEquation"))),
                 &sp(10, "Equation", &at(), &form("rect"), pictured, ""),
             ),
-            Came::Lost,
+            Came::Marked,
         )
         .links(green),
         Case::new(
@@ -655,14 +655,14 @@ fn unsaid() -> Vec<Case> {
                     "<a:r><a:rPr lang=\"en-US\"/><a:t>InsideNewer</a:t></a:r>"
                 )
             )),
-            Came::Lost,
+            Came::In,
         ),
         Case::new(
             "B2a",
             "shape filled with a picture",
             &["OnThePicture"],
             sp(32, "Filled", &at(), &form("ellipse"), pictured, &plain("OnThePicture")),
-            Came::Lost,
+            Came::Marked,
         )
         .links(green)
         .look(has_green),
@@ -671,7 +671,7 @@ fn unsaid() -> Vec<Case> {
             "text box filled with a picture",
             &["BoxOnPicture"],
             words(&plain("BoxOnPicture")).replace("<a:noFill/>", pictured),
-            Came::Lost,
+            Came::In,
         )
         .links(green)
         .look(has_green),
@@ -680,7 +680,7 @@ fn unsaid() -> Vec<Case> {
             "outlined shape filled with a picture",
             &[],
             sp(32, "Filled", &at(), &form("rect"), &format!("{pictured}<a:ln w=\"12700\">{RED}</a:ln>"), ""),
-            Came::Lost,
+            Came::In,
         )
         .links(green)
         .look(has_green),

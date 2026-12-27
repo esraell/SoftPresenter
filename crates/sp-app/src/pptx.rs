@@ -3509,7 +3509,7 @@ pub(crate) mod tests {
     fn a_diagrams_words_of_too_many_lines_and_a_links_endless_name_are_let_go() {
         let data = String::from_utf8(diagram_data(1, "none").1).unwrap();
         let first = data.find("<a:t>").unwrap() + 5;
-        let long = format!("{}x{}", &data[..first], &data[first..]).replacen('x', &"x\n".repeat(300_000), 1);
+        let long = format!("{}{}{}", &data[..first], "x\n".repeat(300_000), &data[first..]);
         let links = vec![("rIdD1", "diagramData", "../diagrams/data1.xml")];
         let deck = frame(
             &[(String::new(), slide("", "", &diagram_frame(1)), links)],
@@ -3640,7 +3640,7 @@ pub(crate) mod tests {
         let [_, faint, solid, _, outline] = &read.slides[0].objects[..] else { panic!("{:?}", read.slides[0].objects) };
         assert_eq!((faint.opacity, solid.opacity), (0.15, 1.0));
         assert!(matches!(outline.kind, ObjectKind::Shape { .. }) && outline.stroke.is_some(), "{outline:?}");
-        assert_eq!(read.check[0].1, ["a repeated picture came in stretched", "a picture couldn't be read"]);
+        assert_eq!(read.check[0].1, ["a picture couldn't be read"]);
     }
 
     #[test]
