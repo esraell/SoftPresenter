@@ -1319,6 +1319,8 @@ fn what_was_cleared_in_the_older_version_stays_cleared() {
     };
     let mut expected = song.clone();
     clear(&mut expected);
+    // (With its corners changed since, the bar's outline isn't its own any more.)
+    assert!(expected.pointer_mut(SLIDE).unwrap()["objects"][1].as_object_mut().unwrap().remove("outline").is_some());
     saved_by_1_0_2(SONG, "", &mut song, &mut BTreeSet::new());
     clear(&mut song);
     put(&library, SONG, &song.to_string());

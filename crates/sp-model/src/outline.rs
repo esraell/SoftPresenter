@@ -408,14 +408,16 @@ mod tests {
     }
 
     /// An older version reads the file (it takes version 1) and looks past the one field it doesn't
-    /// know: everything else is as in a song whose shape has no outline.
+    /// know: everything else is as in a song whose shape has neither outline nor fill.
     #[test]
     fn an_outline_adds_one_field_and_nothing_else_to_the_file() {
         let value = |outline| serde_json::from_str::<serde_json::Value>(&crate::to_json(&song(outline))).unwrap();
         let (mut with, mut without) = (value(Some(bubble())), value(None));
         assert_eq!(with["version"], 1);
         let object = with.pointer_mut("/groups/0/slides/0/objects/0").unwrap().as_object_mut().unwrap();
-        assert!(object.remove("outline").is_some());
+        let outline = object.remove("outline").unwrap();
+        let object = without.pointer_mut("/groups/0/slides/0/objects/0").unwrap().as_object_mut().unwrap();
+        assert_eq!(object.remove("fill"), Some(outline["fill"].clone()), "the shape's fill stands in the outline");
         // (Each song made has ids of its own.)
         for song in [&mut with, &mut without] {
             forget_ids(song);
