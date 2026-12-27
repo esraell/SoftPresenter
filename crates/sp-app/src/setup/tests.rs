@@ -1258,6 +1258,62 @@ fn songs_shows_the_churchs_songbooks_and_keeps_the_others_in_a_closed_part() {
     }
 }
 
+/// The setup drawn in the smallest window there is (`HOME_LEAST_LOW`, in the window's own
+/// points): every text, whether it was cut short with "\u{2026}", and whether all of it is on view.
+fn drawn_smallest(ctx: &egui::Context, state: &mut HomeState, env: &Env) -> Vec<(String, bool, bool)> {
+    let show = Show::new(Vec::new());
+    let mut found = Vec::new();
+    for _ in 0..3 {
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1056.0, 600.0));
+        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let mut output = ctx.run_ui(input, |ui| {
+            let mut commands = Vec::new();
+            setup_ui_in(ui.ctx(), &show, state, &mut commands, env);
+        });
+        output.textures_delta.clear();
+        found.clear();
+        for clipped in &output.shapes {
+            if let egui::Shape::Text(text) = &clipped.shape {
+                let at = text.galley.rect.translate(text.pos.to_vec2());
+                let whole = clipped.clip_rect.expand(1.0).contains_rect(at) && screen.contains_rect(at);
+                found.push((text.galley.text().to_owned(), text.galley.elided, whole));
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn nothing_on_ready_is_cut_or_out_of_sight_in_the_smallest_window() {
+    for language in EVERY_LANGUAGE {
+        with_language(language, || {
+            for system in SYSTEMS {
+                for on in [true, false] {
+                    let ctx = egui::Context::default();
+                    let mut state = home("smallest");
+                    state.church_languages = vec!["ru".to_owned(), "uk".to_owned()];
+                    state.setup = Some(Setup::opened_at("ready"));
+                    let env = Env { reports: Some(standing(on)), ..env(system) };
+                    let words = drawn_smallest(&ctx, &mut state, &env);
+                    let what = format!("{language:?} {system:?} reports={on}, {:?}", fit(&ctx));
+                    let tips = tips_shown(&state);
+                    assert!(words.iter().any(|(text, _, _)| *text == tips), "{what}: no tips: {words:?}");
+                    for (text, cut, whole) in &words {
+                        assert!(!cut && *whole, "{what}: {text:?} cut={cut} whole={whole}");
+                    }
+                }
+            }
+        });
+    }
+}
+
+/// What the tips on Ready say, as `state` stands.
+fn tips_shown(state: &HomeState) -> String {
+    let setup = state.setup.as_ref().expect("the setup is open");
+    let clear_slide = keys_will_be(setup, state).0 == crate::key_table::KeyStyle::SoftProjector;
+    ready::tips_words(click_will_be(setup, state), clear_slide)
+}
+
 #[test]
 fn nothing_moves_when_a_language_is_chosen() {
     with_language(Language::English, || {

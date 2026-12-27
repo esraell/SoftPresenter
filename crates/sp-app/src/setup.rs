@@ -315,16 +315,17 @@ pub fn setup_ui_in(ctx: &egui::Context, show: &Show, state: &mut HomeState, comm
     let screen = ctx.content_rect().size();
     let size = card_size(screen, again);
     let margin = card_margin(again);
+    let ground = if again { Color32::from_rgb(40, 40, 42) } else { Color32::from_rgb(18, 18, 18) };
     let frame = if again {
         Frame::new()
-            .fill(Color32::from_rgb(40, 40, 42))
+            .fill(ground)
             .stroke(Stroke::new(1.0, Color32::from_white_alpha(22)))
             .corner_radius(16.0)
             .inner_margin(margin)
             .shadow(egui::Shadow { offset: [0, 18], blur: 50, spread: 0, color: Color32::from_black_alpha(160) })
     } else {
         Frame::new()
-            .fill(Color32::from_rgb(18, 18, 18))
+            .fill(ground)
             .stroke(Stroke::new(1.0, Color32::from_rgb(42, 42, 42)))
             .corner_radius(16.0)
             .inner_margin(margin)
@@ -371,6 +372,7 @@ pub fn setup_ui_in(ctx: &egui::Context, show: &Show, state: &mut HomeState, comm
                     Step::Ready => go_to = go_to.or(ready::step(ui, &mut setup, state, env)),
                 }
             });
+        more_below(&child, &out, ground);
         ui.data_mut(|data| {
             data.insert_temp(fit_id(), Fit { content: out.content_size.y, room: out.inner_rect.height() })
         });
@@ -696,6 +698,15 @@ pub(crate) fn one_mark(painter: &egui::Painter, centre: egui::Pos2, chosen: bool
         painter.circle_filled(centre, 3.5, crate::studio::PANEL);
     } else {
         painter.circle_stroke(centre, MARK / 2.0 - 0.75, Stroke::new(1.5, TEXT_FAINT));
+    }
+}
+
+/// Shows that a list has more below what is on view: its foot fades into `ground`, the colour it
+/// stands on, until it is scrolled to its end.
+pub(crate) fn more_below<R>(ui: &egui::Ui, list: &egui::scroll_area::ScrollAreaOutput<R>, ground: Color32) {
+    let left = list.content_size.y - list.state.clamped_offset().y - list.inner_rect.height();
+    if left > 2.0 {
+        crate::studio::fade_below(ui.painter(), list.inner_rect, 30.0, ground);
     }
 }
 

@@ -616,6 +616,20 @@ fn mixed(over: Color32, under: Color32, part: f32) -> Color32 {
     Color32::from_rgb(mix(over.r(), under.r()), mix(over.g(), under.g()), mix(over.b(), under.b()))
 }
 
+/// The foot of `area` fading into `ground`, the colour it stands on, over the last `height` of
+/// it: what is cut off there reads as "more below", as there are no scroll bars.
+pub fn fade_below(painter: &egui::Painter, area: Rect, height: f32, ground: Color32) {
+    let band = Rect::from_min_max(pos2(area.min.x, area.max.y - height), area.max);
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(band.left_top(), Color32::TRANSPARENT);
+    mesh.colored_vertex(band.right_top(), Color32::TRANSPARENT);
+    mesh.colored_vertex(band.left_bottom(), ground);
+    mesh.colored_vertex(band.right_bottom(), ground);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(1, 2, 3);
+    painter.add(egui::Shape::mesh(mesh));
+}
+
 /// The dimmed window, the soft shadow and the panel of a sheet shown over a window (the list
 /// of keys, What's new, Install NDI): `sheet` is where the panel stands in the window `screen`.
 pub fn paint_sheet(painter: &egui::Painter, screen: Rect, sheet: Rect) {

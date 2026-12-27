@@ -3431,7 +3431,9 @@ pub fn slide_area(
         }
         let area = ui.available_rect_before_wrap();
         slide_scroll(ui, show, state, &decks, Some(theme), thumb, commands);
-        paint_fade(ui, area);
+        // The slides fade into the panel's grey just above the dock, so a row cut off there reads
+        // as "more below".
+        crate::studio::fade_below(ui.painter(), area, 34.0, PANEL);
     });
 }
 
@@ -3529,20 +3531,6 @@ pub fn found_grid(
         }
     });
     crate::bible_page::found_picked(show, state, picked);
-}
-
-/// The slides fade into the panel's grey just above the dock, so a row cut off there reads as
-/// "more below".
-fn paint_fade(ui: &egui::Ui, area: Rect) {
-    let band = Rect::from_min_max(pos2(area.min.x, area.max.y - 34.0), area.max);
-    let mut mesh = egui::Mesh::default();
-    mesh.colored_vertex(band.left_top(), Color32::TRANSPARENT);
-    mesh.colored_vertex(band.right_top(), Color32::TRANSPARENT);
-    mesh.colored_vertex(band.left_bottom(), PANEL);
-    mesh.colored_vertex(band.right_bottom(), PANEL);
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(1, 2, 3);
-    ui.painter().add(egui::Shape::mesh(mesh));
 }
 
 /// With no presentation in the library, the ways to get the first ones, each a key with its name

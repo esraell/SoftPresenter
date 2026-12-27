@@ -215,9 +215,10 @@ fn already_here(ui: &mut egui::Ui, setup: &mut Setup, state: &mut HomeState, env
                 card.asks.push(Ask::Stop);
             }
             let height = list(ui, 0.0);
-            egui::ScrollArea::vertical().id_salt("setup songs found").max_height(height).show(ui, |ui| {
+            let list = egui::ScrollArea::vertical().id_salt("setup songs found").max_height(height).show(ui, |ui| {
                 find_card::rows(ui, card, None, false);
             });
+            super::more_below(ui, &list, CARD);
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
         }
         Phase::Found if !found => {
@@ -256,7 +257,7 @@ fn already_here(ui: &mut egui::Ui, setup: &mut Setup, state: &mut HomeState, env
         Phase::Found => {
             // Two lines' room for the line under the rows, in every language.
             let height = list(ui, 8.0 + 2.0 * 17.0);
-            egui::ScrollArea::vertical()
+            let list = egui::ScrollArea::vertical()
                 .id_salt("setup songs found")
                 .max_height(height)
                 .auto_shrink([false, false])
@@ -265,6 +266,7 @@ fn already_here(ui: &mut egui::Ui, setup: &mut Setup, state: &mut HomeState, env
                         find_card::flip(card, at);
                     }
                 });
+            super::more_below(ui, &list, CARD);
             ui.add_space(8.0);
             super::small(ui, &coming_with_lists(card.new_ticked(), card.lists.len(), setup.again()), 2);
         }
@@ -283,9 +285,10 @@ fn already_here(ui: &mut egui::Ui, setup: &mut Setup, state: &mut HomeState, env
             }
             let chosen = card.chosen();
             let height = list(ui, 0.0);
-            egui::ScrollArea::vertical().id_salt("setup songs found").max_height(height).show(ui, |ui| {
+            let list = egui::ScrollArea::vertical().id_salt("setup songs found").max_height(height).show(ui, |ui| {
                 find_card::rows(ui, card, Some(&chosen), false);
             });
+            super::more_below(ui, &list, CARD);
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
         }
         Phase::Done => {
@@ -353,9 +356,11 @@ fn free_songbooks(ui: &mut egui::Ui, setup: &mut Setup, state: &mut HomeState, e
         ui.add_space(6.0);
     }
     let height = (inside.max.y - ui.cursor().min.y).max(60.0);
-    egui::ScrollArea::vertical().id_salt("setup free songbooks").max_height(height).auto_shrink([false, false]).show(
-        ui,
-        |ui| {
+    let list = egui::ScrollArea::vertical()
+        .id_salt("setup free songbooks")
+        .max_height(height)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
             // The rows are a shade darker than the card they sit on.
             if env.catalog {
                 crate::songbooks::setup_rows(
@@ -370,6 +375,6 @@ fn free_songbooks(ui: &mut egui::Ui, setup: &mut Setup, state: &mut HomeState, e
                 ui.add_space(4.0);
             }
             crate::free_songbooks::setup_rows(ui, &mut setup.shared, &mut state.free_songbooks, &setup.languages);
-        },
-    );
+        });
+    super::more_below(ui, &list, CARD);
 }

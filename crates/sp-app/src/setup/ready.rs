@@ -483,7 +483,16 @@ pub fn step(ui: &mut egui::Ui, setup: &mut Setup, state: &mut HomeState, env: &E
             ui.set_width(side);
             super::languages::preview(ui, side, &setup.languages);
             ui.add_space(8.0);
-            super::small(ui, t("setup.ready.look", "How songs will look. Change the look in Edit \u{203a} Themes."), 2);
+            super::small(ui, t("setup.ready.look", "How songs will look. Change the look in Edit \u{203a} Themes."), 1);
+            // The first-timer's tips, where there is room whatever the list beside them comes to;
+            // run again from Settings, the sheet leaves them out.
+            if !again {
+                ui.add_space(12.0);
+                // The click by Show a slide with as it will be, Esc by the key layout.
+                let clear_slide = super::keys_will_be(setup, state).0 == crate::key_table::KeyStyle::SoftProjector;
+                let tips = tips_words(super::click_will_be(setup, state), clear_slide);
+                super::words(ui, &tips, FontId::proportional(12.5), TEXT_DIM, 18.0, 1);
+            }
         });
     });
     if retry_bibles {
@@ -502,14 +511,6 @@ pub fn step(ui: &mut egui::Ui, setup: &mut Setup, state: &mut HomeState, env: &E
     }
     ui.add_space(4.0);
     folds(ui, setup, state, env);
-    // The first-timer's tips; run again from Settings, the sheet leaves them out.
-    if !again {
-        ui.add_space(8.0);
-        // The click by Show a slide with as it will be, Esc by the key layout.
-        let clear_slide = super::keys_will_be(setup, state).0 == crate::key_table::KeyStyle::SoftProjector;
-        let tips = tips_words(super::click_will_be(setup, state), clear_slide);
-        super::words(ui, &tips, FontId::proportional(12.5), TEXT_DIM, 18.0, 1);
-    }
     go
 }
 
