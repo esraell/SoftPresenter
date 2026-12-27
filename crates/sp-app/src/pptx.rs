@@ -588,7 +588,8 @@ fn font_in<'a>(latin: Node<'a, '_>) -> Option<&'a str> {
 fn read_theme(document: &Document) -> Theme {
     let mut theme = Theme::default();
     for node in document.descendants() {
-        if is(node, "clrScheme") {
+        // (Not one of `extraClrSchemeLst`: older files keep there what could be chosen instead.)
+        if is(node, "clrScheme") && !node.parent().is_some_and(|holder| is(holder, "extraClrScheme")) {
             for entry in node.children().filter(Node::is_element) {
                 let name = entry.tag_name().name().to_owned();
                 let none = Theme::default();
@@ -755,6 +756,29 @@ fn repeat(
         }
     }
     image::RgbaImage::from_raw(wide, high, all).unwrap_or_default()
+}
+
+/// The part of the whole slide's gradient that is behind a box, as the box's own.
+fn part_of_gradient(from: Rgba, gradient: Gradient, frame: SlideRect) -> Fill {
+    let whole = sp_model::WHOLE_SLIDE;
+    let away = [frame.x + frame.w / 2.0 - whole.x - whole.w / 2.0, frame.y + frame.h / 2.0 - whole.y - whole.h / 2.0];
+    let at = |share: f32| {
+        let mix = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * share.clamp(0.0, 1.0)).round() as u8;
+        let to = gradient.to;
+        Rgba { r: mix(from.r, to.r), g: mix(from.g, to.g), b: mix(from.b, to.b), a: mix(from.a, to.a) }
+    };
+    if gradient.kind == GradientKind::Radial {
+        // The colour at its middle, unless it is about the whole slide.
+        let most = frame.w * frame.h >= whole.w * whole.h * 0.8;
+        let share = away[0].hypot(away[1]) / (whole.w.max(whole.h) / 2.0);
+        return if most { Fill::Gradient(from, gradient) } else { Fill::Solid(at(share)) };
+    }
+    let (down, across) = gradient.angle.to_radians().sin_cos();
+    let half = |w: f32, h: f32| (w * across.abs() + h * down.abs()) / 2.0;
+    let all = half(whole.w, whole.h);
+    let (middle, own) = (away[0] * across + away[1] * down, half(frame.w, frame.h));
+    let share = |place: f32| (place + all) / (2.0 * all);
+    Fill::Gradient(at(share(middle - own)), Gradient { to: at(share(middle + own)), ..gradient })
 }
 
 /// All of a picture, as it is.
@@ -1385,6 +1409,8 @@ struct SlideCx<'a, 'p> {
     in_diagram: bool,
     /// What the group being read is filled with, for the shapes that take it.
     group_fill: Option<Fill>,
+    /// What fills the slide's background, for the shapes filled with the same (`useBgFill`).
+    behind: Option<Fill>,
     /// How much further than their shape the words of some objects are turned, by the object's
     /// place among `objects`: a mirrored group turns the shapes in it the other way, not these.
     leaning: HashMap<usize, f32>,
@@ -1926,6 +1952,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
     /// Fills the whole slide with a background fill.
     fn background(&mut self, fill: Fill, rels: &Rels) {
         let whole = sp_model::WHOLE_SLIDE;
+        self.behind = Some(fill.clone());
         match fill {
             Fill::None => {}
             Fill::Solid(colour) => {
@@ -2422,7 +2449,21 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             .then(|| corner_of(chain.iter().find_map(|n| child(*n, "spPr").and_then(|p| child(p, "prstGeom")))));
         let text_box = key.is_some()
             || child(shape, "nvSpPr").and_then(|n| child(n, "cNvSpPr")).and_then(|c| flag(c, "txBox")) == Some(true);
-        let look = self.look(&chain, key.is_none());
+        let mut look = self.look(&chain, key.is_none());
+        let as_behind = chain.iter().find_map(|n| {
+            let own = child(*n, "spPr").and_then(|p| read_fill(p, &self.colours())).map(|_| false);
+            own.or_else(|| flag(*n, "useBgFill").filter(|as_behind| *as_behind))
+        });
+        if as_behind == Some(true) {
+            look.fill = match &self.behind {
+                Some(Fill::Gradient(from, gradient)) => Some(part_of_gradient(*from, *gradient, frame)),
+                Some(Fill::Picture(..)) => {
+                    self.flag(t("notices.pptx.shape_not_drawn", "a shape couldn't be drawn"));
+                    Some(Fill::None)
+                }
+                other => other.clone(),
+            };
+        }
         let name = name_of(shape);
         let drawn = match preset {
             "rect" | "flowChartProcess" => Some(Shape::Rectangle),
@@ -2954,6 +2995,7 @@ fn read_slides(reader: &Reader, most: usize, save: &mut Save<'_>) -> Option<Read
             flags: Vec::new(),
             in_diagram: false,
             group_fill: None,
+            behind: None,
             leaning: HashMap::new(),
             still: HashSet::new(),
             cell_look: None,
@@ -4501,6 +4543,48 @@ pub(crate) mod tests {
             text_of(&read.slides[0].objects[1]).1.fill.unwrap()
         };
         assert_eq!([colour("").b, colour(own).g, colour(own).b], [255, 255, 0]);
+    }
+
+    #[test]
+    fn a_themes_spare_colours_are_not_its_own() {
+        let scheme = |colour: &str| format!("<clrScheme><accent1><srgbClr val=\"{colour}\"/></accent1></clrScheme>");
+        let spare = format!(
+            "<extraClrSchemeLst><extraClrScheme>{}<clrMap/></extraClrScheme></extraClrSchemeLst>",
+            scheme("000000")
+        );
+        let theme = format!("<theme><themeElements>{}</themeElements>{spare}</theme>", scheme("0066CC"));
+        assert_eq!(read_theme(&parse(&theme).unwrap()).colors["accent1"], Rgba::rgb(0, 0x66, 0xCC));
+    }
+
+    #[test]
+    fn a_shape_filled_with_the_background_has_the_part_of_it_that_is_behind() {
+        let style = "<p:style><a:fillRef idx=\"1\"><a:srgbClr val=\"00FF00\"/></a:fillRef></p:style><p:txBody>";
+        let filled = |bg: &str, own: &str| {
+            // The lower half of the slide.
+            let shape = text_shape(
+                "Half",
+                "",
+                &format!("{}<a:prstGeom prst=\"rect\"/>{own}", xfrm(0, 2571750, 9144000, 2571750)),
+                "<a:p/>",
+            );
+            let shape = shape.replace("<p:sp>", "<p:sp useBgFill=\"1\">").replace("<p:txBody>", style);
+            let deck = one_slide(&shape);
+            let mut parts = unzip_all(&deck);
+            let slide = parts.iter_mut().find(|(name, _)| name == "ppt/slides/slide1.xml").unwrap();
+            let written = String::from_utf8(slide.1.clone()).unwrap();
+            assert!(written.contains("<p:spTree>"));
+            let bg = format!("<p:bg><p:bgPr>{bg}<a:effectLst/></p:bgPr></p:bg><p:spTree>");
+            slide.1 = written.replace("<p:spTree>", &bg).into_bytes();
+            let read = read(&zipped(&parts), "B.pptx", 300, &mut numbered_saver(), &on).unwrap();
+            let object = read.slides[0].objects.iter().find(|object| object.name == "Half").unwrap().clone();
+            (object.fill.unwrap(), object.gradient)
+        };
+        assert_eq!(filled(RED_FILL, ""), (Rgba::rgb(255, 0, 0), None));
+        let own = "<a:solidFill><a:srgbClr val=\"0000FF\"/></a:solidFill>";
+        assert_eq!(filled(RED_FILL, own), (Rgba::rgb(0, 0, 255), None), "a fill of its own comes first");
+        let down = "<a:gradFill><a:gsLst><a:gs pos=\"0\"><a:srgbClr val=\"000000\"/></a:gs><a:gs pos=\"100000\"><a:srgbClr val=\"C80000\"/></a:gs></a:gsLst><a:lin ang=\"5400000\"/></a:gradFill>";
+        let (from, gradient) = filled(down, "");
+        assert_eq!((from, gradient.unwrap().to), (Rgba::rgb(100, 0, 0), Rgba::rgb(200, 0, 0)));
     }
 
     #[test]
