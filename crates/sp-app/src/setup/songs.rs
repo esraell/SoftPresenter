@@ -223,15 +223,15 @@ fn already_here(ui: &mut egui::Ui, setup: &mut Setup, state: &mut HomeState, env
         }
         Phase::Found if !found => {
             let places: Vec<String> = card.looked.iter().map(|place| place.words()).collect();
-            super::small(
-                ui,
-                &tf(
+            // It never says there are none in a folder it hadn't looked through.
+            let words = find_card::cut_short(card).unwrap_or_else(|| {
+                tf(
                     "setup.songs.none_found",
                     "No song libraries or song files were found in {places}.",
                     &[("places", &places.join(", "))],
-                ),
-                1,
-            );
+                )
+            });
+            super::small(ui, &words, 1);
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
@@ -255,6 +255,10 @@ fn already_here(ui: &mut egui::Ui, setup: &mut Setup, state: &mut HomeState, env
             super::small(ui, &coming_with_lists(card.new_ticked(), card.lists.len(), setup.again()), 2);
         }
         Phase::Found => {
+            if let Some(cut) = find_card::cut_short(card) {
+                super::small(ui, &cut, 1);
+                ui.add_space(6.0);
+            }
             // Two lines' room for the line under the rows, in every language.
             let height = list(ui, 8.0 + 2.0 * 17.0);
             let list = egui::ScrollArea::vertical()

@@ -273,12 +273,23 @@ fn searching(ui: &mut egui::Ui, state: &mut Card) {
     ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
 }
 
+/// That the search ended before it had looked everywhere, when it did, and whether it had found
+/// anything until then. The setup's Songs step says the same.
+pub(crate) fn cut_short(state: &Card) -> Option<String> {
+    let until = if state.sources.is_empty() {
+        t("settings.find.none_so_far", "Nothing was found until then.")
+    } else {
+        t("settings.find.so_far", "This is what it found until then.")
+    };
+    state.ended.words().map(|cut| format!("{cut} {until}"))
+}
+
 /// Found nothing: the places it looked in (or that it stopped before it had looked
 /// everywhere), Search Another Folder… and Find Again.
 fn nothing_found(ui: &mut egui::Ui, state: &mut Card) {
     let places: Vec<String> = state.looked.iter().map(|place| place.words()).collect();
-    let words = match state.ended.words() {
-        Some(cut) => format!("{cut} {}", t("settings.find.none_so_far", "Nothing was found until then.")),
+    let words = match cut_short(state) {
+        Some(cut) => cut,
         None => tf(
             "settings.find.none",
             "No songbooks, libraries or song files were found in {places}.",
@@ -307,8 +318,8 @@ pub(crate) fn flip(state: &mut Card, at: usize) {
 /// for each, ticked to import (one with nothing new, or that couldn't be read, dimmed and
 /// unticked), what comes in of them, Find Again and Import.
 fn found(ui: &mut egui::Ui, state: &mut Card) {
-    if let Some(cut) = state.ended.words() {
-        note(ui, &format!("{cut} {}", t("settings.find.so_far", "This is what it found until then.")));
+    if let Some(cut) = cut_short(state) {
+        note(ui, &cut);
     }
     if state.choosing.is_some() {
         choose_songs(ui, state, CHOOSING_ROWS * SONG_ROW);

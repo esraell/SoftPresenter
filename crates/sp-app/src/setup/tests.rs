@@ -729,6 +729,44 @@ fn songs_found_are_ticked_and_come_in_with_bring_in_and_continue() {
     });
 }
 
+#[test]
+fn a_search_cut_short_says_so_in_every_language_in_the_smallest_window() {
+    use crate::find_songs::{Ended, Phase, PlaceName};
+    for language in Language::ALL {
+        with_language(language, || {
+            for ended in [Ended::Stopped, Ended::TooMany, Ended::TooLong, Ended::Failed] {
+                let cut = ended.words().expect("words for a search cut short");
+                let ctx = egui::Context::default();
+                let env = env(System::Mac);
+                let mut state = home("cut-short");
+                state.setup = Some(Setup::opened_at("songs"));
+                state.find_songs.phase = Phase::Found;
+                state.find_songs.ended = ended;
+                state.find_songs.looked = vec![PlaceName::Folder("Choir".to_owned())];
+                // Nothing found until then: it doesn't say there are no songs.
+                let none = draw(&ctx, &mut state, &env);
+                assert!(said(&none, &cut), "{language:?}, {ended:?}: {none:?}");
+                let there_are_none = tf(
+                    "setup.songs.none_found",
+                    "No song libraries or song files were found in {places}.",
+                    &[("places", "Choir")],
+                );
+                assert!(!said(&none, &there_are_none), "{language:?}, {ended:?}: {none:?}");
+                // A search that did look everywhere says it.
+                state.find_songs.ended = Ended::Everywhere;
+                let everywhere = draw(&ctx, &mut state, &env);
+                assert!(said(&everywhere, &there_are_none), "{language:?}: {everywhere:?}");
+                state.find_songs.ended = ended;
+                // Something found: it is still on view under the words.
+                state.find_songs.add(source("Hymns", 12));
+                let found = drawn_smallest(&ctx, &mut state, &env);
+                let whole = |wanted: &str| found.iter().any(|(text, _, whole)| text.contains(wanted) && *whole);
+                assert!(whole(&cut) && whole("Hymns"), "{language:?}, {ended:?}: {found:?}");
+            }
+        });
+    }
+}
+
 /// The middle of the key `key` on the line of Ready's list that says `line`.
 fn key_on_line(words: &[(String, Rect)], line: &str, key: &str) -> egui::Pos2 {
     let y = place(words, line).center().y;
