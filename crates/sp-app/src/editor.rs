@@ -153,17 +153,17 @@ fn is_text(object: &Object) -> bool {
 }
 
 /// The topmost object under a point, in slide units, or where there is none, the topmost within
-/// `reach` of it: a thin line is hard to hit.
+/// `reach` of it. A line, or anything else no thicker than that, is under the point when it is
+/// within reach: it is hard to hit, and mostly lies over a box or a picture as large as the slide.
 pub fn object_at(slide: &Slide, theme: &Theme, point: (f32, f32), reach: f32) -> Option<Uuid> {
-    let hit = |reach: f32| {
+    let hit = |near: f32| {
         // Clicks pass through objects that are hidden or locked to whatever is behind them.
         let there = slide.objects.iter().rev().filter(|o| !o.hidden && !o.locked);
         there
             .map(|o| {
                 let frame = object_frame(slide, o, theme);
-                // A line in a box of no height (or width) is as thick as it is drawn.
-                let line = if frame.w <= 0.0 || frame.h <= 0.0 { o.stroke.map_or(0.0, |line| line.width) } else { 0.0 };
-                (o, grown(frame, reach + line / 2.0))
+                let line = o.stroke.map_or(0.0, |line| line.width / 2.0);
+                (o, grown(frame, if frame.w.min(frame.h) <= reach { reach + line } else { near }))
             })
             .find(|(o, frame)| contains(*frame, o.rotation, point))
             .map(|(o, _)| o.id)
@@ -2622,14 +2622,22 @@ mod tests {
         assert_eq!(object_at(&d.slide, &theme, (600.0, 1002.0), 0.0), Some(id), "on it, as thick as it is drawn");
         assert_eq!(object_at(&d.slide, &theme, (600.0, 1006.0), 0.0), None);
         assert_eq!(object_at(&d.slide, &theme, (600.0, 1006.0), 5.0), Some(id), "beside it");
-        // Beside it, but on a box behind it: the box.
+        // Beside it, over a box: the line. Under the box, or further from it: the box.
         let mut behind = Object::shape(sp_model::Shape::Rectangle);
         behind.frame = Some(SlideRect { x: 0.0, y: 900.0, w: 1000.0, h: 180.0 });
         let box_id = behind.id;
         d.slide.objects.insert(0, behind);
-        assert_eq!(object_at(&d.slide, &theme, (600.0, 1006.0), 5.0), Some(box_id));
-        assert_eq!(object_at(&d.slide, &theme, (600.0, 1002.0), 5.0), Some(id));
-        d.slide.objects.remove(0);
+        assert_eq!(object_at(&d.slide, &theme, (600.0, 1006.0), 5.0), Some(id));
+        assert_eq!(object_at(&d.slide, &theme, (600.0, 1012.0), 5.0), Some(box_id));
+        d.slide.objects.reverse();
+        assert_eq!(object_at(&d.slide, &theme, (600.0, 1000.0), 5.0), Some(box_id));
+        d.slide.objects.reverse();
+        // A plain line is a thin box: the same.
+        d.slide.objects[1].frame = Some(SlideRect { x: 400.0, y: 998.0, w: 400.0, h: 4.0 });
+        d.slide.objects[1].stroke = None;
+        assert_eq!(object_at(&d.slide, &theme, (600.0, 1006.0), 5.0), Some(id));
+        assert_eq!(object_at(&d.slide, &theme, (600.0, 1008.0), 5.0), Some(box_id));
+        d = flat(0.0).0;
         // Turned upright.
         let (upright, id) = flat(90.0);
         assert_eq!(object_at(&upright.slide, &theme, (602.0, 1150.0), 0.0), Some(id));
