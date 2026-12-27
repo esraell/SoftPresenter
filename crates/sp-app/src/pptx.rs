@@ -65,6 +65,8 @@ const MOST_LEVELS: usize = 100;
 /// Amounts counted over a whole deck, each slide's anew also when a slide is in the list twice.
 #[derive(Clone, Copy, Debug, Default)]
 struct Amounts {
+    /// The bytes of the parts read, each time one is: a part may be all remark and hold no nodes.
+    bytes: usize,
     /// The XML nodes of the parts read, and their attributes.
     nodes: usize,
     /// Those of the parts kept until the deck is read: layouts, masters and themes.
@@ -96,6 +98,7 @@ struct Amounts {
 /// each cut to its box has large files: some 20 MB for one of 12 megapixels, so a few hundred of
 /// them have room.
 const MOST: Amounts = Amounts {
+    bytes: 1024 * 1024 * 1024,
     nodes: 100_000_000,
     kept: 3_000_000,
     again: 200_000_000,
@@ -155,6 +158,8 @@ const LIMITS: ZipLimits =
     ZipLimits { file: LARGEST_FILE, entry: 64 * 1024 * 1024, unpacked: 512 * 1024 * 1024, entries: 20_000 };
 
 const R_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+/// The same in a file saved as "strict".
+const R_NS_STRICT: &str = "http://purl.oclc.org/ooxml/officeDocument/relationships";
 const EMU_PER_POINT: f64 = 12_700.0;
 /// The distance from one line to the next, as a multiple of the font size, at "single" spacing.
 const SINGLE: f64 = 1.2;
@@ -177,12 +182,14 @@ struct Package {
 }
 
 fn wanted(name: &str) -> bool {
+    // (A part may be named in other capitals than the links to it.)
+    let name = &name.to_ascii_lowercase();
     let Some(rest) = name.strip_prefix("ppt/") else { return false };
-    if rest.starts_with("embeddings/") || rest.starts_with("activeX/") {
+    if rest.starts_with("embeddings/") || rest.starts_with("activex/") {
         return false;
     }
-    let ending = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
-    matches!(ending.as_str(), "xml" | "rels" | "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "tif" | "tiff")
+    let ending = name.rsplit('.').next().unwrap_or("");
+    matches!(ending, "xml" | "rels" | "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "tif" | "tiff")
 }
 
 fn refusal(name: &str, why: ZipRefusal) -> String {
@@ -206,11 +213,39 @@ fn stopped(name: &str) -> String {
     tf("notices.import.stopped", "Stopped: nothing came in from {name}.", &[("name", name)])
 }
 
+/// Whether a file is a presentation locked with a password: an older kind of container, with the
+/// locked file in it under a name of its own.
+fn has_a_password(bytes: &[u8]) -> bool {
+    let name: Vec<u8> = "EncryptedPackage".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1])
+        && bytes.windows(name.len()).any(|at| at == name)
+}
+
+/// A part's letters: UTF-8, or UTF-16 when it starts with that mark.
+fn letters_of(part: &[u8]) -> String {
+    let wide = |unit: fn([u8; 2]) -> u16| {
+        let units: Vec<u16> = part[2..].chunks_exact(2).map(|two| unit([two[0], two[1]])).collect();
+        String::from_utf16_lossy(&units)
+    };
+    match part {
+        [0xFF, 0xFE, ..] => wide(u16::from_le_bytes),
+        [0xFE, 0xFF, ..] => wide(u16::from_be_bytes),
+        _ => String::from_utf8_lossy(part).into_owned(),
+    }
+}
+
 fn open_package(bytes: &[u8], name: &str, stop: &dyn Fn() -> bool) -> Result<Package, String> {
     if bytes.len() as u64 > LIMITS.file {
         return Err(tf(
             "notices.pptx.too_large",
             "{name} is larger than any presentation, so it wasn't read.",
+            &[("name", name)],
+        ));
+    }
+    if has_a_password(bytes) {
+        return Err(tf(
+            "notices.pptx.password",
+            "{name} has a password. Save a copy without one, then import that.",
             &[("name", name)],
         ));
     }
@@ -231,15 +266,15 @@ fn open_package(bytes: &[u8], name: &str, stop: &dyn Fn() -> bool) -> Result<Pac
                 return Ok(());
             }
             // (Bytes that are no letters take more room as text than they did.)
-            let text = String::from_utf8_lossy(&read).into_owned();
+            let text = letters_of(&read);
             xml_bytes += text.len() as u64;
             if xml_bytes > LIMITS.unpacked {
                 return Err(ZipRefusal::UnpacksTooMuch);
             }
-            package.xml.insert(entry, text);
+            package.xml.insert(lower, text);
         } else {
             // A picture over the limit is kept as nothing, so the slide using it is named.
-            package.media.insert(entry, if read.len() > LARGEST_PICTURE { Vec::new() } else { read });
+            package.media.insert(lower, if read.len() > LARGEST_PICTURE { Vec::new() } else { read });
         }
         Ok(())
     });
@@ -280,8 +315,22 @@ fn children<'a, 'b>(node: Node<'a, 'b>, name: &'static str) -> impl Iterator<Ite
     node.children().filter(move |c| is(*c, name))
 }
 
+/// A number. A "strict" file writes a share as "50%" and may write a length with its unit.
 fn num(node: Node, name: &str) -> Option<f64> {
-    node.attribute(name)?.trim().parse().ok()
+    let value = node.attribute(name)?.trim();
+    if let Ok(number) = value.parse() {
+        return Some(number);
+    }
+    let units = [
+        ("%", 1_000.0),
+        ("mm", 36_000.0),
+        ("cm", 360_000.0),
+        ("in", 914_400.0),
+        ("pt", EMU_PER_POINT),
+        ("pc", 12.0 * EMU_PER_POINT),
+        ("pi", 12.0 * EMU_PER_POINT),
+    ];
+    units.iter().find_map(|(unit, size)| Some(value.strip_suffix(unit)?.parse::<f64>().ok()? * size))
 }
 
 fn flag(node: Node, name: &str) -> Option<bool> {
@@ -289,7 +338,7 @@ fn flag(node: Node, name: &str) -> Option<bool> {
 }
 
 fn r_attr<'a>(node: Node<'a, '_>, name: &str) -> Option<&'a str> {
-    node.attributes().find(|a| a.name() == name && a.namespace() == Some(R_NS)).map(|a| a.value())
+    node.attributes().find(|a| a.name() == name && matches!(a.namespace(), Some(R_NS | R_NS_STRICT))).map(|a| a.value())
 }
 
 /// How much a part holds: its nodes and their attributes.
@@ -342,7 +391,8 @@ fn resolve(folder: &str, target: &str) -> Option<String> {
             other => parts.push(other),
         }
     }
-    Some(parts.join("/"))
+    // (Parts are kept by their names in small letters, as a link may write one otherwise.)
+    Some(parts.join("/").to_ascii_lowercase())
 }
 
 /// A part's relationships: id to (kind's last word, target part).
@@ -468,6 +518,13 @@ impl Colours<'_> {
                     let l = if change.tag_name().name() == "lumMod" { l * v } else { l + v };
                     colour = from_hsl(h, s, l.clamp(0.0, 1.0), colour.a);
                 }
+                "hueOff" | "satOff" => {
+                    let (h, s, l) = to_hsl(colour);
+                    // (An angle is given in 60,000ths of a degree.)
+                    let turn = num(change, "val").unwrap_or(0.0) / 21_600_000.0;
+                    let (h, s) = if is(change, "hueOff") { ((h + turn).rem_euclid(1.0), s) } else { (h, s + v) };
+                    colour = from_hsl(h, s.clamp(0.0, 1.0), l, colour.a);
+                }
                 "alpha" => colour.a = (v.clamp(0.0, 1.0) * 255.0).round() as u8,
                 "tint" => {
                     let mix = |c: u8| (f64::from(c) * v + 255.0 * (1.0 - v)).round() as u8;
@@ -522,15 +579,43 @@ enum Fill {
     None,
     Solid(Rgba),
     Gradient(Rgba, Gradient),
-    /// A picture, by its relationship id in the part the fill is in, and its crop.
-    Picture(String, Option<[f32; 4]>),
+    /// A picture, by its relationship id in the part the fill is in, and how it is shown.
+    Picture(String, Shown),
 }
 
-/// A picture's crop as `srcRect` says it, if it is cropped.
+/// How a picture is shown in its box.
+#[derive(Clone, Copy)]
+struct Shown {
+    crop: Option<[f32; 4]>,
+    /// From 0 (invisible) to 1 (solid).
+    opacity: f32,
+    /// Whether it is repeated over the box, which here it is not.
+    repeated: bool,
+}
+
+/// All of a picture, as it is.
+const WHOLE: Shown = Shown { crop: None, opacity: 1.0, repeated: false };
+
+/// How a `blipFill` shows its picture.
+fn shown(fill: Node) -> Shown {
+    let faint = child(fill, "blip").and_then(|blip| child(blip, "alphaModFix")).and_then(|a| num(a, "amt"));
+    Shown {
+        crop: crop_of(fill),
+        opacity: faint.map_or(1.0, |amount| (amount / 100_000.0).clamp(0.0, 1.0) as f32),
+        repeated: child(fill, "tile").is_some(),
+    }
+}
+
+/// The part of a picture that shows, if not all of it: what `srcRect` cuts off, and what a
+/// `fillRect` larger than the box puts outside it.
 fn crop_of(fill: Node) -> Option<[f32; 4]> {
-    let cut = child(fill, "srcRect")?;
-    let side = |name: &str| (num(cut, name).unwrap_or(0.0) / 100_000.0).clamp(0.0, 1.0) as f32;
-    let c = [side("l"), side("t"), side("r"), side("b")];
+    let share = |cut: Option<Node>, name: &str| cut.and_then(|cut| num(cut, name)).unwrap_or(0.0) / 100_000.0;
+    let cut = child(fill, "srcRect");
+    let [l, t, r, b] = ["l", "t", "r", "b"].map(|side| share(cut, side).clamp(0.0, 1.0));
+    let placed = child(fill, "stretch").and_then(|stretch| child(stretch, "fillRect"));
+    let [out_l, out_t, out_r, out_b] = ["l", "t", "r", "b"].map(|side| (-share(placed, side)).clamp(0.0, 100.0));
+    let (wide, high) = ((1.0 - l - r) / (1.0 + out_l + out_r), (1.0 - t - b) / (1.0 + out_t + out_b));
+    let c = [l + wide * out_l, t + high * out_t, r + wide * out_r, b + high * out_b].map(|side| side as f32);
     (c.iter().any(|v| *v > 0.0) && c[0] + c[2] < 1.0 && c[1] + c[3] < 1.0).then_some(c)
 }
 
@@ -563,7 +648,7 @@ fn read_fill_element(element: Node, colours: &Colours) -> Option<Fill> {
         // (A picture kept in another form only, which isn't read, has no id here.)
         "blipFill" => {
             let id = child(element, "blip").and_then(|b| r_attr(b, "embed")).unwrap_or("");
-            Some(Fill::Picture(id.to_owned(), crop_of(element)))
+            Some(Fill::Picture(id.to_owned(), shown(element)))
         }
         _ => None,
     }
@@ -715,6 +800,9 @@ impl<'p> Reader<'p> {
         if !self.counts.goes_on() || self.unread.borrow().contains(path) {
             return None;
         }
+        if !self.counts.add(|now| &mut now.bytes, text.len()) {
+            return None;
+        }
         let Some(document) = parse(text) else {
             self.unread.borrow_mut().insert(path.to_owned());
             return None;
@@ -826,15 +914,6 @@ impl Place {
     fn apply(&self, [x, y, w, h]: [f64; 4]) -> [f64; 4] {
         [x * self.sx + self.tx, y * self.sy + self.ty, w * self.sx, h * self.sy]
     }
-}
-
-/// Where a box in the coordinates of a shape comes to when the shape is turned, by degrees around
-/// its middle.
-fn turned_with(inner: SlideRect, shape: SlideRect, degrees: f32) -> SlideRect {
-    let (sin, cos) = degrees.to_radians().sin_cos();
-    let (mx, my) = (shape.x + shape.w / 2.0, shape.y + shape.h / 2.0);
-    let (dx, dy) = (inner.x + inner.w / 2.0 - mx, inner.y + inner.h / 2.0 - my);
-    SlideRect { x: mx + dx * cos - dy * sin - inner.w / 2.0, y: my + dx * sin + dy * cos - inner.h / 2.0, ..inner }
 }
 
 /// An `xfrm`'s turn, in degrees.
@@ -1223,12 +1302,26 @@ fn things_replace_each_other(slide: &Document) -> bool {
     })
 }
 
+/// The words of a paragraph, with a new line for each break in it.
+fn paragraph_words(paragraph: Node) -> String {
+    let mut words = String::new();
+    for part in paragraph_parts(paragraph) {
+        match part.tag_name().name() {
+            "br" => words.push('\n'),
+            "r" | "fld" => children(part, "t").filter_map(|t| t.text()).for_each(|t| words += t),
+            _ => {}
+        }
+    }
+    words
+}
+
 /// The words of a diagram's data, a line for each paragraph: each point's after those of the one
 /// it is under, in their order.
 fn diagram_words(data: &Document) -> Vec<String> {
     let mut points: Vec<(&str, Node)> = Vec::new();
     let mut under: HashMap<&str, Vec<(f64, &str)>> = HashMap::new();
-    for node in data.descendants() {
+    let listed = data.root_element().children().filter(|n| matches!(n.tag_name().name(), "ptLst" | "cxnLst"));
+    for node in listed.flat_map(|list| list.children()) {
         if is(node, "pt") && matches!(node.attribute("type"), None | Some("node" | "asst" | "doc")) {
             points.extend(node.attribute("modelId").map(|id| (id, node)));
         } else if is(node, "cxn")
@@ -1251,8 +1344,7 @@ fn diagram_words(data: &Document) -> Vec<String> {
         while let Some(id) = next.pop() {
             let Some(point) = by_id.get(id).filter(|_| seen.insert(id)) else { continue };
             for paragraph in child(*point, "t").into_iter().flat_map(|words| children(words, "p")) {
-                let line: String =
-                    paragraph.descendants().filter(|node| is(*node, "t")).filter_map(|node| node.text()).collect();
+                let line = paragraph_words(paragraph);
                 if !line.trim().is_empty() {
                     lines.push(line);
                 }
@@ -1310,10 +1402,14 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         saved
     }
 
-    fn picture_object(&mut self, name: &str, frame: SlideRect, path: &str, crop: Option<[f32; 4]>) -> Option<Object> {
-        let (file, _) = self.picture(path, crop)?;
+    fn picture_object(&mut self, name: &str, frame: SlideRect, path: &str, shown: Shown) -> Option<Object> {
+        let (file, _) = self.picture(path, shown.crop)?;
         let mut object = base_object(name, frame);
         object.kind = ObjectKind::image(file, None, ImageFit::Stretch);
+        object.opacity = shown.opacity;
+        if shown.repeated {
+            self.flag(t("notices.pptx.picture_stretched", "a repeated picture came in stretched"));
+        }
         Some(object)
     }
 
@@ -1333,9 +1429,9 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                 object.gradient = Some(gradient);
                 self.put(object);
             }
-            Fill::Picture(id, crop) => {
+            Fill::Picture(id, shown) => {
                 let path = rels.get(&id).map(|(_, p)| p.clone());
-                match path.and_then(|p| self.picture_object("Background", whole, &p, crop)) {
+                match path.and_then(|p| self.picture_object("Background", whole, &p, shown)) {
                     Some(object) => self.put(object),
                     None => self.flag(t("notices.pptx.background_unread", "a background picture couldn't be read")),
                 }
@@ -1538,6 +1634,13 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         };
         let lines = diagram_words(&data);
         lines.iter().for_each(|line| count_letters(line, 1, &mut self.letters));
+        // Words on what joins the points, such as an arrow, which only the drawing shows.
+        let joints = children(data.root_element(), "ptLst")
+            .flat_map(|list| children(list, "pt"))
+            .filter(|point| matches!(point.attribute("type"), Some("parTrans" | "sibTrans")));
+        for paragraph in joints.filter_map(|point| child(point, "t")).flat_map(|words| children(words, "p")) {
+            count_letters(&paragraph_words(paragraph), 1, &mut self.letters);
+        }
         let from = self.objects.len();
         // The data says which of the slide's drawings is this diagram's.
         let drawn = data
@@ -1579,6 +1682,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             .iter()
             .map(|line| {
                 let line = line.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+                let line = line.replace('\n', "</t></r><br/><r><rPr><solidFill><schemeClr val=\"tx1\"/></solidFill></rPr><t>");
                 format!(
                     "<p><pPr><buChar/></pPr><r><rPr><solidFill><schemeClr val=\"tx1\"/></solidFill></rPr><t>{line}</t></r></p>"
                 )
@@ -1610,7 +1714,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             .filter(|n| is(*n, "blip"))
             .find_map(|b| r_attr(b, "embed").and_then(|id| parts.rels.get(id)).map(|(_, p)| p.clone()));
         let rect = self.geometry.rect(place.apply(boxed));
-        match embed.and_then(|path| self.picture_object(what, rect, &path, None)) {
+        match embed.and_then(|path| self.picture_object(what, rect, &path, WHOLE)) {
             Some(object) => {
                 self.put(object);
                 self.flag(&came_in_as_picture(what));
@@ -1626,7 +1730,10 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         if is_slide && let Some(key) = &key {
             chain.extend(self.inherited(parts, key, false));
         }
-        let Some(boxed) = chain.iter().find_map(|n| xfrm_of(*n).and_then(box_of)) else { return };
+        let Some(boxed) = chain.iter().find_map(|n| xfrm_of(*n).and_then(box_of)) else {
+            self.flag(t("notices.pptx.picture_no_place", "a picture has no place on its slide"));
+            return;
+        };
         let rect = self.geometry.rect(place.apply(boxed));
         let fill = child(shape, "blipFill");
         let path = fill
@@ -1634,12 +1741,12 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             .and_then(|b| r_attr(b, "embed"))
             .and_then(|id| parts.rels.get(id))
             .map(|(_, p)| p.clone());
-        let crop = fill.and_then(crop_of);
+        let how = fill.map_or(WHOLE, shown);
         if shape.descendants().any(|n| matches!(n.tag_name().name(), "videoFile" | "audioFile" | "wavAudioFile")) {
             self.flag(t("notices.pptx.media_left_out", "embedded sound or video didn't come in"));
         }
         let name = name_of(shape);
-        let Some(mut object) = path.and_then(|p| self.picture_object(&name, rect, &p, crop)) else {
+        let Some(mut object) = path.and_then(|p| self.picture_object(&name, rect, &p, how)) else {
             self.flag(t("notices.pptx.picture_unread", "a picture couldn't be read"));
             return;
         };
@@ -1726,7 +1833,8 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         };
         let visible = split(&look).0.is_some() || look.stroke.is_some();
         let (mut box_fill, mut box_gradient, mut box_stroke) = (None, None, None);
-        if let Some(Fill::Picture(id, crop)) = &look.fill {
+        let mut filled = false;
+        if let Some(Fill::Picture(id, shown)) = &look.fill {
             // A shape filled with a picture: the picture, in the shape's box.
             let own =
                 child(shape, "spPr").is_some_and(|p| child(p, "blipFill").or_else(|| child(p, "grpFill")).is_some());
@@ -1740,8 +1848,9 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                 })
                 .filter(|_| !own);
             let path = from.map_or(parts.rels, |base| &base.rels).get(id);
-            match path.and_then(|(_, path)| self.picture_object(&name, frame, path, *crop)) {
+            match path.and_then(|(_, path)| self.picture_object(&name, frame, path, *shown)) {
                 Some(mut object) => {
+                    filled = true;
                     object.stroke = look.stroke;
                     object.rotation = rotation;
                     object.flip_h = flip_h;
@@ -1753,6 +1862,9 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                 }
                 None => self.flag(t("notices.pptx.picture_unread", "a picture couldn't be read")),
             }
+        }
+        if filled {
+            // The picture has the shape's outline too.
         } else if text_box && (drawn == Some(Shape::Rectangle) || drawn.is_none()) {
             // A box: its fill and line go on the text itself.
             (box_fill, box_gradient) = split(&look);
@@ -1773,9 +1885,10 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             }
         }
         // In a diagram's drawing the words have a box of their own, turned further than the shape.
+        // It is given where it comes to stand, with the shape already turned.
         let (words_in, words_turn) = child(shape, "txXfrm")
             .and_then(|own| Some((self.geometry.rect(place.apply(box_of(own)?)), turn_of(own))))
-            .map_or((frame, rotation), |(own, turn)| (turned_with(own, frame, rotation), (rotation + turn) % 360.0));
+            .map_or((frame, rotation), |(own, turn)| (own, (rotation + turn) % 360.0));
         // The words may be turned further in their box, or written down or up its side.
         let said = |name: &str| {
             chain.iter().find_map(|n| child(*n, "txBody").and_then(|b| child(b, "bodyPr"))?.attribute(name))
@@ -2076,9 +2189,7 @@ fn notes_of(reader: &Reader, rels: &Rels) -> Option<String> {
     let tree = tree_of(&document)?;
     let body =
         tree.children().filter(|s| is(*s, "sp")).find(|s| placeholder_of(*s).is_some_and(|k| k.kind == "body"))?;
-    let lines: Vec<String> = children(child(body, "txBody")?, "p")
-        .map(|p| p.descendants().filter(|n| is(*n, "t")).filter_map(|t| t.text()).collect::<String>())
-        .collect();
+    let lines: Vec<String> = children(child(body, "txBody")?, "p").map(paragraph_words).collect();
     let text = lines.join("\n");
     let text = text.trim();
     reader.counts.add(|now| &mut now.text, text.len());
@@ -2782,19 +2893,21 @@ pub(crate) mod tests {
 
     #[test]
     fn words_in_a_turned_shape_turn_with_it() {
-        // A shape turned a quarter, its words' box at its left end, turned three quarters further.
-        let turned = xfrm(0, 0, 2000000, 400000).replace("<a:xfrm>", "<a:xfrm rot=\"5400000\">");
-        let words_in =
-            "<dsp:txXfrm rot=\"16200000\"><a:off x=\"0\" y=\"0\"/><a:ext cx=\"400000\" cy=\"400000\"/></dsp:txXfrm>";
+        // An arrow turned to point down, as programs save it: the words' box, which leaves the
+        // arrow's head free, is given where it stands with the arrow turned.
+        let turned = xfrm(0, 0, 360031, 432038).replace("<a:xfrm>", "<a:xfrm rot=\"5400000\">");
+        let words_in = "<dsp:txXfrm rot=\"-5400000\"><a:off x=\"50405\" y=\"36004\"/><a:ext cx=\"259222\" cy=\"252022\"/></dsp:txXfrm>";
         let parts = vec![diagram_data(1, "rIdS1"), drawing(1, &drawn(&turned, ROUND, "Up", words_in))];
         let read = read(&diagram_deck(1, parts), "Turned.pptx", 300, &mut numbered_saver(), &on).unwrap();
         let [_, shape, words] = &read.slides[0].objects[..] else { panic!("{:?}", read.slides[0].objects) };
         assert_eq!((shape.rotation, words.rotation), (90.0, 0.0), "the words stand upright");
-        // The left end is at the top once the shape is turned: its middle is 800,000 above the shape's.
         let (shape, words) = (shape.frame.unwrap(), words.frame.unwrap());
         let unit = 1920.0 / 9_144_000.0;
         assert!((words.x + words.w / 2.0 - shape.x - shape.w / 2.0).abs() < 0.01);
-        assert!((shape.y + shape.h / 2.0 - words.y - words.h / 2.0 - 800_000.0 * unit).abs() < 0.01);
+        assert!(
+            (shape.y + shape.h / 2.0 - words.y - words.h / 2.0 - 54_004.0 * unit).abs() < 0.01,
+            "away from the head"
+        );
     }
 
     fn check_of(deck: &[u8]) -> Vec<String> {
@@ -3003,6 +3116,141 @@ pub(crate) mod tests {
         assert_eq!(check(3000000, &effect("entr", 5, "")), none, "the second comes beside the first");
         assert_eq!(check(100000, &effect("entr", 5, "<p:txEl/>")), none, "lines of a box coming one by one");
         assert_eq!(check(100000, &effect("emph", 5, "")), none);
+    }
+
+    #[test]
+    fn a_diagrams_parts_are_counted_each_time_they_are_read() {
+        // The data read for one frame after another, all remark: its bytes count each time.
+        let data = String::from_utf8(diagram_data(1, "none").1).unwrap();
+        let padded = data.replace("<dgm:ptLst>", &format!("<!--{}--><dgm:ptLst>", "x".repeat(100_000)));
+        let frames = diagram_frame(1).repeat(20);
+        let links = vec![("rIdD1", "diagramData", "../diagrams/data1.xml")];
+        let deck = frame(
+            &[(String::new(), slide("", "", &frames), links)],
+            vec![("ppt/diagrams/data1.xml".to_owned(), padded.clone().into_bytes())],
+        );
+        let (all, held) = read_counted(&deck, MOST, &on);
+        assert_eq!(all.unwrap().slides[0].objects.len(), 21);
+        assert!(held.bytes > 2_000_000, "{held:?}");
+        assert_eq!(read_counted(&deck, Amounts { bytes: 1_000_000, ..MOST }, &on).0.unwrap_err(), TOO_MUCH);
+    }
+
+    #[test]
+    fn a_diagrams_words_are_taken_once_with_their_breaks() {
+        let data = String::from_utf8(diagram_data(1, "none").1).unwrap();
+        // Points inside a point's words aren't points: words deep in them come once at most.
+        let nested = (0..10).fold("<a:t>deep</a:t>".to_owned(), |inside, n| {
+            format!("<dgm:pt modelId=\"n{n}\"><dgm:t><a:p><a:r>{inside}</a:r></a:p></dgm:t></dgm:pt>")
+        });
+        let nested = data.replace("<dgm:ptLst>", &format!("<dgm:ptLst>{nested}"));
+        assert!(!diagram_words(&parse(&nested).unwrap()).iter().any(|line| line.contains("deep")));
+        // A break is a new line, and words on the arrow between two points are missed.
+        let broken = data
+            .replace("<a:t>Second</a:t></a:r>", "<a:t>John 3:16</a:t></a:r><a:br/><a:r><a:t>For God</a:t></a:r>")
+            .replace("<dgm:ptLst>", "<dgm:ptLst><dgm:pt modelId=\"s\" type=\"sibTrans\"><dgm:t><a:p><a:r><a:t>then</a:t></a:r></a:p></dgm:t></dgm:pt>");
+        let deck = diagram_deck(1, vec![("ppt/diagrams/data1.xml".to_owned(), broken.clone().into_bytes())]);
+        let read = read(&deck, "Break.pptx", 300, &mut numbered_saver(), &on).unwrap();
+        let [words] = words_on(&read.slides[0])[..] else { panic!() };
+        assert_eq!(
+            words.split(['\n', '\u{2028}', '\u{b}']).collect::<Vec<_>>(),
+            ["First & last", "Under it", "John 3:16", "For God"]
+        );
+        assert_eq!(read.check[0].1, ["a diagram came in as its words only", "some words couldn't come in"]);
+    }
+
+    #[test]
+    fn a_picture_that_fills_a_shape_keeps_its_place_and_faintness_and_the_shape_its_outline() {
+        let filled = |link: &str, inside: &str, more: &str| {
+            let fill = format!(
+                "<a:prstGeom prst=\"rect\"/><a:blipFill><a:blip r:embed=\"{link}\">{inside}</a:blip>{more}</a:blipFill>\
+                 <a:ln w=\"25400\"><a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill></a:ln>"
+            );
+            text_shape("P", "", &(xfrm(0, 0, 1000000, 1000000) + &fill), "<a:p/>")
+        };
+        let shapes =
+            filled(
+                "rId2",
+                "<a:alphaModFix amt=\"15000\"/>",
+                "<a:stretch><a:fillRect l=\"-25000\" r=\"-25000\"/></a:stretch>",
+            ) + &filled("rId2", "", "<a:srcRect l=\"50000\"/><a:stretch><a:fillRect t=\"-100000\"/></a:stretch>")
+                + &filled("rId2", "", "<a:tile/>")
+                + &filled("rId3", "", "");
+        let links = vec![("rId2", "image", "../media/image1.png"), ("rId3", "image", "../media/a.svg")];
+        let deck = frame(
+            &[(String::new(), slide("", "", &shapes), links)],
+            vec![("ppt/media/image1.png".to_owned(), picture_bytes())],
+        );
+        let mut crops = Vec::new();
+        let mut save = |_: &[u8], _: &str, crop: Option<[f32; 4]>| {
+            crops.push(crop);
+            Ok((format!("{}.png", crops.len()), 1))
+        };
+        let read = read(&deck, "Fill.pptx", 300, &mut save, &on).unwrap();
+        let sixth = 0.25 / 1.5;
+        for (crop, want) in crops.iter().zip([Some([sixth, 0.0, sixth, 0.0]), Some([0.5, 0.5, 0.0, 0.0]), None]) {
+            let near = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.001);
+            assert!(crop.zip(want).map_or(*crop == want, |(a, b)| near(a, b)), "{crop:?} {want:?}");
+        }
+        let [_, faint, solid, _, outline] = &read.slides[0].objects[..] else { panic!("{:?}", read.slides[0].objects) };
+        assert_eq!((faint.opacity, solid.opacity), (0.15, 1.0));
+        assert!(matches!(outline.kind, ObjectKind::Shape { .. }) && outline.stroke.is_some(), "{outline:?}");
+        assert_eq!(read.check[0].1, ["a repeated picture came in stretched", "a picture couldn't be read"]);
+    }
+
+    #[test]
+    fn a_diagrams_colours_are_turned_around_the_wheel() {
+        let theme = Theme::default();
+        let colours = Colours { theme: &theme, map: &HashMap::new(), placeholder: None };
+        let of = |changes: &str| {
+            let xml = format!("<srgbClr val=\"FF0000\">{changes}</srgbClr>");
+            colours.of(parse(&xml).unwrap().root_element())
+        };
+        assert_eq!(of("<hueOff val=\"7200000\"/>"), Some(Rgba::rgb(0, 255, 0)));
+        assert_eq!(of("<hueOff val=\"-7200000\"/>"), Some(Rgba::rgb(0, 0, 255)));
+        assert_eq!(of("<satOff val=\"-100000\"/>"), Some(Rgba::rgb(128, 128, 128)));
+        assert_eq!(of("<hueOff val=\"0\"/><satOff val=\"0\"/><lumOff val=\"0\"/>"), Some(Rgba::rgb(255, 0, 0)));
+    }
+
+    #[test]
+    fn a_strict_file_and_one_in_wide_letters_or_other_capitals_are_read() {
+        let place = xfrm(914400, 914400, 1828800, 914400);
+        let shape = text_shape("T", "", &place, "<a:p><a:r><a:t>Grace</a:t></a:r></a:p>");
+        let plain = one_slide(&shape);
+        let whole = read(&plain, "Plain.pptx", 300, &mut numbered_saver(), &on).unwrap();
+        let same = |deck: &[u8], what: &str| {
+            let read = read(deck, "Other.pptx", 300, &mut numbered_saver(), &on).unwrap();
+            assert_eq!(read.check, [], "{what}");
+            assert_eq!(words_on(&read.slides[0]), ["Grace"], "{what}");
+            assert_eq!(read.slides[0].objects[1].frame, whole.slides[0].objects[1].frame, "{what}");
+        };
+        let texts = || unzip_all(&plain).into_iter().map(|(name, bytes)| (name, String::from_utf8(bytes).unwrap()));
+        // Strict: other names for the kinds of links and things, and lengths with their unit.
+        let strict = texts().map(|(name, xml)| {
+            let xml = xml.replace(REL, R_NS_STRICT).replace("x=\"914400\" y=\"914400\"", "x=\"1in\" y=\"72pt\"");
+            (name, xml.into_bytes())
+        });
+        same(&zipped(&strict.collect::<Vec<_>>()), "strict");
+        let wide = texts().map(|(name, xml)| match name.as_str() {
+            "ppt/slides/slide1.xml" => {
+                (name, "\u{feff}".encode_utf16().chain(xml.encode_utf16()).flat_map(u16::to_be_bytes).collect())
+            }
+            _ => (name, xml.into_bytes()),
+        });
+        same(&zipped(&wide.collect::<Vec<_>>()), "wide letters");
+        let capitals = texts().map(|(name, xml)| (name.replace("slides/slide1", "Slides/Slide1"), xml.into_bytes()));
+        same(&zipped(&capitals.collect::<Vec<_>>()), "other capitals");
+        // A share as a share: half of black's and white's way.
+        let xml = "<srgbClr val=\"FFFFFF\"><lumMod val=\"50%\"/></srgbClr>";
+        assert_eq!(num(parse(xml).unwrap().root_element().first_element_child().unwrap(), "val"), Some(50_000.0));
+    }
+
+    #[test]
+    fn a_file_with_a_password_is_named_as_that() {
+        let mut locked = vec![0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
+        let refused = |bytes: &[u8]| read(bytes, "Locked.pptx", 300, &mut numbered_saver(), &on).unwrap_err();
+        assert_eq!(refused(&locked), "Locked.pptx isn't a .pptx file (it isn't a zip).");
+        locked.extend("EncryptedPackage".encode_utf16().flat_map(u16::to_le_bytes));
+        assert_eq!(refused(&locked), "Locked.pptx has a password. Save a copy without one, then import that.");
     }
 
     #[test]
