@@ -552,6 +552,24 @@ impl<'p> Reader<'p> {
         self.measured(object, Scaling::None, sp_render::longest_line)
     }
 
+    /// Leaves out the empty lines above and below words that are made smaller to fit their box, when
+    /// they don't all fit it at their size: the lines would take room from the words.
+    pub(super) fn leave_out_lines_that_only_shrink(&self, object: &mut Object) {
+        let ObjectKind::Text { text, spans, style } = &object.kind else { return };
+        if style.scaling != Some(Scaling::TextDown) {
+            return;
+        }
+        let Some((kept, its_spans)) = without_lines_around(text, spans) else { return };
+        let fits = |fonts: &mut sp_render::Fonts, words: &sp_render::MeasuredWords| {
+            sp_render::words_fit_at(fonts, words, words.size)
+        };
+        if self.measured(object, Scaling::None, fits) != Some(true)
+            && let ObjectKind::Text { text, spans, .. } = &mut object.kind
+        {
+            (*text, *spans) = (kept, its_spans);
+        }
+    }
+
     /// The share of their size, `lowest` or more, at which words fit their box. `Some(None)` when they
     /// don't even then, and `None` when no more can be measured.
     fn share_that_fits(&self, object: &Object, lowest: f32) -> Option<Option<f32>> {

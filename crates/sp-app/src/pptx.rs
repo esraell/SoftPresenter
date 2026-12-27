@@ -2717,6 +2717,17 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                 other => other.clone(),
             };
         }
+        // One left empty on the slide shows only what the slide itself gives it.
+        let letters = |n: Node| is(n, "t") && n.text().is_some_and(|text| !text.trim().is_empty());
+        if key.is_some() && !shape.descendants().any(letters) {
+            let own = child(shape, "spPr");
+            if own.and_then(|p| read_fill(p, &self.colours())).is_none() && flag(shape, "useBgFill") != Some(true) {
+                look.fill = None;
+            }
+            if own.and_then(|p| child(p, "ln")).is_none() {
+                look.stroke = None;
+            }
+        }
         let first = self.objects.len();
         let name = name_of(shape);
         let split = |look: &Look| match &look.fill {
@@ -2826,6 +2837,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             if let ObjectKind::Text { style, .. } = &mut text.kind {
                 style.margins = style.margins.map(|margins| margins_on_side(margins, side));
             }
+            self.reader.leave_out_lines_that_only_shrink(&mut text);
             // How wide the longest line is on one row.
             let line = unbroken.then(|| self.reader.longest_line(&text)).flatten().unwrap_or(0.0);
             let sides = match &text.kind {
@@ -3204,6 +3216,26 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             unbroken: wrap == Some("none"),
         })
     }
+}
+
+/// The words without the empty lines above and below them. `None` when there are none.
+fn without_lines_around(text: &str, spans: &[sp_model::TextSpan]) -> Option<(String, Vec<sp_model::TextSpan>)> {
+    let above: usize =
+        text.split_inclusive('\n').take_while(|line| line.trim().is_empty()).map(|line| line.chars().count()).sum();
+    let last = text.trim_end().len();
+    let end = text[last..].find('\n').map_or(text.len(), |at| last + at);
+    let kept: String = text[..end].chars().skip(above).collect();
+    let long = kept.chars().count();
+    if long == 0 || kept.len() == text.len() {
+        return None;
+    }
+    let within = |at: usize| at.saturating_sub(above).min(long);
+    let spans = spans
+        .iter()
+        .map(|span| sp_model::TextSpan::new(within(span.start), within(span.end), span.style.clone()))
+        .filter(|span| span.start < span.end)
+        .collect();
+    Some((kept, spans))
 }
 
 /// What tells one run's look from another's: size, bold, italic, underline, strike, colour,
@@ -5080,6 +5112,31 @@ pub(crate) mod tests {
         assert_eq!(come(&place, none, "l", "Amen", &format!("<a:prstGeom prst=\"rect\"/>{RED_FILL}")).len(), 1);
     }
 
+    /// Where PowerPoint lets empty lines run past the box, ours would make the words smaller for them.
+    #[test]
+    fn empty_lines_around_the_words_never_make_them_smaller() {
+        let come = |high: i64, fit: &str| {
+            let words = "<a:p><a:br/><a:r><a:rPr sz=\"4000\"/><a:t>Grace to you</a:t></a:r><a:br/>\
+                         <a:r><a:rPr sz=\"4000\" b=\"1\"/><a:t>Peace</a:t></a:r><a:br/><a:endParaRPr sz=\"4000\"/></a:p>";
+            let shape = text_shape("Title", "", &xfrm(0, 0, 8000000, high), words)
+                .replace("<a:bodyPr/>", &format!("<a:bodyPr anchor=\"ctr\">{fit}</a:bodyPr>"));
+            let read = read(&one_slide(&shape), "E.pptx", 300, &mut numbered_saver(), &on).unwrap();
+            let object = read.slides[0].objects.last().unwrap().clone();
+            let ObjectKind::Text { text, spans, .. } = object.kind else { panic!("words") };
+            let bold = spans.iter().find(|span| span.style.weight.is_some()).map(|span| (span.start, span.end));
+            (text, bold)
+        };
+        let shrinks = "<a:normAutofit fontScale=\"90000\"/>";
+        assert_eq!(
+            come(1400000, shrinks),
+            ("Grace to you\nPeace".to_owned(), Some((13, 18))),
+            "too low for all the lines"
+        );
+        let all = ("\nGrace to you\nPeace\n".to_owned(), Some((14, 19)));
+        assert_eq!(come(4000000, shrinks), all, "room for all of them");
+        assert_eq!(come(1400000, ""), all, "words that keep their size run past it, as there");
+    }
+
     #[test]
     fn a_filled_box_without_words_is_there() {
         let come = |ph: &str, look: &str| {
@@ -5095,6 +5152,21 @@ pub(crate) mod tests {
             assert!(matches!(only.kind, ObjectKind::Shape { .. }) && only.fill == Some(Rgba::rgb(255, 0, 0)));
             assert!(come(ph, "").is_empty(), "nothing to see, nothing there");
         }
+        // One the slide leaves as its layout has it isn't shown until there is something in it.
+        let on_layout = |words: &str| {
+            let ph = "<p:ph type=\"body\" idx=\"7\"/>";
+            let place = xfrm(0, 0, 4000000, 2000000);
+            let line = "<a:ln w=\"12700\"><a:solidFill><a:srgbClr val=\"00FF00\"/></a:solidFill></a:ln>";
+            let its = text_shape("Its", ph, &format!("{place}{RED_FILL}{line}"), "<a:p/>");
+            let layout = format!("<p:sldLayout {NS}><p:cSld><p:spTree>{its}</p:spTree></p:cSld></p:sldLayout>");
+            let deck = one_slide(&text_shape("Empty", ph, "", words));
+            let deck = with_part(&deck, "ppt/slideLayouts/slideLayout1.xml", &layout);
+            let read = read(&deck, "E.pptx", 300, &mut numbered_saver(), &on).unwrap();
+            read.slides[0].objects[1..].to_vec()
+        };
+        assert!(on_layout("<a:p/>").is_empty());
+        let filled = on_layout("<a:p><a:r><a:t>Amen</a:t></a:r></a:p>");
+        assert!(filled[0].fill == Some(Rgba::rgb(255, 0, 0)) && filled[0].stroke.is_some());
     }
 
     #[test]
