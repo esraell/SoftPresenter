@@ -1843,7 +1843,9 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                     let flip_v = flag(xfrm, "flipV") == Some(true);
                     let whole = self.geometry.rect(place.apply(boxed));
                     let middle = (whole.x + whole.w / 2.0, whole.y + whole.h / 2.0);
-                    if turn != 0.0 || flip_h || flip_v {
+                    // (Groups in groups can put the middle past all numbers, and what turns about it too.)
+                    let in_reach = [middle.0, middle.1].iter().all(|at| at.abs() <= 1e9);
+                    if in_reach && (turn != 0.0 || flip_h || flip_v) {
                         for (at, object) in self.objects.iter_mut().enumerate().skip(from) {
                             let leaning = self.leaning.get(&at).copied().unwrap_or(0.0);
                             move_with_group(object, middle, turn, (flip_h, flip_v), leaning);
@@ -3767,6 +3769,17 @@ pub(crate) mod tests {
         let form = "<a:prstGeom prst=\"rect\"/>";
         let sweep = "<a:gradFill><a:gsLst><a:gs pos=\"0\"><a:srgbClr val=\"FF0000\"/></a:gs><a:gs pos=\"100000\"><a:srgbClr val=\"0000FF\"/></a:gs></a:gsLst><a:lin ang=\"1e300\"/></a:gradFill>";
         let far = xfrm(0, 0, 2000000, 800000).replace("x=\"0\"", "x=\"1e41\"").replace("cx=\"2000000\"", "cx=\"1e41\"");
+        // Two groups that each make what is in them larger by 1e24, and one that turns over about its own far middle.
+        let group_of = |attrs: &str, off: &str, size: &str, inner: &str, within: &str| {
+            format!(
+                "<p:grpSp><p:nvGrpSpPr><p:cNvPr id=\"9\" name=\"G\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm{attrs}><a:off x=\"{off}\" y=\"0\"/><a:ext cx=\"{size}\" cy=\"{size}\"/>\
+                 <a:chOff x=\"{off}\" y=\"0\"/><a:chExt cx=\"{inner}\" cy=\"{inner}\"/></a:xfrm></p:grpSpPr>{within}</p:grpSp>"
+            )
+        };
+        let at_nought = xfrm(0, 0, 0, 0);
+        let still = text_shape("N", "", &format!("{at_nought}{form}{red}"), "<a:p/>");
+        let over = group_of(" flipH=\"1\"", "1e12", "1000", "1000", &still);
+        let nested = group_of("", "0", "1e12", "1e-12", &group_of("", "0", "1e12", "1e-12", &over));
         let shapes = [
             text_shape("A", "", &format!("{turned}{form}{red}"), words),
             text_shape("B", "", &format!("{place}{form}{red}<a:ln w=\"1e300\">{red}</a:ln>"), words),
@@ -3775,6 +3788,7 @@ pub(crate) mod tests {
                 .replace("<a:bodyPr/>", "<a:bodyPr rot=\"1e300\" lIns=\"1e300\" tIns=\"-1e300\"/>"),
             text_shape("E", "", &place, &words.replace("<a:r>", "<a:r><a:rPr sz=\"1e300\" spc=\"1e300\"/>")),
             group(" rot=\"5400000\" flipH=\"1\"", "", &text_shape("F", "", &format!("{far}{form}{red}"), "<a:p/>")),
+            nested,
             group(" rot=\"1e300\"", "", &text_shape("G", "", &format!("{place}{form}{red}"), "<a:p/>")),
         ];
         let read = read(&one_slide(&shapes.concat()), "N.pptx", 300, &mut numbered_saver(), &on).unwrap();
