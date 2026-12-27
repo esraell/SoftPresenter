@@ -101,8 +101,9 @@ pub fn connector(geometry: Node, (w, h): (f64, f64)) -> Option<Outline> {
     Outline::new(vec![OutlinePath { steps: pen.steps, fill: PathFill::None, line: true }])
 }
 
-/// How a line (`a:ln`) is dashed, and what it begins and ends with.
-pub fn line_look(line: Node) -> LineLook {
+/// How a line (`a:ln`) is dashed, and what it begins and ends with. `thin`: how many times its width
+/// goes into 2 points, at least 1. The ends of a thinner line are as large as those of a line that wide.
+pub fn line_look(line: Node, thin: f32) -> LineLook {
     let child = |name: &str| line.children().find(|child| named(*child, name));
     // Lengths drawn and left out, in widths of the line: as the standard's text describes each kind
     // (20.1.10, written from memory of it).
@@ -137,12 +138,16 @@ pub fn line_look(line: Node) -> LineLook {
             "oval" => LineEndForm::Round,
             _ => return None,
         };
-        // In widths of the line. The standard only says small, medium and large: these are from
-        // memory of how such lines usually look, not measured.
-        let size = |name: &str| match end.attribute(name) {
-            Some("sm") => 2.0,
-            Some("lg") => 5.0,
-            _ => 3.0,
+        // In widths of the line. The standard only says small, medium and large: how large those are,
+        // and the 2 points, is what LibreOffice found (oox/source/drawingml/lineproperties.cxx).
+        let more = if form == LineEndForm::Open { 0.5 } else { 0.0 };
+        let size = |name: &str| {
+            let widths = match end.attribute(name) {
+                Some("sm") => 2.0,
+                Some("lg") => 5.0,
+                _ => 3.0,
+            };
+            ((widths + more) * thin.max(1.0)).min(LineEnd::MOST)
         };
         Some(LineEnd { form, width: size("w"), length: size("len") })
     };
@@ -578,7 +583,7 @@ mod tests {
     fn a_line_is_dashed_and_ended_as_the_file_says() {
         let look = |inside: &str| {
             let text = format!(r#"<a:ln xmlns:a="urn:a">{inside}</a:ln>"#);
-            line_look(roxmltree::Document::parse(&text).unwrap().root_element())
+            line_look(roxmltree::Document::parse(&text).unwrap().root_element(), 1.0)
         };
         assert_eq!(look(r#"<a:prstDash val="solid"/><a:headEnd type="none"/><a:tailEnd/>"#), LineLook::default());
         let arrow =
@@ -586,6 +591,19 @@ mod tests {
         assert_eq!(arrow.dashes, [4.0, 3.0, 1.0, 3.0]);
         assert_eq!(arrow.start, Some(LineEnd { form: LineEndForm::Round, width: 2.0, length: 5.0 }));
         assert_eq!(arrow.end, Some(LineEnd { form: LineEndForm::Triangle, width: 3.0, length: 3.0 }));
+        // An open one is half a width more, and on a line of half a point each is as on one of two.
+        let ends =
+            r#"<a:ln xmlns:a="urn:a"><a:headEnd type="arrow" len="sm"/><a:tailEnd type="stealth" w="lg"/></a:ln>"#;
+        let ends = roxmltree::Document::parse(ends).unwrap();
+        for (thin, times) in [(1.0, 1.0), (4.0, 4.0), (0.25, 1.0), (f32::NAN, 1.0), (1e9, 1e9)] {
+            let thin = line_look(ends.root_element(), thin);
+            let end = |form, width: f32, length: f32| {
+                let most = |widths: f32| (widths * times).min(LineEnd::MOST);
+                Some(LineEnd { form, width: most(width), length: most(length) })
+            };
+            assert_eq!(thin.start, end(LineEndForm::Open, 3.5, 2.5));
+            assert_eq!(thin.end, end(LineEndForm::Barbed, 5.0, 3.0));
+        }
         let own = look(r#"<a:custDash><a:ds d="300000" sp="100000"/><a:ds d="100%" sp="nan"/></a:custDash>"#);
         assert_eq!(own.dashes, [3.0, 1.0, 1.0, 0.0]);
         assert_eq!(

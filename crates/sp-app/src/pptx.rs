@@ -2448,9 +2448,10 @@ impl<'a, 'p> SlideCx<'a, 'p> {
     }
 
     /// How the line of a shape is dashed and ended: as its own says, or its placeholder's.
-    fn line_look(&self, chain: &[Node]) -> sp_model::LineLook {
+    fn line_look(&self, chain: &[Node], stroke: Option<&StrokeLook>) -> sp_model::LineLook {
+        let thin = stroke.map_or(1.0, |stroke| self.geometry.units(25_400.0) / stroke.width);
         let line = chain.iter().find_map(|n| child(child(*n, "spPr")?, "ln"));
-        line.map(crate::pptx_outline::line_look).unwrap_or_default()
+        line.map(|line| crate::pptx_outline::line_look(line, thin)).unwrap_or_default()
     }
 
     /// A connector or line: a thin box, turned, or with an outline where it isn't one plain
@@ -2461,7 +2462,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         let Some(stroke) = self.look(&[shape], true).stroke else { return };
         let area = self.geometry.rect(place.apply(boxed));
         let (flip_h, flip_v) = (flag(xfrm, "flipH") == Some(true), flag(xfrm, "flipV") == Some(true));
-        let look = self.line_look(&[shape]);
+        let look = self.line_look(&[shape], Some(&stroke));
         let form = child(shape, "spPr").and_then(|p| child(p, "prstGeom"));
         let bent = form.and_then(|form| form.attribute("prst")).is_some_and(|name| {
             (name.starts_with("bentConnector") || name.starts_with("curvedConnector")) && !name.ends_with('1')
@@ -2614,7 +2615,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         }
         let outline =
             custom.filter(|_| visible && !filled).and_then(|form| self.own_outline(form, (boxed[2], boxed[3])));
-        let outline = outline.map(|outline| outline.with_look(self.line_look(&chain)));
+        let outline = outline.map(|outline| outline.with_look(self.line_look(&chain, look.stroke.as_ref())));
         // (An older version, which knows no outlines, draws the box it stands in.)
         let drawn = drawn.or(outline.as_ref().map(|_| Shape::Rectangle));
         if filled {
@@ -5212,16 +5213,17 @@ pub(crate) mod tests {
 
     #[test]
     fn a_line_comes_in_with_its_turns_dashes_and_arrowheads() {
-        let line = |flips: &str, form: &str, more: &str| {
+        let line_of = |width: u32, flips: &str, form: &str, more: &str| {
             let place = xfrm(1000000, 1000000, 2000000, 1000000).replace("<a:xfrm>", &format!("<a:xfrm {flips}>"));
             let shape = format!(
                 "<p:cxnSp><p:nvCxnSpPr><p:cNvPr id=\"4\" name=\"Line\"/><p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr><p:spPr>{place}\
-                 <a:prstGeom prst=\"{form}\"/><a:ln w=\"25400\">{RED_FILL}{more}</a:ln></p:spPr></p:cxnSp>"
+                 <a:prstGeom prst=\"{form}\"/><a:ln w=\"{width}\">{RED_FILL}{more}</a:ln></p:spPr></p:cxnSp>"
             );
             let read = read(&one_slide(&shape), "Deck.pptx", 300, &mut numbered_saver(), &on).unwrap();
             assert!(read.check.is_empty(), "{:?}", read.check);
             read.slides[0].objects.iter().find(|object| object.name == "Line").unwrap().clone()
         };
+        let line = |flips: &str, form: &str, more: &str| line_of(25_400, flips, form, more);
         let red = Rgba::rgb(255, 0, 0);
         // A plain straight one is the thin box it always was, whichever end it starts at.
         let plain = line("", "straightConnector1", "");
@@ -5238,6 +5240,12 @@ pub(crate) mod tests {
         };
         let four = ["", "flipH=\"1\"", "flipV=\"1\"", "flipH=\"1\" flipV=\"1\""].map(turned);
         assert_eq!(four, [27.0, 153.0, 333.0, 207.0]);
+        // On a line of half the width it is as large as on one of 2 points; on a wider one it grows.
+        let large = |width: u32| {
+            let line = line_of(width, "", "straightConnector1", arrow);
+            line.outline.unwrap().look().unwrap().end.unwrap().width * line.stroke.unwrap().width
+        };
+        assert!((large(12_700) - large(25_400)).abs() < 1e-3 && large(50_800) > large(25_400) * 1.9);
         let dashed = line("", "line", "<a:prstDash val=\"dash\"/>");
         assert_eq!(dashed.outline.unwrap().look().unwrap().dashes, [4.0, 3.0]);
         // One with turns stands in its own box, mirrored as the file says.

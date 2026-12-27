@@ -9,6 +9,9 @@ LibreOffice, `oox/source/drawingml/table/predefined-table-styles.cxx` at commit 
 the Mozilla Public License 2.0 (<https://mozilla.org/MPL/2.0/>), which may be used in a program
 under the GPL. What each style looks like is written from the styles PowerPoint puts into its files.
 
+Where the standard doesn't say how large an arrowhead is, the numbers were learned from LibreOffice
+(`oox/source/drawingml/lineproperties.cxx`, MPL 2.0); its code isn't copied.
+
 | Crate | Licence |
 |---|---|
 | roxmltree 0.21 (std only) | MIT OR Apache-2.0 |
