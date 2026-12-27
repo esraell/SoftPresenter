@@ -1891,6 +1891,23 @@
       fitTitles(box); ok('fitted again it stays the same', two.title === long && tag.querySelectorAll('.sh-slot').length === 1);
     } finally { box.remove(); }
   });
+  await run('What the search finds hangs under its field, above the keyboard', async () => {
+    const find = q('#find'), found = q('#found'), real = Object.getOwnPropertyDescriptor(window, 'visualViewport'), type = async t => { find.value = t; find.dispatchEvent(new Event('input', { bubbles: true })); await wait(); };
+    const keyboard = async (keys, pan = 0) => { Object.defineProperty(window, 'visualViewport', { configurable: true, value: { offsetTop: pan, height: innerHeight - keys } }); dispatchEvent(new Event('resize')); await wait(60); };
+    const at = (e, x) => { const b = box(e), t = document.elementFromPoint(x === undefined ? b.left + b.width / 2 : b.left + x, b.top + b.height / 2); return !!t && e.contains(t); };
+    try {
+      if (state.mode !== 'show') A.mode(['show']); if (phApp()) click('phTab:playlist'); await wait(); find.focus(); await type('a');
+      if (!phNew()) { await keyboard(300); return ok('on a wide page a keyboard changes nothing', !document.body.classList.contains('pn-tight') && getComputedStyle(found).position !== 'fixed' && box(found).top >= box(find).bottom); }
+      for (const [says, keys] of [['with no keyboard', 0], ['with a keyboard', 336], ['with one that leaves little', innerHeight - 250]]) {
+        await keyboard(keys); const end = innerHeight - keys, back = q('.ph-back-svc'), rows = all('#found button');
+        ok(`the field is in sight, with what is typed (${says})`, find.value === 'a' && box(find).top >= 0 && box(find).bottom <= end && at(find));
+        ok(`what was found is right under it and ends above the keyboard (${says}: ${Math.round(box(found).top - box(find).bottom)}, ${Math.round(end - box(found).bottom)})`, Math.abs(box(found).top - box(find).bottom - 6) < 1 && box(found).bottom <= end && box(found).height >= 100);
+        ok(`the way back lies on neither (${says})`, box(back).height > 0 && box(back).right <= box(find).left && box(back).bottom <= box(found).top && at(back));
+        const reached = rows.filter(r => { r.scrollIntoView({ block: 'nearest' }); return box(r).top >= box(find).bottom && box(r).bottom <= end && at(r, 20) && at(r); }); ok(`and each row can be reached (${says}: ${reached.length} of ${rows.length})`, rows.length > 2 && reached.length === rows.length); found.scrollTop = 0; }
+      ok('the strip has given its room to the search', !q('#pnTop').offsetHeight); await type(''); find.blur(); await wait(60);
+      ok('and is there again after it', q('#pnTop').offsetHeight > 0 && !document.body.classList.contains('pn-tight'));
+    } finally { if (real) Object.defineProperty(window, 'visualViewport', real); else delete window.visualViewport; find.value = ''; renderFind(); find.blur(); dispatchEvent(new Event('resize')); await wait(60); if (phApp()) click(phHome); await wait(); }
+  });
   await run('Find a Song, on the phone’s Service page', async () => { if (phNew()) return;      // the view of four places has the Find box on every place instead
     const find = q('#find'), left = $('left'), key = () => q('#left [data-a="phFind"]'), back = () => q('.ph-back-svc button'), seen = e => !!e && e.getClientRects().length > 0, front = DOC.playlists.find(p => p.front).id;
     if (!phApp()) return ok('a wide page has the search box in its top row, with its words, and no second key', !seen(key()) && seen(find) && find.placeholder.length > 10);

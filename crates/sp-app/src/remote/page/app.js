@@ -12833,7 +12833,7 @@ A.phBFind = () => { const f = $('find'), ref = f.value.trim(); f.value = ''; ren
 function renderFind() {
   const box = $('found'), text = $('find').value, want = text.trim().toLowerCase(), ref = parseRef(text);
   if (want && waits(renderFind)) return;      // a result pressed with a mouse takes the keyboard from the box, which draws the list again
-  box.hidden = !want; if (!want) { $('foundSay').textContent = $('foundSay').said = ''; return; }
+  box.hidden = !want; phFoundRoom(); if (!want) { $('foundSay').textContent = $('foundSay').said = ''; return; }
   // each result says what kind it is at a glance: a note in the library tint for a song, an open book in the scripture tint for the Bible
   const row = (a, title, tag, line, ref) => { const kind = a.startsWith('bible') ? 'bible' : 'song', drag = kind === 'bible' ? 'passage,' + a.slice(10) : 'song,' + a.slice(9).split(',')[0];
     return html`<button class="fd-row ${kind}" data-a="${a}" ${ref ? { 'data-ref': ref } : {}} draggable="true" data-drag="find:${drag}" title="Drag it into a playlist${kind === 'song' ? ' or a library' : ''}"><i class="fd-ico">${kind === 'bible' ? I.book : I.note}</i><b>${title}</b><span class="mono">${tag}</span><em>${line}</em></button>`; };
@@ -13470,6 +13470,21 @@ function phSongFollow() { const p = phPageOf(); if (!p || !p.song || !phSong.sli
     const here = state.src.type === 'pl' && DOC.songs.find(s => s.notInLibrary && s.appId === id); if (here) return A.findSong([here.id, args[1]]);
     REMOTE.found = { songs: [x] }; remotePlaylists(); fixState();
     const f = $('find'); f.value = ''; $('found').hidden = true; f.blur(); renderFind(); phSongOpen(libKey(id)); }; }
+
+/* What the search found hangs under its field and ends above the keyboard, or above the bar at the foot when there is no keyboard. Where a
+   keyboard leaves too little under the strip at the top (a small phone, or one held sideways), the strip gives its room while someone types;
+   the Bible's own field does the same. A keyboard makes the page's visible part smaller, not the page: only visualViewport knows of it. */
+function phFoundRoom() {
+  const find = $('find'), ref = $('phBRef'), body = document.body, inRef = !!ref && document.activeElement === ref;
+  if (!phLinesHere() || !(inRef || document.activeElement === find || !$('found').hidden)) return body.classList.remove('pn-tight');
+  const seen = window.visualViewport, end = Math.min(seen ? seen.offsetTop + seen.height : innerHeight, innerHeight - (parseFloat(getComputedStyle(document.querySelector('.main')).paddingBottom) || 0)) - 8;
+  const under = e => e.getBoundingClientRect().bottom + 6, room = () => end - under(find);
+  body.classList.remove('pn-tight'); if (inRef ? under(ref) > end : room() < 140) body.classList.add('pn-tight');      // three rows of what was found
+  body.style.setProperty('--found-top', under(find) + 'px'); body.style.setProperty('--found-h', Math.max(52, Math.floor(room())) + 'px');
+}
+{ let due = 0; const later = () => { if (!due) due = requestAnimationFrame(() => { due = 0; phFoundRoom(); phBackRoom(); }); };
+  for (const e of ['focusin', 'focusout']) document.addEventListener(e, later); addEventListener('resize', later);
+  if (window.visualViewport) for (const e of ['resize', 'scroll']) visualViewport.addEventListener(e, later); }
 
 /* ═════════ phone-more.js ═════════ */
 // The phone's More: the screens, the saved messages and the timers stand open, as they are what a service needs; the other parts open
