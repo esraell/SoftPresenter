@@ -2768,15 +2768,19 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             if let ObjectKind::Text { style, .. } = &mut text.kind {
                 style.margins = style.margins.map(|margins| margins_on_side(margins, side));
             }
-            // How wide the box is with its longest line on one row. (A little wider where the typeface
-            // is another one.)
+            // How wide the longest line is on one row.
             let line = unbroken.then(|| self.reader.longest_line(&text)).flatten().unwrap_or(0.0);
             let sides = match &text.kind {
                 ObjectKind::Text { style, .. } => style.margins.map_or(0.0, |[left, _, right, _]| left + right),
                 _ => 0.0,
             };
-            let runs_over = line + sides > words_in.w + 0.5;
-            let unbroken = Some(line * 1.03 + sides).filter(|wide| line > 0.0 && *wide > words_in.w);
+            let need = line + sides;
+            // (A filled box the words fit but for a hair, as with nearly the same typeface, grows by
+            // that. Else the words get a box of their own, a little wider for another typeface.)
+            let runs_over = line > 0.0 && need > words_in.w * 1.02 + 0.5;
+            let grows = (box_fill.is_some() || box_stroke.is_some()) && !runs_over;
+            let wide = if grows { need + 1.0 } else { line * 1.03 + sides };
+            let unbroken = Some(wide).filter(|wide| line > 0.0 && *wide > words_in.w);
             // The box stands as it is, whichever way its words are turned in it. (One of a single
             // colour looks the same turned with words that run down its side or upside down.)
             // (One whose words may run past it stays as wide as it is, and they get a wider one.)
@@ -2799,7 +2803,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             if leaning != 0.0 {
                 self.leaning.insert(self.objects.len(), leaning);
             }
-            if let Some(wide) = unbroken.filter(|_| runs_over || !(text.fill.is_some() || text.stroke.is_some())) {
+            if let Some(wide) = unbroken {
                 self.unbroken.insert(self.objects.len(), wide);
             }
             let mut still = words_still;
@@ -4982,6 +4986,22 @@ pub(crate) mod tests {
         // Never past the slide: there it breaks.
         let long = frame(&come(&place, none, "l", &line.repeat(4), ""));
         assert!(near(long.x, 640.0) && near(long.x + long.w, 1920.0), "{long:?}");
+        // But for a hair too narrow it grows by that; one that wraps isn't touched, however narrow.
+        let short_line = "Amazing grace, how sweet";
+        let shorter = frame(&come(&place, none, "l", short_line, ""));
+        assert!(shorter.w > 700.0 && shorter.x + shorter.w < 1900.0, "all of it on the slide: {shorter:?}");
+        let need = (shorter.w - 38.4) / 1.03 + 38.4;
+        let box_of = |wide: f32, wrap: &str, words: &str| {
+            let place = xfrm(1000000, 2000000, (wide / 0.00021) as i64, 600000);
+            come(&place, wrap, "l", words, &format!("<a:prstGeom prst=\"rect\"/>{RED_FILL}"))
+        };
+        for short in [0.3, -0.2, need * 0.01] {
+            let [one] = &box_of(need - short, none, short_line)[..] else { panic!("{short}: one box") };
+            let grown = one.frame.unwrap().w;
+            assert!(grown > need + 0.5 && grown < need + 1.5, "{short}: {grown} for {need}");
+        }
+        let [one] = &box_of(31.5, "", "1")[..] else { panic!("one box") };
+        assert!(near(one.frame.unwrap().w, 31.5));
         // Capitals are as wide as they are drawn.
         let low = frame(&come(&place, none, "l", "good worship room", ""));
         let words = "good worship room</a:t></a:r></a:p>";
