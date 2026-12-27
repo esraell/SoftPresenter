@@ -228,6 +228,7 @@
   "notices.pptx.kind.something": "щось",
   "notices.pptx.as_picture": "{what}: вставлено як зображення",
   "notices.pptx.not_in": "{what}: не вдалося вставити",
+  "notices.pptx.diagram_words": "від схеми вставлено лише слова",
   "notices.pptx.background_unread": "не вдалося прочитати фонове зображення",
   "notices.pptx.too_deep": "фігури, вкладені в забагато груп, пропущено",
   "notices.pptx.media_left_out": "вбудований звук чи відео не імпортовано",

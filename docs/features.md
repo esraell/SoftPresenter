@@ -611,8 +611,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     stretched). What a placeholder leaves unsaid comes from its slide layout and master, and
     colours and fonts from the theme; the master's and layout's own pictures and shapes sit
     behind the slide. Speaker notes come into the slide's notes, and hidden slides come in
-    disabled. A chart, table, diagram or embedded object is drawn from the picture the file
-    keeps for it if it keeps one (often beside the object), otherwise left out; embedded sound
+    disabled. A diagram (SmartArt) comes in as the shapes and words it was last drawn with, each
+    an object to edit; when the file keeps no drawing of it, its words come in as a list in the
+    diagram's place, and the slide is named. A chart, table or embedded object is drawn from the
+    picture the file keeps for it if it keeps one (often beside the object), otherwise left out; embedded sound
     and video aren't brought in (a video's poster picture is). A box that mixes looks takes
     the look most of its letters have, and the words whose run differs (bold, italic,
     underline, strike-through, size, colour or typeface) keep their own as styled words. Every

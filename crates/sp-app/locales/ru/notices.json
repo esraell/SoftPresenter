@@ -228,6 +228,7 @@
   "notices.pptx.kind.something": "что-то",
   "notices.pptx.as_picture": "{what} — добавлено картинкой",
   "notices.pptx.not_in": "{what} — не удалось добавить",
+  "notices.pptx.diagram_words": "от схемы добавлены только слова",
   "notices.pptx.background_unread": "не удалось прочитать фоновую картинку",
   "notices.pptx.too_deep": "фигуры внутри слишком многих групп пропущены",
   "notices.pptx.media_left_out": "встроенный звук или видео не добавлены",

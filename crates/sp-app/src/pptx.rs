@@ -13,10 +13,11 @@
 //!
 //! A text box takes the look most of its letters have, and words whose run differs (bold,
 //! italic, underline, strike, size, colour or Latin typeface) keep their own look as spans.
-//! What can't be mapped (charts,
-//! SmartArt, tables, 3D, embedded video and OLE objects) is drawn from the picture the file
-//! carries for it, when it carries one (as a fallback beside the object, or a video's poster),
-//! and otherwise left out; either way the slide is marked to check.
+//! A diagram (SmartArt) is a list of words and a way to lay them out, and the file keeps the
+//! shapes it was last drawn as: those come in like the slide's own, or, without them, its words
+//! in one box. What can't be mapped (charts, tables, 3D, embedded video and OLE objects) is
+//! drawn from the picture the file carries for it, when it carries one (as a fallback beside the
+//! object, or a video's poster), and otherwise left out; either way the slide is marked to check.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -811,6 +812,20 @@ impl Place {
     }
 }
 
+/// Where a box in the coordinates of a shape comes to when the shape is turned, by degrees around
+/// its middle.
+fn turned_with(inner: SlideRect, shape: SlideRect, degrees: f32) -> SlideRect {
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    let (mx, my) = (shape.x + shape.w / 2.0, shape.y + shape.h / 2.0);
+    let (dx, dy) = (inner.x + inner.w / 2.0 - mx, inner.y + inner.h / 2.0 - my);
+    SlideRect { x: mx + dx * cos - dy * sin - inner.w / 2.0, y: my + dx * sin + dy * cos - inner.h / 2.0, ..inner }
+}
+
+/// An `xfrm`'s turn, in degrees.
+fn turn_of(xfrm: Node) -> f32 {
+    (num(xfrm, "rot").unwrap_or(0.0) / 60_000.0) as f32
+}
+
 /// An `xfrm`'s offset and extent, in EMU.
 fn box_of(xfrm: Node) -> Option<[f64; 4]> {
     let off = child(xfrm, "off")?;
@@ -990,6 +1005,8 @@ struct SlideCx<'a, 'p> {
     map: HashMap<String, String>,
     objects: Vec<Object>,
     flags: Vec<String>,
+    /// While a diagram's drawing is read: a diagram inside one isn't followed.
+    in_diagram: bool,
 }
 
 /// How a shape's text takes its look from the master.
@@ -1051,6 +1068,54 @@ fn frame_kind(frame: Node) -> &'static str {
     } else {
         "an embedded object"
     }
+}
+
+/// The words of a diagram's data, a line for each paragraph: each point's after those of the one
+/// it is under, in their order.
+fn diagram_words(data: &Document) -> Vec<String> {
+    let mut points: Vec<(&str, Node)> = Vec::new();
+    let mut under: HashMap<&str, Vec<(f64, &str)>> = HashMap::new();
+    for node in data.descendants() {
+        if is(node, "pt") && matches!(node.attribute("type"), None | Some("node" | "asst" | "doc")) {
+            points.extend(node.attribute("modelId").map(|id| (id, node)));
+        } else if is(node, "cxn")
+            && matches!(node.attribute("type"), None | Some("parOf"))
+            && let (Some(from), Some(to)) = (node.attribute("srcId"), node.attribute("destId"))
+        {
+            under.entry(from).or_default().push((num(node, "srcOrd").unwrap_or(0.0), to));
+        }
+    }
+    for below in under.values_mut() {
+        below.sort_by(|a, b| a.0.total_cmp(&b.0));
+    }
+    let by_id: HashMap<&str, Node> = points.iter().copied().collect();
+    let mut lines = Vec::new();
+    let mut seen: HashSet<&str> = HashSet::new();
+    // From the whole diagram down, then any point that hangs on nothing.
+    let (tops, others): (Vec<_>, Vec<_>) = points.iter().partition(|(_, node)| node.attribute("type") == Some("doc"));
+    for (top, _) in tops.into_iter().chain(others) {
+        let mut next = vec![top];
+        while let Some(id) = next.pop() {
+            let Some(point) = by_id.get(id).filter(|_| seen.insert(id)) else { continue };
+            for paragraph in child(*point, "t").into_iter().flat_map(|words| children(words, "p")) {
+                let line: String =
+                    paragraph.descendants().filter(|node| is(*node, "t")).filter_map(|node| node.text()).collect();
+                if !line.trim().is_empty() {
+                    lines.push(line);
+                }
+            }
+            next.extend(under.get(id).into_iter().flatten().rev().map(|(_, below)| *below));
+        }
+    }
+    lines
+}
+
+/// A picture's crop as `srcRect` says it, if it is cropped.
+fn crop_of(fill: Node) -> Option<[f32; 4]> {
+    let cut = child(fill, "srcRect")?;
+    let side = |name: &str| (num(cut, name).unwrap_or(0.0) / 100_000.0).clamp(0.0, 1.0) as f32;
+    let c = [side("l"), side("t"), side("r"), side("b")];
+    (c.iter().any(|v| *v > 0.0) && c[0] + c[2] < 1.0 && c[1] + c[3] < 1.0).then_some(c)
 }
 
 impl<'a, 'p> SlideCx<'a, 'p> {
@@ -1248,7 +1313,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                 }
                 self.shapes(shape, parts, inner, is_slide, depth + 1);
             }
-            "graphicFrame" if !hidden(shape) => self.frame(shape, parts, place),
+            "graphicFrame" if !hidden(shape) => self.frame(shape, parts, place, depth),
             "AlternateContent" => self.alternate(shape, parts, place, is_slide, depth),
             _ => {}
         }
@@ -1270,14 +1335,90 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         }
     }
 
+    /// A diagram, from the shapes the file keeps of how it was last drawn, or else from its words
+    /// in one box. False when the file has neither.
+    fn diagram(&mut self, frame: Node, boxed: [f64; 4], parts: &Parts, place: Place, depth: usize) -> bool {
+        if self.in_diagram {
+            return false;
+        }
+        let reader = self.reader;
+        let part = |id: &str, kind: &str| parts.rels.get(id).filter(|(k, _)| k == kind).map(|(_, path)| path.as_str());
+        let ids = frame.descendants().find(|n| is(*n, "relIds"));
+        let Some(data) = ids
+            .and_then(|ids| r_attr(ids, "dm"))
+            .and_then(|id| part(id, "diagramData"))
+            .and_then(|path| reader.doc(path))
+        else {
+            return false;
+        };
+        let from = self.objects.len();
+        // The data says which of the slide's drawings is this diagram's.
+        let drawn = data
+            .descendants()
+            .find(|n| is(*n, "dataModelExt"))
+            .and_then(|n| n.attribute("relId"))
+            .and_then(|id| part(id, "diagramDrawing"));
+        if let Some(path) = drawn
+            && let Some(drawing) = reader.doc(path)
+            && let Some(tree) = tree_of(&drawing)
+        {
+            let rels = reader.rels(path);
+            let own = Parts {
+                rels: &rels,
+                default_style: parts.default_style,
+                master_styles: None,
+                layout: None,
+                master: None,
+            };
+            // The drawing starts at the frame's corner.
+            let [x, y, ..] = place.apply(boxed);
+            self.in_diagram = true;
+            self.shapes(tree, &own, Place { tx: x, ty: y, ..place }, false, depth);
+            self.in_diagram = false;
+        }
+        let name = name_of(frame);
+        for object in self.objects.iter_mut().skip(from).filter(|object| object.name.is_empty()) {
+            object.name.clone_from(&name);
+        }
+        let has_words = |object: &Object| matches!(&object.kind, ObjectKind::Text { .. });
+        if self.objects.iter().skip(from).any(has_words) {
+            return true;
+        }
+        let lines = diagram_words(&data);
+        if lines.is_empty() {
+            return self.objects.len() > from;
+        }
+        // Read like a slide's own box, in the plain colour of the deck's text and made to fit.
+        let paragraphs: String = lines
+            .iter()
+            .map(|line| {
+                let line = line.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+                format!(
+                    "<p><pPr><buChar/></pPr><r><rPr><solidFill><schemeClr val=\"tx1\"/></solidFill></rPr><t>{line}</t></r></p>"
+                )
+            })
+            .collect();
+        let shape = format!("<sp><txBody><bodyPr><normAutofit/></bodyPr>{paragraphs}</txBody></sp>");
+        let rect = self.geometry.rect(place.apply(boxed));
+        let text = parse(&shape).and_then(|shape| self.text(&[shape.root_element()], None, parts, rect));
+        let Some(mut text) = text else { return false };
+        text.name = name;
+        self.put(text);
+        self.flag(t("notices.pptx.diagram_words", "a diagram came in as its words only"));
+        true
+    }
+
     /// A chart, table, diagram or embedded object: its picture if the file keeps one.
-    fn frame(&mut self, frame: Node, parts: &Parts, place: Place) {
+    fn frame(&mut self, frame: Node, parts: &Parts, place: Place, depth: usize) {
         let what = frame_kind(frame);
 
         let Some(boxed) = child(frame, "xfrm").and_then(box_of) else {
             self.flag(&could_not_come_in(what));
             return;
         };
+        if what == "a diagram" && self.diagram(frame, boxed, parts, place, depth) {
+            return;
+        }
         let embed = frame
             .descendants()
             .filter(|n| is(*n, "blip"))
@@ -1306,11 +1447,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             .and_then(|b| r_attr(b, "embed"))
             .and_then(|id| parts.rels.get(id))
             .map(|(_, p)| p.clone());
-        let crop = fill.and_then(|f| child(f, "srcRect")).and_then(|r| {
-            let side = |name: &str| (num(r, name).unwrap_or(0.0) / 100_000.0).clamp(0.0, 1.0) as f32;
-            let c = [side("l"), side("t"), side("r"), side("b")];
-            (c.iter().any(|v| *v > 0.0) && c[0] + c[2] < 1.0 && c[1] + c[3] < 1.0).then_some(c)
-        });
+        let crop = fill.and_then(crop_of);
         if shape.descendants().any(|n| matches!(n.tag_name().name(), "videoFile" | "audioFile" | "wavAudioFile")) {
             self.flag(t("notices.pptx.media_left_out", "embedded sound or video didn't come in"));
         }
@@ -1320,7 +1457,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             return;
         };
         if let Some(own) = xfrm_of(shape) {
-            object.rotation = (num(own, "rot").unwrap_or(0.0) / 60_000.0) as f32;
+            object.rotation = turn_of(own);
             object.flip_h = flag(own, "flipH") == Some(true);
             object.flip_v = flag(own, "flipV") == Some(true);
         }
@@ -1368,7 +1505,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         let Some(boxed) = chain.iter().find_map(|n| xfrm_of(*n).and_then(box_of)) else { return };
         let frame = self.geometry.rect(place.apply(boxed));
         let own_xfrm = xfrm_of(shape);
-        let rotation = (own_xfrm.and_then(|x| num(x, "rot")).unwrap_or(0.0) / 60_000.0) as f32;
+        let rotation = own_xfrm.map_or(0.0, turn_of);
         let flip_h = own_xfrm.and_then(|x| flag(x, "flipH")) == Some(true);
         let flip_v = own_xfrm.and_then(|x| flag(x, "flipV")) == Some(true);
         let preset = chain
@@ -1400,9 +1537,26 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             Some(Fill::Gradient(from, g)) => (Some(*from), Some(*g)),
             _ => (None, None),
         };
+        let pictured = child(shape, "spPr").and_then(|p| child(p, "blipFill"));
         let visible = split(&look).0.is_some() || look.stroke.is_some();
         let (mut box_fill, mut box_gradient, mut box_stroke) = (None, None, None);
-        if text_box && (drawn == Some(Shape::Rectangle) || drawn.is_none()) {
+        if let Some(fill) = pictured {
+            // A shape filled with a picture: the picture, in the shape's box.
+            let path = child(fill, "blip").and_then(|b| r_attr(b, "embed")).and_then(|id| parts.rels.get(id));
+            match path.and_then(|(_, path)| self.picture_object(&name, frame, path, crop_of(fill))) {
+                Some(mut object) => {
+                    object.stroke = look.stroke;
+                    object.rotation = rotation;
+                    object.flip_h = flip_h;
+                    object.flip_v = flip_v;
+                    self.put(object);
+                    if drawn != Some(Shape::Rectangle) {
+                        self.flag(t("notices.pptx.shape_not_drawn", "a shape couldn't be drawn"));
+                    }
+                }
+                None => self.flag(t("notices.pptx.picture_unread", "a picture couldn't be read")),
+            }
+        } else if text_box && (drawn == Some(Shape::Rectangle) || drawn.is_none()) {
             // A box: its fill and line go on the text itself.
             (box_fill, box_gradient) = split(&look);
             box_stroke = look.stroke;
@@ -1421,9 +1575,13 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                 None => self.flag(t("notices.pptx.shape_not_drawn", "a shape couldn't be drawn")),
             }
         }
-        if let Some(mut text) = self.text(&chain, key.as_ref(), parts, frame) {
+        // In a diagram's drawing the words have a box of their own, turned further than the shape.
+        let (words_in, words_turn) = child(shape, "txXfrm")
+            .and_then(|own| Some((self.geometry.rect(place.apply(box_of(own)?)), turn_of(own))))
+            .map_or((frame, rotation), |(own, turn)| (turned_with(own, frame, rotation), (rotation + turn) % 360.0));
+        if let Some(mut text) = self.text(&chain, key.as_ref(), parts, words_in) {
             text.name = name;
-            text.rotation = rotation;
+            text.rotation = words_turn;
             text.fill = box_fill;
             text.gradient = box_gradient;
             text.stroke = box_stroke;
@@ -1508,7 +1666,9 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                         {
                             continue;
                         }
-                        let text: String = children(element, "t").filter_map(|t| t.text()).collect();
+                        // (A tab has no letter in a typeface: it would show as an empty box.)
+                        let text: String =
+                            children(element, "t").filter_map(|t| t.text()).collect::<String>().replace('\t', "    ");
                         let mut run = level.clone();
                         if let Some(rpr) = child(element, "rPr") {
                             run.overlay_run(rpr, &colours, theme);
@@ -1783,8 +1943,16 @@ fn read_slides(reader: &Reader, most: usize, save: &mut Save<'_>) -> Option<Read
         for over in [layout.and_then(|l| l.map.clone()), colour_map(&slide_doc, true)].into_iter().flatten() {
             map.extend(over);
         }
-        let mut cx =
-            SlideCx { reader, geometry, save: &mut *save, theme: &theme, map, objects: Vec::new(), flags: Vec::new() };
+        let mut cx = SlideCx {
+            reader,
+            geometry,
+            save: &mut *save,
+            theme: &theme,
+            map,
+            objects: Vec::new(),
+            flags: Vec::new(),
+            in_diagram: false,
+        };
 
         let mut backgrounds = vec![(slide_doc.descendants().find(|n| is(*n, "bg")), &slide_rels)];
         for base in [layout, master].into_iter().flatten() {
@@ -2160,6 +2328,233 @@ pub(crate) mod tests {
         assert!(note.contains("a chart came in as its picture; a chart couldn't come in"), "{note}");
     }
 
+    const DRAWN_KIND: &str = "http://schemas.microsoft.com/office/2007/relationships/diagramDrawing";
+
+    /// A slide's frame around diagram number `n`, 1,000,000 across and 500,000 down.
+    fn diagram_frame(n: usize) -> String {
+        format!(
+            "<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id=\"6\" name=\"Plan {n}\"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>\
+             <p:xfrm><a:off x=\"1000000\" y=\"500000\"/><a:ext cx=\"4000000\" cy=\"2000000\"/></p:xfrm>\
+             <a:graphic><a:graphicData uri=\"d\"><dgm:relIds xmlns:dgm=\"d\" r:dm=\"rIdD{n}\"/></a:graphicData></a:graphic></p:graphicFrame>"
+        )
+    }
+
+    /// One shape of a diagram's drawing: where it is, more of its properties, its words and their box.
+    fn drawn(xfrm: &str, properties: &str, words: &str, words_in: &str) -> String {
+        let words = match words {
+            "" => String::new(),
+            words => format!(
+                "<dsp:txBody><a:bodyPr anchor=\"ctr\"/><a:lstStyle/><a:p><a:pPr algn=\"ctr\"/><a:r><a:rPr sz=\"3100\"/><a:t>{words}</a:t></a:r></a:p></dsp:txBody>"
+            ),
+        };
+        format!(
+            "<dsp:sp><dsp:nvSpPr><dsp:cNvPr id=\"0\" name=\"\"/><dsp:cNvSpPr/></dsp:nvSpPr><dsp:spPr>{xfrm}{properties}</dsp:spPr>\
+             <dsp:style><a:lnRef idx=\"0\"/><a:fillRef idx=\"0\"/><a:fontRef idx=\"minor\"><a:schemeClr val=\"lt1\"/></a:fontRef></dsp:style>{words}{words_in}</dsp:sp>"
+        )
+    }
+
+    fn drawing(n: usize, shapes: &str) -> (String, Vec<u8>) {
+        part(
+            &format!("ppt/diagrams/drawing{n}.xml"),
+            &format!(
+                "<dsp:drawing {NS} xmlns:dsp=\"dsp\"><dsp:spTree><dsp:nvGrpSpPr/><dsp:grpSpPr/>{shapes}</dsp:spTree></dsp:drawing>"
+            ),
+        )
+    }
+
+    /// A diagram's data: "First & last" with "Under it" below it, then "Second", listed in another
+    /// order; `drawn` is the slide's link to its drawing.
+    fn diagram_data(n: usize, drawn: &str) -> (String, Vec<u8>) {
+        let point = |id: &str, words: &str| {
+            format!(
+                "<dgm:pt modelId=\"{id}\"><dgm:t><a:bodyPr/><a:p><a:r><a:t>{words}</a:t></a:r></a:p></dgm:t></dgm:pt>"
+            )
+        };
+        part(
+            &format!("ppt/diagrams/data{n}.xml"),
+            &format!(
+                "<dgm:dataModel {NS} xmlns:dgm=\"d\"><dgm:ptLst><dgm:pt modelId=\"0\" type=\"doc\"/>{}{}{}<dgm:pt modelId=\"9\" type=\"pres\"/></dgm:ptLst>\
+                 <dgm:cxnLst><dgm:cxn srcId=\"0\" destId=\"2\" srcOrd=\"1\"/><dgm:cxn srcId=\"0\" destId=\"1\" srcOrd=\"0\"/><dgm:cxn srcId=\"1\" destId=\"3\" srcOrd=\"0\"/>\
+                 <dgm:cxn srcId=\"3\" destId=\"0\" srcOrd=\"0\"/><dgm:cxn type=\"presOf\" srcId=\"2\" destId=\"9\" srcOrd=\"0\"/></dgm:cxnLst>\
+                 <dgm:extLst><a:ext uri=\"x\"><dsp:dataModelExt xmlns:dsp=\"dsp\" relId=\"{drawn}\"/></a:ext></dgm:extLst></dgm:dataModel>",
+                point("3", "Under it"),
+                point("2", "Second"),
+                point("1", "First &amp; last"),
+            ),
+        )
+    }
+
+    /// A deck of one slide with diagrams, each linked to its data and to a drawing.
+    fn diagram_deck(diagrams: usize, parts: Vec<(String, Vec<u8>)>) -> Vec<u8> {
+        let targets: Vec<[String; 4]> = (1..=diagrams)
+            .map(|n| {
+                [
+                    format!("rIdD{n}"),
+                    format!("../diagrams/data{n}.xml"),
+                    format!("rIdS{n}"),
+                    format!("../diagrams/drawing{n}.xml"),
+                ]
+            })
+            .collect();
+        let links = targets
+            .iter()
+            .flat_map(|[d, data, s, drawing]| {
+                [(d.as_str(), "diagramData", data.as_str()), (s.as_str(), "diagramDrawing", drawing.as_str())]
+            })
+            .collect();
+        let frames: String = (1..=diagrams).map(diagram_frame).collect();
+        let deck = frame(&[(String::new(), slide("", "", &frames), links)], parts);
+        // The drawing's link is of a kind of its own, not the standard's.
+        let name = "ppt/slides/_rels/slide1.xml.rels";
+        let links = unzip_all(&deck).into_iter().find(|(at, _)| at == name).unwrap().1;
+        let links = String::from_utf8(links).unwrap().replace(&format!("{REL}/diagramDrawing"), DRAWN_KIND);
+        with_part(&deck, name, &links)
+    }
+
+    fn words_on(slide: &Slide) -> Vec<&str> {
+        slide
+            .objects
+            .iter()
+            .filter_map(|o| match &o.kind {
+                ObjectKind::Text { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    const ROUND: &str = "<a:prstGeom prst=\"roundRect\"/><a:solidFill><a:schemeClr val=\"accent1\"/></a:solidFill>";
+
+    #[test]
+    fn a_diagram_comes_in_as_the_shapes_and_words_it_was_drawn_with() {
+        let words_in =
+            "<dsp:txXfrm><a:off x=\"100000\" y=\"200000\"/><a:ext cx=\"1800000\" cy=\"600000\"/></dsp:txXfrm>";
+        let shapes = drawn(&xfrm(0, 100000, 2000000, 800000), ROUND, "First &amp; last", words_in)
+            + &drawn(&xfrm(2000000, 100000, 2000000, 800000), "<a:prstGeom prst=\"rect\"/><a:noFill/>", "Second", "");
+        let deck = diagram_deck(1, vec![diagram_data(1, "rIdS1"), drawing(1, &shapes)]);
+        let read = read(&deck, "Plan.pptx", 300, &mut numbered_saver(), &on).unwrap();
+        assert!(read.check.is_empty(), "all of it came in: {:?}", read.check);
+        let objects = &read.slides[0].objects;
+        assert_eq!(objects.len(), 4, "the background, a shape and two texts: {objects:?}");
+        assert!(objects[1..].iter().all(|o| o.name == "Plan 1"), "named as the slide names the diagram");
+        // Placed from the frame's corner (1,000,000 across, 500,000 down).
+        let unit = 1920.0 / 9_144_000.0;
+        let at =
+            |o: &Object| o.frame.map(|f| [f.x, f.y, f.w, f.h].map(|v| (f64::from(v) / unit).round() as i64)).unwrap();
+        assert_eq!(at(&objects[1]), [1000000, 600000, 2000000, 800000]);
+        assert!(matches!(objects[1].kind, ObjectKind::Shape { shape: Shape::RoundedRect, .. }));
+        assert_eq!(objects[1].fill, Some(Rgba::rgb(0x4F, 0x81, 0xBD)), "the theme's first accent colour");
+        // Its words are in the box the drawing gives them, in the colour of its style.
+        assert_eq!(at(&objects[2]), [1100000, 700000, 1800000, 600000]);
+        let (words, style) = text_of(&objects[2]);
+        assert_eq!((words, style.fill, style.align), ("First & last", Some(Rgba::WHITE), Some(Align::Center)));
+        assert!((f64::from(style.size.unwrap()) - 31.0 * 12700.0 * unit).abs() < 0.01);
+        // Without a box of their own, in the shape's.
+        assert_eq!(at(&objects[3]), [3000000, 600000, 2000000, 800000]);
+        assert_eq!(text_of(&objects[3]).0, "Second");
+    }
+
+    #[test]
+    fn two_diagrams_on_a_slide_each_take_their_own_drawing() {
+        let shape = |words: &str| drawn(&xfrm(0, 0, 2000000, 800000), ROUND, words, "");
+        // The first diagram's data names the second link, and the other way round.
+        let parts = vec![
+            diagram_data(1, "rIdS2"),
+            diagram_data(2, "rIdS1"),
+            drawing(1, &shape("Of the second")),
+            drawing(2, &shape("Of the first")),
+        ];
+        let read = read(&diagram_deck(2, parts), "Two.pptx", 300, &mut numbered_saver(), &on).unwrap();
+        assert_eq!(words_on(&read.slides[0]), ["Of the first", "Of the second"]);
+    }
+
+    #[test]
+    fn a_diagram_with_no_drawing_comes_in_as_its_words_and_its_slide_is_named() {
+        // No drawing, one that can't be read, one with no words in it, and a link to another part.
+        let hostile = |n| part(&format!("ppt/diagrams/drawing{n}.xml"), "<!DOCTYPE x []><x/>");
+        let empty = drawing(1, &drawn(&xfrm(0, 0, 2000000, 800000), ROUND, "", ""));
+        for (parts, shapes) in [
+            (vec![diagram_data(1, "rIdS1")], 0),
+            (vec![diagram_data(1, "rIdS1"), hostile(1)], 0),
+            (vec![diagram_data(1, "rIdS1"), empty], 1),
+            (vec![diagram_data(1, "rIdL")], 0),
+        ] {
+            let read = read(&diagram_deck(1, parts), "Words.pptx", 300, &mut numbered_saver(), &on).unwrap();
+            assert_eq!(words_on(&read.slides[0]), ["First & last\nUnder it\nSecond"], "in the diagram's order");
+            assert_eq!(read.slides[0].objects.len(), 2 + shapes);
+            let (_, style) = text_of(read.slides[0].objects.last().unwrap());
+            assert_eq!((style.list, style.scaling), (Some(ListStyle::Bullets), Some(Scaling::TextDown)));
+            assert_eq!(read.check, [(1, vec!["a diagram came in as its words only".to_owned()])]);
+        }
+        // Neither a drawing nor data: left out, and named.
+        let read = read(&diagram_deck(1, vec![]), "None.pptx", 300, &mut numbered_saver(), &on).unwrap();
+        assert_eq!(read.check, [(1, vec!["a diagram couldn't come in".to_owned()])]);
+    }
+
+    #[test]
+    fn a_tab_between_words_is_a_gap_and_the_words_after_it_keep_their_look() {
+        let body = "<a:p><a:r><a:rPr sz=\"2000\"/><a:t>Luke 2:14\tGlory to God </a:t></a:r><a:r><a:rPr sz=\"2000\" b=\"1\"/><a:t>in the highest</a:t></a:r></a:p>";
+        let deck = one_slide(&text_shape("T", "", &xfrm(0, 0, 4000000, 800000), body));
+        let read = read(&deck, "Tab.pptx", 300, &mut numbered_saver(), &on).unwrap();
+        let ObjectKind::Text { text, spans, .. } = &read.slides[0].objects[1].kind else { panic!("words") };
+        assert_eq!(text, "Luke 2:14    Glory to God in the highest");
+        let bold: String = text.chars().skip(spans[0].start).take(spans[0].end - spans[0].start).collect();
+        assert_eq!((spans[0].style.weight, bold.as_str()), (Some(700), "in the highest"));
+    }
+
+    #[test]
+    fn a_shape_filled_with_a_picture_comes_in_as_the_picture_or_is_named() {
+        let filled =
+            |id: &str| format!("<a:prstGeom prst=\"rect\"/><a:blipFill><a:blip r:embed=\"{id}\"/></a:blipFill>");
+        let shapes = drawn(&xfrm(0, 0, 400000, 400000), &filled("rId1"), "", "")
+            + &drawn(&xfrm(0, 0, 400000, 400000), &filled("rId2"), "Kept", "");
+        let parts = vec![
+            diagram_data(1, "rIdS1"),
+            drawing(1, &shapes),
+            rels(
+                "ppt/diagrams/drawing1.xml",
+                &[("rId1", "image", "../media/image1.png"), ("rId2", "image", "../media/a.svg")],
+            ),
+            ("ppt/media/image1.png".to_owned(), picture_bytes()),
+        ];
+        let read = read(&diagram_deck(1, parts), "Icon.pptx", 300, &mut numbered_saver(), &on).unwrap();
+        let objects = &read.slides[0].objects;
+        assert!(matches!(&objects[1].kind, ObjectKind::Image { file, .. } if file == "picture-1.png"), "{objects:?}");
+        assert_eq!(words_on(&read.slides[0]), ["Kept"]);
+        assert_eq!(read.check, [(1, vec!["a picture couldn't be read".to_owned()])]);
+    }
+
+    #[test]
+    fn a_drawing_that_holds_its_own_diagram_is_read_once() {
+        let parts = vec![
+            diagram_data(1, "rIdS1"),
+            drawing(1, &(drawn(&xfrm(0, 0, 2000000, 800000), ROUND, "Once", "") + &diagram_frame(1).repeat(3))),
+            rels(
+                "ppt/diagrams/drawing1.xml",
+                &[("rIdD1", "diagramData", "data1.xml"), ("rIdS1", "diagramDrawing", "drawing1.xml")],
+            ),
+        ];
+        let read = read(&diagram_deck(1, parts), "Loop.pptx", 300, &mut numbered_saver(), &on).unwrap();
+        assert_eq!(words_on(&read.slides[0]), ["Once"]);
+        assert_eq!(read.check, [(1, vec!["a diagram couldn't come in".to_owned()])]);
+    }
+
+    #[test]
+    fn words_in_a_turned_shape_turn_with_it() {
+        // A shape turned a quarter, its words' box at its left end, turned three quarters further.
+        let turned = xfrm(0, 0, 2000000, 400000).replace("<a:xfrm>", "<a:xfrm rot=\"5400000\">");
+        let words_in =
+            "<dsp:txXfrm rot=\"16200000\"><a:off x=\"0\" y=\"0\"/><a:ext cx=\"400000\" cy=\"400000\"/></dsp:txXfrm>";
+        let parts = vec![diagram_data(1, "rIdS1"), drawing(1, &drawn(&turned, ROUND, "Up", words_in))];
+        let read = read(&diagram_deck(1, parts), "Turned.pptx", 300, &mut numbered_saver(), &on).unwrap();
+        let [_, shape, words] = &read.slides[0].objects[..] else { panic!("{:?}", read.slides[0].objects) };
+        assert_eq!((shape.rotation, words.rotation), (90.0, 0.0), "the words stand upright");
+        // The left end is at the top once the shape is turned: its middle is 800,000 above the shape's.
+        let (shape, words) = (shape.frame.unwrap(), words.frame.unwrap());
+        let unit = 1920.0 / 9_144_000.0;
+        assert!((words.x + words.w / 2.0 - shape.x - shape.w / 2.0).abs() < 0.01);
+        assert!((shape.y + shape.h / 2.0 - words.y - words.h / 2.0 - 800_000.0 * unit).abs() < 0.01);
+    }
+
     #[test]
     fn a_slide_to_check_keeps_its_reason_in_its_saved_data_until_it_is_marked() {
         let mut read = read(&sample(), "Sample.pptx", 300, &mut numbered_saver(), &on).unwrap();
@@ -2186,6 +2581,45 @@ pub(crate) mod tests {
     fn write_the_sample_deck() {
         let Some(path) = std::env::var_os("SP_WRITE_SAMPLE_PPTX") else { return };
         std::fs::write(path, sample()).unwrap();
+    }
+
+    /// Testing aid: `SP_LOOK_AT_PPTX=<deck> SP_LOOK_AT_PPTX_IN=<folder>` reads any deck and leaves
+    /// a picture of each slide as the screens show it, and `slides.json` with all that came in.
+    #[test]
+    #[ignore = "draws a deck's slides to look at; needs SP_LOOK_AT_PPTX and SP_LOOK_AT_PPTX_IN"]
+    fn draw_a_deck_to_look_at() {
+        let (Some(deck), Some(folder)) = (std::env::var_os("SP_LOOK_AT_PPTX"), std::env::var_os("SP_LOOK_AT_PPTX_IN"))
+        else {
+            return;
+        };
+        let folder = std::path::PathBuf::from(folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let began = std::time::Instant::now();
+        let mut read = crate::deck::read_pptx(&std::fs::read(deck).unwrap(), "Deck.pptx", &folder, &on).unwrap();
+        println!("{} slides read in {} ms", read.slides.len(), began.elapsed().as_millis());
+        for (number, why) in &read.check {
+            println!("slide {number}: {}", why.join("; "));
+        }
+        crate::deck::mark_to_check(&mut read.slides, &read.check);
+        std::fs::write(folder.join("slides.json"), serde_json::to_vec_pretty(&read.slides).unwrap()).unwrap();
+        for file in read.slides.iter_mut().flat_map(|slide| &mut slide.objects).filter_map(|o| match &mut o.kind {
+            ObjectKind::Image { file, .. } => Some(file),
+            _ => None,
+        }) {
+            *file = folder.join(&*file).to_string_lossy().into_owned();
+        }
+        sp_render::set_picture_loader(crate::images::load);
+        let (mut fonts, theme, (w, h)) = (sp_render::Fonts::new(), sp_model::Theme::builtin(), (1920, 1080));
+        let mut painter = sp_render::ProcessorPainter::new();
+        for (at, slide) in read.slides.iter().enumerate() {
+            let built = sp_render::build_scene(&mut fonts, Some(slide), &theme, w, h);
+            let pixels = painter.paint(&built.scene, w, h, false, &[]).expect("painted").to_vec();
+            let file = std::fs::File::create(folder.join(format!("slide-{:03}.png", at + 1))).unwrap();
+            let mut png = png::Encoder::new(std::io::BufWriter::new(file), w, h);
+            png.set_color(png::ColorType::Rgba);
+            png.set_depth(png::BitDepth::Eight);
+            png.write_header().and_then(|mut to| to.write_image_data(&pixels)).expect("written");
+        }
     }
 
     #[test]

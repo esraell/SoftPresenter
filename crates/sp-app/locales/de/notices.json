@@ -228,6 +228,7 @@
   "notices.pptx.kind.something": "etwas",
   "notices.pptx.as_picture": "{what} wurde als Bild übernommen",
   "notices.pptx.not_in": "{what} konnte nicht übernommen werden",
+  "notices.pptx.diagram_words": "von einem Schaubild wurden nur die Wörter übernommen",
   "notices.pptx.background_unread": "ein Hintergrundbild konnte nicht gelesen werden",
   "notices.pptx.too_deep": "Formen in zu tief verschachtelten Gruppen wurden weggelassen",
   "notices.pptx.media_left_out": "eingebetteter Ton oder eingebettetes Video wurde nicht übernommen",
