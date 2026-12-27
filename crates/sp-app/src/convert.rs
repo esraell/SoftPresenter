@@ -459,7 +459,9 @@ impl Ours {
         if !copy.exists() {
             // Under another name until it is whole, so that one cut short is never taken for it.
             let writing = folder.join(format!("{}.part", self.0));
-            let copied = copy_file_or_package(file, &writing).and_then(|()| std::fs::rename(&writing, &copy));
+            let copied = copy_file_or_package(file, &writing)
+                .and_then(|()| copy_download_mark(file, &writing))
+                .and_then(|()| crate::whole_file::rename_into_place(&writing, &copy));
             if let Err(problem) = copied {
                 let _ =
                     if writing.is_dir() { std::fs::remove_dir_all(&writing) } else { std::fs::remove_file(&writing) };
@@ -474,6 +476,54 @@ impl Ours {
 /// (from the Finder, or Windows' read-only mark), and could then not be deleted again.
 fn copy_bytes(from: &Path, to: &Path) -> std::io::Result<()> {
     std::io::copy(&mut std::fs::File::open(from)?, &mut std::fs::File::create(to)?).map(|_| ())
+}
+
+/// The mark a system puts on what came from the internet.
+#[cfg(target_os = "macos")]
+const DOWNLOAD_MARK: &str = "com.apple.quarantine";
+
+/// Puts the mark of a download on the copy when the file has one, so an app opening the copy is as
+/// careful as with the file. Most have none; one that can't be put on is a failure.
+#[cfg(target_os = "macos")]
+fn copy_download_mark(from: &Path, to: &Path) -> std::io::Result<()> {
+    let xattr = || {
+        let mut command = Command::new("/usr/bin/xattr");
+        command.stdin(Stdio::null());
+        command
+    };
+    // It fails for a file with no such mark. (Both paths are absolute: neither is taken for an option.)
+    let read = xattr().args(["-p", DOWNLOAD_MARK]).arg(from).output()?;
+    let mark = String::from_utf8_lossy(&read.stdout).trim().to_owned();
+    if !read.status.success() || mark.is_empty() {
+        return Ok(());
+    }
+    let written = xattr().args(["-w", DOWNLOAD_MARK, &mark]).arg(to).output()?;
+    if written.status.success() {
+        return Ok(());
+    }
+    Err(std::io::Error::other(String::from_utf8_lossy(&written.stderr).trim().to_owned()))
+}
+
+/// The same on Windows, where the mark is a stream of its own beside what is in the file.
+#[cfg(windows)]
+fn copy_download_mark(from: &Path, to: &Path) -> std::io::Result<()> {
+    match std::fs::read(download_mark_of(from)) {
+        Ok(mark) => std::fs::write(download_mark_of(to), mark),
+        Err(_) => Ok(()),
+    }
+}
+
+#[cfg(windows)]
+fn download_mark_of(path: &Path) -> PathBuf {
+    let mut stream = path.as_os_str().to_owned();
+    stream.push(":Zone.Identifier");
+    PathBuf::from(stream)
+}
+
+/// Linux marks no downloads.
+#[cfg(not(any(target_os = "macos", windows)))]
+fn copy_download_mark(_from: &Path, _to: &Path) -> std::io::Result<()> {
+    Ok(())
 }
 
 /// Copies a file, or one that is a folder underneath (as a `.key` can be). Links in it are left out.
@@ -1052,6 +1102,43 @@ mod tests {
         assert!(!std::fs::metadata(&copy).unwrap().permissions().readonly());
         std::fs::remove_dir_all(&work).unwrap();
         assert!(!copy.exists());
+    }
+
+    /// A download stays one: its copy has the system's mark, and can still be deleted.
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn the_copy_of_a_download_has_its_mark_and_can_be_deleted() {
+        let folder = crate::test_folder::folder();
+        let (marked, plain, work) = (folder.join("Marked.pptx"), folder.join("Plain.pptx"), folder.join("work"));
+        std::fs::create_dir_all(&work).unwrap();
+        for file in [&marked, &plain] {
+            std::fs::write(file, "a").unwrap();
+        }
+        #[cfg(target_os = "macos")]
+        let (put, mark_of) = (
+            || {
+                let mut command = Command::new("/usr/bin/xattr");
+                let put = command.args(["-w", DOWNLOAD_MARK, "0083;00000000;Safari;"]).arg(&marked).status();
+                assert!(put.unwrap().success());
+            },
+            |file: &Path| {
+                let read = Command::new("/usr/bin/xattr").args(["-p", DOWNLOAD_MARK]).arg(file).output().unwrap();
+                read.status.success().then(|| String::from_utf8_lossy(&read.stdout).trim().to_owned())
+            },
+        );
+        #[cfg(windows)]
+        let (put, mark_of) = (
+            || std::fs::write(download_mark_of(&marked), "[ZoneTransfer]\r\nZoneId=3\r\n").unwrap(),
+            |file: &Path| std::fs::read_to_string(download_mark_of(file)).ok(),
+        );
+        put();
+        let copy = Ours::new().copy(&marked, &work).unwrap();
+        assert!(mark_of(&copy).is_some());
+        assert_eq!(mark_of(&copy), mark_of(&marked));
+        let copy = Ours::new().copy(&plain, &work).unwrap();
+        assert_eq!(mark_of(&copy), None, "one with no mark comes without");
+        std::fs::remove_dir_all(&work).unwrap();
+        assert!(!work.exists());
     }
 
     /// A copy that broke off is no copy: the next app isn't given it, and nothing of it stays.
