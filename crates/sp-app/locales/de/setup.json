@@ -17,6 +17,7 @@
   "setup.screens.one": "Es ist nur ein Monitor angeschlossen. An ihm arbeitest du, deshalb legt sich das Bild für den Saal nie darüber: Die Gemeinde sieht es auf einem Fernseher oder Beamer.",
   "setup.screens.one.ndi": "Es kann auch per NDI gesendet werden, an einen Stream oder einen Bildmischer.",
   "setup.screens.several.main": "Der Hauptmonitor ({name}) bleibt für das Fenster von SoftPresenter. Wähle den Beamer oder Fernseher; das Bild für den Saal erscheint sofort dort, damit du es prüfen kannst.",
+  "setup.screens.several.main_nameless": "Der Hauptmonitor bleibt für das Fenster von SoftPresenter. Wähle den Beamer oder Fernseher; das Bild für den Saal erscheint sofort dort, damit du es prüfen kannst.",
   "setup.screens.several.window": "Der Monitor, auf dem das Fenster von SoftPresenter ist, bleibt dafür frei. Wähle den Beamer oder Fernseher; das Bild für den Saal erscheint sofort dort, damit du es prüfen kannst.",
   "setup.screens.automatic": "Vorerst in einem Fenster",
   "setup.screens.automatic.detail": "Auf einem Fernseher oder Beamer, sobald einer angeschlossen ist",

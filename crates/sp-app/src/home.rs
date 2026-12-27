@@ -8481,11 +8481,20 @@ fn output_label(output: &Output, displays: &[DisplayInfo]) -> String {
     match output {
         Output::Automatic => t("screens.output.automatic", "Not chosen yet").to_owned(),
         Output::Display(name) => match displays.iter().find(|display| display.is_named(name)) {
-            Some(display) if display.main => {
-                tf("screens.output.main_display", "{name}   (main display)", &[("name", &display.name)])
+            Some(display) if display.main => tf(
+                "screens.output.main_display",
+                "{name}   (main display)",
+                &[("name", &crate::displays::shown_name(&display.name, displays))],
+            ),
+            Some(display) => {
+                let name = crate::displays::shown_name(&display.name, displays);
+                format!("{name}   {} x {}", display.w, display.h)
             }
-            Some(display) => format!("{}   {} x {}", display.name, display.w, display.h),
-            None => tf("screens.output.disconnected", "{name}   (disconnected)", &[("name", name)]),
+            None => tf(
+                "screens.output.disconnected",
+                "{name}   (disconnected)",
+                &[("name", &crate::displays::shown_name(name, displays))],
+            ),
         },
         Output::Window => t("screens.output.window", "A window").to_owned(),
         Output::Ndi(_) => "NDI".to_owned(),

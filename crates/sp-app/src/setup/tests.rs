@@ -11,7 +11,7 @@ use super::screens::{
 };
 use super::*;
 use crate::displays::DisplayInfo;
-use crate::i18n::{Language, with_language};
+use crate::i18n::{Language, tf, with_language};
 use crate::ndi_download::testing::{click, drawn};
 use crate::reports::Standing;
 use crate::screens::Output;
@@ -1407,10 +1407,35 @@ fn several_displays_offer_all_but_the_operators() {
     let names = |list: Vec<(String, String)>| list.into_iter().map(|(name, _)| name).collect::<Vec<_>>();
     assert_eq!(names(audience_displays(&wayland, &[0])), ["HDMI-1"]);
     assert_eq!(names(audience_displays(&wayland, &[])), ["DP-1", "HDMI-1"]);
-    let (main, window) =
-        with_language(Language::English, || (several_displays_words(Some("Built-in")), several_displays_words(None)));
+    let (main, window) = with_language(Language::English, || {
+        (several_displays_words(Some(Some("Built-in"))), several_displays_words(None))
+    });
     assert!(main.starts_with("The main display (Built-in) is kept"));
     assert!(window.starts_with("The display SoftPresenter's own window is on is kept"));
+}
+
+#[test]
+fn a_display_without_a_name_is_never_shown_as_a_number() {
+    for language in EVERY_LANGUAGE {
+        with_language(language, || {
+            for (count, step) in [(1, "screens"), (3, "screens"), (3, "ready")] {
+                let ctx = egui::Context::default();
+                let mut state = home("nameless");
+                state.displays.truncate(count);
+                for display in &mut state.displays {
+                    display.name = format!("Monitor #{}", 1986622068 + display.index);
+                }
+                if let Some(audience) =
+                    state.screens.iter_mut().find(|screen| screen.kind == crate::screens::Kind::Audience)
+                {
+                    audience.output = Output::Display(format!("Monitor #{}", 1986622069));
+                }
+                state.setup = Some(Setup::opened_at(step));
+                let words = draw(&ctx, &mut state, &env(System::Mac));
+                assert!(!said(&words, "Monitor #") && !said(&words, "19866"), "{language:?} {count} {step}: {words:?}");
+            }
+        });
+    }
 }
 
 #[test]

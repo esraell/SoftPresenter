@@ -8,6 +8,7 @@ use egui::{Color32, FontId, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use sp_engine::Show;
 
 use super::parts;
+use crate::displays::{DisplayInfo, shown_name};
 use crate::home::HomeState;
 use crate::i18n::{t, tf, tn};
 use crate::quick_help::Hint;
@@ -534,7 +535,7 @@ fn card_view(ui: &egui::Ui, state: &HomeState, show: &Show, index: usize, tone: 
         Kind::Audience => t("settings.screens.kind.audience", "Audience"),
         Kind::Stage => t("settings.screens.kind.stage", "Stage"),
     };
-    let destination = destination(screen);
+    let destination = destination(screen, &state.displays);
     let what = format!("{kind} \u{b7} {destination}");
     let details = if state.screens_details {
         technical(screen, state)
@@ -569,10 +570,10 @@ fn card_view(ui: &egui::Ui, state: &HomeState, show: &Show, index: usize, tone: 
 
 /// Where a screen goes, in a few words: the display's name, a window, NDI and its name, the
 /// DeckLink output, automatic, or off.
-fn destination(screen: &Screen) -> String {
+fn destination(screen: &Screen, displays: &[DisplayInfo]) -> String {
     match &screen.output {
         Output::Automatic => t("screens.target.automatic", "Automatic").to_owned(),
-        Output::Display(name) => name.clone(),
+        Output::Display(name) => shown_name(name, displays),
         Output::Window => t("screens.output.window", "A window").to_owned(),
         Output::Ndi(name) => tf("settings.screens.ndi", "NDI {name}", &[("name", &crate::i18n::quoted(name))]),
         Output::DeckLink(out) => out.device.clone(),
@@ -588,8 +589,14 @@ fn technical(screen: &Screen, state: &HomeState) -> Vec<String> {
     use crate::screens::{Alpha, Keyer};
     let output = match &screen.output {
         Output::Display(name) => match state.displays.iter().find(|display| display.is_named(name)) {
-            Some(display) => format!("{} \u{b7} {} \u{d7} {}", display.name, display.w, display.h),
-            None => tf("settings.screens.tech.unplugged", "{name} \u{b7} not plugged in", &[("name", name)]),
+            Some(display) => {
+                let name = shown_name(&display.name, &state.displays);
+                format!("{name} \u{b7} {} \u{d7} {}", display.w, display.h)
+            }
+            None => {
+                let name = shown_name(name, &state.displays);
+                tf("settings.screens.tech.unplugged", "{name} \u{b7} not plugged in", &[("name", &name)])
+            }
         },
         Output::Ndi(name) => tf(
             "settings.screens.tech.ndi",
@@ -606,7 +613,7 @@ fn technical(screen: &Screen, state: &HomeState) -> Vec<String> {
             };
             format!("{} \u{b7} {}{keyer}", out.device, out.mode)
         }
-        _ => destination(screen),
+        _ => destination(screen, &state.displays),
     };
     if screen.kind == Kind::Stage {
         let layout = screen

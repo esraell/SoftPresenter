@@ -249,9 +249,9 @@ pub(super) fn songs_line(state: &HomeState) -> Line {
 }
 
 /// Where a screen goes, in a few words.
-fn output_words(output: &Output) -> String {
+fn output_words(output: &Output, displays: &[crate::displays::DisplayInfo]) -> String {
     match output {
-        Output::Display(name) => name.clone(),
+        Output::Display(name) => crate::displays::shown_name(name, displays),
         Output::Automatic => t("setup.screens.automatic", "In a window for now").to_owned(),
         Output::Window => t("setup.screens.window", "Only in a window").to_owned(),
         Output::Ndi(_) => "NDI".to_owned(),
@@ -273,13 +273,16 @@ pub(super) fn screens_line(state: &HomeState) -> Line {
             mark: Mark::Care,
         };
     };
-    let mut words =
-        tf("setup.ready.congregation", "The congregation: {where}", &[("where", &output_words(&audience.output))]);
+    let mut words = tf(
+        "setup.ready.congregation",
+        "The congregation: {where}",
+        &[("where", &output_words(&audience.output, &state.displays))],
+    );
     if let Some(stage) = shown(Kind::Stage) {
         words = tf(
             "setup.ready.band",
             "{congregation} \u{b7} the band: {where}",
-            &[("congregation", &words), ("where", &output_words(&stage.output))],
+            &[("congregation", &words), ("where", &output_words(&stage.output, &state.displays))],
         );
     }
     Line { words, mark: Mark::Tick }

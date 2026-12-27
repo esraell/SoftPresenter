@@ -205,6 +205,8 @@
   "screens.ndi.sound": "Sonido",
   "screens.ndi.sound.hover": "El sonido de los vídeos y de las listas de audio sale con la imagen de esta pantalla, tan alto como suena en los altavoces. Desactívalo en una pantalla que deba ir en silencio.",
   "screens.ndi.sound.send": "Enviar lo que suena",
+  "screens.display.nameless": "Pantalla sin nombre",
+  "screens.display.numbered": "Pantalla {n}",
   "screens.ndi.cant_send": "NDI no está instalado en este ordenador, así que esta pantalla aún no se puede enviar.",
   "screens.ndi.not_installed.get": "NDI no está instalado en este ordenador. Instalar NDI, en Ajustes › Integraciones, lo trae (gratis, de NDI)."
 }

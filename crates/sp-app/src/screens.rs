@@ -4,7 +4,9 @@
 use serde::{Deserialize, Serialize};
 use sp_model::{LastRow, Placing, Rgba, SLIDE_HEIGHT, SLIDE_WIDTH, Uuid};
 
-use crate::displays::{DisplayInfo, Kept, NO_OPERATOR, Placement, choose_output, for_automatic, kept_for_operator};
+use crate::displays::{
+    DisplayInfo, Kept, NO_OPERATOR, Placement, choose_output, for_automatic, kept_for_operator, shown_name,
+};
 use crate::i18n::{t, tf, tgf};
 
 mod background_ui;
@@ -973,7 +975,7 @@ pub fn place_all(screens: &[Screen], displays: &[DisplayInfo], operator: &[usize
                 // The operator works there (the main display, the only one, or where the home
                 // window is when no display is known as the main one): a screen never covers it.
                 Some(display) => match kept_for_operator(displays, operator, display.index) {
-                    Some(kept) => Placed::Nothing(kept_in_words(kept, &display.name)),
+                    Some(kept) => Placed::Nothing(kept_in_words(kept, &shown_name(&display.name, displays))),
                     None => Placed::Fullscreen(display.index),
                 },
                 None => disconnected(name),
@@ -1011,7 +1013,11 @@ pub fn place_all(screens: &[Screen], displays: &[DisplayInfo], operator: &[usize
 
 /// A screen whose display, `name`, isn't connected.
 fn disconnected(name: &str) -> Placed {
-    Placed::Nothing(tf("screens.place.disconnected", "Disconnected: \"{name}\" is not plugged in.", &[("name", name)]))
+    Placed::Nothing(tf(
+        "screens.place.disconnected",
+        "Disconnected: \"{name}\" is not plugged in.",
+        &[("name", &shown_name(name, &[]))],
+    ))
 }
 
 /// A screen whose display the screen called `by` has.
@@ -1325,7 +1331,11 @@ pub fn describe(placed: &Placed, displays: &[DisplayInfo]) -> String {
             Some(display) => tf(
                 "screens.status.filling",
                 "Filling \"{name}\", {w} x {h}",
-                &[("name", &display.name), ("w", &display.w.to_string()), ("h", &display.h.to_string())],
+                &[
+                    ("name", &shown_name(&display.name, displays)),
+                    ("w", &display.w.to_string()),
+                    ("h", &display.h.to_string()),
+                ],
             ),
             None => t("screens.status.filling_display", "Filling a display").to_owned(),
         },

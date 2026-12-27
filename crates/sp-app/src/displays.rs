@@ -1,5 +1,7 @@
 //! Which display the output goes on.
 
+use crate::i18n::{t, tf};
+
 /// A connected display, as the window system reports it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DisplayInfo {
@@ -34,6 +36,35 @@ pub fn listed_name(own: Option<&str>, old_name: &str, list: &[DisplayInfo]) -> S
     let name = own.map(str::trim).filter(|own| !own.is_empty()).unwrap_or(old_name);
     let alike = list.iter().filter(|d| d.name == name || d.name.starts_with(&format!("{name} ("))).count();
     if alike > 0 { format!("{name} ({})", alike + 1) } else { name.to_owned() }
+}
+
+/// Whether `name` is only what the window system calls a display nobody gave a name: a number
+/// on a Mac ("Monitor #1986622068"), a device on Windows (`\\.\DISPLAY2`). A connector on Linux
+/// ("HDMI-A-1") is written on the computer itself, so it is a name.
+fn is_only_a_number(name: &str) -> bool {
+    name.strip_prefix("Monitor #").is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+        || name.starts_with(r"\\.\")
+}
+
+/// The display's name as a person reads it, among the displays `connected`: `name`, or, where
+/// that is only the window system's number, "Display 2", by its place in the list. Screens are
+/// saved under `name` itself, never under this.
+pub fn shown_name(name: &str, connected: &[DisplayInfo]) -> String {
+    if !is_only_a_number(name) {
+        return name.to_owned();
+    }
+    match connected.iter().find(|display| display.is_named(name)) {
+        Some(display) if !is_only_a_number(&display.name) => display.name.clone(),
+        Some(display) => {
+            tf("screens.display.numbered", "Display {n}", &[("n", &crate::i18n::count(display.index as u64 + 1))])
+        }
+        None => t("screens.display.nameless", "Display without a name").to_owned(),
+    }
+}
+
+/// The main display's own name, for a sentence that can do without one: `None` where it has none.
+pub fn own_name_shown(display: &DisplayInfo) -> Option<&str> {
+    (!is_only_a_number(&display.name)).then_some(display.name.as_str())
 }
 
 /// The system's own name for one display, from `names`: each display the system names, by the
@@ -761,6 +792,25 @@ mod tests {
             &[(r"\\.\DISPLAY1", "Philips FTV"), (r"\\.\DISPLAY1", "Mi TV"), (r"\\.\DISPLAY2", "Lobby TV")],
         );
         assert_eq!(names_of(&list), ["Philips FTV", "Lobby TV"]);
+    }
+
+    #[test]
+    fn a_display_without_a_name_is_shown_by_its_place_never_by_a_number() {
+        let display = |index: usize, name: &str| DisplayInfo { index, name: name.into(), ..Default::default() };
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let list = [display(0, "Monitor #1986622068"), display(1, r"\\.\DISPLAY7"), display(2, "Mi TV")];
+            let shown: Vec<String> = list.iter().map(|d| shown_name(&d.name, &list)).collect();
+            assert_eq!(shown, ["Display 1", "Display 2", "Mi TV"]);
+            assert_eq!(list.iter().map(own_name_shown).collect::<Vec<_>>(), [None, None, Some("Mi TV")]);
+            // Unplugged, there is no place to say; a real name is kept, a connector's too.
+            assert_eq!(shown_name("Monitor #5", &[]), "Display without a name");
+            for name in ["Mi TV", "HDMI-A-1", "Monitor", "Monitor #A"] {
+                assert_eq!(shown_name(name, &[]), name);
+            }
+            // Saved under the old name, it is said by the name the system gives it now.
+            let named = [DisplayInfo { old_name: "Monitor #5".into(), ..display(0, "3DTV") }];
+            assert_eq!(shown_name("Monitor #5", &named), "3DTV");
+        });
     }
 
     #[test]

@@ -4,7 +4,7 @@
 
 use egui::{Align2, RichText, Sense, vec2};
 
-use crate::displays::{DisplayInfo, kept_for_operator};
+use crate::displays::{DisplayInfo, kept_for_operator, own_name_shown, shown_name};
 use crate::home::HomeState;
 use crate::i18n::{t, tf};
 use crate::quick_help::Hint;
@@ -92,10 +92,16 @@ pub(super) fn one_display_choice(output: &Output, ndi: bool) -> OneDisplayChoice
 
 /// What the Screens step says with several displays: which one is kept for SoftPresenter's own
 /// window. Where the window system doesn't say which display is the main one (Wayland), it is
-/// the one the window is on, and those displays aren't offered.
-pub(super) fn several_displays_words(main: Option<&str>) -> String {
+/// the one the window is on, and those displays aren't offered. `main` is the main display, where
+/// it is known, with its name, where it has one.
+pub(super) fn several_displays_words(main: Option<Option<&str>>) -> String {
     match main {
-        Some(name) => tf(
+        Some(None) => t(
+            "setup.screens.several.main_nameless",
+            "The main display is kept for SoftPresenter's own window. Choose the projector or TV; the screen goes there straight away so you can check.",
+        )
+        .to_owned(),
+        Some(Some(name)) => tf(
             "setup.screens.several.main",
             "The main display ({name}) is kept for SoftPresenter's own window. Choose the projector or TV; the screen goes there straight away so you can check.",
             &[("name", name)],
@@ -115,9 +121,9 @@ pub(super) fn several_displays_words(main: Option<&str>) -> String {
 pub fn step(ui: &mut egui::Ui, state: &mut HomeState) {
     let others = audience_displays(&state.displays, &state.operator_displays);
     let about = if others.is_empty() {
-        one_display_words(state.displays.first().map(|d| d.name.as_str()), state.ndi_available)
+        one_display_words(state.displays.first().and_then(own_name_shown), state.ndi_available)
     } else {
-        several_displays_words(state.displays.iter().find(|d| d.main).map(|d| d.name.as_str()))
+        several_displays_words(state.displays.iter().find(|d| d.main).map(own_name_shown))
     };
     super::head(ui, t("setup.screens.title", "Which screen does the congregation see?"), &about);
     ui.spacing_mut().item_spacing.y = 0.0;
@@ -209,7 +215,7 @@ pub fn step(ui: &mut egui::Ui, state: &mut HomeState) {
     };
     for (name, size) in &others {
         let hint = t("quickhelp.setup.display", "Show the audience screen on this display.");
-        if choice(ui, current.as_deref() == Some(name), name, size, hint).clicked() {
+        if choice(ui, current.as_deref() == Some(name), &shown_name(name, &state.displays), size, hint).clicked() {
             state.screens[audience].go_to(Output::Display(name.clone()));
             state.screens_changed = true;
         }
@@ -244,7 +250,7 @@ pub fn step(ui: &mut egui::Ui, state: &mut HomeState) {
         });
         for (name, size) in free {
             let hint = t("quickhelp.setup.stage_display", "Show the band\u{2019}s stage screen on this display.");
-            if choice(ui, stage_on.as_deref() == Some(name), name, size, hint).clicked() {
+            if choice(ui, stage_on.as_deref() == Some(name), &shown_name(name, &state.displays), size, hint).clicked() {
                 match stage {
                     Some(at) => state.screens[at].go_to(Output::Display(name.clone())),
                     None => state.screens.push(Screen::stage(

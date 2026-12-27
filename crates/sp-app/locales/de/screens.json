@@ -192,6 +192,8 @@
   "screens.ndi.sound": "Ton",
   "screens.ndi.sound.hover": "Der Ton von Videos und Audiolisten geht mit dem Bild dieses Bildschirms hinaus, so laut, wie die Lautsprecher ihn spielen. Schalte ihn für einen Bildschirm aus, der stumm bleiben soll.",
   "screens.ndi.sound.send": "Wiedergabe mitsenden",
+  "screens.display.nameless": "Monitor ohne Namen",
+  "screens.display.numbered": "Monitor {n}",
   "screens.ndi.cant_send": "NDI ist auf diesem Computer nicht installiert, deshalb kann dieser Bildschirm noch nicht gesendet werden.",
   "screens.ndi.not_installed.get": "NDI ist auf diesem Computer nicht installiert. Hol es dir mit „NDI installieren“ unter Einstellungen › Integrationen (kostenlos, von NDI)."
 }

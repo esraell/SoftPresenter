@@ -17,6 +17,7 @@
   "setup.screens.one": "Solo hay una pantalla conectada. Es donde trabajas, así que la pantalla del público nunca la tapa: la congregación la ve en un televisor o un proyector.",
   "setup.screens.one.ndi": "También se puede enviar por NDI, a una retransmisión o a un mezclador de vídeo.",
   "setup.screens.several.main": "La pantalla principal ({name}) se reserva para la ventana de SoftPresenter. Elige el proyector o el televisor; la pantalla del público pasa allí al momento para que lo compruebes.",
+  "setup.screens.several.main_nameless": "La pantalla principal se reserva para la ventana de SoftPresenter. Elige el proyector o el televisor; la pantalla del público pasa allí al momento para que lo compruebes.",
   "setup.screens.several.window": "La pantalla en la que está la ventana de SoftPresenter se reserva para ella. Elige el proyector o el televisor; la pantalla del público pasa allí al momento para que lo compruebes.",
   "setup.screens.automatic": "En una ventana por ahora",
   "setup.screens.automatic.detail": "En un televisor o proyector en cuanto se conecte uno",
