@@ -1,9 +1,12 @@
 use parley::{Alignment, AlignmentOptions, FontWeight, Layout, LineHeight, PositionedLayoutItem, StyleProperty};
 use sp_model::{
-    Align, BoxStyle, ImageFit, ImageMask, Keep, Object, ObjectKind, Placing, Rgba, SLIDE_HEIGHT, SLIDE_WIDTH, Scaling,
-    Shadow, Shape, Slide, SlideRect, TextSpan, Theme, VAlign,
+    Align, BoxStyle, ImageFit, ImageMask, Keep, Object, ObjectKind, OutlinePath, OutlineStep, PathFill, Placing, Rgba,
+    SLIDE_HEIGHT, SLIDE_WIDTH, Scaling, Shadow, Shape, Slide, SlideRect, TextSpan, Theme, VAlign,
 };
-use vello::kurbo::{Affine, BezPath, CircleSegment, Ellipse, Join, Rect, RoundedRect, Shape as _, Stroke, Vec2};
+use vello::kurbo::{
+    Affine, BezPath, Cap, CircleSegment, Ellipse, Join, ParamCurve as _, ParamCurveArclen as _, PathEl, PathSeg, Rect,
+    RoundedRect, Shape as _, Stroke, Vec2,
+};
 use vello::peniko::{Color, Fill, Mix};
 use vello::{Glyph, Scene};
 
@@ -1279,7 +1282,11 @@ fn draw_objects(
             ObjectKind::Shape { shape, corner } => shape_path(*shape, *corner, rect),
             _ => box_path(bounds, radius.unwrap_or_default()),
         };
-        if let Some(look) = object.shadow {
+        // A shape's own outline is drawn in place of its form, path by path.
+        let own = object.outline.as_ref().filter(|_| matches!(object.kind, ObjectKind::Shape { .. }));
+        if let Some(own) = own {
+            draw_own_outline(scene, placed, object, own, bounds);
+        } else if let Some(look) = object.shadow {
             let alpha = shadow_alpha(look);
             if alpha > 0.0 {
                 let shadowed = placed * shadow_offset(look);
@@ -1312,7 +1319,7 @@ fn draw_objects(
             (Some(look), None) => (look.background, look.background_gradient),
             _ => (object.fill, object.gradient),
         };
-        if let Some(fill) = fill {
+        if let Some(fill) = fill.filter(|_| own.is_none()) {
             match gradient.filter(sp_model::Gradient::on) {
                 Some(gradient) => {
                     scene.fill(Fill::NonZero, placed, &gradient_brush(&gradient, fill, bounds), None, &outline);
@@ -1320,7 +1327,7 @@ fn draw_objects(
                 None => scene.fill(Fill::NonZero, placed, color(fill), None, &outline),
             }
         }
-        if let Some(line) = object.stroke.filter(|line| line.width > 0.0) {
+        if let Some(line) = object.stroke.filter(|line| line.width > 0.0 && own.is_none()) {
             scene.stroke(&Stroke::new(f64::from(line.width)), placed, color(line.color), None, &outline);
         }
         if let ObjectKind::Image { file, fit, .. } = &object.kind {
@@ -1435,6 +1442,243 @@ fn draw_objects(
         });
     }
     Painted { overflow, words, end_mark, end_marks }
+}
+
+/// A shape's own outline, path by path from the bottom, each with its fill and then its line, over
+/// the shadow of them all. `bounds` is the object's box, which a gradient runs across whole.
+fn draw_own_outline(scene: &mut Scene, placed: Affine, object: &Object, outline: &sp_model::Outline, bounds: Rect) {
+    let line = object.stroke.filter(|line| line.width > 0.0);
+    let line_width = |path: &OutlinePath| line.filter(|_| path.line).map(|line| f64::from(line.width));
+    let filled = |path: &OutlinePath| object.fill.is_some() && path.fill != PathFill::None;
+    // Each path with what is filled of it, the line along it and that line's ends.
+    let paths: Vec<_> = outline
+        .paths()
+        .iter()
+        .map(|path| {
+            let drawn = own_path(&path.steps, bounds);
+            let lined = match (line_width(path), outline.look()) {
+                (Some(width), Some(look)) => Lined::new(&drawn, look, width),
+                (width, _) => Lined { along: None, stroke: plain_line(width.unwrap_or(0.0)), ends: BezPath::new() },
+            };
+            (path, drawn, lined)
+        })
+        .collect();
+    let draw_line = |scene: &mut Scene, placed: Affine, ink: Color, drawn: &BezPath, lined: &Lined| {
+        scene.stroke(&lined.stroke, placed, ink, None, lined.along.as_ref().unwrap_or(drawn));
+        if !lined.ends.elements().is_empty() {
+            scene.fill(Fill::NonZero, placed, ink, None, &lined.ends);
+        }
+    };
+    if let Some(look) = object.shadow {
+        let alpha = shadow_alpha(look);
+        if alpha > 0.0 {
+            let shadowed = placed * shadow_offset(look);
+            let std_dev = f64::from(look.blur.max(0.0)) / 2.0;
+            let ink = color(Rgba { a: 255, ..look.color });
+            // As a form's shadow (see `draw_objects`), with fewer passes for an outline of many
+            // steps: each pass draws all of them again.
+            let steps: usize = outline.paths().iter().map(|path| path.steps.len()).sum();
+            let most = (MOST_SHADOW_STEPS / steps.max(1)).clamp(1, 24);
+            let count = if std_dev > 0.0 { shadow_layer_count(alpha, most) } else { 1 };
+            let whole = paths
+                .iter()
+                .map(|(_, path, lined)| path.control_box().union(lined.reach(path)))
+                .reduce(|a, b| a.union(b))
+                .unwrap_or(bounds);
+            let reach = 2.5 * std_dev + line.map_or(0.0, |line| f64::from(line.width));
+            scene.push_layer(Fill::NonZero, Mix::Normal, alpha, shadowed, &whole.inflate(reach, reach));
+            for (width, layer_alpha) in shadow_layers(std_dev, alpha, alpha, count).take(count - 1) {
+                for (path, drawn, _) in &paths {
+                    let round = Stroke::new(width + line_width(path).unwrap_or(0.0)).with_join(Join::Round);
+                    if filled(path) || line_width(path).is_some() {
+                        scene.stroke(&round, shadowed, ink.multiply_alpha(layer_alpha), None, drawn);
+                    }
+                }
+            }
+            for (path, drawn, lined) in &paths {
+                if filled(path) {
+                    scene.fill(Fill::EvenOdd, shadowed, ink, None, drawn);
+                }
+                if line_width(path).is_some() {
+                    draw_line(scene, shadowed, ink, drawn, lined);
+                }
+            }
+            scene.pop_layer();
+        }
+    }
+    for (path, drawn, lined) in &paths {
+        if let Some(fill) = object.fill.filter(|_| filled(path)) {
+            let fill = shaded(fill, path.fill);
+            match object.gradient.filter(sp_model::Gradient::on) {
+                Some(gradient) => {
+                    let gradient = sp_model::Gradient { to: shaded(gradient.to, path.fill), ..gradient };
+                    scene.fill(Fill::EvenOdd, placed, &gradient_brush(&gradient, fill, bounds), None, drawn);
+                }
+                None => scene.fill(Fill::EvenOdd, placed, color(fill), None, drawn),
+            }
+        }
+        if let Some(line) = line.filter(|_| path.line) {
+            draw_line(scene, placed, color(line.color), drawn, lined);
+        }
+    }
+}
+
+/// An open line ends where it ends, not half its width further on.
+fn plain_line(width: f64) -> Stroke {
+    Stroke::new(width).with_caps(Cap::Butt)
+}
+
+/// A path's line as its look has it.
+struct Lined {
+    /// The line itself, shorter where an end takes its place; `None` where it is the whole path.
+    along: Option<BezPath>,
+    stroke: Stroke,
+    ends: BezPath,
+}
+
+/// The most dashes of one path. With more it is drawn unbroken: they would be too small to see, or
+/// the path far too long.
+const MOST_DASHES: f64 = 10_000.0;
+
+impl Lined {
+    fn new(drawn: &BezPath, look: &sp_model::LineLook, width: f64) -> Lined {
+        let mut stroke = plain_line(width);
+        if !look.dashes.is_empty() {
+            let pattern: Vec<f64> = look.dashes.iter().map(|length| f64::from(*length) * width).collect();
+            // At most as long as from control point to control point.
+            let length: f64 = drawn
+                .segments()
+                .map(|piece| match piece {
+                    PathSeg::Line(line) => (line.p1 - line.p0).hypot(),
+                    PathSeg::Quad(quad) => (quad.p1 - quad.p0).hypot() + (quad.p2 - quad.p1).hypot(),
+                    PathSeg::Cubic(c) => (c.p1 - c.p0).hypot() + (c.p2 - c.p1).hypot() + (c.p3 - c.p2).hypot(),
+                })
+                .sum();
+            if length / pattern.iter().sum::<f64>() * pattern.len() as f64 <= MOST_DASHES {
+                stroke = stroke.with_dashes(0.0, pattern);
+            }
+        }
+        if look.start.is_none() && look.end.is_none() {
+            return Lined { along: None, stroke, ends: BezPath::new() };
+        }
+        let (mut along, mut ends) = (BezPath::new(), BezPath::new());
+        for piece in drawn.elements().chunk_by(|_, next| !matches!(next, PathEl::MoveTo(_))) {
+            let mut pieces: Vec<PathSeg> = vello::kurbo::segments(piece.iter().copied()).collect();
+            // (A piece that lies on one point has no direction.)
+            pieces.retain(|piece| piece.start() != piece.end() || matches!(piece, PathSeg::Cubic(_)));
+            if !matches!(piece.last(), Some(PathEl::ClosePath)) {
+                if let (Some(end), Some(last)) = (look.end, pieces.last_mut()) {
+                    *last = line_end(&mut ends, end, width, *last);
+                }
+                if let (Some(start), Some(first)) = (look.start, pieces.first_mut()) {
+                    *first = line_end(&mut ends, start, width, first.reverse()).reverse();
+                }
+                along.extend(BezPath::from_path_segments(pieces.into_iter()).elements().iter().copied());
+            } else {
+                along.extend(piece.iter().copied());
+            }
+        }
+        Lined { along: Some(along), stroke, ends }
+    }
+
+    /// The box round what is drawn.
+    fn reach(&self, drawn: &BezPath) -> Rect {
+        if self.ends.elements().is_empty() { drawn.control_box() } else { self.ends.control_box() }
+    }
+}
+
+/// Puts `end` where `piece` ends, pointing on as the line does there. What is left of the piece.
+fn line_end(ends: &mut BezPath, end: sp_model::LineEnd, width: f64, piece: PathSeg) -> PathSeg {
+    use sp_model::LineEndForm::{Barbed, Diamond, Open, Round, Triangle};
+    let (long, half) = (f64::from(end.length) * width, f64::from(end.width) * width / 2.0);
+    let tip = piece.end();
+    // Where the line is as far from its end as the arrowhead is long, or where the piece begins.
+    let whole = piece.arclen(0.1);
+    let from = if whole > long { piece.inv_arclen(whole - long, 0.1).clamp(0.0, 1.0) } else { 0.0 };
+    let way = tip - piece.eval(from);
+    if way.hypot() < 1e-9 || long <= 0.0 || half <= 0.0 {
+        return piece;
+    }
+    let way = way.normalize();
+    let side = Vec2::new(-way.y, way.x);
+    // A point so far back from the tip and so far to the side.
+    let at = |back: f64, out: f64| tip - way * back + side * out;
+    let mut form = |points: &[vello::kurbo::Point]| {
+        ends.move_to(points[0]);
+        points[1..].iter().for_each(|point| ends.line_to(*point));
+        ends.close_path();
+    };
+    // How much of the line gives way, so that its square end doesn't show past the tip.
+    let gives_way = match end.form {
+        Triangle => {
+            form(&[at(0.0, 0.0), at(long, half), at(long, -half)]);
+            long * 0.9
+        }
+        Barbed => {
+            form(&[at(0.0, 0.0), at(long, half), at(long * 0.6, 0.0), at(long, -half)]);
+            long * 0.55
+        }
+        Open => {
+            // Two strokes as wide as the line, from the tip back.
+            let slant = Vec2::new(long, half).normalize();
+            let (back, out) = (slant.y * width, slant.x * width);
+            let inner = back + out * long / half;
+            form(&[
+                at(0.0, 0.0),
+                at(long, half),
+                at(long + back, half - out),
+                at(inner, 0.0),
+                at(long + back, out - half),
+                at(long, -half),
+            ]);
+            inner * 0.9
+        }
+        Diamond => {
+            form(&[at(-long / 2.0, 0.0), at(0.0, half), at(long / 2.0, 0.0), at(0.0, -half)]);
+            0.0
+        }
+        Round => {
+            let oval = Ellipse::new(tip, (long / 2.0, half), way.atan2());
+            ends.extend(oval.to_path(0.1).elements().iter().copied());
+            0.0
+        }
+    };
+    if gives_way <= 0.0 {
+        return piece;
+    }
+    let to = if whole > gives_way { piece.inv_arclen(whole - gives_way, 0.1).clamp(0.0, 1.0) } else { 0.0 };
+    piece.subsegment(0.0..to)
+}
+
+/// The most steps a shadow of an outline draws, all its passes together.
+const MOST_SHADOW_STEPS: usize = 24_000;
+
+/// The steps of an outline's path, in slide units: its points are shares of `bounds`.
+fn own_path(steps: &[OutlineStep], bounds: Rect) -> BezPath {
+    let at = |[x, y]: [f32; 2]| (bounds.x0 + f64::from(x) * bounds.width(), bounds.y0 + f64::from(y) * bounds.height());
+    let mut path = BezPath::with_capacity(steps.len());
+    for step in steps {
+        match *step {
+            OutlineStep::Move(to) => path.move_to(at(to)),
+            OutlineStep::Line(to) => path.line_to(at(to)),
+            OutlineStep::Curve(a, b, to) => path.curve_to(at(a), at(b), at(to)),
+            OutlineStep::Close => path.close_path(),
+        }
+    }
+    path
+}
+
+/// A fill as a path of an outline has it: mixed with white or black.
+fn shaded(fill: Rgba, how: PathFill) -> Rgba {
+    let (with, share) = match how {
+        PathFill::None | PathFill::Own => return fill,
+        PathFill::Lighter => (255.0, 0.4),
+        PathFill::SlightlyLighter => (255.0, 0.2),
+        PathFill::Darker => (0.0, 0.4),
+        PathFill::SlightlyDarker => (0.0, 0.2),
+    };
+    let mixed = |c: u8| (f32::from(c) + (with - f32::from(c)) * share).round() as u8;
+    Rgba { r: mixed(fill.r), g: mixed(fill.g), b: mixed(fill.b), a: fill.a }
 }
 
 /// The look the end of a song's mark is drawn in: the face, weight, outline and shadow of the
@@ -5291,6 +5535,180 @@ mod tests {
         star.flip_h = true;
         let slide = Slide::new(vec![star, boxed]);
         assert!(!build_scene(&mut Fonts::new(), Some(&slide), &Theme::builtin(), 1920, 1080).overflow);
+    }
+
+    /// A 1920 by 1080 slide with a shape of this outline, 600 by 400 at (100, 100), painted on
+    /// black by the processor's painter.
+    fn painted_outline(paths: Vec<OutlinePath>, change: impl Fn(&mut Object)) -> impl Fn(u32, u32) -> [u8; 3] {
+        let mut object = Object::shape(Shape::Rectangle);
+        object.frame = Some(SlideRect { x: 100.0, y: 100.0, w: 600.0, h: 400.0 });
+        object.fill = Some(Rgba::rgb(200, 100, 50));
+        object.outline = sp_model::Outline::new(paths);
+        assert!(object.outline.is_some());
+        change(&mut object);
+        let scene =
+            build_scene(&mut Fonts::new(), Some(&Slide::new(vec![object])), &Theme::builtin(), 1920, 1080).scene;
+        let pixels = crate::ProcessorPainter::new().paint(&scene, 1920, 1080, false, &[]).expect("painted").to_vec();
+        move |x, y| {
+            let at = ((y * 1920 + x) * 4) as usize;
+            [pixels[at], pixels[at + 1], pixels[at + 2]]
+        }
+    }
+
+    fn square(from: f32, to: f32, fill: PathFill, line: bool) -> OutlinePath {
+        use OutlineStep::{Close, Line, Move};
+        let steps = vec![Move([from, from]), Line([to, from]), Line([to, to]), Line([from, to]), Close];
+        OutlinePath { steps, fill, line }
+    }
+
+    #[test]
+    fn a_shape_is_drawn_with_its_own_outline() {
+        use OutlineStep::{Close, Curve, Line, Move};
+        const BLACK: [u8; 3] = [0, 0, 0];
+        // A triangle whose point lies outside its box, not the rectangle an older version draws.
+        let steps = vec![Move([0.0, 0.0]), Line([1.5, 0.5]), Line([0.0, 1.0]), Close];
+        let at = painted_outline(vec![OutlinePath { steps, fill: PathFill::Own, line: true }], |_| {});
+        assert_eq!(at(150, 300), [200, 100, 50]);
+        assert_eq!(at(900, 300), [200, 100, 50], "past the box");
+        assert_eq!(at(690, 110), BLACK, "the box's corner");
+        // A curve bulging down out of the box's top edge.
+        let steps = vec![Move([0.0, 0.0]), Curve([0.0, 1.0], [1.0, 1.0], [1.0, 0.0])];
+        let at = painted_outline(vec![OutlinePath { steps, fill: PathFill::Own, line: true }], |_| {});
+        assert_eq!((at(400, 380), at(400, 420), at(110, 390)), ([200, 100, 50], BLACK, BLACK));
+        // Turned over, it goes the other way.
+        let steps = vec![Move([0.0, 0.0]), Line([1.0, 0.0]), Line([0.0, 1.0]), Close];
+        let half = || vec![OutlinePath { steps: steps.clone(), fill: PathFill::Own, line: true }];
+        let (as_is, flipped) =
+            (painted_outline(half(), |_| {}), painted_outline(half(), |object| object.flip_h = true));
+        assert_eq!((as_is(120, 120), as_is(680, 480)), ([200, 100, 50], BLACK));
+        assert_eq!((flipped(680, 120), flipped(120, 480)), ([200, 100, 50], BLACK));
+    }
+
+    #[test]
+    fn each_path_of_an_outline_has_its_own_fill_and_line() {
+        let line = |object: &mut Object| {
+            object.stroke = Some(sp_model::StrokeLook { width: 20.0, color: Rgba::rgb(0, 0, 255) });
+        };
+        let paths = vec![square(0.0, 1.0, PathFill::Own, false), square(0.25, 0.75, PathFill::Darker, true)];
+        let at = painted_outline(paths, line);
+        assert_eq!(at(150, 300), [200, 100, 50], "the first as the object");
+        assert_eq!(at(100, 300), [200, 100, 50], "and without a line");
+        assert_eq!(at(400, 300), [120, 60, 30], "the second darker");
+        assert_eq!(at(250, 300), [0, 0, 255], "with one");
+        let at = painted_outline(vec![square(0.0, 1.0, PathFill::None, true)], line);
+        assert_eq!((at(400, 300), at(100, 300)), ([0, 0, 0], [0, 0, 255]), "a line only");
+        let at = painted_outline(vec![square(0.0, 1.0, PathFill::Lighter, false)], line);
+        assert_eq!(at(400, 300), [222, 162, 132]);
+    }
+
+    #[test]
+    fn a_piece_inside_another_is_a_hole_whichever_way_it_runs() {
+        for turned in [false, true] {
+            let (mut outer, inner) = (square(0.0, 1.0, PathFill::Own, true), square(0.25, 0.75, PathFill::Own, true));
+            let mut corners = inner.steps[..4]
+                .iter()
+                .map(|step| match *step {
+                    OutlineStep::Move(at) | OutlineStep::Line(at) => at,
+                    _ => unreachable!(),
+                })
+                .collect::<Vec<_>>();
+            if turned {
+                corners.reverse();
+            }
+            outer.steps.push(OutlineStep::Move(corners[0]));
+            outer.steps.extend(corners[1..].iter().map(|&at| OutlineStep::Line(at)));
+            outer.steps.push(OutlineStep::Close);
+            let at = painted_outline(vec![outer], |_| {});
+            assert_eq!((at(150, 300), at(400, 300)), ([200, 100, 50], [0, 0, 0]), "turned: {turned}");
+        }
+    }
+
+    #[test]
+    fn a_line_is_broken_into_dashes_and_ends_in_an_arrow() {
+        use sp_model::{LineEnd, LineEndForm, LineLook};
+        const BLUE: [u8; 3] = [0, 0, 255];
+        // Straight across from (100, 300) to (700, 300), 20 wide.
+        let drawn = |look: LineLook| {
+            let steps = vec![OutlineStep::Move([0.0, 0.5]), OutlineStep::Line([1.0, 0.5])];
+            painted_outline(vec![OutlinePath { steps, fill: PathFill::None, line: true }], move |object| {
+                object.stroke = Some(sp_model::StrokeLook { width: 20.0, color: Rgba::rgb(0, 0, 255) });
+                object.outline = object.outline.take().map(|outline| outline.with_look(look.clone()));
+            })
+        };
+        let at = drawn(LineLook { dashes: vec![4.0, 3.0], ..LineLook::default() });
+        assert_eq!(
+            [at(110, 300), at(175, 300), at(185, 300), at(235, 300), at(245, 300)],
+            [BLUE, BLUE, [0; 3], [0; 3], BLUE]
+        );
+        let arrow = |form| Some(LineEnd { form, width: 5.0, length: 5.0 });
+        let at = drawn(LineLook { end: arrow(LineEndForm::Triangle), ..LineLook::default() });
+        assert_eq!((at(605, 340), at(605, 260)), (BLUE, BLUE), "as wide as it says at its back");
+        assert_eq!(
+            (at(690, 308), at(595, 340), at(705, 300)),
+            ([0; 3], [0; 3], [0; 3]),
+            "to a point at the line's end"
+        );
+        assert_eq!((at(105, 300), at(105, 340)), (BLUE, [0; 3]), "none where it starts");
+        let at = drawn(LineLook { start: arrow(LineEndForm::Round), ..LineLook::default() });
+        assert_eq!((at(100, 345), at(55, 300), at(140, 340)), (BLUE, BLUE, [0; 3]));
+        // Every form at both ends, on lines shorter than it and on curves, straight or bent back.
+        for form in
+            [LineEndForm::Triangle, LineEndForm::Barbed, LineEndForm::Open, LineEndForm::Diamond, LineEndForm::Round]
+        {
+            for steps in [
+                vec![OutlineStep::Move([0.0, 0.5]), OutlineStep::Line([0.001, 0.5])],
+                vec![OutlineStep::Move([0.0, 0.5]), OutlineStep::Line([0.0, 0.5])],
+                vec![OutlineStep::Move([0.0, 0.0]), OutlineStep::Curve([0.0, 0.0], [0.0, 0.0], [0.0, 0.0])],
+                vec![OutlineStep::Move([0.0, 0.0]), OutlineStep::Curve([1.0, 0.0], [0.0, 1.0], [1.0, 1.0])],
+                vec![
+                    OutlineStep::Move([0.0, 0.0]),
+                    OutlineStep::Line([0.5, 0.0]),
+                    OutlineStep::Move([0.0, 1.0]),
+                    OutlineStep::Line([0.5, 1.0]),
+                ],
+            ] {
+                drop(painted_outline(vec![OutlinePath { steps, fill: PathFill::None, line: true }], |object| {
+                    object.stroke = Some(sp_model::StrokeLook { width: 6.0, color: Rgba::WHITE });
+                    object.shadow = Some(sp_model::Shadow::default());
+                    let look = LineLook { dashes: vec![1.0, 1.0], start: arrow(form), end: arrow(form) };
+                    object.outline = object.outline.take().map(|outline| outline.with_look(look));
+                }));
+            }
+        }
+    }
+
+    /// An outline with no height or width (a straight line across) and one at its limits still
+    /// draw, with a line and a shadow.
+    #[test]
+    fn outlines_at_their_limits_build() {
+        let look = |object: &mut Object| {
+            object.stroke = Some(sp_model::StrokeLook { width: 10.0, color: Rgba::WHITE });
+            object.shadow = Some(sp_model::Shadow::default());
+        };
+        let across = || {
+            let steps = vec![OutlineStep::Move([0.0, 0.0]), OutlineStep::Line([1.0, 1.0])];
+            vec![OutlinePath { steps, fill: PathFill::None, line: true }]
+        };
+        let at = painted_outline(across(), |object| {
+            look(object);
+            object.frame = Some(SlideRect { x: 100.0, y: 300.0, w: 600.0, h: 0.0 });
+        });
+        assert_eq!(at(400, 300), [255, 255, 255]);
+        drop(painted_outline(across(), |object| {
+            look(object);
+            object.frame = Some(SlideRect { x: 100.0, y: 300.0, w: 0.0, h: 0.0 });
+        }));
+        let far = sp_model::Outline::MOST_REACH;
+        let mut steps = vec![OutlineStep::Move([-far, -far])];
+        for n in 1..sp_model::Outline::MOST_STEPS {
+            let to = [if n % 2 == 0 { far } else { 0.5 }, n as f32 / 5000.0];
+            steps.push(OutlineStep::Line(to));
+        }
+        drop(painted_outline(vec![OutlinePath { steps, fill: PathFill::Own, line: true }], |object| {
+            look(object);
+            let dashes = sp_model::LineLook { dashes: vec![0.5, 0.5], ..Default::default() };
+            object.outline = object.outline.take().map(|outline| outline.with_look(dashes));
+        }));
     }
 
     #[test]

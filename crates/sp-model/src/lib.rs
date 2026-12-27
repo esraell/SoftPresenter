@@ -54,7 +54,7 @@ pub use link::{ClockFormat, ClockHours, FillLink, TextLink, TimerFormat, ValueLi
 pub use marked_set::read_marked_set;
 pub use marked_song::{begins_as_marked_song, read_marked_song};
 pub use names::{address_path, repair_garbled, zip_entry_name};
-pub use outline::{Outline, OutlinePath, OutlineStep, PathFill};
+pub use outline::{LineEnd, LineEndForm, LineLook, Outline, OutlinePath, OutlineStep, PathFill};
 #[cfg(any(test, feature = "test-documents"))]
 #[doc(hidden)]
 pub use pro_file::example as pro_example;

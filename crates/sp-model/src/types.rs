@@ -938,6 +938,21 @@ impl Object {
         }
     }
 
+    /// Makes a shape one of the editor's shapes, in place of an outline of its own if it has one
+    /// (see [`ObjectKind::set_shape`]).
+    pub fn set_shape(&mut self, to: Shape) {
+        if matches!(self.kind, ObjectKind::Shape { .. }) {
+            self.kind.set_shape(to);
+            self.outline = None;
+        }
+    }
+
+    /// How round a rectangle's corners are ([`ObjectKind::corner`]); a shape with an outline of its
+    /// own has none to set.
+    pub fn corner(&self) -> Option<f32> {
+        if self.outline.is_some() { None } else { self.kind.corner() }
+    }
+
     /// The object's own text settings, over its theme box.
     pub fn text_style(&self) -> Option<&crate::TextStyle> {
         match &self.kind {
@@ -2664,6 +2679,20 @@ mod shape_corner_tests {
 
     fn read(kind: &str) -> Object {
         serde_json::from_str(&shape_json(kind)).unwrap()
+    }
+
+    #[test]
+    fn a_shape_chosen_takes_the_place_of_its_own_outline() {
+        let mut tag = read(r#""kind":"shape","shape":"rectangle","outline":{"paths":[{"path":"M0 0L1 0.5"}]}"#);
+        assert!(tag.outline.is_some());
+        assert_eq!(tag.corner(), None, "no corners to round");
+        // The plain rectangle too, which its shape already says.
+        tag.set_shape(Shape::Rectangle);
+        assert_eq!((tag.outline.clone(), tag.corner()), (None, Some(0.0)));
+        let mut words = Object::text(Role::primary(), "Words");
+        let before = words.clone();
+        words.set_shape(Shape::Star);
+        assert_eq!(words, before);
     }
 
     /// The owner, 7 December: "used the round rectangle but coudnt make the edges sharp". A

@@ -1401,7 +1401,7 @@ impl EditDraft {
                 && before.kind == after.kind
                 && let ObjectKind::Shape { shape, .. } = &after.kind
             {
-                object.kind.set_shape(*shape);
+                object.set_shape(*shape);
             }
             // What makes each the kind it is, where they are of one kind: which shape, how a
             // picture fits, an NDI source's settings.
@@ -1421,8 +1421,9 @@ impl EditDraft {
                     let listed = chosen.used(&["which shape"])
                         || !between_rectangles
                         || (*was == Rectangle && *now == RoundedRect && now_corner.is_none());
-                    if listed || shape.is_rectangle() {
+                    if listed || (shape.is_rectangle() && object.outline.is_none()) {
                         (*shape, *corner) = (*now, *now_corner);
+                        object.outline = None;
                     }
                 }
                 (

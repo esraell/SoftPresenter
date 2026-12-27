@@ -2421,7 +2421,7 @@ fn kind_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme, media: &[Me
         let column = caption_column(ui, &captions);
         // Which shape it is: each with its picture before its name, all in view at once.
         row(ui, column, captions[0], |ui| {
-            let mut chosen = was;
+            let (mut chosen, mut picked) = (was, false);
             let shown = (crate::icons::shape_atom(was), crate::editor::shape_name(was));
             let list = dropdown(
                 ui,
@@ -2432,12 +2432,16 @@ fn kind_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme, media: &[Me
                         let named = (crate::icons::shape_atom(shape), crate::editor::shape_name(shape));
                         if ui.selectable_value(&mut chosen, shape, named).clicked() {
                             note_chosen(ui, "which shape");
+                            picked = true;
                         }
                     }
                 },
             )
             .hint(t("quickhelp.inspector.shape_kind", "Make this shape another, keeping its place, size and colours."));
-            object.kind.set_shape(chosen);
+            // The one it already says too, in place of an outline of its own.
+            if picked {
+                object.set_shape(chosen);
+            }
             // Testing aid: SOFTPRESENTER_CAPTURE_SHAPE_MENU=inspector opens this list once, for
             // a capture.
             static LIST_OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -2449,7 +2453,7 @@ fn kind_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme, media: &[Me
         });
         // A rectangle's corners, from sharp to ends fully round: the plain rectangle and the
         // rounded one are one shape here, so the row stays while the slider crosses 0.
-        if let Some(share) = object.kind.corner() {
+        if let Some(share) = object.corner() {
             let hint = t(
                 "quickhelp.inspector.shape_corners",
                 "How round the rectangle\u{2019}s corners are. At 0% they are sharp; at 100% its short ends are fully round.",

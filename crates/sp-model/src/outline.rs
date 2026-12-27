@@ -52,18 +52,89 @@ pub struct OutlinePath {
     pub line: bool,
 }
 
+/// What is drawn at an end of an open line.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LineEnd {
+    pub form: LineEndForm,
+    /// How wide and how long it is, in widths of the line.
+    pub width: f32,
+    pub length: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LineEndForm {
+    /// A filled arrowhead.
+    Triangle,
+    /// An arrowhead with its back cut in.
+    Barbed,
+    /// An arrowhead of two strokes.
+    Open,
+    Diamond,
+    Round,
+}
+
+/// How an outline's lines are drawn, beyond the width and colour of the object's line.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct LineLook {
+    /// The lengths drawn and left out, by turns, in widths of the line. None: it is unbroken.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub dashes: Vec<f32>,
+    /// What each open line begins and ends with.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start: Option<LineEnd>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end: Option<LineEnd>,
+}
+
+impl LineEnd {
+    /// The widest and longest an end is, in widths of the line.
+    pub const MOST: f32 = 100.0;
+
+    fn sound(self) -> bool {
+        [self.width, self.length].iter().all(|side| (0.0..=LineEnd::MOST).contains(side))
+    }
+}
+
+impl LineLook {
+    /// The most lengths a dash pattern has, and the longest and (all together) the shortest.
+    pub const MOST_DASHES: usize = 16;
+    pub const LONGEST_DASH: f32 = 1000.0;
+    pub const SHORTEST_PATTERN: f32 = 0.5;
+
+    /// The same without what isn't sound: such a pattern is an unbroken line, such an end none.
+    fn sound(mut self) -> LineLook {
+        let lengths = self.dashes.iter().all(|length| (0.0..=LineLook::LONGEST_DASH).contains(length));
+        // (An uneven count would swap what is drawn and what is left out each time round.)
+        if !lengths
+            || !self.dashes.len().is_multiple_of(2)
+            || self.dashes.len() > LineLook::MOST_DASHES
+            || self.dashes.iter().sum::<f32>() < LineLook::SHORTEST_PATTERN
+        {
+            self.dashes = Vec::new();
+        }
+        self.start = self.start.filter(|end| end.sound());
+        self.end = self.end.filter(|end| end.sound());
+        self
+    }
+}
+
 /// The paths an object is drawn with, the first at the bottom. Saved as
 /// `{"paths":[{"path":"M0 0L1 0.5Z","fill":"darker","line":false}]}`: `M`, `L`, `C` and `Z` are
-/// the steps, and a `fill` or `line` that is as usual isn't written.
+/// the steps, and a `fill` or `line` that is as usual isn't written. How its lines are drawn is
+/// beside the paths when it isn't as usual: `"look":{"dashes":[4,3],"end":{…}}`.
 ///
 /// A copy shares the paths with the first, as slides are copied for each step of Undo and each
 /// time they are drawn.
 #[derive(Clone, Debug)]
-pub struct Outline(Arc<[OutlinePath]>);
+pub struct Outline {
+    paths: Arc<[OutlinePath]>,
+    look: Option<Arc<LineLook>>,
+}
 
 impl PartialEq for Outline {
     fn eq(&self, other: &Outline) -> bool {
-        Arc::ptr_eq(&self.0, &other.0) || self.0 == other.0
+        (Arc::ptr_eq(&self.paths, &other.paths) || self.paths == other.paths) && self.look == other.look
     }
 }
 
@@ -84,7 +155,18 @@ impl Outline {
     }
 
     pub fn paths(&self) -> &[OutlinePath] {
-        &self.0
+        &self.paths
+    }
+
+    /// The same outline with its lines drawn so.
+    pub fn with_look(self, look: LineLook) -> Outline {
+        let look = look.sound();
+        Outline { look: (look != LineLook::default()).then(|| Arc::new(look)), ..self }
+    }
+
+    /// How its lines are drawn; `None` for plain ones.
+    pub fn look(&self) -> Option<&LineLook> {
+        self.look.as_deref()
     }
 
     /// The paths checked and put in order, stopping at the first that is no path.
@@ -130,7 +212,7 @@ impl Outline {
                 return None;
             }
         }
-        (!sound.is_empty()).then(|| Outline(sound.into()))
+        (!sound.is_empty()).then(|| Outline { paths: sound.into(), look: None })
     }
 
     /// Reads an object's outline from a file. One that isn't sound, or that only a newer version
@@ -138,7 +220,8 @@ impl Outline {
     pub(crate) fn lenient<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<Outline>, D::Error> {
         let raw = serde_json::Value::deserialize(from)?;
         let paths = raw.get("paths").and_then(serde_json::Value::as_array);
-        Ok(paths.and_then(|paths| Outline::sound(paths.iter().map(read_path), |v| v)))
+        let outline = paths.and_then(|paths| Outline::sound(paths.iter().map(read_path), |v| v));
+        Ok(outline.map(|outline| outline.with_look(raw.get("look").map(read_look).unwrap_or_default())))
     }
 }
 
@@ -159,11 +242,13 @@ fn is_own(fill: &PathFill) -> bool {
 impl Serialize for Outline {
     fn serialize<S: serde::Serializer>(&self, into: S) -> Result<S::Ok, S::Error> {
         #[derive(Serialize)]
-        struct Saved {
+        struct Saved<'a> {
             paths: Vec<SavedPath>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            look: Option<&'a LineLook>,
         }
         let saved = |path: &OutlinePath| SavedPath { path: write_steps(&path.steps), fill: path.fill, line: path.line };
-        Saved { paths: self.0.iter().map(saved).collect() }.serialize(into)
+        Saved { paths: self.paths.iter().map(saved).collect(), look: self.look() }.serialize(into)
     }
 }
 
@@ -174,6 +259,16 @@ fn read_path(saved: &serde_json::Value) -> Option<OutlinePath> {
         fill: saved.get("fill").and_then(|fill| PathFill::deserialize(fill).ok()).unwrap_or_default(),
         line: saved.get("line").and_then(serde_json::Value::as_bool).unwrap_or(true),
     })
+}
+
+/// Each part by itself, so that one a newer version added or changed costs only itself.
+fn read_look(saved: &serde_json::Value) -> LineLook {
+    let end = |name| saved.get(name).and_then(|end| LineEnd::deserialize(end).ok());
+    LineLook {
+        dashes: saved.get("dashes").and_then(|dashes| Vec::deserialize(dashes).ok()).unwrap_or_default(),
+        start: end("start"),
+        end: end("end"),
+    }
 }
 
 fn write_steps(steps: &[OutlineStep]) -> String {
@@ -342,6 +437,45 @@ mod tests {
         let read = read(r#"{"paths":[{"path":"M0 0L1 1","fill":"sparkling","line":"wavy","glow":3}],"future":1}"#);
         assert_eq!(read.outline, Outline::new(vec![path(&[Move([0.0, 0.0]), Line([1.0, 1.0])])]));
         assert_eq!(read.kind, ObjectKind::Shape { shape: Shape::Rectangle, corner: None });
+    }
+
+    #[test]
+    fn how_lines_are_drawn_is_kept_when_it_is_sound() {
+        let line = || Outline::new(vec![path(&[Move([0.0, 0.0]), Line([1.0, 1.0])])]).unwrap();
+        let arrow = LineEnd { form: LineEndForm::Triangle, width: 3.0, length: 5.0 };
+        let look = LineLook { dashes: vec![4.0, 3.0], start: None, end: Some(arrow) };
+        let with = line().with_look(look.clone());
+        assert_eq!((with.look(), with == line()), (Some(&look), false));
+        let saved = serde_json::to_value(&with).unwrap();
+        assert_eq!(saved["look"]["end"]["form"], "triangle");
+        assert!(saved["look"].get("start").is_none());
+        assert_eq!(read(&saved.to_string()).outline, Some(with));
+        let plain = line().with_look(LineLook::default());
+        assert!(plain.look().is_none() && plain == line());
+        assert!(!serde_json::to_string(&plain).unwrap().contains("look"));
+        // What isn't sound is left out by itself.
+        for dashes in [
+            vec![0.0, 0.0],
+            vec![0.2, 0.2],
+            vec![4.0],
+            vec![f32::NAN, 1.0],
+            vec![-1.0, 5.0],
+            vec![1.0; 18],
+            vec![1e9, 1.0],
+        ] {
+            let kept = line().with_look(LineLook {
+                dashes,
+                start: Some(arrow),
+                end: Some(LineEnd { width: f32::NAN, ..arrow }),
+            });
+            assert_eq!(kept.look(), Some(&LineLook { dashes: Vec::new(), start: Some(arrow), end: None }));
+        }
+        let odd = r#"{"paths":[{"path":"M0 0L1 1"}],"look":{"dashes":"many","start":{"form":"feather","width":1,"length":1},
+            "end":{"form":"triangle","width":3,"length":5},"glow":1}}"#;
+        assert_eq!(
+            read(odd).outline.unwrap().look(),
+            Some(&LineLook { dashes: Vec::new(), start: None, end: Some(arrow) })
+        );
     }
 
     #[test]

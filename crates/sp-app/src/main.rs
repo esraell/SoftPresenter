@@ -130,6 +130,7 @@ mod placing;
 mod planes;
 mod playlists_in;
 mod pptx;
+mod pptx_outline;
 mod private_folder;
 mod pro_media;
 mod props;

@@ -287,6 +287,7 @@ pub fn summary(object: &Object) -> String {
             format!("linked text: \"{}\"", text.replace('\n', " / "))
         }
         ObjectKind::Text { text, .. } => format!("words: \"{}\"", text.replace('\n', " / ")),
+        ObjectKind::Shape { .. } if object.outline.is_some() => "shape with its own outline".to_owned(),
         ObjectKind::Shape { shape, .. } => format!("shape {}", shape.name()),
         ObjectKind::Image { file_name, file, fit, .. } => {
             format!("media {}, fits {}", file_name.as_deref().unwrap_or(file), fit.name())
@@ -305,7 +306,7 @@ pub fn summary(object: &Object) -> String {
         }
         ObjectKind::Screen { .. } => "screen picture".to_owned(),
     }];
-    if let Some(corner) = object.kind.corner().filter(|corner| *corner > 0.0) {
+    if let Some(corner) = object.corner().filter(|corner| *corner > 0.0) {
         said.push(format!("corners {:.0}%", corner / sp_model::Shape::CORNER_MOST * 100.0));
     }
     if object.rotation != 0.0 {
@@ -956,12 +957,12 @@ pub fn set(object: &mut Object, place: SlideRect, settings: &[String]) -> Result
                     let names: Vec<String> = sp_model::Shape::ALL.iter().map(|shape| plain(shape.name())).collect();
                     format!("shape is one of {}, not {value}.", names.join(", "))
                 })?;
-                object.kind.set_shape(to);
+                object.set_shape(to);
                 crate::inspector::follow_shape_name(object, was);
                 said.push(format!("shape {}", to.name()));
             }
             ("corners", ObjectKind::Shape { shape, .. }) => {
-                if !shape.is_rectangle() {
+                if !shape.is_rectangle() || object.outline.is_some() {
                     return Err("Only a rectangle has corners to round.".to_owned());
                 }
                 let share = number(&key, value, 0.0, 100.0)? / 100.0;
