@@ -348,8 +348,10 @@ pub fn setup_ui_in(ctx: &egui::Context, show: &Show, state: &mut HomeState, comm
             let bar = Rect::from_min_size(top, vec2(inner.x, BAR));
             go_to = steps_bar(ui, bar, &setup);
         }
-        let body =
-            Rect::from_min_max(pos2(top.x, top.y + BAR + 10.0), pos2(top.x + inner.x, top.y + inner.y - FOOT - 14.0));
+        let body = Rect::from_min_max(
+            pos2(top.x, top.y + BAR + UNDER_BAR),
+            pos2(top.x + inner.x, top.y + inner.y - FOOT - 14.0),
+        );
         let step = setup.step;
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body).id_salt(("setup step", step.at())));
         child.set_clip_rect(body.expand(2.0));
@@ -670,6 +672,9 @@ fn steps_bar(ui: &mut egui::Ui, bar: Rect, setup: &Setup) -> Option<usize> {
     clicked
 }
 
+/// The room between the steps along the top and a step's title.
+const UNDER_BAR: f32 = 16.0;
+
 /// How wide and how high the mark of a choice is, on every step.
 pub(crate) const MARK: f32 = 18.0;
 
@@ -704,9 +709,7 @@ pub(crate) fn tick(painter: &egui::Painter, centre: egui::Pos2, size: f32, strok
 pub(crate) fn head(ui: &mut egui::Ui, title: &str, line: &str) {
     words(ui, title, semibold(24.0), TEXT, 30.0, 1);
     ui.add_space(4.0);
-    if !line.is_empty() {
-        words(ui, line, FontId::proportional(13.5), TEXT_DIM, 19.0, 1);
-    }
+    words(ui, line, FontId::proportional(13.5), TEXT_DIM, 19.0, 1);
     ui.add_space(14.0);
 }
 

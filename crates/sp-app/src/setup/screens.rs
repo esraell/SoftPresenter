@@ -11,11 +11,6 @@ use crate::quick_help::Hint;
 use crate::screens::{Kind, Output, Screen};
 use crate::studio::{CARD, READY, TEXT, TEXT_DIM, TEXT_FAINT, semibold};
 
-/// Words under the title, wrapped.
-fn say(ui: &mut egui::Ui, text: &str) {
-    super::words(ui, text, egui::FontId::proportional(13.0), TEXT_DIM, 18.0, 1);
-}
-
 /// A choice in a list, lit when chosen.
 /// `hint` says what choosing it does, for Quick Help.
 fn choice(ui: &mut egui::Ui, chosen: bool, label: &str, detail: &str, hint: &str) -> egui::Response {
@@ -118,9 +113,14 @@ pub(super) fn several_displays_words(main: Option<&str>) -> String {
 /// the audience screen is left to choose for itself (Automatic) unless told otherwise: in a
 /// window until a TV or projector is plugged in, which it then fills at once (`screens::settle`).
 pub fn step(ui: &mut egui::Ui, state: &mut HomeState) {
-    super::head(ui, t("setup.screens.title", "Which screen does the congregation see?"), "");
-    ui.spacing_mut().item_spacing.y = 0.0;
     let others = audience_displays(&state.displays, &state.operator_displays);
+    let about = if others.is_empty() {
+        one_display_words(state.displays.first().map(|d| d.name.as_str()), state.ndi_available)
+    } else {
+        several_displays_words(state.displays.iter().find(|d| d.main).map(|d| d.name.as_str()))
+    };
+    super::head(ui, t("setup.screens.title", "Which screen does the congregation see?"), &about);
+    ui.spacing_mut().item_spacing.y = 0.0;
     let audience = match state.screens.iter().position(|screen| screen.kind == Kind::Audience) {
         Some(at) => at,
         None => {
@@ -139,8 +139,6 @@ pub fn step(ui: &mut egui::Ui, state: &mut HomeState) {
             state.screens[audience].output = Output::Automatic;
             state.screens_changed = true;
         }
-        say(ui, &one_display_words(state.displays.first().map(|d| d.name.as_str()), state.ndi_available));
-        ui.add_space(10.0);
         let lit = one_display_choice(&state.screens[audience].output, state.ndi_available);
         let set = |output: Output, state: &mut HomeState| {
             state.screens[audience].go_to(output);
@@ -196,8 +194,6 @@ pub fn step(ui: &mut egui::Ui, state: &mut HomeState) {
         }
         return;
     }
-    say(ui, &several_displays_words(state.displays.iter().find(|d| d.main).map(|d| d.name.as_str())));
-    ui.add_space(10.0);
     // The display the audience has, among those offered: on one kept for the operator it shows
     // nowhere, so "Not now" is lit, and it is left for the person to choose (nothing moves to
     // another display without a click).

@@ -1147,6 +1147,52 @@ fn the_foot_keys_keep_their_places_and_sizes_on_every_step() {
     }
 }
 
+/// Where each text stands in a drawing, with where its own words end.
+fn at_exactly(words: &[(String, Rect)], wanted: &str) -> Rect {
+    let found = words.iter().find(|(text, _)| text == wanted).map(|(_, at)| *at);
+    found.unwrap_or_else(|| panic!("{wanted:?} isn't drawn: {words:?}"))
+}
+
+#[test]
+fn every_steps_title_and_the_line_under_it_start_at_one_height() {
+    for language in EVERY_LANGUAGE {
+        with_language(language, || {
+            for displays in [1, 3] {
+                let ctx = egui::Context::default();
+                let env = env(System::Windows);
+                let mut starts = Vec::new();
+                for (step, title) in [
+                    ("languages", t("setup.languages.title", "Which languages does your church show?")),
+                    ("songs", t("setup.songs.title", "Bring your songs in")),
+                    ("bibles", t("setup.bibles.title_one", "Your Bible")),
+                    ("screens", t("setup.screens.title", "Which screen does the congregation see?")),
+                    ("ready", t("setup.ready.title", "Ready for Sunday")),
+                ] {
+                    let mut state = home("title-height");
+                    state.displays.truncate(displays);
+                    state.church_languages = vec!["en".to_owned()];
+                    state.setup = Some(Setup::opened_at(step));
+                    let words = draw(&ctx, &mut state, &env);
+                    let title = at_exactly(&words, title);
+                    // The line is the first text under the title, at its left edge.
+                    let line = words
+                        .iter()
+                        .map(|(_, at)| *at)
+                        .filter(|at| at.min.y > title.center().y && (at.min.x - title.min.x).abs() < 4.0)
+                        .map(|at| at.min.y)
+                        .fold(f32::INFINITY, f32::min);
+                    starts.push((step, title.min.y, line));
+                }
+                let first = starts[0];
+                for (step, title, line) in &starts {
+                    let same = (title - first.1).abs() < 1.0 && (line - first.2).abs() < 2.0;
+                    assert!(same, "{language:?} {displays} displays: {step} starts elsewhere: {starts:?}");
+                }
+            }
+        });
+    }
+}
+
 #[test]
 fn nothing_moves_when_a_language_is_chosen() {
     with_language(Language::English, || {

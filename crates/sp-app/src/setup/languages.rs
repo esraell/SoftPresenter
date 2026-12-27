@@ -194,7 +194,8 @@ fn order_menus(ui: &mut egui::Ui, width: f32, languages: &mut [String]) {
         .map(|label| ui.painter().layout_no_wrap((*label).to_owned(), FontId::proportional(12.5), TEXT).size().x)
         .fold(0.0, f32::max)
         .ceil();
-    let menu = width - label_width - 12.0 - 8.0;
+    // To the picture's right edge.
+    let menu = width - label_width - 12.0;
     let mut swap = None;
     for (place, label) in labels.iter().enumerate() {
         ui.horizontal(|ui| {
