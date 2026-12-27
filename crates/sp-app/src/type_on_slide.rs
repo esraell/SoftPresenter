@@ -241,8 +241,8 @@ fn compose(slide: &mut Slide, id: Uuid, caret: &mut Caret, said: &egui::ImeEvent
 }
 
 /// One key pressed among the words: the arrows, Home and End move the caret (with Shift, the
-/// selection's end), Backspace and Delete take words away, Enter starts a new line, and Select
-/// All takes them all.
+/// selection's end), Backspace and Delete take words away, Enter starts a new line (with Shift, one of the
+/// same paragraph), and Select All takes them all.
 fn press(
     slide: &mut Slide,
     id: Uuid,
@@ -258,7 +258,15 @@ fn press(
     let (focus, upstream) = (caret.focus, caret.upstream);
     match key {
         Key::A if modifiers.command => *caret = Caret { moved: caret.moved, ..Caret::select(0, length) },
-        Key::Enter if !modifiers.command && !modifiers.ctrl => put(slide, id, caret, "\n"),
+        Key::Enter if !modifiers.command && !modifiers.ctrl => {
+            put(slide, id, caret, "\n");
+            // With Shift the paragraph goes on, where lines are told apart.
+            if modifiers.shift
+                && let Some(object) = slide.objects.iter_mut().find(|object| object.id == id)
+            {
+                object.go_on_from_above(caret.focus);
+            }
+        }
         Key::ArrowLeft | Key::ArrowRight => {
             let forward = key == Key::ArrowRight;
             let (to, end) = if !extend && !caret.is_empty() && !by_word && !modifiers.mac_cmd {
@@ -623,6 +631,40 @@ mod tests {
         typed(&mut slide, id, &mut Caret::at(5), &[plain(Key::Enter)]);
         assert_eq!(words(&slide), "one t\nwo three");
         assert_eq!(spans(&slide), vec![(4, 8, bold())]);
+    }
+
+    /// Enter starts a paragraph that looks as the one it is typed in; Shift and Enter a line that
+    /// goes on with it. In a box whose lines have no looks of their own the two are the same.
+    #[test]
+    fn enter_starts_a_paragraph_and_shift_enter_goes_on_with_it() {
+        use sp_model::{ListStyle, ParagraphStyle};
+        let dot = ParagraphStyle { list: Some(ListStyle::Bullets), ..ParagraphStyle::default() };
+        let on = ParagraphStyle { continued: true, ..dot.clone() };
+        let plain_line = ParagraphStyle::default();
+        let after = |at, events: &[Event], own: &[ParagraphStyle]| {
+            let (mut slide, id) = boxed("one two\nthree", Vec::new());
+            if let ObjectKind::Text { paragraphs, .. } = &mut slide.objects[0].kind {
+                *paragraphs = own.to_vec();
+            }
+            typed(&mut slide, id, &mut Caret::at(at), events);
+            (words(&slide).to_owned(), slide.objects[0].paragraphs().to_vec())
+        };
+        let shift = key(Key::Enter, Modifiers::SHIFT);
+        let own = [dot.clone(), plain_line.clone()];
+        let looks = |own: &[&ParagraphStyle]| own.iter().map(|own| (*own).clone()).collect::<Vec<_>>();
+        let (words, own_after) = after(7, &[plain(Key::Enter), text("more")], &own);
+        assert_eq!((words.as_str(), own_after), ("one two\nmore\nthree", looks(&[&dot, &dot, &plain_line])));
+        let (words, own_after) = after(7, &[shift.clone(), text("more")], &own);
+        assert_eq!((words.as_str(), own_after), ("one two\nmore\nthree", looks(&[&dot, &on, &plain_line])));
+        let (words, own_after) = after(4, std::slice::from_ref(&shift), &own);
+        assert_eq!((words.as_str(), own_after), ("one \ntwo\nthree", looks(&[&dot, &on, &plain_line])));
+        // A paragraph after a line that goes on is a paragraph again.
+        let (_, own_after) = after(7, &[shift.clone(), text("more"), plain(Key::Enter)], &own);
+        assert_eq!(own_after, looks(&[&dot, &on, &dot, &plain_line]));
+        // Taken away again, all is as it was.
+        let (words, own_after) = after(7, &[shift.clone(), plain(Key::Backspace)], &own);
+        assert_eq!((words.as_str(), own_after), ("one two\nthree", own.to_vec()));
+        assert_eq!(after(7, &[shift], &[]), after(7, &[plain(Key::Enter)], &[]));
     }
 
     #[test]

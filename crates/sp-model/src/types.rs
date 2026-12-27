@@ -1051,6 +1051,17 @@ impl Object {
         }
     }
 
+    /// Makes the line the character `at` is on go on with the paragraph above it, in a box whose
+    /// lines have looks of their own: no mark, no number, no room between. The first line has none
+    /// above it.
+    pub fn go_on_from_above(&mut self, at: usize) {
+        let ObjectKind::Text { text, paragraphs, .. } = &mut self.kind else { return };
+        let line = text.chars().take(at).filter(|c| *c == '\n').count();
+        if line > 0 && !crate::paragraphs::sound(paragraphs, text).is_empty() {
+            paragraphs[line].continued = true;
+        }
+    }
+
     /// Makes a text object's words `new`, by the smallest change that gets there (or, if it
     /// has as many characters as before, letter for letter), so the spans on the words that
     /// stay stay with them. Every writer of a text object's words that has
