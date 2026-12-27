@@ -1516,6 +1516,43 @@ fn paragraph_spacing_baseline_and_paragraph_builds_move_and_hide_lines() {
     assert!(first_only_bottom < (top + bottom) / 2 + 10, "{first_only_bottom} vs {top}..{bottom}");
 }
 
+/// Two points with dots that wrap, a sign and a point of their own under them, a line that goes on,
+/// numbers further in, a line on the right and one spread out.
+#[test]
+fn lines_with_looks_of_their_own() {
+    use sp_model::{Align, ListStyle, ParagraphStyle, SlideRect, TextStyle, VAlign};
+    let point = |list, indent| ParagraphStyle {
+        list: Some(list),
+        indent: Some(indent),
+        hang: Some(60.0),
+        before: Some(18.0),
+        ..ParagraphStyle::default()
+    };
+    let to = |align| ParagraphStyle { align: Some(align), before: Some(30.0), ..ParagraphStyle::default() };
+    let long = "Morning light is rising over every hill and every valley of the land and all the rivers run";
+    let lines = [
+        ("What we heard".to_owned(), to(Align::Center)),
+        (long.to_owned(), point(ListStyle::Bullets, 60.0)),
+        ("Песня новая".to_owned(), ParagraphStyle { marker: Some("–".to_owned()), ..point(ListStyle::Bullets, 140.0) }),
+        ("goes on under it".to_owned(), ParagraphStyle { continued: true, ..point(ListStyle::Bullets, 140.0) }),
+        ("Second point".to_owned(), point(ListStyle::Bullets, 60.0)),
+        ("Seven".to_owned(), ParagraphStyle { start: Some(7), ..point(ListStyle::Numbers, 140.0) }),
+        ("Eight".to_owned(), point(ListStyle::Numbers, 140.0)),
+        ("On the right".to_owned(), to(Align::Right)),
+        (long.to_owned(), ParagraphStyle { line_height: Some(0.9), ..to(Align::Justify) }),
+    ];
+    let words: Vec<&str> = lines.iter().map(|(words, _)| words.as_str()).collect();
+    let mut s = slide(&words.join("\n"), None);
+    s.objects[0].frame = Some(SlideRect { x: 160.0, y: 90.0, w: 1600.0, h: 900.0 });
+    if let ObjectKind::Text { style, paragraphs, .. } = &mut s.objects[0].kind {
+        *style =
+            TextStyle { align: Some(Align::Left), valign: Some(VAlign::Top), size: Some(56.0), ..TextStyle::default() };
+        *paragraphs = lines.iter().map(|(_, own)| own.clone()).collect();
+    }
+    let (w, h) = (1920, 1080);
+    assert_matches_golden("lines_with_looks_of_their_own", &render(Some(&s), w, h), w, h);
+}
+
 #[test]
 fn a_gradient_fill_runs_from_one_colour_to_the_other() {
     use sp_model::{Gradient, GradientKind, Rgba, Shape, SlideRect};

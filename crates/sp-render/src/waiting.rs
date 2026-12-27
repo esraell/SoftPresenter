@@ -606,7 +606,7 @@ fn place(scene: Option<&mut Scene>, fonts: &mut Fonts, words: &Words, unit: f64)
             h: block.max(1.0) as f32,
         };
         let style = look(words, letters);
-        draw_text_box(scene, fonts, Affine::IDENTITY, (text, &[]), &style, rect, 0.0, None);
+        draw_text_box(scene, fonts, Affine::IDENTITY, (text, &[], &[]), &style, rect, 0.0, None);
     }
     Some(laid)
 }

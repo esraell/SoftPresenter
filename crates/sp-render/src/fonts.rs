@@ -113,6 +113,7 @@ fn letter_of(style: &sp_model::BoxStyle) -> LetterOf {
 struct Fitted {
     text: String,
     spans: Vec<sp_model::TextSpan>,
+    own: Vec<sp_model::ParagraphStyle>,
     style: sp_model::BoxStyle,
     box_size: (f32, f32),
     size: f32,
@@ -129,6 +130,8 @@ pub(crate) struct WordsBox<'a> {
     pub main: bool,
     pub text: &'a str,
     pub spans: &'a [sp_model::TextSpan],
+    /// The looks of its lines ([`sp_model::paragraphs`]).
+    pub own: &'a [sp_model::ParagraphStyle],
     pub style: sp_model::BoxStyle,
     pub rect: sp_model::SlideRect,
     pub paragraphs: Option<usize>,
@@ -140,6 +143,7 @@ struct KeptBox {
     main: bool,
     text: String,
     spans: Vec<sp_model::TextSpan>,
+    own: Vec<sp_model::ParagraphStyle>,
     style: sp_model::BoxStyle,
     rect: sp_model::SlideRect,
     paragraphs: Option<usize>,
@@ -153,6 +157,7 @@ impl KeptBox {
             && self.paragraphs == other.paragraphs
             && self.text == other.text
             && self.spans == other.spans
+            && self.own == other.own
             && self.style == other.style
     }
 }
@@ -525,16 +530,14 @@ impl Fonts {
     /// The size this text was fitted to a box of this size at before, in this style.
     pub(crate) fn fitted_size(
         &mut self,
-        text: &str,
-        spans: &[sp_model::TextSpan],
+        (text, spans, own): crate::scene::Wording,
         style: &sp_model::BoxStyle,
         box_size: (f32, f32),
     ) -> Option<f32> {
         self.catch_up();
-        let at = self
-            .fitted
-            .iter()
-            .rposition(|f| f.box_size == box_size && f.text == text && f.spans == spans && f.style == *style)?;
+        let at = self.fitted.iter().rposition(|f| {
+            f.box_size == box_size && f.text == text && f.spans == spans && f.own == own && f.style == *style
+        })?;
         // Used again: moved to the end, so the ones not used for longest are let go first.
         let found = self.fitted.remove(at);
         let size = found.size;
@@ -545,8 +548,7 @@ impl Fonts {
     /// Remembers the size text was fitted to a box at.
     pub(crate) fn remember_fit(
         &mut self,
-        text: &str,
-        spans: &[sp_model::TextSpan],
+        (text, spans, own): crate::scene::Wording,
         style: &sp_model::BoxStyle,
         box_size: (f32, f32),
         size: f32,
@@ -557,7 +559,14 @@ impl Fonts {
         if self.fitted.len() >= MOST_FITTED {
             self.fitted.remove(0);
         }
-        self.fitted.push(Fitted { text: text.to_owned(), spans: spans.to_vec(), style: style.clone(), box_size, size });
+        self.fitted.push(Fitted {
+            text: text.to_owned(),
+            spans: spans.to_vec(),
+            own: own.to_vec(),
+            style: style.clone(),
+            box_size,
+            size,
+        });
     }
 
     /// How high the small letters of this style's font were found to be before.
@@ -621,6 +630,7 @@ impl Fonts {
                 main: b.main,
                 text: b.text.to_owned(),
                 spans: b.spans.to_vec(),
+                own: b.own.to_vec(),
                 style: b.style.clone(),
                 rect: b.rect,
                 paragraphs: b.paragraphs,

@@ -58,7 +58,8 @@ pub struct TextLine {
 pub fn text_place(fonts: &mut Fonts, slide: &Slide, theme: &Theme, id: Uuid) -> Option<TextPlace> {
     let (placed, look, frame, object) = place_object_words(fonts, slide, theme, id, 0.0)?;
     let kept = object.as_text().unwrap_or_default();
-    let map = look.drawn_map(kept, look.scroll.sideways());
+    let own = sp_model::paragraphs::drawn(object.paragraphs(), kept, &look);
+    let map = sp_model::paragraphs::look_of_words(own, &look).drawn_map(kept, look.scroll.sideways());
     let length = kept.chars().count();
     // The map is made by the same changes as the words drawn; should the two ever differ, a
     // caret is placed character for character rather than by a map of other words.
@@ -339,8 +340,8 @@ impl TextPlace {
                 TextLine {
                     from: self.char_of(range.start),
                     to: self.char_of(end.max(range.start)),
-                    left: left + metrics.offset,
-                    right: left + metrics.offset + metrics.advance,
+                    left: left + metrics.inline_min_coord + metrics.offset,
+                    right: left + metrics.inline_min_coord + metrics.offset + metrics.advance,
                     top: top + metrics.block_min_coord + gap,
                     bottom: top + metrics.block_max_coord + gap,
                 }
