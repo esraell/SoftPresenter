@@ -132,7 +132,7 @@ AirDrop, email or a USB stick.
   reply lists how many.
 - **A pack is untrusted input.** Each entry's name is checked: one of the folders above, a plain
   file name, no `..`, no absolute path, no links. Each entry has a size cap (a song or theme
-  5 MB, a picture 100 MB), the whole import is checked against the free disk space first, and
+  16 MB, a picture 100 MB), the whole import is checked against the free disk space first, and
   every song and theme is read through the normal, version-checked readers. Anything else in the
   zip is ignored and named in the reply. Nothing in a pack is run.
 

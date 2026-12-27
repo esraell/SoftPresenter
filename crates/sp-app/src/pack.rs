@@ -45,9 +45,11 @@ const VERSION: u64 = 2;
 /// How a song's slide names a video copied into the library: inside its Media folder.
 pub const MEDIA_PREFIX: &str = "Media/";
 /// The most entries a pack may have, and the largest song, theme, manifest or playlist, and
-/// picture, it may hold.
+/// picture, it may hold. A pack that this wouldn't open isn't written ([`Export::cant_be_opened`]).
 const MOST_ENTRIES: usize = 20_000;
-const LARGEST_TEXT: u64 = 5 * 1024 * 1024;
+const LARGEST_TEXT: u64 = 16 * 1024 * 1024;
+/// The largest song or theme that 1.1.0, and any version before it, reads from a pack.
+const LARGEST_TEXT_TO_1_1_0: u64 = 5 * 1024 * 1024;
 pub(crate) const LARGEST_PICTURE: u64 = 100 * 1024 * 1024;
 /// The most the songs, themes, manifest and playlist of one pack may come to, read.
 const MOST_WORDS: u64 = 256 * 1024 * 1024;
@@ -516,6 +518,12 @@ impl Export {
     /// Says what is in it, and to eject a stick before it is taken out.
     pub fn write(&self, to: &Path) -> Result<String, String> {
         crate::bringing::window_reads("a song pack written");
+        let not_written = |why: String| {
+            tf("notices.pack.not_written", "The song pack could not be written: {error}", &[("error", &why)])
+        };
+        if let Some(why) = self.cant_be_opened() {
+            return Err(not_written(why));
+        }
         let partial = to.with_extension(format!("{ENDING}.part"));
         let folder = to.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(Path::new("."));
         let size = self.size();
@@ -532,6 +540,15 @@ impl Export {
             Ok(()) => {
                 crate::whole_file::flush_folder(folder);
                 let mut said = self.summary(to);
+                let large = self.larger_than(LARGEST_TEXT_TO_1_1_0);
+                if !large.is_empty() {
+                    said.push(' ');
+                    said.push_str(&tf(
+                        "pack.not_in_older",
+                        "SoftPresenter 1.1.0 and older can't open {names}.",
+                        &[("names", &crate::pack_look::titles(&large))],
+                    ));
+                }
                 if on_another_disk(folder) {
                     said.push(' ');
                     said.push_str(t("pack.eject", "If it is on a stick, eject the stick before you take it out."));
@@ -540,9 +557,39 @@ impl Export {
             }
             Err(e) => {
                 let _ = std::fs::remove_file(&partial);
-                Err(tf("notices.pack.not_written", "The song pack could not be written: {error}", &[("error", &e)]))
+                Err(not_written(e))
             }
         }
+    }
+
+    /// Why no SoftPresenter could open this pack whole, nor this one, told before it is written: a song or
+    /// theme too large, or too much altogether.
+    fn cant_be_opened(&self) -> Option<String> {
+        let large = self.larger_than(LARGEST_TEXT);
+        if !large.is_empty() {
+            return Some(tn(
+                "pack.too_large",
+                large.len() as u64,
+                "{names} is too large for a song pack. Leave it out, or split it into smaller presentations.",
+                "{names} are too large for a song pack. Leave them out, or split them into smaller presentations.",
+                &[("names", &crate::pack_look::titles(&large))],
+            ));
+        }
+        // (The most it may come to: the list and the playlist beside the songs and themes are read too.)
+        let room = MOST_WORDS - 2 * LARGEST_TEXT;
+        let songs = self.songs.iter().map(sp_model::to_json).map(|text| text.len() as u64);
+        let words: u64 = songs.chain(self.themes.iter().map(|theme| theme.to_json().len() as u64)).sum();
+        let files = 2 + self.songs.len() + self.themes.len() + self.pictures.len() + self.videos.len();
+        (words > room || files > MOST_ENTRIES).then(|| {
+            t("pack.too_much", "it would hold more than a song pack can. Make two smaller ones instead.").to_owned()
+        })
+    }
+
+    /// The songs and themes whose files are larger than this, by what they are called.
+    fn larger_than(&self, most: u64) -> Vec<String> {
+        let songs = self.songs.iter().filter(|song| !sp_model::library_json_fits(song, most)).map(|song| &song.title);
+        let themes = self.themes.iter().filter(|theme| theme.to_json().len() as u64 > most).map(|theme| &theme.name);
+        songs.chain(themes).map(|name| shown(name)).collect()
     }
 
     /// About how large the pack will be: its pictures and videos are put in as they are, and its
@@ -1252,6 +1299,10 @@ pub(crate) fn open_until(path: &Path, staging: &Path, stop: &AtomicBool) -> Resu
             {
                 Ok(song) if opened.songs.iter().any(|have| have.id == song.id) => {
                     refused.push(Refused::new(&raw, Some(kind), Why::SecondCopyOf(song.title)));
+                }
+                // (Laid out as the library's files are, it would be too large for one.)
+                Ok(song) if !crate::whole_file::may_come_in(&song) => {
+                    refuse(kind, t("notices.pack.too_large", "too large").to_owned().into());
                 }
                 Ok(song) => opened.songs.push(song),
                 Err(why) => refuse(kind, why),
@@ -2173,6 +2224,45 @@ mod tests {
         assert_eq!(safe_file_name("Command"), "Command");
         assert_eq!(safe_file_name(" ... "), "Untitled");
         assert_eq!(safe_file_name("Благословений потоки"), "Благословений потоки");
+    }
+
+    /// A pack is only written if it opens again, here and as told in older versions: a song too large for
+    /// one is named, and nothing is written, not over a pack there before either.
+    #[test]
+    fn a_pack_that_would_not_open_whole_is_not_written() {
+        use crate::i18n::{Language, with_language};
+        let song = |title: &str, words: usize| {
+            let mut song = sp_model::parse_song_text(title, "Words\n");
+            song.groups[0].slides[0].objects[0].set_text(&"Amen. ".repeat(words));
+            song
+        };
+        let export = |songs: Vec<Presentation>| Export::plan(songs, &[], None, |_| None, &|_| None, |_| None);
+        let dir = crate::whole_file::tests::TestDir::new("pack-large");
+        let pack = dir.0.join("Sunday.sppack");
+        let write = |export: Export| with_language(Language::English, || export.write(&pack));
+
+        // (More than 5 MiB, the most up to 1.1.0.)
+        let (small, large) = (song("Harbour Lights", 10), song("Tables", 1_000_000));
+        let said = write(export(vec![small.clone(), large.clone()])).unwrap();
+        assert!(said.ends_with(" SoftPresenter 1.1.0 and older can't open \u{201c}Tables\u{201d}."), "{said}");
+        let opened = open(&pack, &dir.0.join("staging")).unwrap();
+        assert_eq!((opened.songs, opened.ignored), (vec![small.clone(), large], vec![]), "both are read again");
+        assert!(!write(export(vec![small.clone()])).unwrap().contains("1.1.0"), "not said of a small one");
+
+        let before = std::fs::read(&pack).unwrap();
+        let too_large = |title: &str| song(title, 3_000_000);
+        let why = write(export(vec![small.clone(), too_large("Table One")])).unwrap_err();
+        assert_eq!(
+            why,
+            "The song pack could not be written: \u{201c}Table One\u{201d} is too large for a song pack. \
+             Leave it out, or split it into smaller presentations."
+        );
+        let why = write(export(vec![too_large("Table One"), small, too_large("Table Two")])).unwrap_err();
+        assert!(why.contains("Table One\u{201d}, \u{201c}Table Two\u{201d} are too large"), "{why}");
+        assert_eq!(std::fs::read(&pack).unwrap(), before, "the pack there before is whole");
+        let mut left: Vec<_> = std::fs::read_dir(&dir.0).unwrap().flatten().map(|entry| entry.file_name()).collect();
+        left.sort();
+        assert_eq!(left, ["Sunday.sppack", "staging"], "nothing half-written");
     }
 
     #[test]
