@@ -2411,27 +2411,64 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         counts.add(|now| &mut now.steps, steps).then_some(outline)
     }
 
-    /// A connector or line: a thin box, turned.
+    /// How the line of a shape is dashed and ended: as its own says, or its placeholder's.
+    fn line_look(&self, chain: &[Node]) -> sp_model::LineLook {
+        let line = chain.iter().find_map(|n| child(child(*n, "spPr")?, "ln"));
+        line.map(crate::pptx_outline::line_look).unwrap_or_default()
+    }
+
+    /// A connector or line: a thin box, turned, or with an outline where it isn't one plain
+    /// straight line.
     fn line(&mut self, shape: Node, place: Place) {
         let Some(xfrm) = xfrm_of(shape) else { return };
         let Some(boxed) = box_of(xfrm).map(|b| place.apply(b)) else { return };
         let Some(stroke) = self.look(&[shape], true).stroke else { return };
         let area = self.geometry.rect(boxed);
+        let (flip_h, flip_v) = (flag(xfrm, "flipH") == Some(true), flag(xfrm, "flipV") == Some(true));
+        let look = self.line_look(&[shape]);
+        let form = child(shape, "spPr").and_then(|p| child(p, "prstGeom"));
+        let bent = form.and_then(|form| form.attribute("prst")).is_some_and(|name| {
+            (name.starts_with("bentConnector") || name.starts_with("curvedConnector")) && !name.ends_with('1')
+        });
+        if bent && let Some(outline) = form.and_then(|form| crate::pptx_outline::connector(form, (boxed[2], boxed[3])))
+        {
+            let mut object = base_object(&name_of(shape), area);
+            (object.stroke, object.rotation) = (Some(stroke), turn_of(xfrm));
+            (object.flip_h, object.flip_v) = (flip_h, flip_v);
+            object.outline = Some(outline.with_look(look));
+            self.put(object);
+            return;
+        }
         let (dx, dy) = (f64::from(area.w), f64::from(area.h));
         let length = dx.hypot(dy).max(1.0);
         let mut angle = dy.atan2(dx).to_degrees();
-        if (flag(xfrm, "flipH") == Some(true)) != (flag(xfrm, "flipV") == Some(true)) {
+        if flip_h != flip_v {
             angle = -angle;
         }
+        // Plain, it is the same from either end.
+        let plain = look == sp_model::LineLook::default();
+        if flip_h && !plain {
+            angle += 180.0;
+        }
+        // (With an outline the line itself is what an older version shows, in a box of no height.)
+        let high = if plain { stroke.width } else { 0.0 };
         let (mx, my) = (f64::from(area.x) + dx / 2.0, f64::from(area.y) + dy / 2.0);
         let frame = SlideRect {
             x: (mx - length / 2.0) as f32,
-            y: (my - f64::from(stroke.width) / 2.0) as f32,
+            y: (my - f64::from(high) / 2.0) as f32,
             w: length as f32,
-            h: stroke.width,
+            h: high,
         };
         let mut object = base_object(&name_of(shape), frame);
-        object.fill = Some(stroke.color);
+        if plain {
+            object.fill = Some(stroke.color);
+        } else {
+            use sp_model::OutlineStep::{Line, Move};
+            let steps = vec![Move([0.0, 0.0]), Line([1.0, 0.0])];
+            let across = sp_model::OutlinePath { steps, fill: sp_model::PathFill::None, line: true };
+            object.stroke = Some(stroke);
+            object.outline = sp_model::Outline::new(vec![across]).map(|outline| outline.with_look(look));
+        }
         object.rotation = (angle as f32 + turn_of(xfrm)) % 360.0;
         self.put(object);
     }
@@ -2541,6 +2578,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         }
         let outline =
             custom.filter(|_| visible && !filled).and_then(|form| self.own_outline(form, (boxed[2], boxed[3])));
+        let outline = outline.map(|outline| outline.with_look(self.line_look(&chain)));
         // (An older version, which knows no outlines, draws the box it stands in.)
         let drawn = drawn.or(outline.as_ref().map(|_| Shape::Rectangle));
         if filled {
@@ -5117,6 +5155,43 @@ pub(crate) mod tests {
             all_outlined(&read).len()
         };
         assert_eq!((came(""), came("<a:prstGeom prst=\"rect\"/>")), (1, 0));
+    }
+
+    #[test]
+    fn a_line_comes_in_with_its_turns_dashes_and_arrowheads() {
+        let line = |flips: &str, form: &str, more: &str| {
+            let place = xfrm(1000000, 1000000, 2000000, 1000000).replace("<a:xfrm>", &format!("<a:xfrm {flips}>"));
+            let shape = format!(
+                "<p:cxnSp><p:nvCxnSpPr><p:cNvPr id=\"4\" name=\"Line\"/><p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr><p:spPr>{place}\
+                 <a:prstGeom prst=\"{form}\"/><a:ln w=\"25400\">{RED_FILL}{more}</a:ln></p:spPr></p:cxnSp>"
+            );
+            let read = read(&one_slide(&shape), "Deck.pptx", 300, &mut numbered_saver(), &on).unwrap();
+            assert!(read.check.is_empty(), "{:?}", read.check);
+            read.slides[0].objects.iter().find(|object| object.name == "Line").unwrap().clone()
+        };
+        let red = Rgba::rgb(255, 0, 0);
+        // A plain straight one is the thin box it always was, whichever end it starts at.
+        let plain = line("", "straightConnector1", "");
+        assert_eq!((plain.fill, plain.stroke, plain.outline.is_none()), (Some(red), None, true));
+        let back = line("flipH=\"1\" flipV=\"1\"", "straightConnector1", "");
+        assert_eq!((back.frame, back.rotation, back.fill), (plain.frame, plain.rotation, plain.fill));
+        // With an arrowhead it points where it ends: down to the right, or the other way.
+        let arrow = "<a:tailEnd type=\"triangle\"/>";
+        let turned = |flips: &str| {
+            let arrow = line(flips, "straightConnector1", arrow);
+            assert!(arrow.outline.as_ref().unwrap().look().unwrap().end.is_some());
+            assert_eq!((arrow.fill, arrow.stroke.unwrap().color), (None, red));
+            f64::from(arrow.rotation).rem_euclid(360.0).round()
+        };
+        let four = ["", "flipH=\"1\"", "flipV=\"1\"", "flipH=\"1\" flipV=\"1\""].map(turned);
+        assert_eq!(four, [27.0, 153.0, 333.0, 207.0]);
+        let dashed = line("", "line", "<a:prstDash val=\"dash\"/>");
+        assert_eq!(dashed.outline.unwrap().look().unwrap().dashes, [4.0, 3.0]);
+        // One with turns stands in its own box, mirrored as the file says.
+        let bent = line("flipV=\"1\"", "bentConnector3", arrow);
+        let outline = bent.outline.unwrap();
+        assert_eq!((outline.paths()[0].steps.len(), bent.flip_v, bent.rotation), (4, true, 0.0));
+        assert!(outline.look().unwrap().end.is_some() && bent.frame.unwrap().h > 100.0);
     }
 
     #[test]

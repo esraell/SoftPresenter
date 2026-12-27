@@ -728,22 +728,28 @@ fn unsaid() -> Vec<Case> {
             "connector with an elbow",
             &[],
             connector(RED).replace("prst=\"line\"", "prst=\"bentConnector3\"").replace("cy=\"0\"", "cy=\"1000000\""),
-            Came::Wrong,
+            Came::In,
         )
-        .look(|seen| match seen.slide.objects.iter().filter(|o| o.name == "Line").count() {
-            0 => Err(Lost("the line")),
-            parts => wrong_unless(parts > 1, "one straight line across"),
+        .look(|seen| match seen.slide.objects.iter().find(|o| o.name == "Line") {
+            None => Err(Lost("the line")),
+            Some(o) => wrong_unless(
+                o.outline.as_ref().is_some_and(|outline| outline.paths()[0].steps.len() == 4),
+                "the line has no turns",
+            ),
         }),
         Case::new(
             "B3f",
             "line with an arrowhead",
             &[],
             connector(&format!("{RED}<a:tailEnd type=\"triangle\"/>")),
-            Came::Wrong,
+            Came::In,
         )
-        .look(|seen| match seen.slide.objects.iter().filter(|o| o.name == "Line").count() {
-            0 => Err(Lost("the line")),
-            parts => wrong_unless(parts > 1, "no arrowhead"),
+        .look(|seen| match seen.slide.objects.iter().find(|o| o.name == "Line") {
+            None => Err(Lost("the line")),
+            Some(o) => wrong_unless(
+                o.outline.as_ref().and_then(|outline| outline.look()).is_some_and(|look| look.end.is_some()),
+                "no arrowhead",
+            ),
         }),
         Case::new(
             "B4a",

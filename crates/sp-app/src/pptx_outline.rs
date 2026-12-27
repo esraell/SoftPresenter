@@ -6,7 +6,6 @@
 //! The file isn't trusted. A formula only reads what was worked out before it, so none can go
 //! round; formulas and steps are counted; and a value that is no number (something divided by
 //! nothing, the root of less than nothing) is no value: what asks for it has no outline.
-#![cfg_attr(not(test), allow(dead_code, reason = "connectors, dashes and line ends aren't asked for yet"))]
 
 use std::collections::HashMap;
 use std::f64::consts::{FRAC_PI_2, TAU};
