@@ -705,6 +705,28 @@ fn unsaid() -> Vec<Case> {
         Case::new("B3d", "plain line", &[], connector(RED), Came::In)
             .look(|seen| lost_unless(seen.slide.objects.iter().any(|o| o.name == "Line"), "the line")),
         Case::new(
+            "B3e",
+            "connector with an elbow",
+            &[],
+            connector(RED).replace("prst=\"line\"", "prst=\"bentConnector3\"").replace("cy=\"0\"", "cy=\"1000000\""),
+            Came::Wrong,
+        )
+        .look(|seen| match seen.slide.objects.iter().filter(|o| o.name == "Line").count() {
+            0 => Err(Lost("the line")),
+            parts => wrong_unless(parts > 1, "one straight line across"),
+        }),
+        Case::new(
+            "B3f",
+            "line with an arrowhead",
+            &[],
+            connector(&format!("{RED}<a:tailEnd type=\"triangle\"/>")),
+            Came::Wrong,
+        )
+        .look(|seen| match seen.slide.objects.iter().filter(|o| o.name == "Line").count() {
+            0 => Err(Lost("the line")),
+            parts => wrong_unless(parts > 1, "no arrowhead"),
+        }),
+        Case::new(
             "B4a",
             "group turned a quarter",
             &["TurnedGroup"],
@@ -918,8 +940,13 @@ fn looks() -> Vec<Case> {
             Came::Wrong,
         )
         .look(|seen| wrong_unless(seen.with("ColumnOne").map(|o| o.id) != seen.with("ColumnTwo").map(|o| o.id), "one column")),
-        Case::new("C6", "a tab between words", &["BeforeTab", "AfterTab"], words(&plain("BeforeTab\tAfterTab")), Came::In)
-            .look(|seen| wrong_unless(seen.words().contains("BeforeTab\tAfterTab"), "the tab")),
+        Case::new("C6", "a tab between words", &["BeforeTab", "AfterTab"], words(&plain("BeforeTab\tAfterTab")), Came::Wrong)
+            .look(|seen| {
+                // A tab itself has no letter in the slide's font: it is drawn as an empty box.
+                let words = seen.words();
+                let apart = !words.contains("BeforeTabAfterTab");
+                wrong_unless(apart && !words.contains('\t'), "the tab shows as an empty box")
+            }),
         Case::new("C7", "space between letters", &["SpacedLetters"], run("spc=\"600\"", "", "SpacedLetters"), Came::Wrong)
             .look(|seen| wrong_unless(seen.style("SpacedLetters").and_then(|s| s.letter_spacing).is_some_and(|s| s > 0.0), "no space between the letters")),
         Case::new("C8", "highlighted words", &["MarkedWords"], run("", "<a:highlight><a:srgbClr val=\"FFFF00\"/></a:highlight>", "MarkedWords"), Came::Wrong)
