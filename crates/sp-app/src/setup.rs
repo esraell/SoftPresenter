@@ -24,7 +24,7 @@ use sp_engine::{Command, Show, SlideRef};
 use crate::home::HomeState;
 use crate::i18n::t;
 use crate::quick_help::Hint;
-use crate::studio::{CARD, Flat, HOVER, LINE, READY, SELECTED, TEXT, TEXT_DIM, TEXT_FAINT, semibold};
+use crate::studio::{CARD, Flat, HOVER, LINE, SELECTED, TEXT, TEXT_DIM, TEXT_FAINT, semibold};
 
 pub use bibles::{bible_failed_words, place_downloaded};
 
@@ -686,6 +686,29 @@ fn steps_bar(ui: &mut egui::Ui, bar: Rect, setup: &Setup) -> Option<usize> {
     clicked
 }
 
+/// How wide and how high the mark of a choice is, on every step.
+pub(crate) const MARK: f32 = 18.0;
+
+/// The ground of a card or a row that is a choice, the same on every step: `ground`, lighter
+/// under the pointer, and a white edge once it is chosen.
+pub(crate) fn choice_ground(painter: &egui::Painter, place: Rect, ground: Color32, chosen: bool, hovered: bool) {
+    painter.rect_filled(place, 9.0, if hovered { HOVER } else { ground });
+    if chosen {
+        painter.rect_stroke(place, 9.0, Stroke::new(2.0, TEXT), egui::StrokeKind::Inside);
+    }
+}
+
+/// The mark of a choice where only one can be chosen: round, white with a dark middle once it is
+/// chosen. Where several can, it is `songbooks::paint_tick_box`, the same size and white.
+pub(crate) fn one_mark(painter: &egui::Painter, centre: egui::Pos2, chosen: bool) {
+    if chosen {
+        painter.circle_filled(centre, MARK / 2.0, TEXT);
+        painter.circle_filled(centre, 3.5, crate::studio::PANEL);
+    } else {
+        painter.circle_stroke(centre, MARK / 2.0 - 0.75, Stroke::new(1.5, TEXT_FAINT));
+    }
+}
+
 /// A tick drawn around `centre`, `size` from its middle to its ends.
 pub(crate) fn tick(painter: &egui::Painter, centre: egui::Pos2, size: f32, stroke: Stroke) {
     let points =
@@ -1001,6 +1024,3 @@ fn welcome(ui: &mut egui::Ui, setup: &mut Setup, env: &Env) {
 pub(crate) fn light(ui: &egui::Ui, centre: egui::Pos2, colour: Color32) {
     crate::studio::paint_light(ui.painter(), centre, Some(colour));
 }
-
-/// The green of what is in order, for the marks the steps share.
-pub(crate) const OK: Color32 = READY;

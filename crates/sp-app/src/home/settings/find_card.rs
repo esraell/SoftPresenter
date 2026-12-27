@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use egui::{FontId, Pos2, Rect, Sense, Stroke, pos2, vec2};
+use egui::{FontId, Pos2, Rect, Sense, Stroke, Vec2, pos2, vec2};
 
 use super::parts::{self, Key, card, keys_line, note};
 use crate::find_songs::{
@@ -503,7 +503,8 @@ impl SongRow<'_> {
         let cut = named.elided || noted.elided;
         let painter = ui.painter();
         if let Some((ticked, _)) = tick {
-            let at = Rect::from_center_size(pos2(place.min.x + 8.0, place.center().y), vec2(16.0, 16.0));
+            let at =
+                Rect::from_center_size(pos2(place.min.x + 9.0, place.center().y), Vec2::splat(crate::songbooks::TICK));
             crate::songbooks::paint_tick_box(painter, at, ticked, false, true);
         }
         painter.galley(pos2(place.min.x + indent, place.center().y - named.size().y / 2.0), named, title_ink);
@@ -972,7 +973,7 @@ fn source_row(
     // under it when a reason for not being read is under them, else in the row's middle.
     if source.kind != Kind::Place {
         let middle = if warn { top + words_height / 2.0 } else { place.min.y + 11.0 + inner / 2.0 };
-        let tick = Rect::from_center_size(pos2(place.min.x + 8.0, middle), vec2(16.0, 16.0));
+        let tick = Rect::from_center_size(pos2(place.min.x + 9.0, middle), Vec2::splat(crate::songbooks::TICK));
         crate::songbooks::paint_tick_box(painter, tick, ticked && usable, !can_tick && usable, clickable);
     }
     let edge = place.min.x + 30.0;
@@ -1616,7 +1617,7 @@ pub(crate) mod tests {
     }
 
     /// What a frame drew: every piece of text, with where its top left is; every level line, by
-    /// its height and where it ends at the right; and every tick box (a square of 16).
+    /// its height and where it ends at the right; and every tick box (a square of `TICK`).
     #[derive(Default)]
     struct Painted {
         texts: Vec<(Arc<egui::Galley>, Pos2)>,
@@ -1656,7 +1657,7 @@ pub(crate) mod tests {
                     into.rules.push((a.y, a.x.max(b.x)));
                 }
                 egui::Shape::Rect(rect) => {
-                    if rect.rect.size() == vec2(16.0, 16.0) {
+                    if rect.rect.size() == Vec2::splat(crate::songbooks::TICK) {
                         into.boxes.push(rect.rect);
                     }
                     if rect.rect.height() == 30.0 && rect.fill != egui::Color32::TRANSPARENT {

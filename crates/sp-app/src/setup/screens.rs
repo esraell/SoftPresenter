@@ -9,7 +9,7 @@ use crate::home::HomeState;
 use crate::i18n::{t, tf};
 use crate::quick_help::Hint;
 use crate::screens::{Kind, Output, Screen};
-use crate::studio::{CARD, HOVER, READY, SELECTED, TEXT, TEXT_DIM, TEXT_FAINT, semibold};
+use crate::studio::{CARD, READY, TEXT, TEXT_DIM, TEXT_FAINT, semibold};
 
 /// Words under the title, wrapped.
 fn say(ui: &mut egui::Ui, text: &str) {
@@ -22,24 +22,11 @@ fn choice(ui: &mut egui::Ui, chosen: bool, label: &str, detail: &str, hint: &str
     let width = ui.available_width();
     let (place, response) = ui.allocate_exact_size(vec2(width, 40.0), Sense::click());
     let response = response.hint(hint);
-    let fill = if chosen {
-        SELECTED
-    } else if response.hovered() {
-        HOVER
-    } else {
-        CARD
-    };
-    ui.painter().rect_filled(place, 9.0, fill);
-    let mark = if chosen { "\u{25c9}" } else { "\u{25cb}" };
-    let ink = if chosen { READY } else { TEXT_FAINT };
-    ui.painter().text(
-        place.left_center() + vec2(16.0, 0.0),
-        Align2::LEFT_CENTER,
-        mark,
-        egui::FontId::proportional(14.0),
-        ink,
-    );
-    ui.painter().text(place.left_center() + vec2(40.0, -7.0), Align2::LEFT_CENTER, label, semibold(13.0), TEXT);
+    super::choice_ground(ui.painter(), place, CARD, chosen, response.hovered());
+    super::one_mark(ui.painter(), place.left_center() + vec2(20.0, 0.0), chosen);
+    // With nothing under it, the name is in the middle.
+    let name_at = if detail.is_empty() { 0.0 } else { -7.0 };
+    ui.painter().text(place.left_center() + vec2(40.0, name_at), Align2::LEFT_CENTER, label, semibold(13.0), TEXT);
     ui.painter().text(
         place.left_center() + vec2(40.0, 9.0),
         Align2::LEFT_CENTER,

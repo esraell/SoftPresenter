@@ -9,12 +9,12 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use egui::{Align2, Color32, Sense, Stroke, vec2};
+use egui::{Align2, Sense, Stroke, vec2};
 
 use crate::catalog::{self, Songbook};
 use crate::i18n::{t, tf, tn};
 use crate::quick_help::Hint;
-use crate::studio::{CARD, CARE, HOVER, READY, SELECTED, TEXT, TEXT_DIM, TEXT_FAINT, semibold};
+use crate::studio::{CARD, CARE, TEXT, TEXT_DIM, TEXT_FAINT, semibold};
 
 /// What the windows know of the songbooks, kept up to date by the app.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -365,16 +365,10 @@ pub(crate) fn tick_card(
     let (place, response) =
         ui.allocate_exact_size(vec2(width, 40.0), if can { Sense::click() } else { Sense::hover() });
     let response = response.hint(t("quickhelp.setup.songbook", "Download this songbook once the setup is done."));
-    let fill = if ticked && !here {
-        SELECTED
-    } else if can && response.hovered() {
-        HOVER
-    } else {
-        // A shade darker than the card the list sits on.
-        crate::studio::PANEL
-    };
-    ui.painter().rect_filled(place, 9.0, fill);
-    let tick = egui::Rect::from_center_size(place.left_center() + vec2(20.0, 0.0), vec2(16.0, 16.0));
+    // A shade darker than the card the list sits on.
+    let ground = crate::studio::PANEL;
+    crate::setup::choice_ground(ui.painter(), place, ground, ticked && !here, can && response.hovered());
+    let tick = egui::Rect::from_center_size(place.left_center() + vec2(20.0, 0.0), vec2(TICK, TICK));
     paint_tick_box(ui.painter(), tick, ticked, here, can);
     let (name_at, detail_at) = if detail.is_empty() { (0.0, 0.0) } else { (-7.0, 9.0) };
     // In one line each, cut short with "…" where the card is narrower than the words.
@@ -392,15 +386,18 @@ pub(crate) fn tick_card(
     response
 }
 
-/// A tick box, 16 square in `tick`: ticked, a tick on green (on grey when `fixed`, a tick that
-/// can't be taken away); not, an outline, fainter when it can't be ticked (`can`).
+/// How wide and how high a tick box is.
+pub(crate) const TICK: f32 = crate::setup::MARK;
+
+/// A tick box in `tick`, [`TICK`] square: ticked, a dark tick on white (on grey when `fixed`, a
+/// tick that can't be taken away); not, an outline, fainter when it can't be ticked (`can`).
 pub(crate) fn paint_tick_box(painter: &egui::Painter, tick: egui::Rect, ticked: bool, fixed: bool, can: bool) {
     if ticked {
-        painter.rect_filled(tick, 4.0, if fixed { TEXT_FAINT } else { READY });
-        painter.text(tick.center(), Align2::CENTER_CENTER, "\u{2713}", semibold(12.0), Color32::BLACK);
+        painter.rect_filled(tick, 5.0, if fixed { TEXT_FAINT } else { TEXT });
+        crate::setup::tick(painter, tick.center(), 4.0, Stroke::new(1.6, crate::studio::PANEL));
     } else {
         let ink = if can { TEXT_DIM } else { TEXT_FAINT };
-        painter.rect_stroke(tick, 4.0, Stroke::new(1.2, ink), egui::StrokeKind::Inside);
+        painter.rect_stroke(tick, 5.0, Stroke::new(1.5, ink), egui::StrokeKind::Inside);
     }
 }
 

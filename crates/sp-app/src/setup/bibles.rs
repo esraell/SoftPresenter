@@ -16,7 +16,7 @@ use crate::bible::{ReadFrom, Shelf};
 use crate::home::{BiblePage, HomeState};
 use crate::i18n::{t, tf};
 use crate::quick_help::Hint;
-use crate::studio::{CARD, Flat, HOVER, LINE, SELECTED, TEXT, TEXT_DIM, TEXT_FAINT, semibold};
+use crate::studio::{CARD, Flat, LINE, TEXT, TEXT_DIM, TEXT_FAINT, semibold};
 
 /// A Bible the step lists.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -664,7 +664,7 @@ pub(super) fn fold_key(ui: &mut egui::Ui, salt: &str, title: &str, open: bool) -
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// A Bible's row: its name, its language and where it is, Recommended in green on the
+/// A Bible's row: its name, its language and where it is, with Recommended after them on the
 /// recommended ones, and its keys (On top and Below with two languages, a round mark for the
 /// one translation with one).
 fn row(ui: &mut egui::Ui, choice: &mut Choice, bible: &Entry, two: bool, recommended: bool) {
@@ -677,39 +677,24 @@ fn row(ui: &mut egui::Ui, choice: &mut Choice, bible: &Entry, two: bool, recomme
         ui.interact(place, id.with("row"), Sense::click()).hint(t("quickhelp.setup.bible", "Use this Bible."))
     });
     let hovered = whole.as_ref().is_some_and(egui::Response::hovered);
-    ui.painter().rect_filled(place, 9.0, if hovered { HOVER } else { CARD });
-    if chosen {
-        ui.painter().rect_stroke(place, 9.0, Stroke::new(1.0, SELECTED), egui::StrokeKind::Inside);
-    }
+    super::choice_ground(ui.painter(), place, CARD, chosen, hovered);
     let font = FontId::proportional(12.0);
     let labels = [t("setup.bibles.top", "On top"), t("setup.bibles.below", "Below")];
     let key = (crate::studio::flat_button_width(ui, &labels, &font, 10.0)).ceil();
     let keys = if two { key * 2.0 + 2.0 } else { 0.0 };
-    let text_left = place.min.x + if two { 12.0 } else { 38.0 };
+    let text_left = place.min.x + if two { 12.0 } else { 40.0 };
     let room = place.max.x - 12.0 - keys - 10.0 - text_left;
     if !two {
-        let centre = pos2(place.min.x + 20.0, place.center().y);
-        ui.painter().circle_stroke(centre, 7.5, Stroke::new(1.5, if chosen { TEXT } else { TEXT_FAINT }));
-        if chosen {
-            ui.painter().circle_filled(centre, 4.0, TEXT);
-        }
+        super::one_mark(ui.painter(), place.left_center() + vec2(20.0, 0.0), chosen);
     }
     let name = crate::home::settings::parts::one_line(ui, &bible.name, semibold(13.0), TEXT, room);
     ui.painter().galley(pos2(text_left, place.min.y + 7.0), name, TEXT);
-    let words = row_words(bible);
-    let under = ui.painter().layout_no_wrap(words, FontId::proportional(11.5), TEXT_DIM);
-    let under_at = pos2(text_left, place.min.y + 26.0);
-    let under_width = under.size().x;
-    ui.painter().galley(under_at, under, TEXT_DIM);
+    let mut words = row_words(bible);
     if recommended {
-        ui.painter().text(
-            under_at + vec2(under_width, 0.0),
-            Align2::LEFT_TOP,
-            format!(" \u{b7} {}", super::recommended_words()),
-            FontId::proportional(11.5),
-            super::OK,
-        );
+        words = super::recommended_detail(&words);
     }
+    let under = crate::home::settings::parts::one_line(ui, &words, FontId::proportional(11.0), TEXT_DIM, room);
+    ui.painter().galley(pos2(text_left, place.min.y + 26.0), under, TEXT_DIM);
     if two {
         let right = place.max.x - 12.0;
         let top = Rect::from_min_size(pos2(right - keys, place.center().y - 13.0), vec2(key, 26.0));

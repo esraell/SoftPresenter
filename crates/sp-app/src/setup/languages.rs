@@ -3,13 +3,13 @@
 //! (`HomeState::church_languages`) once the step is passed with Continue, so the Free Songbooks
 //! and Bibles windows list those languages first afterwards.
 
-use egui::{Color32, FontId, Sense, Stroke, pos2, vec2};
+use egui::{Color32, FontId, Rect, Sense, Vec2, pos2, vec2};
 
 use super::{LANGUAGES, Setup, language_own_name};
 use crate::home::HomeState;
 use crate::i18n::{t, tf, tn};
 use crate::quick_help::Hint;
-use crate::studio::{CARD, HOVER, TEXT, TEXT_DIM, TEXT_FAINT, semibold};
+use crate::studio::{CARD, TEXT, TEXT_DIM, semibold};
 
 /// The languages the step starts with: the church's as they were answered before (`kept`);
 /// else, opened again, those of the Bibles the Bible page shows (`standing`, top first); else
@@ -162,18 +162,15 @@ pub fn step(ui: &mut egui::Ui, setup: &mut Setup, again: bool) {
     });
 }
 
-/// A language's card: its name in itself, one line under it, and a tick at its corner; chosen,
-/// it carries the ink ring.
+/// A language's card: its name in itself, one line under it, and a tick box at its right, in the
+/// middle of its height.
 fn language_card(ui: &mut egui::Ui, size: egui::Vec2, code: &str, chosen: bool) -> egui::Response {
     let (place, response) = ui.allocate_exact_size(size, Sense::click());
     let response = response.hint(t(
         "quickhelp.setup.language",
         "Choose this language if your church shows it; its free songbooks and Bible are then recommended.",
     ));
-    ui.painter().rect_filled(place, 9.0, if response.hovered() { HOVER } else { CARD });
-    if chosen {
-        ui.painter().rect_stroke(place, 9.0, Stroke::new(2.0, TEXT), egui::StrokeKind::Inside);
-    }
+    super::choice_ground(ui.painter(), place, CARD, chosen, response.hovered());
     let name = language_own_name(code);
     ui.painter().text(place.min + vec2(16.0, 16.0), egui::Align2::LEFT_TOP, name, semibold(21.0), TEXT);
     ui.painter().text(
@@ -183,13 +180,8 @@ fn language_card(ui: &mut egui::Ui, size: egui::Vec2, code: &str, chosen: bool) 
         FontId::proportional(12.0),
         TEXT_DIM,
     );
-    let centre = pos2(place.max.x - 24.0, place.min.y + 24.0);
-    if chosen {
-        ui.painter().circle_filled(centre, 10.0, TEXT);
-        super::tick(ui.painter(), centre, 4.0, Stroke::new(1.6, crate::studio::PANEL));
-    } else {
-        ui.painter().circle_stroke(centre, 9.25, Stroke::new(1.5, TEXT_FAINT));
-    }
+    let mark = Rect::from_center_size(pos2(place.max.x - 24.0, place.center().y), Vec2::splat(super::MARK));
+    crate::songbooks::paint_tick_box(ui.painter(), mark, chosen, false, true);
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
