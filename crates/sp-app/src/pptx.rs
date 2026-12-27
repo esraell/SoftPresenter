@@ -315,12 +315,16 @@ fn children<'a, 'b>(node: Node<'a, 'b>, name: &'static str) -> impl Iterator<Ite
     node.children().filter(move |c| is(*c, name))
 }
 
+/// The largest number taken: far past any slide's (the widest is some 50 million EMU). A larger
+/// one could be none by the time it is on the slide, and the file saved with it be refused.
+const LARGEST_NUMBER: f64 = 1e12;
+
 /// A number. A "strict" file writes a share as "50%" and may write a length with its unit.
 fn num(node: Node, name: &str) -> Option<f64> {
     let value = node.attribute(name)?.trim();
-    // ("NaN" and "inf" are read as numbers too, and nothing can be placed or saved by them.)
+    // ("NaN" and "inf" are read as numbers too, and are not within this.)
     if let Ok(number) = value.parse::<f64>() {
-        return Some(number).filter(|number| number.is_finite());
+        return Some(number).filter(|number| number.abs() <= LARGEST_NUMBER);
     }
     let units = [
         ("%", 1_000.0),
@@ -332,7 +336,7 @@ fn num(node: Node, name: &str) -> Option<f64> {
         ("pi", 12.0 * EMU_PER_POINT),
     ];
     let read = units.iter().find_map(|(unit, size)| Some(value.strip_suffix(unit)?.parse::<f64>().ok()? * size));
-    read.filter(|number| number.is_finite())
+    read.filter(|number| number.abs() <= LARGEST_NUMBER)
 }
 
 fn flag(node: Node, name: &str) -> Option<bool> {
@@ -675,6 +679,15 @@ fn repeat(
     let own = [picture.width(), picture.height()];
     let less = |side: usize| own[side].min((tile[side].ceil().min(1e9) as u32).max(own[side].div_ceil(1_000)));
     let whole = [less(0), less(1)];
+    // Each colour is weighed by how solid it is, or the hidden black of clear dots would show.
+    let mut picture = picture;
+    let clear = picture.pixels().any(|dot| dot[3] < 255);
+    if clear {
+        for dot in picture.pixels_mut() {
+            let solid = u16::from(dot[3]);
+            dot.0 = std::array::from_fn(|at| if at == 3 { dot[3] } else { (u16::from(dot[at]) * solid / 255) as u8 });
+        }
+    }
     let one = if whole == own { picture } else { image::imageops::thumbnail(&picture, whole[0], whole[1]) };
     // The two dots each place lies between, and how far it is to the second.
     let along = |at: u32, side: usize| {
@@ -690,11 +703,14 @@ fn repeat(
     image::RgbaImage::from_fn(wide, high, |x, y| {
         let ((left, right, over), (top, bottom, down)) = (columns[x as usize], rows[y as usize]);
         let four = [(left, top), (right, top), (left, bottom), (right, bottom)].map(|(x, y)| one.get_pixel(x, y).0);
-        image::Rgba(std::array::from_fn(|part| {
+        let mixed: [f32; 4] = std::array::from_fn(|part| {
             let [a, b, c, d] = four.map(|dot| f32::from(dot[part]));
             let (above, below) = (a + (b - a) * over, c + (d - c) * over);
-            (above + (below - above) * down).round() as u8
-        }))
+            above + (below - above) * down
+        });
+        let whole = if clear && mixed[3] > 0.0 { 255.0 / mixed[3] } else { 1.0 };
+        let [r, g, b, solid] = mixed;
+        image::Rgba([r * whole, g * whole, b * whole, solid].map(|part| part.round() as u8))
     })
 }
 
@@ -1550,8 +1566,8 @@ impl<'a, 'p> SlideCx<'a, 'p> {
     /// Puts an object on the slide.
     fn put(&mut self, object: Object) {
         // (A place that is no number would be saved as nothing, and the whole file refused for it
-        // at the next start.)
-        if object.frame.is_some_and(|f| ![f.x, f.y, f.w, f.h].iter().all(|side| side.is_finite())) {
+        // at the next start. One so far away would be none once its group turns it.)
+        if object.frame.is_some_and(|f| ![f.x, f.y, f.w, f.h].iter().all(|side| side.abs() <= 1e9)) {
             self.leaning.remove(&self.objects.len());
             self.flag(&could_not_come_in("something"));
             return;
@@ -2019,6 +2035,12 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         if shape.descendants().any(|n| matches!(n.tag_name().name(), "videoFile" | "audioFile" | "wavAudioFile")) {
             self.flag(t("notices.pptx.media_left_out", "embedded sound or video didn't come in"));
         }
+        // A picture's box with nothing in it, which shows nothing.
+        if let Some(blip) = fill.and_then(|f| child(f, "blip"))
+            && !blip.descendants().any(|n| r_attr(n, "embed").or_else(|| r_attr(n, "link")).is_some())
+        {
+            return;
+        }
         let name = name_of(shape);
         let Some(mut object) = path.and_then(|p| self.picture_object(&name, rect, &p, how)) else {
             self.flag(t("notices.pptx.picture_unread", "a picture couldn't be read"));
@@ -2175,7 +2197,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         };
         let further = said("rot")
             .and_then(|v| v.trim().parse::<f64>().ok())
-            .filter(|v| v.is_finite())
+            .filter(|v| v.abs() <= LARGEST_NUMBER)
             .map_or(0.0, |v| (v / 60_000.0) as f32);
         let leaning = words_turn + further + side;
         let words_turn = (rotation + leaning + if flip_v { 180.0 } else { 0.0 }) % 360.0;
@@ -2527,7 +2549,7 @@ fn read_slides(reader: &Reader, most: usize, save: &mut Save<'_>) -> Option<Read
     let size = presentation.descendants().find(|n| is(*n, "sldSz"));
     let (cx, cy) = size
         .and_then(|s| Some((num(s, "cx")?, num(s, "cy")?)))
-        .filter(|(w, h)| *w > 0.0 && *h > 0.0)
+        .filter(|(w, h)| *w >= 1.0 && *h >= 1.0)
         .unwrap_or((9_144_000.0, 6_858_000.0));
     let geometry = Geometry::new(cx, cy);
     let default_style = presentation.descendants().find(|n| is(*n, "defaultTextStyle"));
@@ -3681,7 +3703,7 @@ pub(crate) mod tests {
         // Far smaller than it is: the mean of its dots, not one of them.
         let fine = image::RgbaImage::from_fn(200, 200, |x, _| image::Rgba([(x % 2) as u8 * 255; 4]));
         let drawn = repeat(fine, [8, 8], [4.0, 4.0], [0.0, 0.0], [false, false]);
-        assert!(drawn.pixels().all(|dot| (120..=135).contains(&dot[0])), "{:?}", drawn.get_pixel(3, 3));
+        assert!(drawn.pixels().all(|dot| (120..=135).contains(&dot[3])), "{:?}", drawn.get_pixel(3, 3));
     }
 
     #[test]
@@ -3709,11 +3731,69 @@ pub(crate) mod tests {
 
     #[test]
     fn a_shape_too_far_away_for_a_slide_is_left_out_and_named() {
-        let place = xfrm(0, 0, 1000000, 1000000).replace("x=\"0\"", "x=\"1e300\"");
-        let shape = text_shape("T", "", &place, "<a:p><a:r><a:t>Far</a:t></a:r></a:p>");
+        // By the size its group is made larger: each number is one a file may have.
+        let place = xfrm(0, 0, 1000000, 1000000).replace("x=\"0\"", "x=\"1e11\"");
+        let shape = group("", "", &text_shape("T", "", &place, "<a:p><a:r><a:t>Far</a:t></a:r></a:p>"))
+            .replace("<a:chExt cx=\"2000000\"", "<a:chExt cx=\"1\"");
         let read = read(&one_slide(&shape), "F.pptx", 300, &mut numbered_saver(), &on).unwrap();
         assert_eq!(read.slides[0].objects.len(), 1);
         assert_eq!(read.check[0].1, ["something couldn't come in", "some words couldn't come in"]);
+    }
+
+    #[test]
+    fn a_pictures_box_with_no_picture_in_it_is_no_loss_and_one_with_a_drawing_is() {
+        let of = |blip: &str| {
+            let picture = format!(
+                "<p:pic><p:nvPicPr><p:cNvPr id=\"7\" name=\"P\"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill>{blip}</p:blipFill><p:spPr>{}</p:spPr></p:pic>",
+                xfrm(0, 0, 1000000, 1000000)
+            );
+            check_of(&one_slide(&picture))
+        };
+        let unread = ["a picture couldn't be read"];
+        assert_eq!(of("<a:blip/>"), Vec::<String>::new());
+        assert_eq!(of("<a:blip r:embed=\"rId9\"/>"), unread);
+        assert_eq!(of("<a:blip r:link=\"rId9\"/>"), unread);
+        let drawing =
+            "<a:blip><a:extLst><a:ext><v:svgBlip xmlns:v=\"v\" r:embed=\"rId9\"/></a:ext></a:extLst></a:blip>";
+        assert_eq!(of(drawing), unread);
+    }
+
+    #[test]
+    fn a_slide_of_numbers_past_all_reason_can_be_saved_and_read_again() {
+        let words = "<a:p><a:r><a:t>Words</a:t></a:r></a:p>";
+        let red = "<a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill>";
+        let place = xfrm(0, 0, 2000000, 800000);
+        let turned = place.replace("<a:xfrm>", "<a:xfrm rot=\"1e300\">");
+        let form = "<a:prstGeom prst=\"rect\"/>";
+        let sweep = "<a:gradFill><a:gsLst><a:gs pos=\"0\"><a:srgbClr val=\"FF0000\"/></a:gs><a:gs pos=\"100000\"><a:srgbClr val=\"0000FF\"/></a:gs></a:gsLst><a:lin ang=\"1e300\"/></a:gradFill>";
+        let far = xfrm(0, 0, 2000000, 800000).replace("x=\"0\"", "x=\"1e41\"").replace("cx=\"2000000\"", "cx=\"1e41\"");
+        let shapes = [
+            text_shape("A", "", &format!("{turned}{form}{red}"), words),
+            text_shape("B", "", &format!("{place}{form}{red}<a:ln w=\"1e300\">{red}</a:ln>"), words),
+            text_shape("C", "", &format!("{place}{form}{sweep}"), words),
+            text_shape("D", "", &place, words)
+                .replace("<a:bodyPr/>", "<a:bodyPr rot=\"1e300\" lIns=\"1e300\" tIns=\"-1e300\"/>"),
+            text_shape("E", "", &place, &words.replace("<a:r>", "<a:r><a:rPr sz=\"1e300\" spc=\"1e300\"/>")),
+            group(" rot=\"5400000\" flipH=\"1\"", "", &text_shape("F", "", &format!("{far}{form}{red}"), "<a:p/>")),
+            group(" rot=\"1e300\"", "", &text_shape("G", "", &format!("{place}{form}{red}"), "<a:p/>")),
+        ];
+        let read = read(&one_slide(&shapes.concat()), "N.pptx", 300, &mut numbered_saver(), &on).unwrap();
+        assert!(read.slides[0].objects.len() > 6, "{:?}", read.slides[0].objects);
+        for object in &read.slides[0].objects {
+            let saved = serde_json::to_string(object).unwrap();
+            let again = serde_json::from_str::<Object>(&saved);
+            assert!(again.is_ok_and(|again| again == *object), "{saved}");
+        }
+    }
+
+    #[test]
+    fn the_edge_of_a_clear_picture_that_is_repeated_does_not_darken() {
+        // White where it is solid; black, but clear, beside it.
+        let logo = image::RgbaImage::from_fn(4, 1, |x, _| image::Rgba(if x < 2 { [255; 4] } else { [0; 4] }));
+        let drawn = repeat(logo, [40, 4], [40.0, 4.0], [0.0, 0.0], [false, false]);
+        let seen: Vec<_> = drawn.pixels().filter(|dot| dot[3] > 0).collect();
+        assert!(seen.len() < 160 && seen.iter().any(|dot| dot[3] < 255));
+        assert!(seen.iter().all(|dot| dot[0] >= 250), "{seen:?}");
     }
 
     #[test]
