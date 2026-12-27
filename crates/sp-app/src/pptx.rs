@@ -558,10 +558,6 @@ impl Colours<'_> {
                     let (h, s) = if is(change, "hueOff") { ((h + turn).rem_euclid(1.0), s) } else { (h, s + v) };
                     colour = from_hsl(h, s.clamp(0.0, 1.0), l, colour.a);
                 }
-                "satMod" => {
-                    let (h, s, l) = to_hsl(colour);
-                    colour = from_hsl(h, (s * v).clamp(0.0, 1.0), l, colour.a);
-                }
                 "alpha" => colour.a = (v.clamp(0.0, 1.0) * 255.0).round() as u8,
                 // Towards white, or black, as light adds up: not as the numbers of a colour do.
                 "tint" => {
@@ -909,7 +905,9 @@ impl Level {
     fn follow(&mut self, table: &Level) {
         self.bold = table.bold.or(self.bold);
         self.italic = table.italic.or(self.italic);
-        self.colour = table.colour.or(self.colour);
+        if table.colour.is_some() {
+            (self.colour, self.gradient) = (table.colour, None);
+        }
         self.font = table.font.clone().or(self.font.take());
     }
 
@@ -995,9 +993,8 @@ impl Level {
 }
 
 /// The settings for paragraphs at a level (0 is the first), from containers of `lvlNpPr`
-/// elements (a list style, a master's title or body style), the first the weakest.
-fn level_from(containers: &[Node], level: usize, colours: &Colours, theme: &Theme) -> Level {
-    let mut found = Level::default();
+/// elements (a list style, a master's title or body style), the first the weakest, on top of `found`.
+fn level_from(mut found: Level, containers: &[Node], level: usize, colours: &Colours, theme: &Theme) -> Level {
     let name = format!("lvl{}pPr", level + 1);
     for container in containers {
         if let Some(at) = container.children().take(MOST_LEVELS).find(|node| is(*node, &name)) {
@@ -2596,9 +2593,8 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         let colours = Colours { theme, map: &self.map, placeholder: None };
         let reference = child(chain[0], "style").filter(|_| key.is_none()).and_then(|s| child(s, "fontRef"));
         let font_ref = reference.and_then(|r| colours.inside(r));
-        // Which of the theme's two typefaces, where the shape's own list names none.
-        let own_face = child(body, "lstStyle").is_some_and(|list| list.descendants().any(|n| is(n, "latin")));
-        let face_ref = match reference.filter(|_| !own_face).and_then(|r| r.attribute("idx")) {
+        // Which of the theme's two typefaces.
+        let face_ref = match reference.and_then(|r| r.attribute("idx")) {
             Some("major") => Some(&theme.major),
             Some("minor") => Some(&theme.minor),
             _ => None,
@@ -2621,13 +2617,19 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         for paragraph in children(body, "p") {
             let properties = child(paragraph, "pPr");
             let at = properties.and_then(|p| num(p, "lvl")).unwrap_or(0.0).clamp(0.0, 8.0) as usize;
-            let mut level = levels[at].get_or_insert_with(|| level_from(&containers, at, &colours, theme)).clone();
-            if font_ref.is_some() {
-                (level.colour, level.gradient) = (font_ref, None);
-            }
-            if let Some(face) = face_ref {
-                level.font = Some(face.clone());
-            }
+            let found = levels[at].get_or_insert_with(|| {
+                // What the shape's style names goes over the deck's own, and under the shape's list.
+                let (deck, own) = containers.split_at(parts.default_style.iter().count());
+                let mut level = level_from(Level::default(), deck, at, &colours, theme);
+                if font_ref.is_some() {
+                    (level.colour, level.gradient) = (font_ref, None);
+                }
+                if let Some(face) = face_ref {
+                    level.font = Some(face.clone());
+                }
+                level_from(level, own, at, &colours, theme)
+            });
+            let mut level = found.clone();
             if let Some(table) = &self.cell_look {
                 level.follow(table);
             }
@@ -4454,20 +4456,22 @@ pub(crate) mod tests {
         let look = format!("{}<a:prstGeom prst=\"rect\"/>{RED_FILL}{cast}", xfrm(0, 0, 1000000, 500000));
         let too_far = group("", "", &text_shape("Far", "", &look, "<a:p/>").replace("x=\"0\"", "x=\"1e11\""))
             .replace("<a:chExt cx=\"2000000\"", "<a:chExt cx=\"1\"");
+        let turning = text_shape("Turning", "", &look.replace(" rotWithShape=\"0\"", ""), "<a:p/>");
         let plain = text_shape("Plain", "", &look, "<a:p/>");
         let down = text_shape("Down", "", &look, "<a:p><a:r><a:t>Down</a:t></a:r></a:p>");
         let down = down.replace("name=\"Down\"/><p:cNvSpPr/>", "name=\"Down\"/><p:cNvSpPr txBox=\"1\"/>");
         let down = down.replace("<a:bodyPr/>", "<a:bodyPr vert=\"vert\"/>");
         assert!(down.contains("txBox") && down.contains("vert="));
         let read = read(
-            &one_slide(&group(" flipH=\"1\"", "", &(too_far + &plain + &down))),
+            &one_slide(&group(" flipH=\"1\"", "", &(too_far + &turning + &plain + &down))),
             "G.pptx",
             300,
             &mut numbered_saver(),
             &on,
         )
         .unwrap();
-        let [_, plain, down] = &read.slides[0].objects[..] else { panic!("{:?}", read.slides[0].objects) };
+        let [_, turning, plain, down] = &read.slides[0].objects[..] else { panic!("{:?}", read.slides[0].objects) };
+        assert_eq!(turning.shadow.unwrap().angle, 315.0, "the mark of the one left out is gone with it");
         assert_eq!((plain.flip_h, plain.shadow.unwrap().angle), (true, 225.0));
         assert_eq!((down.rotation, down.shadow.unwrap().angle), (90.0, 45.0));
     }
@@ -4485,6 +4489,18 @@ pub(crate) mod tests {
         let own =
             "<a:lstStyle><a:lvl1pPr><a:defRPr><a:latin typeface=\"Courier\"/></a:defRPr></a:lvl1pPr></a:lstStyle>";
         assert_eq!(face("major", own).as_deref(), Some("Courier"));
+        let second = own.replace("lvl1pPr", "lvl2pPr");
+        assert_eq!(face("major", &second).as_deref(), Some("Georgia"), "only its second level names one");
+        // The same with the colour.
+        let own = "<a:lstStyle><a:lvl1pPr><a:defRPr><a:solidFill><a:srgbClr val=\"00FF00\"/></a:solidFill></a:defRPr></a:lvl1pPr></a:lstStyle>";
+        let colour = |own: &str| {
+            let shape = text_shape("T", "", &xfrm(0, 0, 4000000, 800000), "<a:p><a:r><a:t>Glory</a:t></a:r></a:p>");
+            let style = "<p:style><a:fontRef idx=\"minor\"><a:srgbClr val=\"0000FF\"/></a:fontRef></p:style><p:txBody>";
+            let shape = shape.replace("<p:txBody>", style).replace("<a:bodyPr/>", &format!("<a:bodyPr/>{own}"));
+            let read = read(&one_slide(&shape), "F.pptx", 300, &mut numbered_saver(), &on).unwrap();
+            text_of(&read.slides[0].objects[1]).1.fill.unwrap()
+        };
+        assert_eq!([colour("").b, colour(own).g, colour(own).b], [255, 255, 0]);
     }
 
     #[test]

@@ -42,7 +42,7 @@ fn read_deck(deck: &[u8]) -> (Slide, Vec<String>) {
     (read.slides.remove(0), check)
 }
 
-fn at<'a>(slide: &'a Slide, row: usize, column: usize) -> &'a Object {
+fn at(slide: &Slide, row: usize, column: usize) -> &Object {
     let name = format!("Prices, row {row}, column {column}");
     slide.objects.iter().find(|object| object.name == name).unwrap_or_else(|| panic!("no {name}"))
 }
@@ -479,7 +479,9 @@ fn a_theme_line_that_says_no_width_keeps_its_place_and_none_is_endless() {
         let written = format!("<theme><lnStyleLst>{lines}</lnStyleLst></theme>");
         read_theme(&parse(&written).unwrap()).lines
     };
-    assert_eq!(theme("<ln/><ln w=\"25400\"/><ln w=\"1e60\"/><ln w=\"-5\"/>"), [9_525.0, 25_400.0, 1e8, 0.0]);
+    assert_eq!(theme("<ln/><ln w=\"25400\"/><ln w=\"1e11\"/><ln w=\"-5\"/>"), [9_525.0, 25_400.0, 1e8, 0.0]);
+    // Past all numbers it says no width.
+    assert_eq!(theme("<ln w=\"1e60\"/><ln w=\"25400\"/>"), [9_525.0, 25_400.0]);
 }
 
 #[test]
@@ -701,6 +703,22 @@ fn a_long_id_in_a_style_is_not_kept_for_each_cell() {
     let deck = with_styles(&table, &own);
     let (slide, check) = read_deck(&deck);
     assert_eq!((slide.objects.len(), check), (1, vec!["a picture couldn't be read".to_owned()]));
+}
+
+#[test]
+fn a_picture_with_an_endless_path_is_not_kept_for_each_cell() {
+    let pictured = |long: usize| {
+        let path = format!("media/{}.png", "a".repeat(long));
+        let own = "<a:tcPr><a:blipFill><a:blip r:embed=\"rId7\"/></a:blipFill></a:tcPr>";
+        let mut parts = unzip_all(&one_slide(&table("", "", 1, &[cell("", own, "A")])));
+        let link = format!("<Relationship Id=\"rId7\" Type=\"{REL}/image\" Target=\"../{path}\"/></Relationships>");
+        let links = parts.iter_mut().find(|(name, _)| name == "ppt/slides/_rels/slide1.xml.rels").unwrap();
+        links.1 = String::from_utf8(links.1.clone()).unwrap().replace("</Relationships>", &link).into_bytes();
+        parts.push((format!("ppt/{path}"), picture_bytes()));
+        read_deck(&zipped(&parts)).1
+    };
+    assert!(pictured(10).is_empty(), "{:?}", pictured(10));
+    assert_eq!(pictured(2_000), ["a picture couldn't be read"]);
 }
 
 #[test]

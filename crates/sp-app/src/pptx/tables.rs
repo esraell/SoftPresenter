@@ -68,6 +68,9 @@ struct Line {
 /// A line that is drawn: its width in EMU, and its colour.
 type Drawn = (f64, Rgba);
 
+/// Such a line with where it starts and ends.
+type Placed = ((f32, f32), (f32, f32), Drawn);
+
 impl Line {
     fn read(ln: Node, colours: &Colours) -> Line {
         let colour = read_fill(ln, colours).map(|fill| match fill {
@@ -417,11 +420,15 @@ fn empty_height(cell: Node) -> f64 {
     sizes.filter(|size| size.is_finite()).map(|size| size.clamp(0.0, 4_000.0) * SINGLE).sum()
 }
 
+/// The longest path of a picture in a table: each cell and style may hold its own copy.
+const LONGEST_PICTURE_PATH: usize = 1_024;
+
 /// A fill with its picture named by its path, from the links of the part it is in.
 fn with_path(fill: Fill, rels: &Rels) -> Fill {
     match fill {
         Fill::Picture(id, shown) => {
-            Fill::Picture(rels.get(&id).map(|(_, path)| path.clone()).unwrap_or_default(), shown)
+            let path = rels.get(&id).map(|(_, path)| path).filter(|path| path.len() <= LONGEST_PICTURE_PATH);
+            Fill::Picture(path.cloned().unwrap_or_default(), shown)
         }
         other => other,
     }
@@ -871,7 +878,7 @@ impl SlideCx<'_, '_> {
         self.cell_look = Some(look);
         let text = self.text(&[cell.node], None, parts, frame);
         self.cell_look = None;
-        let mut text = text?;
+        let (mut text, _) = text?;
         let properties = child(cell.node, "tcPr");
         let side = cell_side(properties.and_then(|p| p.attribute("vert")));
         if let ObjectKind::Text { style, .. } = &mut text.kind {
@@ -904,7 +911,7 @@ impl SlideCx<'_, '_> {
             let below = (row < rows).then(|| upright[row * (cols + 1) + col]).flatten();
             [above, below].into_iter().flatten().map(|(width, _)| wide(width) / 2.0).fold(0.0, f32::max)
         };
-        let mut lines: Vec<((f32, f32), (f32, f32), Drawn)> = Vec::new();
+        let mut lines: Vec<Placed> = Vec::new();
         for row in 0..=rows {
             for (run, line) in runs(flat[row * cols..(row + 1) * cols].iter().copied()) {
                 let out = if to_left { -1.0 } else { 1.0 };
