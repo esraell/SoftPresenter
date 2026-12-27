@@ -577,7 +577,7 @@ pub fn words(offer: &Offer) -> Vec<String> {
     lines
 }
 
-/// How wide the window is, edge to edge, and the room inside its frame.
+/// How wide the window is, edge to edge, and the room inside its frame, where the keys need no more.
 const WIDE: f32 = 540.0;
 const INSIDE: f32 = WIDE - 36.0;
 const FOOT_TALL: f32 = 32.0;
@@ -593,8 +593,9 @@ pub fn sheet(ui: &mut egui::Ui, offer: &mut Option<Offer>) {
     let mut answer: Option<Answer> = None;
     kit::sheet(ui.ctx(), egui::Id::unique("move to applications"), vec2(0.0, -30.0), |ui| {
         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-        ui.set_width(INSIDE);
-        let (row, _) = ui.allocate_exact_size(vec2(INSIDE, 30.0), Sense::hover());
+        let inside = INSIDE.max(foot_wide(&foot_widths(ui, &shown.state)));
+        ui.set_width(inside);
+        let (row, _) = ui.allocate_exact_size(vec2(inside, 30.0), Sense::hover());
         kit::sheet_title(ui, row.left_center(), t("install.title", "Move to Applications?"));
         ui.add_space(8.0);
         for line in words(shown) {
@@ -602,7 +603,7 @@ pub fn sheet(ui: &mut egui::Ui, offer: &mut Option<Offer>) {
             ui.add_space(10.0);
         }
         ui.add_space(6.0);
-        answer = footer(ui, &shown.state);
+        answer = footer(ui, &shown.state, inside);
     });
     if matches!(shown.state, State::Moving | State::Moved) {
         answer = None;
@@ -634,42 +635,60 @@ pub fn sheet(ui: &mut egui::Ui, offer: &mut Option<Offer>) {
     }
 }
 
+/// The words of Move, or of Try Again after a refusal.
+fn move_words(state: &State) -> &'static str {
+    if matches!(state, State::Open | State::Failed(_)) {
+        t("install.try_again", "Try Again")
+    } else {
+        t("install.move", "Move to Applications")
+    }
+}
+
+/// How wide the keys are: Don't Ask Again, Not Now, and Move or Try Again.
+fn foot_widths(ui: &egui::Ui, state: &State) -> [f32; 3] {
+    [
+        footer_key_width(ui, &[t("install.never", "Don\u{2019}t Ask Again")]),
+        footer_key_width(ui, &[t("install.not_now", "Not Now")]).max(96.0),
+        footer_key_width(ui, &[move_words(state)]).max(120.0),
+    ]
+}
+
+/// The least room the keys need side by side, Don't Ask Again standing a little apart.
+fn foot_wide(widths: &[f32; 3]) -> f32 {
+    widths.iter().sum::<f32>() + 3.0 * BETWEEN
+}
+
+/// Where the keys are in their row: Don't Ask Again on the left, the other two on the right.
+fn foot_places(row: Rect, widths: &[f32; 3]) -> [Rect; 3] {
+    let key = |left: f32, wide: f32| Rect::from_min_size(pos2(left, row.min.y), vec2(wide, FOOT_TALL));
+    let go = key(row.max.x - widths[2], widths[2]);
+    [key(row.min.x, widths[0]), key(go.min.x - BETWEEN - widths[1], widths[1]), go]
+}
+
 /// The keys: Don't Ask Again on the left; Not Now and Move (Try Again after a refusal) on the
 /// right, Move the one in colour. None while it moves.
-fn footer(ui: &mut egui::Ui, state: &State) -> Option<Answer> {
-    let (row, _) = ui.allocate_exact_size(vec2(INSIDE, FOOT_TALL), Sense::hover());
+fn footer(ui: &mut egui::Ui, state: &State, inside: f32) -> Option<Answer> {
+    let (row, _) = ui.allocate_exact_size(vec2(inside, FOOT_TALL), Sense::hover());
     if matches!(state, State::Moving | State::Moved) {
         return None;
     }
-    let again = matches!(state, State::Open | State::Failed(_));
-    let move_words =
-        if again { t("install.try_again", "Try Again") } else { t("install.move", "Move to Applications") };
-    let move_hint = if again {
+    let move_hint = if matches!(state, State::Open | State::Failed(_)) {
         t("install.try_again.hint", "Try moving SoftPresenter to the Applications folder again.")
     } else {
         t("install.move.hint", "Copy SoftPresenter into the Applications folder and open it from there.")
     };
-    let width = |words: &str| spaced(ui, &words.to_uppercase(), fixed_semibold(11.0), TEXT, 0.88).size().x + 32.0;
-    let mut right = row.max.x;
+    let [never, not_now, go] = foot_places(row, &foot_widths(ui, state));
     let mut answer = None;
-    let wide = width(move_words).max(120.0);
-    let rect = Rect::from_min_size(pos2(right - wide, row.min.y), vec2(wide, FOOT_TALL));
-    if footer_key(ui, rect, move_words, true).hint(move_hint).clicked() {
+    if footer_key(ui, go, move_words(state), true).hint(move_hint).clicked() {
         answer = Some(Answer::Move);
     }
-    right -= wide + BETWEEN;
-    let words = t("install.not_now", "Not Now");
-    let wide = width(words).max(96.0);
-    let rect = Rect::from_min_size(pos2(right - wide, row.min.y), vec2(wide, FOOT_TALL));
-    if footer_key(ui, rect, words, false)
+    if footer_key(ui, not_now, t("install.not_now", "Not Now"), false)
         .hint(t("install.not_now.hint", "Go on from here; SoftPresenter asks again when it next opens."))
         .clicked()
     {
         answer = Some(Answer::NotNow);
     }
-    let words = t("install.never", "Don\u{2019}t Ask Again");
-    let rect = Rect::from_min_size(row.min, vec2(width(words), FOOT_TALL));
-    if footer_key(ui, rect, words, false)
+    if footer_key(ui, never, t("install.never", "Don\u{2019}t Ask Again"), false)
         .hint(t("install.never.hint", "Go on from here, and don\u{2019}t offer to move SoftPresenter again."))
         .clicked()
     {
@@ -951,6 +970,32 @@ mod tests {
         assert!(!installed(&image.to_string_lossy()));
         assert!(!installed(&moved_aside.to_string_lossy()));
         assert!(!installed("/Users/a/Downloads/SoftPresenter.app/Contents/MacOS/softpresenter"));
+    }
+
+    /// The three keys stand apart in every language: in German and Russian, Don't Ask Again and
+    /// Not Now ran into each other.
+    #[test]
+    fn the_keys_of_the_offer_never_touch_in_any_language() {
+        use crate::i18n::{Language, with_language};
+        let row = |wide: f32| Rect::from_min_size(pos2(0.0, 0.0), vec2(wide, FOOT_TALL));
+        for language in [Language::English, Language::Spanish, Language::Russian, Language::Ukrainian, Language::German]
+        {
+            with_language(language, || {
+                for state in [State::Asking, State::Open] {
+                    let ctx = egui::Context::default();
+                    crate::ndi_download::testing::drawn(&ctx, Vec::new(), &mut |ui| {
+                        let widths = foot_widths(ui, &state);
+                        let inside = INSIDE.max(foot_wide(&widths));
+                        let [never, not_now, go] = foot_places(row(inside), &widths);
+                        assert!(never.min.x >= 0.0 && go.max.x <= inside + 0.5, "{language:?}: {never:?} {go:?}");
+                        assert!(not_now.min.x - never.max.x >= BETWEEN - 0.5, "{language:?}: {never:?} {not_now:?}");
+                        assert!(go.min.x - not_now.max.x >= BETWEEN - 0.5, "{language:?}: {not_now:?} {go:?}");
+                        // With its frame, inside the least window (950 points).
+                        assert!(inside + 36.0 <= 900.0, "{language:?}: {inside}");
+                    });
+                }
+            });
+        }
     }
 
     #[test]
