@@ -5316,7 +5316,7 @@ pub(crate) mod tests {
         assert!(sent.len() > 900_000 && sent.len() <= crate::room::wire::MOST_TEXT_BYTES, "{}", sent.len());
         assert!(crate::room::wire::RoomMsg::parse(&sent).is_ok());
         let song = crate::deck::presentation("Deck".to_owned(), read.slides);
-        let folder = std::env::temp_dir().join(format!("sp-most-steps-{}", sp_model::Uuid::new_v4()));
+        let folder = crate::test_folder::folder().join(format!("sp-most-steps-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let file = folder.join("Deck.json");
         std::fs::write(&file, sp_model::to_library_json(&song)).unwrap();
