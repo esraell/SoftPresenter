@@ -1307,6 +1307,56 @@ fn nothing_on_ready_is_cut_or_out_of_sight_in_the_smallest_window() {
     }
 }
 
+#[test]
+fn the_other_languages_come_on_view_when_opened_in_the_smallest_window() {
+    with_language(Language::Russian, || {
+        let ctx = egui::Context::default();
+        let env = env(System::Mac);
+        let show = Show::new(Vec::new());
+        let mut state = home("others-smallest");
+        state.church_languages = vec!["ru".to_owned()];
+        state.setup = Some(Setup::opened_at("songs"));
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1056.0, 600.0));
+        // One frame: where each text that is wholly on view stands.
+        let frame = |state: &mut HomeState, events: Vec<egui::Event>| -> Vec<(String, Rect)> {
+            let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| {
+                let mut commands = Vec::new();
+                setup_ui_in(ui.ctx(), &show, state, &mut commands, &env);
+            });
+            output.textures_delta.clear();
+            let texts = output.shapes.iter().filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => {
+                    let at = text.galley.rect.translate(text.pos.to_vec2());
+                    clipped.clip_rect.expand(1.0).contains_rect(at).then(|| (text.galley.text().to_owned(), at))
+                }
+                _ => None,
+            });
+            texts.collect()
+        };
+        frame(&mut state, Vec::new());
+        let words = frame(&mut state, Vec::new());
+        assert!(!said(&words, "Christian Hymns"), "{words:?}");
+        let title = tf("setup.songs.other_languages", "Other languages {n}", &[("n", "")]);
+        let at = place(&words, title.trim()).center();
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for event in [egui::Event::PointerMoved(at), button(true), button(false)] {
+            frame(&mut state, vec![event]);
+        }
+        // The list goes there over some frames.
+        for _ in 0..90 {
+            frame(&mut state, Vec::new());
+        }
+        let words = frame(&mut state, Vec::new());
+        assert!(said(&words, "Christian Hymns"), "{words:?}");
+    });
+}
+
 /// How many lines `wanted` takes in the smallest window.
 fn rows_smallest(ctx: &egui::Context, state: &mut HomeState, env: &Env, wanted: &str) -> usize {
     let show = Show::new(Vec::new());

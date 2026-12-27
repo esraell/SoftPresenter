@@ -919,8 +919,13 @@ pub fn setup_rows(ui: &mut egui::Ui, picked: &mut Picked, view: &mut View, churc
         picked.others_open |= others.iter().any(|book| picked.ticked.contains(&book.id));
         let n = crate::i18n::count(others.len() as u64);
         let title = tf("setup.songs.other_languages", "Other languages {n}", &[("n", &n)]);
-        if crate::setup::fold_key(ui, "setup other songbooks", &title, picked.others_open).clicked() {
+        let line = crate::setup::fold_key(ui, "setup other songbooks", &title, picked.others_open);
+        if line.clicked() {
             picked.others_open = !picked.others_open;
+            // What opened comes on view, also in a small window.
+            if picked.others_open {
+                line.scroll_to_me(Some(egui::Align::TOP));
+            }
         }
         if picked.others_open {
             ui.add_space(4.0);
