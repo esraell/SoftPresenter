@@ -5148,10 +5148,10 @@ pub(crate) mod tests {
     /// A song's line a little too long is made smaller to stay on one row. PowerPoint breaks it.
     #[test]
     fn words_that_fit_with_their_lines_broken_keep_their_size() {
-        let come = |wide: f32, high: i64| {
-            let words = "<a:p><a:r><a:rPr sz=\"3200\"/><a:t>Three things are needed here</a:t></a:r></a:p>\
-                         <a:p><a:r><a:rPr sz=\"3200\"/><a:t>Water</a:t></a:r></a:p>";
-            let shape = text_shape("Words", "", &xfrm(0, 0, (wide / 0.00021) as i64, high), words)
+        let come_as = |more: &str, wide: f32, high: i64| {
+            let words =
+                format!("<a:p><a:r><a:rPr sz=\"3200\"/><a:t>Three things are needed here</a:t></a:r></a:p>{more}");
+            let shape = text_shape("Words", "", &xfrm(0, 0, (wide / 0.00021) as i64, high), &words)
                 .replace("<a:bodyPr/>", "<a:bodyPr><a:normAutofit/></a:bodyPr>");
             let read = read(&one_slide(&shape), "K.pptx", 300, &mut numbered_saver(), &on).unwrap();
             let object = read.slides[0].objects.last().unwrap().clone();
@@ -5164,6 +5164,8 @@ pub(crate) mod tests {
             let ObjectKind::Text { style, .. } = object.kind else { panic!("words") };
             (style.scaling, size)
         };
+        let more = "<a:p><a:r><a:rPr sz=\"3200\"/><a:t>Water</a:t></a:r></a:p>";
+        let come = |wide: f32, high: i64| come_as(more, wide, high);
         // How wide the longer line is: the narrowest box in which nothing has to give.
         let one_row = (300..1900).step_by(4).map(|wide| wide as f32).find(|wide| come(*wide, 1100000).1 > 0.99);
         let line = one_row.expect("a width it fits") - 38.4;
@@ -5178,6 +5180,8 @@ pub(crate) mod tests {
         let (scaling, size) = come(line * 0.96 + 38.4, 4000000);
         assert!(scaling == Some(Scaling::TextDown) && size > 0.9, "a hair too long stays on its row: {size}");
         assert_eq!(come(line * 1.2 + 38.4, 4000000), (Some(Scaling::TextDown), 1.0), "one with room");
+        let (scaling, size) = come_as("", line * 0.8 + 38.4, 4000000);
+        assert!(scaling == Some(Scaling::TextDown) && size < 0.9, "a title stays on one row: {size}");
     }
 
     /// Where PowerPoint lets empty lines run past the box, ours would make the words smaller for them.

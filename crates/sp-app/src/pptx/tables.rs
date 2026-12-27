@@ -577,10 +577,11 @@ impl<'p> Reader<'p> {
 
     /// Words that all fit their box at their size or nearly, with a long line broken, keep it. Ours would be
     /// made smaller, to keep the line on one row as a song's is. (One but a little too long is: it may be
-    /// on one row there, in nearly the same typeface.)
+    /// on one row there, in nearly the same typeface. So is a line on its own, as a title is: breaking
+    /// it for a wider typeface looks worse than making it smaller.)
     pub(super) fn keep_the_size_of_words_that_fit(&self, object: &mut Object) {
-        let ObjectKind::Text { style, .. } = &object.kind else { return };
-        if style.scaling != Some(Scaling::TextDown) {
+        let ObjectKind::Text { text, style, .. } = &object.kind else { return };
+        if style.scaling != Some(Scaling::TextDown) || !text.trim().contains('\n') {
             return;
         }
         let one_row_costs_much = |fonts: &mut sp_render::Fonts, words: &sp_render::MeasuredWords| {
