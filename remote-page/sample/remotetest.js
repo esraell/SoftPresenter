@@ -853,7 +853,10 @@
       ok('its keys carry words and are 44 px high or more', all('#pnMore .pn-key').filter(seen).every(k => k.textContent.trim().length > 1 && k.offsetHeight >= 44));
       Object.assign(state, { message: null, stageMsg: '', propsOn: [] }); render(); await wait(60); ok(`with nothing of More on the screens its key says only More (${count()})`, count() === '');
       state.message = DOC.messages[0].id; render(); await wait(60); const k = q(`#pnMore [data-a="message:${DOC.messages[0].id}"]`); ok(`a message on the screens: the key says 1 on screen, and its row has Clear (${count()})`, count() === '1 on screen' && !!k && k.textContent.trim() === 'Clear');
-      state.message = null; state.stageMsg = 'Two minutes'; render(); await wait(60); ok('a stage message has its row with Clear', /Two minutes/.test(q('#pnMore').textContent) && seen(q('#pnMore [data-a="clear:messages"]')));
+      state.message = null; state.stageMsg = 'Two minutes'; render(); await wait(60); ok('a stage message has its row with Clear', /Two minutes/.test(q('#pnMore').textContent) && seen(q('#pnMore [data-a="stageMsg:clear"]')));
+      { DOC.messages.push({ id: 'typed1', name: 'Quick message', text: 'Nursery: a parent is needed', quick: true }); state.message = 'typed1'; render(); await wait(60); let i = REMOTE.sent.length; click('stageMsg:clear'); await wait(60); const one = sentSince(i).join(' | ');
+        state.stageMsg = 'Two minutes'; state.message = 'typed1'; render(); await wait(60); i = REMOTE.sent.length; click('messageQuick:clear'); await wait(60); const two = sentSince(i).join(' | ');
+        ok(`with a message on the stage and one on the screens, each Clear takes only its own (${one}; ${two})`, one === 'stage message clear' && /^message hide [^|]+$/.test(two)); DOC.messages = DOC.messages.filter(m => m.id !== 'typed1'); state.message = null; render(); await wait(30); }
     } finally { Object.assign(state, had); render(); }
     click('phTab:media'); await wait(80); const pick = q('.pn-mhead [data-a="menu:mediaSrc"]'), add = q('.pn-mhead [data-a="addMedia"]');
     ok('Media: the list’s name, then Change and Add, each a word', seen(pick) && seen(add) && pick.textContent.trim() === 'Change' && add.textContent.trim() === 'Add' && [pick, add].every(e => e.offsetHeight >= 44) && q('.pn-mhead b').getBoundingClientRect().left <= 16);

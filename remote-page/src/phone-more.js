@@ -1,5 +1,6 @@
 // The phone's More: the screens, the saved messages and the timers stand open, as they are what a service needs; the other parts open
 // from their rows below. What of it is on the screens says so where it stands, with its own Clear, and the key More counts it.
+// A Clear there takes only its own: `clear:messages` takes the stage's message and the screens' together.
 const phMoreUp = () => (state.message ? 1 : 0) + (state.stageMsg ? 1 : 0) + (state.propsOn || []).length;
 function phMoreCount() {
   const key = document.querySelector('.ph-nav [data-a="phTab:live"]'); if (!key) return; const n = phLinesHere() ? phMoreUp() : 0; if (key.dataset.n === String(n)) return; key.dataset.n = String(n);
@@ -16,8 +17,8 @@ function phMoreDraw() {
   if (box.dataset.sig !== sig) { box.dataset.sig = sig; put(box, html`<div class="pn-head"><span class="cap">Screens</span></div>
     ${[['audience', 'Audience'], ['stage', 'Stage']].map(([k, nm]) => html`<div class="pn-row"><span class="pn-rt"><b>${nm}</b><span class="${state[k] ? 'pn-ok' : ''}">${state[k] ? 'On' : 'Off'}</span></span><button class="pn-key" data-a="out:${k}">${state[k] ? 'Turn Off' : 'Turn On'}</button></div>`)}
     <div class="pn-head"><span class="cap">Messages</span><button data-a="phSec:Messages"><span>All messages</span>${I.next}</button></div>
-    ${typed !== null ? html`<div class="pn-row on"><span class="pn-rt"><b class="rm-content">${typed}</b><em>On screen</em></span><button class="pn-key" data-a="clear:messages">Clear</button></div>` : ''}
-    ${state.stageMsg ? html`<div class="pn-row on"><span class="pn-rt"><b class="rm-content">${typeof state.stageMsg === 'string' ? state.stageMsg : ''}</b><span>Stage</span></span><button class="pn-key" data-a="clear:messages">Clear</button></div>` : ''}
+    ${typed !== null ? html`<div class="pn-row on"><span class="pn-rt"><b class="rm-content">${typed}</b><em>On screen</em></span><button class="pn-key" data-a="messageQuick:clear">Clear</button></div>` : ''}
+    ${state.stageMsg ? html`<div class="pn-row on"><span class="pn-rt"><b class="rm-content">${typeof state.stageMsg === 'string' ? state.stageMsg : ''}</b><span>Stage</span></span><button class="pn-key" data-a="stageMsg:clear">Clear</button></div>` : ''}
     ${saved.map(m => html`<div class="pn-row ${state.message === m.id ? 'on' : ''}"><span class="pn-rt"><b class="rm-content">${m.name}</b>${state.message === m.id ? html`<em>On screen</em>` : html`<span class="rm-content">${m.text}</span>`}</span><button class="pn-key" data-a="message:${m.id}">${state.message === m.id ? 'Clear' : 'Show'}</button></div>`)}
     <button class="ph-row-key" data-a="phMsgType"><span>Type a message for the screens</span>${I.next}</button>
     <div class="pn-head"><span class="cap">Timers</span><button data-a="phSec:Timers"><span>All timers</span>${I.next}</button></div>
