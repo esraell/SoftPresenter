@@ -140,5 +140,8 @@
   "setup.ready.tips_double": "Doppelklicke auf eine Folie, um sie zu zeigen; die Leertaste zeigt die nächste, Esc blendet alles aus. Später in den Einstellungen: Fernbedienung, um die Folien vom Handy aus zu steuern.",
   "setup.bibles.failed": "Die Bibel {name} konnte nicht heruntergeladen werden, deshalb behält die Bibelseite ihre bisherigen Bibeln. Versuche es noch einmal unter Einstellungen › SoftPresenter einrichten… oder im Fenster „Bibeln“.",
   "setup.ready.bible_failed": "Nicht heruntergeladen: {names}. Die Bibelseite behält ihre bisherigen Bibeln.",
+  "setup.ready.two_languages": "{one} und {two}",
+  "setup.ready.no_bible_in": "{languages}: noch keine Bibel.",
+  "setup.ready.none_of_theirs": "{languages}: noch keine Bibel. Bis du eine wählst, erscheinen Bibelstellen auf {shown}.",
   "setup.ready.no_languages": "Noch nicht gewählt. Bis dahin werden Liederbücher und Bibeln nach der Sprache der App empfohlen."
 }

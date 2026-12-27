@@ -462,6 +462,16 @@ pub fn row_words(bible: &Entry) -> String {
     }
 }
 
+/// The church's first two languages, when Skip on a first start left the Bible page with none of
+/// them: no Bible of either is on this computer, so the page still shows what a new install's
+/// does, and nothing is on its way. Empty otherwise, also once the step was passed with a choice.
+pub fn skipped_without_theirs(setup: &Setup, state: &HomeState) -> Vec<String> {
+    let theirs = first_two(&setup.languages);
+    let here = state.bible.shelf.bibles.iter().any(|bible| theirs.contains(&code_of(&bible.language)));
+    let skipped = !setup.again() && setup.skipped.contains(&super::Step::Bibles) && !setup.bibles.passed;
+    if skipped && !here && state.bible.wanted.is_empty() { theirs } else { Vec::new() }
+}
+
 /// The languages of the Bibles the Bible page's first two rows show, top first, each once.
 pub fn languages_standing(state: &HomeState) -> Vec<String> {
     let bible = &state.bible;

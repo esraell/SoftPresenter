@@ -1307,6 +1307,23 @@ fn nothing_on_ready_is_cut_or_out_of_sight_in_the_smallest_window() {
     }
 }
 
+/// How many lines `wanted` takes in the smallest window.
+fn rows_smallest(ctx: &egui::Context, state: &mut HomeState, env: &Env, wanted: &str) -> usize {
+    let show = Show::new(Vec::new());
+    let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1056.0, 600.0));
+    let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+    let mut output = ctx.run_ui(input, |ui| {
+        let mut commands = Vec::new();
+        setup_ui_in(ui.ctx(), &show, state, &mut commands, env);
+    });
+    output.textures_delta.clear();
+    let rows = output.shapes.iter().find_map(|clipped| match &clipped.shape {
+        egui::Shape::Text(text) if text.galley.text() == wanted => Some(text.galley.rows.len()),
+        _ => None,
+    });
+    rows.unwrap_or_else(|| panic!("{wanted:?} isn't drawn"))
+}
+
 /// What the tips on Ready say, as `state` stands.
 fn tips_shown(state: &HomeState) -> String {
     let setup = state.setup.as_ref().expect("the setup is open");
@@ -1733,7 +1750,12 @@ fn skip_on_bibles_takes_the_recommended_on_this_computer_on_a_first_start_only()
             assert!(state.bible.wanted.is_empty(), "nothing is downloaded");
             state.setup.as_mut().unwrap().step = Step::Ready;
             let words = draw(&ctx, state, &env);
-            let line = ready::bibles_ready_line(state).words;
+            let theirs = bibles::skipped_without_theirs(state.setup.as_ref().unwrap(), state);
+            let line = if theirs.is_empty() {
+                ready::bibles_ready_line(state).words
+            } else {
+                ready::none_of_theirs_line(&theirs, &bibles::languages_standing(state)).words
+            };
             let shown = words.iter().find(|(text, _)| text.starts_with(&line)).map(|(text, _)| text.clone());
             shown.unwrap_or_else(|| panic!("Ready doesn't say {line:?}: {words:?}"))
         };
@@ -1762,12 +1784,12 @@ fn skip_on_bibles_takes_the_recommended_on_this_computer_on_a_first_start_only()
         assert!(bibles::recommended(&bibles::every(&state.bible.shelf, false), "uk").is_none());
         skip(&mut state, &["uk", "en"]);
         assert_eq!(rows_of(&state), (some("kjv"), None));
-        // Ukrainian alone: no Bible of it on this computer, so nothing changes or is said.
+        // Ukrainian alone: no Bible of it on this computer, so nothing changes, and Ready says so.
         let mut state = home("skip-bibles-uk");
         let rows = state.bible.rows.clone();
         let said_now = skip(&mut state, &["uk"]);
         assert_eq!(state.bible.rows, rows);
-        assert!(!said_now.contains("recommended"), "{said_now}");
+        assert_eq!(said_now, "Українська: no Bible yet. Until you choose one, passages show in Русский and English.");
         // Passed with a choice of its own first, a Skip after it changes nothing.
         let mut state = home("skip-bibles-passed");
         state.setup = Some(Setup::opened_at("bibles"));
@@ -1817,6 +1839,64 @@ fn skip_on_bibles_takes_the_recommended_on_this_computer_on_a_first_start_only()
         assert_eq!(state.bible.rows, rows);
         assert!(!said_now.contains("recommended"), "{said_now}");
     });
+}
+
+#[test]
+fn ready_ticks_the_bibles_only_of_a_church_that_has_one_in_its_language() {
+    for language in EVERY_LANGUAGE {
+        with_language(language, || {
+            for (church, has) in [
+                (vec!["uk"], false),
+                (vec!["de"], false),
+                (vec!["de", "uk"], false),
+                (vec!["en"], true),
+                (vec!["ru"], true),
+                (vec!["ru", "en"], true),
+                (vec!["uk", "en"], true),
+            ] {
+                let what = format!("{language:?} {church:?}");
+                let ctx = egui::Context::default();
+                let env = env(System::Mac);
+                let mut state = home("theirs");
+                state.church_languages = church.iter().map(|code| (*code).to_owned()).collect();
+                state.setup = Some(Setup::opened_at("bibles"));
+                assert!(press(&ctx, &mut state, &env, t("setup.skip_step", "Skip")), "{what}");
+                state.setup.as_mut().unwrap().step = Step::Ready;
+                let words = draw(&ctx, &mut state, &env);
+                let theirs = bibles::skipped_without_theirs(state.setup.as_ref().unwrap(), &state);
+                assert_eq!(theirs.is_empty(), has, "{what}: {theirs:?}");
+                let standing = bibles::languages_standing(&state);
+                if has {
+                    assert_eq!(ready::bibles_ready_line(&state).mark, ready::Mark::Tick, "{what}");
+                    assert!(said(&words, &ready::bibles_ready_line(&state).words), "{what}: {words:?}");
+                    assert!(church.iter().any(|code| standing.iter().any(|have| have == code)), "{what}: {standing:?}");
+                    continue;
+                }
+                // It says so, with a dash, and names the languages the Bible page really shows.
+                let line = ready::none_of_theirs_line(&theirs, &standing);
+                assert_eq!(line.mark, ready::Mark::Dash);
+                assert!(!standing.is_empty(), "{what}");
+                for code in theirs.iter().chain(&standing) {
+                    assert!(line.words.contains(&language_own_name(code)), "{what}: {}", line.words);
+                }
+                // Two lines at the most in the smallest window, and on view.
+                let small = drawn_smallest(&ctx, &mut state, &env);
+                let shown = small.iter().find(|(text, _, _)| *text == line.words);
+                assert!(shown.is_some_and(|(_, cut, whole)| !cut && *whole), "{what}: {small:?}");
+                assert!(rows_smallest(&ctx, &mut state, &env, &line.words) <= 2, "{what}: {}", line.words);
+                // Its key goes to the step, and Continue there puts the tick back once one is chosen.
+                let at = place(&draw(&ctx, &mut state, &env), &line.words).center().y;
+                let words = draw(&ctx, &mut state, &env);
+                let choose = words
+                    .iter()
+                    .filter(|(text, _)| text == t("setup.ready.choose", "Choose"))
+                    .map(|(_, at)| at.center())
+                    .find(|key| (key.y - at).abs() < 12.0);
+                press_at(&ctx, &mut state, &env, choose.unwrap_or_else(|| panic!("{what}: no Choose")));
+                assert_eq!(step_of(&state), Step::Bibles, "{what}");
+            }
+        });
+    }
 }
 
 /// A Bible offered that isn't on this computer.

@@ -144,6 +144,32 @@ pub(super) fn bibles_ready_line(state: &HomeState) -> Line {
     Line { words, mark: Mark::Tick }
 }
 
+/// The Bibles line of a church that skipped the step and has no Bible in its languages
+/// (`theirs`): that there is none yet, and which languages passages show in until one is chosen,
+/// those of the Bibles the Bible page has (`shown`).
+pub(super) fn none_of_theirs_line(theirs: &[String], shown: &[String]) -> Line {
+    let named = |codes: &[String]| match codes {
+        [one, two, ..] => tf(
+            "setup.ready.two_languages",
+            "{one} and {two}",
+            &[("one", &super::language_own_name(one)), ("two", &super::language_own_name(two))],
+        ),
+        [one] => super::language_own_name(one),
+        [] => String::new(),
+    };
+    let languages = named(theirs);
+    let words = if shown.is_empty() {
+        tf("setup.ready.no_bible_in", "{languages}: no Bible yet.", &[("languages", &languages)])
+    } else {
+        tf(
+            "setup.ready.none_of_theirs",
+            "{languages}: no Bible yet. Until you choose one, passages show in {shown}.",
+            &[("languages", &languages), ("shown", &named(shown))],
+        )
+    };
+    Line { words, mark: Mark::Dash }
+}
+
 /// The Bibles line (`bibles`, naming `count` Bibles) once Skip on a first start gave the Bible
 /// page the recommended ones: "King James Version (the recommended)".
 pub(super) fn the_recommended(bibles: &str, count: usize) -> String {
@@ -391,6 +417,10 @@ pub fn step(ui: &mut egui::Ui, setup: &mut Setup, state: &mut HomeState, env: &E
             {
                 bibles.words = the_recommended(&bibles.words, super::bibles::names(state).len());
             }
+            let theirs = super::bibles::skipped_without_theirs(setup, state);
+            if !theirs.is_empty() && bibles.mark == Mark::Tick {
+                bibles = none_of_theirs_line(&theirs, &super::bibles::languages_standing(state));
+            }
             let answered = !state.church_languages.is_empty() || !setup.skipped.contains(&Step::Languages);
             let mut lines: Vec<(&str, Line, Key)> = vec![
                 (
@@ -406,13 +436,17 @@ pub fn step(ui: &mut egui::Ui, setup: &mut Setup, state: &mut HomeState, env: &E
                     if state.free_songbooks.problem.is_some() && !retry_songbooks.is_empty() {
                         Key::Retry
                     } else {
-                        Key::Go(change, Step::Songs)
+                        Key::Go(if songs.mark == Mark::Dash { choose } else { change }, Step::Songs)
                     },
                 ),
                 (
                     t("setup.step.bibles", "Bibles"),
                     bibles.clone(),
-                    if bibles.mark == Mark::Care { Key::RetryBibles } else { Key::Go(change, Step::Bibles) },
+                    match bibles.mark {
+                        Mark::Care => Key::RetryBibles,
+                        Mark::Dash => Key::Go(choose, Step::Bibles),
+                        Mark::Tick => Key::Go(change, Step::Bibles),
+                    },
                 ),
                 (
                     t("setup.step.screens", "Screens"),
