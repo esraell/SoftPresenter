@@ -29,6 +29,8 @@ SetCompressor /SOLID lzma
 Name "SoftPresenter"
 InstallDir "$LOCALAPPDATA\Programs\SoftPresenter"
 BrandingText " "
+; Windows' own font since Vista. NSIS's default is Tahoma 8, whose bold leaves a gap in "SoftPresenter".
+SetFont "Segoe UI" 9
 ShowInstDetails nevershow
 ShowUninstDetails nevershow
 
