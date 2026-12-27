@@ -997,6 +997,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
 - **Dropping files on the window** uses the same importer as the Import files button. The listed
   playlist or library gets the files. A playlist or library explicitly aimed at in the chooser
   takes the drop without changing the left column; a song pack still makes its own playlist.
+  The chooser shows above the list while songs or presentations are held over the window (on a
+  Mac, and where the system says where the pointer is), so they can be dropped on any of them.
   Drop pictures and videos directly on the media strip to add them to the bin, or on a slide in
   the editor to add them there. The target lights up as files are dragged; over the open
   playlist's row in the chooser, that row and the place in its list both do. On a Mac, the system's file chooser lets you choose a dropped

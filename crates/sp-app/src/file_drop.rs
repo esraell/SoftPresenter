@@ -415,10 +415,12 @@ pub fn offer_library_row(ui: &egui::Ui, state: &mut HomeState, row: Rect, librar
     offer(ui, state, Place::onto(row, DropTarget::Library(library)));
 }
 
-/// Whether song files are coming and the system says where the pointer is, so the chooser
-/// shows to aim them at a playlist or library.
+/// Whether songs or presentations are coming and the system says where the pointer is, so the
+/// chooser shows to aim them at a playlist or library. (Pictures and videos alone are for the
+/// media strip.)
 pub fn wants_chooser(state: &HomeState) -> bool {
-    state.drop_hover && state.file_drag.has_songs() && state.file_drag.pointer.is_some()
+    let drag = &state.file_drag;
+    state.drop_hover && (drag.has_songs() || drag.has(Kind::Slides)) && drag.pointer.is_some()
 }
 
 /// Whether pictures or videos are coming, so the media strip opens.
@@ -1133,14 +1135,34 @@ mod tests {
         assert_eq!(landing(&state, Some(end)), Some(DropTarget::Playlist { index: 0, after: None }));
     }
 
+    /// Whatever may be aimed at a playlist brings the chooser up; pictures alone are for the strip.
+    #[test]
+    fn songs_and_presentations_bring_the_playlists_up_and_pictures_alone_do_not() {
+        for (files, up) in [
+            (&["Harbour Lights.pro"][..], true),
+            (&["Sermon.pptx"], true),
+            (&["Notices.pdf"], true),
+            (&["Sky.png", "Sermon.key"], true),
+            (&["Sky.png", "Loop.mp4"], false),
+        ] {
+            let mut state = HomeState { drop_hover: true, ..HomeState::default() };
+            files.iter().for_each(|file| state.file_drag.add(PathBuf::from(file)));
+            assert!(!wants_chooser(&state), "{files:?}: the system doesn't say where the pointer is");
+            state.file_drag.pointer = Some(pos2(1270.0, 790.0));
+            assert_eq!(wants_chooser(&state), up, "{files:?}");
+        }
+    }
+
     /// The open playlist's row in the chooser lights up under the pointer as any other's does,
     /// for songs and presentations, and the place in its list where they go in lights up too. (The
-    /// chooser comes by itself for songs, above the list; opened by hand it is there without it.)
+    /// chooser comes by itself, above the list; opened by hand it is there without it.)
     #[test]
     fn the_open_playlists_row_lights_up_under_the_pointer_like_every_other() {
         let ctx = egui::Context::default();
         let show = Show::new(vec![Arc::new(sp_model::parse_song_text("Lantern", "A light\n"))]);
-        for (file, by_hand) in [("Harbour Lights.pro", false), ("Harbour Lights.pro", true), ("Sermon.pptx", true)] {
+        for (file, by_hand) in
+            ["Harbour Lights.pro", "Sermon.pptx"].into_iter().flat_map(|file| [(file, false), (file, true)])
+        {
             for chosen in [None, Some(0)] {
                 let mut state = HomeState { playlist_open: true, chooser_open: by_hand, ..HomeState::default() };
                 state.services.add_service();
