@@ -12,6 +12,13 @@
 //! SoftPresenter started is quit again afterwards; one that was already open is left alone. Each
 //! attempt gets two minutes (five on Windows, where saving a long deck takes longer).
 //!
+//! The exporting app exists twice: an older one and a newer one, which a Mac can have side by
+//! side, and both answer to one name. So neither is found or asked by name, only by the bundle id
+//! that tells them apart ([`Program::exporter_id`]): the id is what the app's own Info.plist
+//! says, and scripts speak to `application id "…"`. The older one is asked first, because it is
+//! the one these scripts were tried on; the newer one is asked where the older isn't installed, or
+//! couldn't make the pictures.
+//!
 //! On Windows the saving app is asked through Windows PowerShell instead (its own automation,
 //! opened read-only and without a window, hidden slides left out, saved as a PDF and closed), and
 //! the headless app is run the same way as on a Mac; their PDFs are drawn by Windows' own PDF
@@ -33,6 +40,8 @@ pub enum Program {
     ScriptSaves,
     /// Asked by script to open the file and export a PDF where it is told.
     ScriptExports,
+    /// The newer app of the same name, asked the same way.
+    ScriptExportsNewer,
     /// Run without a window, to convert the file.
     Headless,
 }
@@ -41,17 +50,16 @@ impl Program {
     /// Where the app is when it is installed.
     #[cfg(target_os = "macos")]
     fn app(self) -> Option<PathBuf> {
+        let mut folders = vec![PathBuf::from("/Applications")];
+        folders.extend(std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Applications")));
         let name = match self {
             Program::ScriptSaves => "Microsoft PowerPoint.app",
-            Program::ScriptExports => "Keynote.app",
+            Program::ScriptExports | Program::ScriptExportsNewer => {
+                return exporter_in(&folders, self.exporter_id()?, bundle_id);
+            }
             Program::Headless => "LibreOffice.app",
         };
-        let system = Path::new("/Applications").join(name);
-        if system.exists() {
-            return Some(system);
-        }
-        let own = std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Applications").join(name))?;
-        own.exists().then_some(own)
+        folders.iter().map(|folder| folder.join(name)).find(|app| app.exists())
     }
 
     /// Where the app's program is when it is installed: the saving one where Windows' own list
@@ -70,7 +78,7 @@ impl Program {
                 .or_else(|| program_files(r"Microsoft Office\root\Office16\POWERPNT.EXE"))
                 .or_else(|| program_files(r"Microsoft Office\Office16\POWERPNT.EXE")),
             Program::Headless => program_files(r"LibreOffice\program\soffice.exe"),
-            Program::ScriptExports => None,
+            Program::ScriptExports | Program::ScriptExportsNewer => None,
         }
     }
 
@@ -82,24 +90,42 @@ impl Program {
                 .iter()
                 .map(PathBuf::from)
                 .find(|place| place.is_file()),
-            Program::ScriptSaves | Program::ScriptExports => None,
+            Program::ScriptSaves | Program::ScriptExports | Program::ScriptExportsNewer => None,
         }
     }
 
-    /// The name the app runs under, for asking whether it is running.
+    /// The bundle id of an exporting app: the one sure way to tell the two of that name apart.
+    /// These are the only ids a script is ever given.
+    fn exporter_id(self) -> Option<&'static str> {
+        match self {
+            Program::ScriptExports => Some("com.apple.iWork.Keynote"),
+            Program::ScriptExportsNewer => Some("com.apple.Keynote"),
+            Program::ScriptSaves | Program::Headless => None,
+        }
+    }
+
+    /// The name the app runs under, for asking whether it is running. The exporting apps are asked
+    /// about by their id instead ([`Program::running`]).
     fn process(self) -> &'static str {
         match self {
             Program::ScriptSaves if cfg!(windows) => "POWERPNT.EXE",
             Program::ScriptSaves => "Microsoft PowerPoint",
-            Program::ScriptExports => "Keynote",
+            Program::ScriptExports | Program::ScriptExportsNewer => EXPORTERS_NAME,
             Program::Headless if cfg!(windows) => "soffice.bin",
             Program::Headless => "soffice",
         }
     }
 
-    /// Whether the program is running now.
+    /// Whether the program is running now. An exporting app is asked about by its id, since a
+    /// process name can't say which of the two it is; when that can't be told, it counts as
+    /// running, so an app the person may have open is never quit.
     #[cfg(not(windows))]
     fn running(self) -> bool {
+        if let Some(id) = self.exporter_id() {
+            let script = format!("if application id \"{id}\" is not running then error \"{NOT_RUNNING}\"");
+            let said = run_for(osascript(&script, &[]), Duration::from_secs(15));
+            return !said.is_err_and(|said| said.contains(NOT_RUNNING));
+        }
         Command::new("/usr/bin/pgrep")
             .args(["-x", self.process()])
             .stdout(Stdio::null())
@@ -124,7 +150,11 @@ impl Program {
         if self != Program::Headless {
             #[cfg(target_os = "macos")]
             {
-                let script = format!("tell application \"{}\" to quit", self.process());
+                let app = match self.exporter_id() {
+                    Some(id) => format!("application id \"{id}\""),
+                    None => format!("application \"{}\"", self.process()),
+                };
+                let script = format!("tell {app} to quit");
                 let _ = run_for(osascript(&script, &[]), Duration::from_secs(15));
             }
             #[cfg(windows)]
@@ -143,6 +173,41 @@ impl Program {
     fn installed(self) -> bool {
         cfg!(any(target_os = "macos", windows)) && self.app().is_some()
     }
+}
+
+/// What both exporting apps are called: their files' names start with it, whatever follows.
+const EXPORTERS_NAME: &str = "Keynote";
+
+/// What the script says when the app it asks about isn't running.
+#[cfg(not(windows))]
+const NOT_RUNNING: &str = "softpresenter-not-running";
+
+/// The app in `folders` whose bundle id is `id`, among those named like the exporting apps.
+/// `id_of` reads an app's id.
+#[cfg(any(target_os = "macos", test))]
+fn exporter_in(folders: &[PathBuf], id: &str, id_of: impl Fn(&Path) -> Option<String>) -> Option<PathBuf> {
+    folders.iter().find_map(|folder| {
+        let mut apps: Vec<PathBuf> = std::fs::read_dir(folder)
+            .ok()?
+            .flatten()
+            .filter(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                name.starts_with(EXPORTERS_NAME) && name.ends_with(".app")
+            })
+            .map(|entry| entry.path())
+            .collect();
+        apps.sort();
+        apps.into_iter().find(|app| id_of(app).as_deref() == Some(id))
+    })
+}
+
+/// The bundle id an app's own Info.plist gives.
+#[cfg(target_os = "macos")]
+fn bundle_id(app: &Path) -> Option<String> {
+    let mut command = Command::new("/usr/libexec/PlistBuddy");
+    command.args(["-c", "Print :CFBundleIdentifier"]).arg(app.join("Contents/Info.plist")).stdin(Stdio::null());
+    let out = command.output().ok().filter(|out| out.status.success())?;
+    Some(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
 /// One of Windows' own programs, from its own folder, with no console window.
@@ -185,10 +250,14 @@ const TIME_ALLOWED: Duration = Duration::from_secs(if cfg!(windows) { 300 } else
 pub fn programs_for(path: &Path) -> &'static [Program] {
     let ending = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     match ending.as_str() {
-        // The exporting one first: it has been tried and works; the one that saves is asked when
-        // it isn't there, until it has been tried.
-        "pptx" | "ppt" | "pps" | "ppsx" => &[Program::ScriptExports, Program::ScriptSaves, Program::Headless],
-        "key" => &[Program::ScriptExports],
+        // The exporting ones first, the older before the newer: the older has been tried and
+        // works. The one that saves is asked when neither is there, until it has been tried.
+        "pptx" | "ppt" | "pps" | "ppsx" => {
+            &[Program::ScriptExports, Program::ScriptExportsNewer, Program::ScriptSaves, Program::Headless]
+        }
+        // A file saved by the newer app may be more than the older one can open: then the newer
+        // one is asked.
+        "key" => &[Program::ScriptExports, Program::ScriptExportsNewer],
         "odp" => &[Program::Headless, Program::ScriptSaves],
         _ => &[],
     }
@@ -197,7 +266,7 @@ pub fn programs_for(path: &Path) -> &'static [Program] {
 /// The installed program that will turn this file into slides, if there is one.
 pub fn program_for(path: &Path) -> Option<Program> {
     // Testing aid: SOFTPRESENTER_HIDE_PICTURE_APPS=1 behaves as on a computer where no app can
-    // open a presentation to draw it (the greyed As Pictures card, and the sheet with neither).
+    // open a presentation to draw it (what New Slides and an import's notice then say).
     if crate::testing_aids::set("SOFTPRESENTER_HIDE_PICTURE_APPS") {
         return None;
     }
@@ -246,11 +315,11 @@ pub fn to_pdf(path: &Path, folder: &Path) -> Result<(PathBuf, Program), String> 
     let mut problems = Vec::new();
     for program in programs_for(path).iter().copied().filter(|p| p.installed()) {
         let was_running = program.running();
-        let made = match program {
-            Program::ScriptExports => by_exporting(&full, folder),
-            Program::ScriptSaves if cfg!(windows) => by_saving_on_windows(&full, folder),
-            Program::ScriptSaves => by_saving(&full),
-            Program::Headless => by_headless(&full, folder),
+        let made = match (program, program.exporter_id()) {
+            (_, Some(id)) => by_exporting(id, &full, folder),
+            (Program::Headless, None) => by_headless(&full, folder),
+            _ if cfg!(windows) => by_saving_on_windows(&full, folder),
+            _ => by_saving(&full),
         };
         match made {
             Ok(pdf) if pdf.is_file() => return Ok((pdf, program)),
@@ -272,22 +341,22 @@ pub fn to_pdf(path: &Path, folder: &Path) -> Result<(PathBuf, Program), String> 
     ))
 }
 
-/// The exporting app: open, export as a PDF (skipped slides left out, as in the show), close. The file
-/// names go to the script as arguments, never into its text.
+/// The script the exporting app with this bundle id gets: open, export as a PDF (skipped slides
+/// left out, as in the show), close. The file names go to it as arguments, never into its text:
+/// only the id is written in, one of the two [`Program::exporter_id`] knows.
 ///
 /// What `open` gives back is never used: for a file it converts (a `.pptx`), that is not the
 /// document it made, and exporting it made the app quit with an error. Instead the documents open
 /// before are noted, and the one that appears after (the one named after the file, if several
 /// do) is exported and closed. A document the person had open is never exported or closed.
-fn by_exporting(path: &Path, folder: &Path) -> Result<PathBuf, String> {
-    let pdf = folder.join("slides.pdf");
-    let script = r#"on run argv
+fn exporting_script(id: &'static str) -> String {
+    const SCRIPT: &str = r#"on run argv
     set inFile to POSIX file (item 1 of argv)
     set outFile to POSIX file (item 2 of argv)
     set baseName to item 3 of argv
-    set wasOpen to application "Keynote" is running
-    if not wasOpen then launch application "Keynote"
-    tell application "Keynote"
+    set wasOpen to application id "EXPORTER" is running
+    if not wasOpen then launch application id "EXPORTER"
+    tell application id "EXPORTER"
         set openBefore to id of every document
         open inFile
         set newId to missing value
@@ -307,11 +376,21 @@ fn by_exporting(path: &Path, folder: &Path) -> Result<PathBuf, String> {
         export theDocument to outFile as PDF
         close theDocument saving no
     end tell
-    if not wasOpen then tell application "Keynote" to quit
+    if not wasOpen then tell application id "EXPORTER" to quit
 end run"#;
+    SCRIPT.replace("EXPORTER", id)
+}
+
+/// The exporting app with this bundle id, asked by [`exporting_script`].
+fn by_exporting(id: &'static str, path: &Path, folder: &Path) -> Result<PathBuf, String> {
+    let pdf = folder.join("slides.pdf");
+    // What another app left half made is never taken for this one's.
+    if pdf.exists() {
+        std::fs::remove_file(&pdf).map_err(|e| e.to_string())?;
+    }
     // The file's name without its ending, to tell its document from others that open at once.
     let stem = Path::new(path.file_stem().unwrap_or_default());
-    run_script(script, &[path, &pdf, stem])?;
+    run_script(&exporting_script(id), &[path, &pdf, stem])?;
     Ok(pdf)
 }
 
@@ -505,11 +584,58 @@ mod tests {
 
     #[test]
     fn each_kind_of_file_has_its_programs_best_first() {
-        let all = &[Program::ScriptExports, Program::ScriptSaves, Program::Headless];
+        let exporters = [Program::ScriptExports, Program::ScriptExportsNewer];
+        let all = [&exporters[..], &[Program::ScriptSaves, Program::Headless]].concat();
         assert_eq!(programs_for(Path::new("a.PPTX")), all);
-        assert_eq!(programs_for(Path::new("a.key")), &[Program::ScriptExports]);
+        assert_eq!(programs_for(Path::new("a.key")), exporters);
         assert_eq!(programs_for(Path::new("a.odp")), &[Program::Headless, Program::ScriptSaves]);
         assert!(programs_for(Path::new("a.pdf")).is_empty());
+    }
+
+    /// Two apps of one name: the id in each app tells which it is, whatever its file is called.
+    #[test]
+    fn the_exporting_app_is_found_by_its_id_whether_one_or_both_are_installed() {
+        let older = Program::ScriptExports.exporter_id().unwrap();
+        let newer = Program::ScriptExportsNewer.exporter_id().unwrap();
+        assert_ne!(older, newer);
+        let folder = crate::test_folder::folder();
+        let install = |name: &str, id: &str| {
+            let app = folder.join(name);
+            std::fs::create_dir_all(&app).unwrap();
+            std::fs::write(app.join("id"), id).unwrap();
+            app
+        };
+        let id_of = |app: &Path| std::fs::read_to_string(app.join("id")).ok();
+        let folders = [folder.join("not there"), folder.clone()];
+        let found = |id: &str| exporter_in(&folders, id, id_of);
+        install("Another App.app", older);
+        assert_eq!((found(older), found(newer)), (None, None), "neither installed");
+        // Only the newer one, under the plain name too: it is not taken for the older.
+        let plain = install("Keynote.app", newer);
+        assert_eq!((found(older), found(newer)), (None, Some(plain.clone())), "only the newer");
+        install("Keynote.app", older);
+        assert_eq!((found(older), found(newer)), (Some(plain.clone()), None), "only the older");
+        let second = install("Keynote Another Name.app", newer);
+        assert_eq!((found(older), found(newer)), (Some(plain), Some(second)), "both");
+    }
+
+    /// The script names the app by its id alone, never by the name two apps share, and holds
+    /// nothing of the file: a file's name can't become part of it.
+    #[test]
+    fn the_exporting_script_names_one_app_by_its_id_and_no_file() {
+        for program in [Program::ScriptExports, Program::ScriptExportsNewer] {
+            let id = program.exporter_id().unwrap();
+            let script = exporting_script(id);
+            let named = script.matches("application ").count();
+            assert_eq!(script.matches(&format!("application id \"{id}\"")).count(), named, "{script}");
+            assert!(named >= 4 && !script.contains("EXPORTER"));
+        }
+        let hostile = Path::new("/x/\" & (do shell script \"true\") & \".pptx");
+        let command = osascript(&exporting_script("com.example"), &[hostile]);
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(args.len(), 3, "-e, the script, the file");
+        assert!(!args[1].to_string_lossy().contains("do shell script"));
+        assert_eq!(args[2], hostile.as_os_str(), "the name is an argument, as it is");
     }
 
     #[test]
