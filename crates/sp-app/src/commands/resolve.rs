@@ -319,7 +319,7 @@ fn tell_apart(group: &[&'static Spec], rest: &[String], typed: &[String]) -> Opt
             "song.import-into"
         } else if rest.first().is_some_and(|file| file.ends_with(".sppack")) {
             "song.import-pack"
-        } else if rest.first().is_some_and(|file| file.ends_with(".pptx")) {
+        } else if rest.first().is_some_and(|file| crate::deck::reads_as_slides(std::path::Path::new(file.as_str()))) {
             "song.import-pptx"
         } else {
             "song.import"

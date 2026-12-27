@@ -2,7 +2,7 @@
 //! open them, so their slides come in as pictures that look exactly as that app draws them (the
 //! "As Pictures" way of bringing a presentation in; the other way reads a `.pptx` directly, see
 //! [`crate::pptx`]). Which apps are tried, in order, depends on the kind of file: a `.pptx`
-//! (or `.ppt`, `.pps`, `.ppsx`) goes to the apps that open those, a `.key` to the one that does,
+//! (or `.ppt`, `.pps`, `.ppsx`, `.potx`) goes to the apps that open those, a `.key` to the one that does,
 //! an `.odp` to the ones that open OpenDocument.
 //!
 //! Two of the three are asked through AppleScript, which macOS lets SoftPresenter do once the
@@ -254,11 +254,15 @@ pub fn programs_for(path: &Path) -> &'static [Program] {
     match ending.as_str() {
         // The exporting ones first, the older before the newer: the older has been tried and
         // works. The one that saves is asked when neither is there, until it has been tried.
-        "pptx" | "ppt" | "pps" | "ppsx" => {
+        "pptx" | "ppt" | "pps" | "ppsx" | "potx" => {
             &[Program::ScriptExports, Program::ScriptExportsNewer, Program::ScriptSaves, Program::Headless]
         }
         // A file saved by the newer app may be more than the older one can open: then the newer
         // one is asked.
+        // One that may hold macros: never by the app that could run them, but on Windows, where it
+        // is told not to. The others know nothing of them, or leave them alone.
+        "pptm" | "ppsm" if cfg!(windows) => &[Program::ScriptSaves, Program::Headless],
+        "pptm" | "ppsm" => &[Program::ScriptExports, Program::ScriptExportsNewer, Program::Headless],
         "key" => &[Program::ScriptExports, Program::ScriptExportsNewer],
         "odp" => &[Program::Headless, Program::ScriptSaves],
         _ => &[],
@@ -285,7 +289,8 @@ pub fn draws(path: &Path) -> bool {
 /// What this computer can make pictures of, by the kind of file ([`crate::deck::kind_of`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CanDraw {
-    /// `.pptx`, `.ppsx`, `.ppt` and `.pps`: the same apps open them all.
+    /// `.pptx`, `.ppsx`, `.ppt` and those like them: the same apps open them all (but for one
+    /// with macros: what can't be drawn then is said when it is chosen).
     pub pptx: bool,
     pub key: bool,
     pub odp: bool,
@@ -516,7 +521,7 @@ end run"#;
 }
 
 /// The saving app on Windows, asked through its own automation from Windows PowerShell: the file
-/// opened read-only and without a window, its hidden slides left out (in that copy, never the
+/// opened read-only and without a window, its macros off, its hidden slides left out (in that copy, never the
 /// file), saved as a PDF in `folder`, closed. The app is quit again only if it wasn't running and
 /// has nothing else open. The paths go to the script in environment variables, never its text.
 #[cfg(windows)]
@@ -525,7 +530,10 @@ fn by_saving_on_windows(path: &Path, folder: &Path) -> Result<PathBuf, String> {
 try {
   $wasRunning = [bool](Get-Process -Name POWERPNT -ErrorAction SilentlyContinue)
   $app = New-Object -ComObject PowerPoint.Application
+  $macros = $app.AutomationSecurity
   try {
+    # 3: no macro in a file opened from here runs, nor is anything asked about them.
+    $app.AutomationSecurity = 3
     # Open(FileName, ReadOnly, Untitled, WithWindow): read-only, keeping its name, no window.
     $presentation = $app.Presentations.Open($env:SP_PPT_IN, -1, 0, 0)
     try {
@@ -540,6 +548,7 @@ try {
       $presentation.Close()
     }
   } finally {
+    $app.AutomationSecurity = $macros
     if (-not $wasRunning -and $app.Presentations.Count -eq 0) { $app.Quit() }
     [void][Runtime.InteropServices.Marshal]::ReleaseComObject($app)
   }
@@ -683,6 +692,12 @@ mod tests {
         let exporters = [Program::ScriptExports, Program::ScriptExportsNewer];
         let all = [&exporters[..], &[Program::ScriptSaves, Program::Headless]].concat();
         assert_eq!(programs_for(Path::new("a.PPTX")), all);
+        assert_eq!(programs_for(Path::new("a.potx")), all);
+        // A file with macros is never given to the app that would ask about them, or run them.
+        let with_macros = programs_for(Path::new("a.pptm"));
+        assert_eq!(programs_for(Path::new("a.ppsm")), with_macros);
+        assert_eq!(with_macros.contains(&Program::ScriptSaves), cfg!(windows));
+        assert!(with_macros.contains(&Program::Headless));
         assert_eq!(programs_for(Path::new("a.key")), exporters);
         assert_eq!(programs_for(Path::new("a.odp")), &[Program::Headless, Program::ScriptSaves]);
         assert!(programs_for(Path::new("a.pdf")).is_empty());

@@ -795,15 +795,15 @@ A.importSheet = () => openSheet({ title: 'Import Slides', wide: true,
     <button class="ui-card" data-a="importDo:pictures"><b>Pictures as slides</b><span>Pictures chosen together become one presentation, a slide each, in the order their names number them</span></button>
     <button class="ui-card" data-a="importPres"><b>A presentation</b><span>A .pptx, .ppsx, .key, .odp, .ppt or .pps file, or a PDF. You choose how it comes in</span></button></div>`,
   note: 'In the app you can also drop files on the window', buttons: [{ t: 'Close' }] });
-// A presentation (as the app has it, c46ddff): As Slides (editable, read straight from a .pptx or .ppsx) or As Pictures (the exact
+// A presentation (as the app has it, c46ddff): As Slides (editable, read straight from a .pptx or one like it) or As Pictures (the exact
 // look, drawn unseen by an app on this computer that can open the file). The last choice for each kind of file is ready on Enter.
-const PRES_FILES = '.pptx,.ppsx,.key,.odp,.ppt,.pps,.pdf';
+const PRES_FILES = '.pptx,.ppsx,.pptm,.ppsm,.potx,.key,.odp,.ppt,.pps,.pdf';
 A.importPres = () => pickFiles(PRES_FILES, files => files[0] && presChoice(files[0].name));
 function presChoice(name) {
   closeSheet();
   const ext = (name.split('.').pop() || '').toLowerCase();
   if (ext === 'pdf') return presImport(name, 'pictures');      // a PDF is pictures already: no question
-  const slides = ext === 'pptx' || ext === 'ppsx', pictures = !state.noDrawApp, kept = (DOC.settings.importAs || {})[ext], last = kept || (slides ? 'slides' : 'pictures');
+  const slides = ['pptx', 'ppsx', 'pptm', 'ppsm', 'potx'].includes(ext), pictures = !state.noDrawApp, kept = (DOC.settings.importAs || {})[ext], last = kept || (slides ? 'slides' : 'pictures');
   if (!slides && !pictures) return openSheet({ title: `Import “${name}”`, body: html`<p class="ui-p">No app on this computer can open .${ext} files to draw them, so “${name}” can’t come in. Saved as .pptx, it could come in as slides.</p>`, buttons: [{ t: 'OK', primary: true }] });
   const pick = slides && pictures ? last : slides ? 'slides' : 'pictures';
   const card = (how, title, line, can, why) => html`<button class="ui-card ui-choice ${pick === how ? 'on' : ''}" data-a="presAs:${how}" ${can ? null : { disabled: true, title: why }}>

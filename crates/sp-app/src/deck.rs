@@ -17,7 +17,10 @@ use sp_model::{Group, Object, Presentation, Uuid};
 /// A PDF, whose pages become slides.
 pub const PDF_ENDING: &str = "pdf";
 /// Files presentation programs save, turned into a PDF by a program on this Mac first.
-pub const DECK_ENDINGS: [&str; 6] = ["pptx", "ppt", "pps", "ppsx", "key", "odp"];
+pub const DECK_ENDINGS: [&str; 9] = ["pptx", "ppt", "pps", "ppsx", "pptm", "ppsm", "potx", "key", "odp"];
+/// Those read directly into slides, which hold a presentation the same way: a show, one with
+/// macros in it (which are never opened) and a template too.
+const READ_ENDINGS: [&str; 5] = ["pptx", "ppsx", "pptm", "ppsm", "potx"];
 /// The most slides, pages or pictures a deck makes slides of. What came in of one with more is
 /// said ([`first_came_in`]).
 const MOST_SLIDES: usize = 300;
@@ -35,7 +38,7 @@ pub fn is_pdf(path: &Path) -> bool {
     has_ending(path, &[PDF_ENDING])
 }
 
-/// True for a file a presentation program saved (a `.pptx`, `.ppsx`, `.ppt`, `.pps`, `.key` or `.odp`).
+/// True for a file a presentation program saved ([`DECK_ENDINGS`]).
 pub fn is_presentation_file(path: &Path) -> bool {
     has_ending(path, &DECK_ENDINGS)
 }
@@ -150,7 +153,7 @@ pub(crate) fn presentation(title: String, slides: Vec<sp_model::Slide>) -> Prese
 /// How a presentation file comes in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImportAs {
-    /// Slides that can be edited, read from the file directly (`.pptx` and `.ppsx` only).
+    /// Slides that can be edited, read from the file directly ([`READ_ENDINGS`] only).
     Slides,
     /// Pictures of the slides, drawn by a program on this Mac that opens the file: the exact look.
     Pictures,
@@ -167,18 +170,18 @@ impl ImportAs {
 }
 
 /// The kind of presentation file this is, grouped by format: `pptx`
-/// (which `.ppsx` is too), `ppt` (and `.pps`), `odp` or `key`.
+/// (all of [`READ_ENDINGS`]), `ppt` (and `.pps`), `odp` or `key`.
 pub fn kind_of(path: &Path) -> &'static str {
     let ending = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     match ending.as_str() {
-        "pptx" | "ppsx" => "pptx",
+        read if READ_ENDINGS.contains(&read) => "pptx",
         "ppt" | "pps" => "ppt",
         "odp" => "odp",
         _ => "key",
     }
 }
 
-/// True when this file can be read directly into slides: `.pptx` and `.ppsx`. The others come
+/// True when this file can be read directly into slides ([`READ_ENDINGS`]). The others come
 /// in as pictures only.
 pub fn reads_as_slides(path: &Path) -> bool {
     kind_of(path) == "pptx"
@@ -1306,7 +1309,9 @@ mod tests {
         assert_eq!(ImportAs::from_name("Slides"), Some(ImportAs::Slides));
         assert_eq!(ImportAs::from_name("pictures"), Some(ImportAs::Pictures));
         assert_eq!(ImportAs::from_name("photos"), None);
-        assert!(reads_as_slides(Path::new("a.PPTX")) && reads_as_slides(Path::new("a.ppsx")));
+        for read in ["a.PPTX", "a.ppsx", "a.pptm", "a.PPSM", "a.potx"] {
+            assert!(reads_as_slides(Path::new(read)) && is_presentation_file(Path::new(read)), "{read}");
+        }
         assert!(
             !reads_as_slides(Path::new("a.key"))
                 && !reads_as_slides(Path::new("a.odp"))

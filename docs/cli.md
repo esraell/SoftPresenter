@@ -1303,8 +1303,8 @@ job number); SoftProjector databases and songbooks, zipped or not; an EasyWorshi
 side by side, `Songs.db` and `SongWords.db`, or `Songs.DB` and `Songs.MB` of version 2009 and older (name the first, with the other beside it; the reply names the
 songs left out, with why, and refuses while EasyWorship has changes waiting); an OpenLP song database (`songs.sqlite`, or OpenLP's folder of data),
 refused while OpenLP has changes waiting; a Quelea song pack (`.qsp`; Quelea's own database is
-refused, saying to export a pack). A `.pptx` becomes a presentation of
-editable slides (read from the file, no app started; add `--as pictures` for pictures of
+refused, saying to export a pack). A `.pptx` (or a `.ppsx`, `.pptm`, `.ppsm` or `.potx`;
+macros are never opened) becomes a presentation of editable slides (read from the file, no app started; add `--as pictures` for pictures of
 the slides instead, drawn by an app on the Mac that opens it, exactly as that app draws them); a
 `.ppt`, `.key` or `.odp` presentation, a PDF, or a folder of pictures becomes a presentation of
 picture slides, made in the background (its slides are there at once and their pictures fill

@@ -592,11 +592,11 @@ fn files_start(ui: &mut egui::Ui, can: Option<CanDraw>) -> Option<SlidesChoice> 
     let (row, _) = ui.allocate_exact_size(vec2(WIDE, CARD_TALL), Sense::hover());
     let none = can.is_some_and(CanDraw::no_app);
     let to_edit = if none {
-        t("import.to_edit.line_alone", "From a .pptx or .ppsx file. Save any other kind as .pptx first")
+        t("import.to_edit.line_alone", "From a .pptx, .ppsx or .pptm file. Save any other kind as .pptx first")
     } else {
         t(
             "import.to_edit.line",
-            "From a .pptx or .ppsx file. A .key, .odp, .ppt or PDF chosen here comes in as pictures",
+            "From a .pptx, .ppsx or .pptm file. A .key, .odp, .ppt or PDF chosen here comes in as pictures",
         )
     };
     let pictures = match can {
@@ -1188,7 +1188,7 @@ mod tests {
     /// for pictures lists picture files too.
     #[test]
     fn both_file_windows_let_every_presentation_be_chosen() {
-        let presentations = ["pptx", "ppsx", "key", "odp", "ppt", "pps", "pdf"];
+        let presentations = ["pptx", "ppsx", "pptm", "ppsm", "potx", "key", "odp", "ppt", "pps", "pdf"];
         for choice in [SlidesChoice::ToEdit, SlidesChoice::Pictures] {
             let (_, _, endings) = choice.window();
             for ending in presentations {

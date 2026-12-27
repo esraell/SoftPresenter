@@ -484,7 +484,7 @@ const PH_KINDS = [
   ['words', 'txt text cho chordpro chopro crd'],                       // read here, for the sample
   ['song', 'sppres pcpres pro xml sps sqlite zip rtf doc docx odt'],   // a song file, or a songbook of them
   ['pack', 'sppack probundle'],
-  ['deck', 'pptx ppsx ppt pps key odp'], ['pdf', 'pdf'],
+  ['deck', 'pptx ppsx pptm ppsm potx ppt pps key odp'], ['pdf', 'pdf'],
   ['picture', 'png jpg jpeg webp bmp gif heic heif tif tiff psd avif jp2'],
   ['video', 'mp4 mov m4v mkv webm avi wmv flv mpg mpeg m2ts mts ts ogv 3gp vob divx'],
   ['bible', 'spbible']];

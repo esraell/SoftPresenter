@@ -260,7 +260,7 @@ fn push_once(fixes: &mut Vec<TitleFix>, fix: TitleFix) {
 }
 
 /// The endings of files songs come in, taken off a title that ends with one.
-const ENDINGS: [&str; 30] = [
+const ENDINGS: [&str; 33] = [
     "docx",
     "doc",
     "odt",
@@ -273,9 +273,12 @@ const ENDINGS: [&str; 30] = [
     "pro6",
     "probundle",
     "pptx",
+    "pptm",
     "ppt",
     "ppsx",
+    "ppsm",
     "pps",
+    "potx",
     "key",
     "odp",
     "pdf",

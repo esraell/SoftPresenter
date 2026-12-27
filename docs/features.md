@@ -502,7 +502,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   verse, see above); once there are words it also asks for the author and the CCLI song number.
   **Blank slides**: one empty slide. With the Blank theme it has no template. Other themes
   offer a template choice with the Blank template first. **Files**:
-  two cards, each with its file window. **Slides you can edit** reads a `.pptx` or `.ppsx`; a
+  two cards, each with its file window. **Slides you can edit** reads a `.pptx`, `.ppsx`, `.pptm`, `.ppsm` or `.potx`; a
   `.key`, `.odp`, `.ppt`, `.pps` or PDF chosen there comes in as pictures. **Slides as pictures**
   takes any presentation file, a PDF or picture files, together if need be, and every slide looks
   exactly as in the original (a presentation needs an app on the computer that opens it; where
@@ -599,7 +599,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     file changed outside the app. Run again, it finds nothing left to change. Done at the
     computer only: not from a remote page or an AI assistant.
 - **Slides from a presentation file, a PDF or pictures.** Import automatically reads `.pptx`
-  and `.ppsx` as editable slides. A PDF on macOS or Windows becomes a presentation with a slide
+  (and `.ppsx`, `.pptm`, `.ppsm` and `.potx`; macros in one are never opened) as editable slides. A PDF on macOS or Windows becomes a presentation with a slide
   per page. Pictures selected together become one presentation at the place of the first picture
   selected, one slide per picture in selection order. A legacy presentation format (`.key`,
   `.odp`, `.ppt` or `.pps`) comes in as picture slides when a compatible app can open it.
