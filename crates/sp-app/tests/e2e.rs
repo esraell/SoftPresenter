@@ -12848,8 +12848,26 @@ fn a_window_refused_its_picture_at_once_is_asked_again() {
 }
 
 /// Clears the words as a window is given no picture, `after_ms` after it asked.
+///
+/// The picture is the first the window asks for six seconds after the start. On a Mac running
+/// other tests, whose windows come and go over it, the window may be uncovered just then: drawn
+/// again for that, it has asked, and has been asked again, before the Clear. Such a try says
+/// nothing of the Clear, and is made again.
 fn a_window_given_no_picture_is_asked_again(name: &'static str, after_ms: u32) {
-    let Some(run) = Run::new(name) else { return };
+    const TRIES: u32 = 3;
+    for attempt in 1..=TRIES {
+        if a_window_given_no_picture_was_tried(name, after_ms) {
+            return;
+        }
+        say(&format!("{name}: try {attempt}: the window was drawn again before the Clear, so it says nothing"));
+    }
+    panic!("in each of {TRIES} tries the window was drawn again before the Clear");
+}
+
+/// One try of it: false when the picture was asked for before the Clear.
+fn a_window_given_no_picture_was_tried(name: &'static str, after_ms: u32) -> bool {
+    const ASKED_AGAIN: &str = "a window is asked for a picture after the one that never came";
+    let Some(run) = Run::new(name) else { return true };
     let copy = run.start(&[("SOFTPRESENTER_HOLD_WINDOW_PICTURE", &format!("{after_ms}@6:none"))]);
     let file = run.file("Hill Road.txt");
     std::fs::write(&file, song_text(&[("Verse 1", "Morning light on the hill")])).expect("the song's file");
@@ -12862,18 +12880,19 @@ fn a_window_given_no_picture_is_asked_again(name: &'static str, after_ms: u32) {
     copy.ok(&["clear", "slide"]);
     std::thread::sleep(Duration::from_secs(5));
     let quitted = copy.quit();
+    if quitted.log.get(..from).unwrap_or_default().contains(ASKED_AGAIN) {
+        quitted.assert_clean(&run);
+        return false;
+    }
     let after = quitted.log.get(from..).unwrap_or_default();
     // (The screens' thread waits 50 ms for a window. One refused at once can be late too, on a
     // computer that is busy.)
     if after_ms > 50 {
         assert!(after.contains("was not given its next picture"), "the window was not late{}", run.context());
     }
-    assert!(
-        after.contains("a window is asked for a picture after the one that never came"),
-        "nobody asked again: the slide stays on the screen{}",
-        run.context()
-    );
+    assert!(after.contains(ASKED_AGAIN), "nobody asked again: the slide stays on the screen{}", run.context());
     quitted.assert_clean(&run);
+    true
 }
 
 /// The fades a copy's `go` and `next` began, from its log, in order: how many of each one's
@@ -14651,9 +14670,26 @@ fn the_same_things_come_back_after_a_lost_device(
     (wrong, losses): (&str, usize),
     video: bool,
 ) {
-    let Some(run) = Run::new(name) else { return };
+    const TRIES: u32 = 3;
+    for attempt in 1..=TRIES {
+        if the_same_things_came_back_after_a_lost_device(name, place, (wrong, losses), video) {
+            return;
+        }
+        say(&format!("{name}: try {attempt}: another window covered the screen's, so the device was not lost"));
+    }
+    panic!("in each of {TRIES} tries another window covered the screen's, and the device was not lost");
+}
+
+/// One try of it: false when the device was not lost, the screen's window being covered.
+fn the_same_things_came_back_after_a_lost_device(
+    name: &'static str,
+    place: &str,
+    (wrong, losses): (&str, usize),
+    video: bool,
+) -> bool {
+    let Some(run) = Run::new(name) else { return true };
     let behind = if video {
-        let Some(file) = brightening_video(&run, name) else { return };
+        let Some(file) = brightening_video(&run, name) else { return true };
         Some(file)
     } else {
         None
@@ -14685,6 +14721,19 @@ fn the_same_things_come_back_after_a_lost_device(
     // The fourth slide: the device is lost, and nothing is asked of the copy meanwhile.
     let from = run.log().len();
     copy.ok(&["next"]);
+    if place == "screens-picture" {
+        // A window covered by another has no next picture on a Mac, so the drawing never has it.
+        let began = Instant::now();
+        while !run.log().get(from..).unwrap_or_default().contains(LOST) && began.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let log = run.log();
+        let covered = log.rfind("Room: the window is covered") > log.rfind("Room: the window is uncovered");
+        if covered && !log.contains(LOST) {
+            copy.quit().assert_clean(&run);
+            return false;
+        }
+    }
     let lost = wait_for_log(&run, from, LOST, Duration::from_secs(20));
     let since = Instant::now();
     if let Some((_, second)) = &slides {
@@ -14728,6 +14777,7 @@ fn the_same_things_come_back_after_a_lost_device(
     let went_wrong = log.matches("Testing aid: the way back goes wrong here").count();
     assert_eq!(went_wrong, usize::from(!wrong.is_empty()), "what was to go wrong did{}", run.context());
     copy.quit().assert_clean_after_losses(&run, losses);
+    true
 }
 
 /// Whether both NDI and DeckLink were sent a moving video from a place in the log on, within
