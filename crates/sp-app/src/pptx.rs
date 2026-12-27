@@ -1417,8 +1417,8 @@ fn things_replace_each_other(slide: &Document, place_of: impl Fn(Node) -> Option
         }
         match effect.attribute("presetClass") {
             Some("exit") => return true,
-            Some("entr") if coming.len() <= MOST && seen.is_none_or(|last| effect.id() > last) => {
-                seen = effect.descendants().last().map(|n| n.id());
+            Some("entr") if coming.len() <= MOST && seen.is_none_or(|last| effect.id().get() > last) => {
+                seen = effect.descendants().last().map(|n| n.id().get());
                 let shown = effect.descendants().filter(|n| is(*n, "spTgt") && child(*n, "txEl").is_none());
                 coming.extend(shown.take(MOST).filter_map(|n| n.attribute("spid")));
             }
@@ -2540,6 +2540,7 @@ fn read_slides(reader: &Reader, most: usize, save: &mut Save<'_>) -> Option<Read
             flags: Vec::new(),
             in_diagram: false,
             group_fill: None,
+            leaning: HashMap::new(),
             letters: Letters::default(),
         };
 
