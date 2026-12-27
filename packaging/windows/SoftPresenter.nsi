@@ -101,6 +101,8 @@ LangString MUI_TEXT_INSTALLING_SUBTITLE ${LANG_RUSSIAN} "Подождите, и�
 LangString MUI_TEXT_INSTALLING_SUBTITLE ${LANG_UKRAINIAN} "Зачекайте, поки триває встановлення SoftPresenter."
 LangString MUI_TEXT_ABORTWARNING ${LANG_GERMAN} "Möchtest du die Installation von SoftPresenter wirklich abbrechen?"
 LangString MUI_TEXT_ABORTWARNING ${LANG_SPANISH} "¿Seguro que quieres salir de la instalación de SoftPresenter?"
+LangString MUI_TEXT_FINISH_INFO_TEXT ${LANG_GERMAN} "SoftPresenter wurde auf deinem Computer installiert.$\r$\n$\r$\nWähle Fertigstellen, um dieses Fenster zu schließen."
+LangString MUI_TEXT_FINISH_INFO_TEXT ${LANG_SPANISH} "SoftPresenter se ha instalado en tu ordenador.$\r$\n$\r$\nElige Terminar para cerrar esta ventana."
 LangString MUI_UNTEXT_UNINSTALLING_SUBTITLE ${LANG_GERMAN} "Einen Moment, SoftPresenter wird entfernt."
 LangString MUI_UNTEXT_UNINSTALLING_SUBTITLE ${LANG_SPANISH} "Espera mientras se desinstala SoftPresenter."
 LangString MUI_UNTEXT_UNINSTALLING_SUBTITLE ${LANG_RUSSIAN} "Подождите, идёт удаление SoftPresenter."
