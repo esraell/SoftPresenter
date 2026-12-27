@@ -4306,7 +4306,7 @@ body.role-room [data-a="mode:settings"] { display: none !important; }
   body.ph2.pn .pn-top { grid-row: 1; display: flex; gap: 10px; min-width: 0; padding: calc(8px + env(safe-area-inset-top)) 10px 8px; background: #000; border-bottom: 1px solid var(--line); }
   body.ph2.pn .pn-top > .monitor { display: block; flex: none; width: var(--pn-pw); height: var(--pn-ph); margin: 0; border-radius: 8px; cursor: default; box-shadow: 0 0 0 1px var(--line); }
   body.ph2.pn .pn-top > .monitor .thumb { width: 100%; height: 100%; aspect-ratio: auto; }
-  body.ph2.pn .pn-up { flex: 1; min-width: 0; display: grid; grid-template: 1fr 1fr / minmax(0, 1fr); gap: 6px; }
+  body.ph2.pn .pn-up { flex: 1; min-width: 0; height: var(--pn-ph); display: grid; grid-template: 1fr 1fr / minmax(0, 1fr); gap: 6px; }
   body.ph2.pn .pn-r { display: flex; align-items: center; gap: 6px; min-width: 0; }
   body.ph2.pn .pn-rn { flex: 1; min-width: 0; } body.ph2.pn .pn-rn small { display: block; font: 600 12px/15px var(--font); color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   body.ph2.pn .pn-rn b { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font: 650 14px/17px var(--font); color: #ff7a52; overflow-wrap: anywhere; }
@@ -4380,6 +4380,7 @@ body.role-room [data-a="mode:settings"] { display: none !important; }
   body.ph2.pn .pn-tn { display: flex; justify-content: space-between; gap: 10px; padding: 9px 2px 6px; font: 600 16px/20px var(--font); }
   /* Bible */
   body.ph2.pn #phBible .pn-ph { position: static; padding: 6px 0; }
+  body.ph2.pn .ph-b-rm > :is(#phBHead, #phBMid) { grid-template-columns: minmax(0, 1fr); } body.ph2.pn .ph-b-books { grid-template-columns: repeat(2, minmax(0, 1fr)); } body.ph2.pn .ph-b-books button { overflow-wrap: anywhere; }
   body.ph2.pn #phBible .pn-key { height: 44px; }
   body.ph2.pn .ph-b-v-read .ph-b-line.ref { display: none; }
   body.ph2.pn .pn-h2 { padding: 4px 2px 10px; font: 700 18px/1.2 var(--font); }
@@ -4413,8 +4414,8 @@ body.role-room [data-a="mode:settings"] { display: none !important; }
   body.ph2.pn #phLiveBack .ph-back { display: block; position: static; max-width: none; margin: 0 0 8px; }
 }
 /* a page with little height: a smaller picture */
-@media (--phone) and (max-width: 380px) { body.ph2.pn { --pn-pw: 160px; --pn-ph: 98px; } }
-@media (--phone) and (max-height: 600px) { body.ph2.pn { --pn-pw: 160px; --pn-ph: 90px; } body.ph2.pn .pn-clr { height: 44px; } body.ph2.pn .pn-up { gap: 2px; } }
+@media (--phone) and (max-width: 380px) { body.ph2.pn { --pn-pw: 160px; --pn-ph: 98px; } body.ph2.pn .pn-rn small { line-height: 14px; } body.ph2.pn .pn-rn b { line-height: 16px; } body.ph2.pn .pn-up { gap: 4px; } }      /* a name on two lines fits: the strip keeps its height */
+@media (--phone) and (max-height: 600px) { body.ph2.pn { --pn-pw: 160px; --pn-ph: 90px; } body.ph2.pn .pn-clr { height: 44px; } body.ph2.pn .pn-up { gap: 2px; } body.ph2.pn .pn-rn small { line-height: 13px; } body.ph2.pn .pn-rn b { font-size: 13px; line-height: 15px; } }
 @media (--phone-side) {
   /* Sideways: the places a column at the left, the keys one at the right (Next the largest, under the thumb; Clear All apart, at the top), the strip and the page between them */
   body.ph2.pn { --ph-bar: 0px; --pn-l: calc(98px + env(safe-area-inset-left)); --pn-r: calc(154px + env(safe-area-inset-right)); }
@@ -4427,7 +4428,10 @@ body.role-room [data-a="mode:settings"] { display: none !important; }
   body.ph2.pn .mobilebar > .tbtn.nextbtn { grid-column: 3; grid-row: 4; }
   body.ph2.pn .pn-nw { white-space: normal; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow-wrap: anywhere; } body.ph2.pn .pn-nw:empty { display: none; }
   body.ph2.pn .pn-im { max-height: none; width: min(100%, 300px); }
+  /* the Bible: the field, Look Up and Books in one row; the passage's name is in the field already */
+  body.ph2.pn[data-ph="bible"] .ph-bible.ph-b-rm { grid-template-columns: minmax(0, 1fr) auto; } body.ph2.pn #phBHead .pn-ph > b { display: none; } body.ph2.pn #phBHead .pn-back { max-width: 132px; }
   body.ph2.pn #menu { left: var(--pn-l) !important; right: var(--pn-r); }
   body.ph2.pn .found { left: var(--pn-l); right: var(--pn-r); }
   body.ph2.pn #rmAway, body.ph2.pn .ph-roomband { left: var(--pn-l) !important; right: var(--pn-r) !important; }
 }
+@media (--phone-side) and (max-width: 600px) { body.ph2.pn { --pn-pw: 128px; } body.ph2.pn .pn-top > .monitor { height: 72px; align-self: center; } }      /* room for a word of the name beside it */

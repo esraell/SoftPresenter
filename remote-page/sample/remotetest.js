@@ -805,6 +805,8 @@
       ok(`${t}: nothing runs out of the page sideways`, document.documentElement.scrollWidth <= innerWidth + 1);
       const top = [q('#pnTop .monitor'), ...all('#pnTop .pn-clr')], at = top.map(e => { const r = e.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map(Math.round).join(); }).join(' '); was = was || at;
       ok(`${t}: the live picture and both Clear keys are at the top, in the same places (${at})`, top.length === 3 && top.every(seen) && at === was); }
+    { const b = q('#pnTop .pn-rn b'), old = b.textContent, high = () => q('#pnTop').offsetHeight, one = (b.textContent = 'A', high()), two = (b.textContent = 'A long name of a song that takes more than two lines here', high()); b.textContent = old;
+      ok(`the strip at the top is as high with a long name as with a short one (${one}, ${two})`, one === two && one > 0); }
     click(phHome); await wait(30);
     const k = bar.querySelector('[data-a="clear:all"]'), i = REMOTE.sent.length; click(k);
     ok('a tap on Clear All clears everything', sentSince(i).includes('clear all'));
@@ -1304,10 +1306,13 @@
     { const word = k => { const c = k.cloneNode(true); c.querySelectorAll('.rm-content, svg').forEach(x => x.remove()); const by = (k.getAttribute('aria-labelledby') || '').split(' ').filter(Boolean).map(id => $(id).textContent).join(' '); return (by || c.textContent.trim() || k.getAttribute('aria-label') || k.title || '').replace(/\s+/g, ' ').toLowerCase(); };
       const twice = () => { const seen = {}, bad = []; for (const k of all('button').filter(x => x.getClientRects().length && word(x))) { const w = word(k); const does = phNew() && k.dataset.a === 'phBBack' ? 'phTab:bible' : k.dataset.a; if (w in seen && seen[w] !== does) bad.push(w); seen[w] = does; } return bad; };      /* there the Bible place's key, tapped on a passage, does what the key over the passage does */
       const at = (q('#phBible [data-a="phBBack"] .ph-b-back') || {}), names = [], bad = [];
+      const cut = () => { const r = q('#phBible').getBoundingClientRect(); return all('#phBible button').filter(k => k.getClientRects().length && (k.getBoundingClientRect().right > r.right + 1 || k.scrollWidth > k.clientWidth + 1)).map(k => k.textContent.trim()); }, off = [], narrow = async () => { const b = q('#phBible'); b.style.width = '316px'; off.push(...cut()); if (q('#phBRef').clientWidth < 110) off.push('the field'); b.style.width = ''; };      // a key past the edge of the place, or a word past its key's; sideways at the width the place has on a phone 568 wide
       for (const l of ['de', 'es', 'ru', 'uk', 'en']) { await UI.set(l); await wait(60); names.push(at.textContent);
+        if (phNew()) { off.push(...cut()); await sideways(true, narrow); A.pnBooks([]); await wait(40); off.push(...cut()); await sideways(true, narrow); A.pnBooks(['shut']); await wait(40); }
         ok(`the keys looked at hold Show, Prev and the key over the passage (${l})`, (phNew() ? ['pnBooks', 'phBLook', 'step:-1', 'step:1'] : ['phBShow', 'phBBack', 'step:-1', 'step:1']).every(x => all(`[data-a="${x}"]`).some(k => k.getClientRects().length)));
         bad.push(...twice().map(w => `${l}: ${w}`)); for (const low of [false, true]) await sideways(low, async () => bad.push(...twice().map(w => `${l}, sideways: ${w}`))); }
       if (!phNew()) ok('the key over the passage says where it goes, in the page’s language', names.join() === 'Bibel,Biblia,Библия,Біблія,Bible');
+      if (phNew()) ok('every key of the Bible place is whole, in every language, upright and sideways' + (off.length ? ` (${off.join('; ')})` : ''), !off.length);
       ok('no two keys on the passage’s screen carry the same words, unless they do the same' + (bad.length ? ` (${bad.join('; ')})` : ''), !bad.length); }
     ok('Open Again puts its name back, and Show with it', q('#phBRef').value === 'John 3:16-17' && p.ready('John 3:16-17'));
     let give; p.answer = () => new Promise(r => { give = r; }); await p.look('Psalm 23');
