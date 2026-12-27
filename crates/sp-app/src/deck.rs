@@ -5,10 +5,12 @@
 //! file or folder. Drawing a deck's pages takes a few seconds, so it is done on a thread of its
 //! own: the operator's window and keys go on working meanwhile, even mid-service.
 
+use std::collections::HashSet;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use crate::i18n::{t, tf, tn};
 use serde::{Deserialize, Serialize};
@@ -367,6 +369,59 @@ struct Job {
 /// Where the jobs are kept.
 fn jobs_folder() -> Option<PathBuf> {
     crate::bible_store::data_dir().map(|dir| dir.join("Pictures to draw"))
+}
+
+/// Where presentation files are made into PDFs, each in a folder of its own.
+fn converting_folder() -> Option<PathBuf> {
+    crate::bible_store::data_dir().map(|dir| dir.join("Converting"))
+}
+
+/// What the names of this run's folders in there start with, before an id each.
+static THIS_RUN: LazyLock<String> = LazyLock::new(|| format!("{}_", Uuid::new_v4()));
+
+/// Deletes the folders in `converting` that an earlier run left when it was cut short, except
+/// those a job in `jobs` still draws from. `this_run`: what this run's own start with. When a job
+/// can't be read, nothing is deleted. A link is never followed, and nothing else is touched.
+fn clear_converting(converting: &Path, jobs: &Path, this_run: &str) {
+    if !std::fs::symlink_metadata(converting).is_ok_and(|at| at.is_dir()) {
+        return;
+    }
+    let Ok(needed) = still_drawn_from(jobs) else { return };
+    for entry in std::fs::read_dir(converting).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let ours = name.to_str().filter(|name| !name.starts_with(this_run));
+        let ours = ours.is_some_and(|name| name.split('_').all(|id| Uuid::parse_str(id).is_ok()));
+        // (An entry's own kind: a link to a folder is a link.)
+        if ours && !needed.contains(&name) && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// The names of the folders the jobs in `folder` still draw from.
+fn still_drawn_from(folder: &Path) -> std::io::Result<HashSet<OsString>> {
+    let gone = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+    let mut needed = HashSet::new();
+    let jobs = match std::fs::read_dir(folder) {
+        Err(e) if gone(&e) => return Ok(needed),
+        jobs => jobs?,
+    };
+    for job in jobs {
+        let job = job?.path();
+        if job.extension().is_none_or(|ending| ending != "json") {
+            continue;
+        }
+        let written = match std::fs::read(&job) {
+            // Finished meanwhile.
+            Err(e) if gone(&e) => continue,
+            written => written?,
+        };
+        if let Ok(Job { pending: Pending::Pdf { path, then_delete, .. }, .. }) = serde_json::from_slice(&written) {
+            let folders = [then_delete.as_deref(), path.parent()];
+            needed.extend(folders.into_iter().flatten().filter_map(Path::file_name).map(ToOwned::to_owned));
+        }
+    }
+    Ok(needed)
 }
 
 /// Writes a job down in `folder` (all at once, so a half-written one is never read), and says
@@ -752,10 +807,9 @@ fn lay_out_by_program(path: &Path) -> Result<Laid, String> {
     if let Some(files) = crate::convert::pretend_drawn().and_then(|folder| pictures_in(&folder)) {
         return lay_out(&Source::Pictures { title, files }, &AtomicBool::new(false));
     }
-    let work = crate::bible_store::data_dir()
+    let work = converting_folder()
         .ok_or(t("notices.deck.no_work_place", "Could not find where to work on this computer."))?
-        .join("Converting")
-        .join(Uuid::new_v4().to_string());
+        .join(format!("{}{}", *THIS_RUN, Uuid::new_v4()));
     match crate::convert::to_pdf(path, &work) {
         Ok((pdf, _)) => lay_out_pdf(&pdf, title, Some(work.clone())).inspect_err(|_| {
             let _ = std::fs::remove_dir_all(&work);
@@ -978,6 +1032,10 @@ impl Decks {
                 forget_job(Some(file));
             };
             let _ = std::thread::Builder::new().name("making slides".to_owned()).spawn(work);
+        }
+        if let Some(converting) = converting_folder() {
+            let clear = move || clear_converting(&converting, &jobs, &THIS_RUN);
+            let _ = std::thread::Builder::new().name("clearing up".to_owned()).spawn(clear);
         }
         waiting
     }
@@ -1248,6 +1306,51 @@ mod tests {
         assert!(!job.source_is_there(), "nothing to draw it from");
         job.give_up();
         assert!(!folder.join("work").exists(), "the work folder goes with it");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// What a run that was cut short left is cleared at the next start, but never what a job still
+    /// draws from, what this run is making, or anything that isn't such a folder.
+    #[test]
+    fn folders_left_by_a_run_that_was_cut_short_are_cleared_but_for_those_still_drawn_from() {
+        let folder = temp("converting");
+        let (converting, jobs) = (folder.join("Converting"), folder.join("jobs"));
+        let this_run = format!("{}_", Uuid::new_v4());
+        let id = || Uuid::new_v4().to_string();
+        let [left, left_since, needed, own, other] =
+            [id(), format!("{}_{}", id(), id()), id(), format!("{this_run}{}", id()), "Kept by hand".to_owned()]
+                .map(|name| converting.join(name));
+        for one in [&left, &left_since, &needed, &own, &other] {
+            std::fs::create_dir_all(one).unwrap();
+            std::fs::write(one.join("slides.pdf"), b"%PDF").unwrap();
+        }
+        #[cfg(unix)]
+        let (link, elsewhere) = {
+            let (link, elsewhere) = (converting.join(id()), folder.join("Elsewhere"));
+            std::fs::create_dir_all(&elsewhere).unwrap();
+            std::fs::write(elsewhere.join("a"), b"a").unwrap();
+            std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, left.join("inside")).unwrap();
+            (link, elsewhere)
+        };
+        let pending = Pending::Pdf {
+            path: needed.join("slides.pdf"),
+            files: vec![(Uuid::new_v4(), "a.png".to_owned())],
+            then_delete: Some(needed.clone()),
+        };
+        write_job(&jobs, Path::new("Sermon.key"), "Sermon", &pending).unwrap();
+        // A job that can't be read may need any of them.
+        std::fs::create_dir(jobs.join("unread.json")).unwrap();
+        clear_converting(&converting, &jobs, &this_run);
+        assert!(left.is_dir() && needed.is_dir());
+        std::fs::remove_dir(jobs.join("unread.json")).unwrap();
+        clear_converting(&converting, &jobs, &this_run);
+        assert!(!left.exists() && !left_since.exists());
+        for one in [&needed, &own, &other] {
+            assert!(one.join("slides.pdf").is_file(), "{one:?}");
+        }
+        #[cfg(unix)]
+        assert!(link.join("a").is_file() && elsewhere.join("a").is_file(), "no link is followed");
         let _ = std::fs::remove_dir_all(&folder);
     }
 

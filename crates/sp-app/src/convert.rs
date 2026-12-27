@@ -209,7 +209,7 @@ impl Draws for Program {
             (_, Some(id)) => by_exporting(id, file, folder),
             (Program::Headless, None) => by_headless(file, folder),
             _ if cfg!(windows) => by_saving_on_windows(file, folder),
-            _ => by_saving(file),
+            _ => by_saving(file, folder),
         }
     }
 
@@ -457,16 +457,29 @@ impl Ours {
         let ending = file.extension().map_or_else(String::new, |e| format!(".{}", e.to_string_lossy()));
         let copy = folder.join(format!("{}{ending}", self.0));
         if !copy.exists() {
-            copy_file_or_package(file, &copy).map_err(|e| e.to_string())?;
+            // Under another name until it is whole, so that one cut short is never taken for it.
+            let writing = folder.join(format!("{}.part", self.0));
+            let copied = copy_file_or_package(file, &writing).and_then(|()| std::fs::rename(&writing, &copy));
+            if let Err(problem) = copied {
+                let _ =
+                    if writing.is_dir() { std::fs::remove_dir_all(&writing) } else { std::fs::remove_file(&writing) };
+                return Err(problem.to_string());
+            }
         }
         Ok(copy)
     }
 }
 
+/// Copies what is in a file, and nothing else of it. A copy the system makes takes on the file's lock
+/// (from the Finder, or Windows' read-only mark), and could then not be deleted again.
+fn copy_bytes(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::io::copy(&mut std::fs::File::open(from)?, &mut std::fs::File::create(to)?).map(|_| ())
+}
+
 /// Copies a file, or one that is a folder underneath (as a `.key` can be). Links in it are left out.
 fn copy_file_or_package(from: &Path, to: &Path) -> std::io::Result<()> {
     if !from.is_dir() {
-        return std::fs::copy(from, to).map(|_| ());
+        return copy_bytes(from, to);
     }
     std::fs::create_dir(to)?;
     for entry in std::fs::read_dir(from)? {
@@ -499,13 +512,14 @@ fn to_pdf_by<D: Draws>(programs: &[D], path: &Path, folder: &Path) -> Result<(Pa
         )
     })?;
     let mut problems = Vec::new();
+    let mut not_copied = None;
     let ours = Ours::new();
     for program in programs.iter().copied().filter(|p| p.is_installed()) {
         let given = if program.takes_a_copy() { ours.copy(&full, folder) } else { Ok(full.clone()) };
         let given = match given {
             Ok(given) => given,
             Err(problem) => {
-                problems.push(problem);
+                not_copied = Some(problem);
                 continue;
             }
         };
@@ -520,6 +534,13 @@ fn to_pdf_by<D: Draws>(programs: &[D], path: &Path, folder: &Path) -> Result<(Pa
             Ok(_) => problems.push(t("notices.convert.no_pdf", "it made no PDF").to_owned()),
             Err(problem) => problems.push(problem),
         }
+    }
+    if let (true, Some(problem)) = (problems.is_empty(), not_copied) {
+        return Err(tf(
+            "notices.convert.not_copied",
+            "{name} could not be drawn as pictures: a copy to draw it from could not be made ({error}).",
+            &[("name", &name), ("error", &problem)],
+        ));
     }
     if problems.is_empty() {
         return Err(none_installed(path));
@@ -552,7 +573,9 @@ fn exporting_script(id: &'static str) -> String {
             set openNow to id of every document
             repeat with place from 1 to count of openNow
                 set docId to item place of openNow
-                if (name of document id docId) starts with ourName then set ourId to docId
+                try
+                    if (name of document id docId) starts with ourName then set ourId to docId
+                end try
             end repeat
             if ourId is not missing value then exit repeat
             delay 0.2
@@ -570,22 +593,46 @@ end run"#;
 /// the app quit if that is asked for and nothing is open in it. `None` for the headless one.
 #[cfg(any(target_os = "macos", test))]
 fn tidying_script(program: Program) -> Option<String> {
-    const SCRIPT: &str = r#"on run argv
+    // Which document is ours is noted by its id, or by its name where it has none, and closed by
+    // that: one the person opens or clicks meanwhile changes every document's place.
+    const EXPORTERS: &str = r#"on run argv
     set ourName to item 1 of argv
-    if THEAPP is not running then return
-    tell THEAPP
-        repeat with place from (count of DOCUMENTs) to 1 by -1
-            if (name of DOCUMENT place) starts with ourName then close DOCUMENT place saving no
+    if application id "EXPORTER" is not running then return
+    tell application id "EXPORTER"
+        set openNow to id of every document
+        repeat with place from 1 to count of openNow
+            set docId to item place of openNow
+            set theName to ""
+            try
+                set theName to name of document id docId
+            end try
+            if theName starts with ourName then close document id docId saving no
         end repeat
-        if (item 2 of argv) is "quit" and (count of DOCUMENTs) is 0 then quit
+        if (item 2 of argv) is "quit" and (count of documents) is 0 then quit
     end tell
 end run"#;
-    let (app, document) = match (program, program.exporter_id()) {
-        (_, Some(id)) => (format!("application id \"{id}\""), "document"),
-        (Program::ScriptSaves, None) => ("application \"Microsoft PowerPoint\"".to_owned(), "presentation"),
-        _ => return None,
-    };
-    Some(SCRIPT.replace("THEAPP", &app).replace("DOCUMENT", document))
+    const SAVER: &str = r#"on run argv
+    set ourName to item 1 of argv
+    if application "Microsoft PowerPoint" is not running then return
+    tell application "Microsoft PowerPoint"
+        set ourNames to {}
+        repeat with place from 1 to count of presentations
+            try
+                set theName to name of presentation place
+                if theName starts with ourName then set end of ourNames to theName
+            end try
+        end repeat
+        repeat with place from 1 to count of ourNames
+            close presentation (item place of ourNames) saving no
+        end repeat
+        if (item 2 of argv) is "quit" and (count of presentations) is 0 then quit
+    end tell
+end run"#;
+    match (program, program.exporter_id()) {
+        (_, Some(id)) => Some(EXPORTERS.replace("EXPORTER", id)),
+        (Program::ScriptSaves, None) => Some(SAVER.to_owned()),
+        _ => None,
+    }
 }
 
 /// The exporting app with this bundle id, asked by [`exporting_script`].
@@ -610,32 +657,40 @@ const SAVING_SCRIPT: &str = r#"on run argv
     if application "Microsoft PowerPoint" is not running then launch application "Microsoft PowerPoint"
     tell application "Microsoft PowerPoint"
         open inFile
-        set ourPlace to 0
+        set theName to ""
         repeat 500 times
             repeat with place from 1 to count of presentations
-                if (name of presentation place) starts with ourName then set ourPlace to place
+                try
+                    set oneName to name of presentation place
+                    if oneName starts with ourName then set theName to oneName
+                end try
             end repeat
-            if ourPlace is not 0 then exit repeat
+            if theName is not "" then exit repeat
             delay 0.2
         end repeat
-        if ourPlace is 0 then error "The file didn't open."
-        set theName to name of presentation ourPlace
+        if theName is "" then error "The file didn't open."
         save presentation theName in outFile as save as PDF
         close presentation theName saving no
     end tell
 end run"#;
 
 /// The saving app: open, save as a PDF, close. It may only write inside its own folder
-/// without asking the person, so the PDF is made there and read from there.
-fn by_saving(path: &Path) -> Result<PathBuf, String> {
+/// without asking the person, so the PDF is made there, and moved into the work folder at once.
+fn by_saving(path: &Path, work: &Path) -> Result<PathBuf, String> {
     let home = std::env::var_os("HOME").ok_or(t("notices.convert.no_home", "no home folder"))?;
     let folder =
         PathBuf::from(home).join("Library/Containers/com.microsoft.Powerpoint/Data/Library/Caches/SoftPresenter");
     std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
     let pdf = folder.join(format!("{}.pdf", sp_model::Uuid::new_v4()));
     let stem = Path::new(path.file_stem().unwrap_or_default());
-    run_script(SAVING_SCRIPT, &[path, &pdf, stem])?;
-    Ok(pdf)
+    let to = work.join("slides.pdf");
+    let made = run_script(SAVING_SCRIPT, &[path, &pdf, stem]).and_then(|()| {
+        let moved = std::fs::rename(&pdf, &to).or_else(|_| copy_bytes(&pdf, &to));
+        moved.map_err(|e| e.to_string())
+    });
+    // Moved, this is gone; else nothing of it stays there.
+    let _ = std::fs::remove_file(&pdf);
+    made.map(|()| to)
 }
 
 /// [`tidying_script`] for Windows: it speaks only to the app that is running and never starts one.
@@ -972,6 +1027,56 @@ mod tests {
         assert_eq!(std::fs::read_to_string(folder.join("Copy.key/Data/a")).unwrap(), "a");
     }
 
+    /// A locked file's copy isn't locked, so it can be deleted again.
+    #[test]
+    fn the_copy_of_a_locked_file_can_be_deleted() {
+        let folder = crate::test_folder::folder();
+        let (file, work) = (folder.join("Talk.pptx"), folder.join("work"));
+        std::fs::write(&file, "a").unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        let lock = |on: bool| {
+            let mut may = std::fs::metadata(&file).unwrap().permissions();
+            may.set_readonly(on);
+            std::fs::set_permissions(&file, may).unwrap();
+        };
+        lock(true);
+        #[cfg(target_os = "macos")]
+        let chflags = |how: &str| Command::new("/usr/bin/chflags").arg(how).arg(&file).status().unwrap();
+        #[cfg(target_os = "macos")]
+        chflags("uchg");
+        let copy = Ours::new().copy(&file, &work);
+        #[cfg(target_os = "macos")]
+        chflags("nouchg");
+        lock(false);
+        let copy = copy.unwrap();
+        assert!(!std::fs::metadata(&copy).unwrap().permissions().readonly());
+        std::fs::remove_dir_all(&work).unwrap();
+        assert!(!copy.exists());
+    }
+
+    /// A copy that broke off is no copy: the next app isn't given it, and nothing of it stays.
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_that_broke_off_is_never_used() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = crate::test_folder::folder();
+        let (file, work) = (folder.join("Talk.key"), folder.join("work"));
+        std::fs::create_dir_all(&file).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        let shut = file.join("Index");
+        std::fs::write(&shut, "a").unwrap();
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::File::open(&shut).is_ok() {
+            return; // Run by an administrator, whom nothing is shut to.
+        }
+        let ours = Ours::new();
+        assert!(ours.copy(&file, &work).is_err());
+        assert!(ours.copy(&file, &work).is_err(), "asked again by the next app");
+        assert_eq!(std::fs::read_dir(&work).unwrap().count(), 0);
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(ours.copy(&file, &work).unwrap().join("Index").is_file());
+    }
+
     /// What the scripts say: only the document with our copy's name is touched, and an app is quit
     /// in one place, where nothing is open in it any more.
     #[test]
@@ -980,6 +1085,8 @@ mod tests {
         let drawing = exporters.map(|program| exporting_script(program.exporter_id().unwrap()));
         for script in drawing.iter().map(String::as_str).chain([SAVING_SCRIPT]) {
             assert!(script.contains("starts with ourName") && script.contains("error \"The file didn't open"));
+            let closes: Vec<_> = script.lines().map(str::trim).filter(|line| line.starts_with("close ")).collect();
+            assert!(matches!(closes[..], ["close theDocument saving no" | "close presentation theName saving no"]));
             for never in ["quit", "active presentation", "front document", "openBefore"] {
                 assert!(!script.contains(never), "{never}: {script}");
             }
@@ -988,9 +1095,15 @@ mod tests {
             let script = tidying_script(program).unwrap();
             let quits: Vec<_> = script.lines().filter(|line| line.contains("then quit")).collect();
             assert!(matches!(quits[..], [line] if line.contains("s) is 0 then quit")), "{script}");
-            let closes: Vec<_> = script.lines().filter(|line| line.contains("close ")).collect();
-            assert!(matches!(closes[..], [line] if line.contains("starts with ourName then close")), "{script}");
-            assert!(!script.contains("THEAPP") && !script.contains("DOCUMENT"), "{script}");
+            // By what stays the document's own, never by its place, which changes at any moment.
+            let by = if program == Program::ScriptSaves {
+                "close presentation (item place of ourNames) saving no"
+            } else {
+                "if theName starts with ourName then close document id docId saving no"
+            };
+            let closes: Vec<_> = script.lines().map(str::trim).filter(|line| line.contains("close ")).collect();
+            assert_eq!(closes, [by], "{script}");
+            assert!(!script.contains("EXPORTER"), "{script}");
         }
         assert_eq!(tidying_script(Program::Headless), None);
         assert_eq!(TIDYING_ON_WINDOWS.matches("Quit()").count(), 1);

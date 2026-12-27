@@ -220,6 +220,7 @@
   "notices.convert.no_work_folder": "Не удалось создать рабочую папку: {error}",
   "notices.convert.no_pdf": "PDF не получился",
   "notices.convert.not_drawn": "{name}: не удалось нарисовать картинками (приложение, которое его открыло, сообщило: {said}). Экспортируйте его в PDF и перетащите сюда.",
+  "notices.convert.not_copied": "{name}: не удалось нарисовать картинками, потому что не получилось сделать для этого копию ({error}).",
   "notices.convert.no_home": "нет домашней папки",
   "notices.convert.windows_only": "оно работает только в Windows",
   "notices.convert.not_installed": "оно не установлено",

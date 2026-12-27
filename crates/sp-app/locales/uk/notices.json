@@ -220,6 +220,7 @@
   "notices.convert.no_work_folder": "Не вдалося створити робочу папку: {error}",
   "notices.convert.no_pdf": "вона не створила PDF",
   "notices.convert.not_drawn": "Не вдалося намалювати {name} як зображення (програма, що його відкрила, повідомила: {said}). Експортуйте його в PDF і перетягніть сюди.",
+  "notices.convert.not_copied": "{name}: не вдалося намалювати зображеннями, бо не вийшло зробити для цього копію ({error}).",
   "notices.convert.no_home": "немає домашньої папки",
   "notices.convert.windows_only": "вона працює лише у Windows",
   "notices.convert.not_installed": "її не встановлено",
