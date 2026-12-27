@@ -547,6 +547,11 @@ impl<'p> Reader<'p> {
         answer
     }
 
+    /// How wide the longest line of a text object is, unbroken. `None` when no more can be measured.
+    pub(super) fn longest_line(&self, object: &Object) -> Option<f32> {
+        self.measured(object, Scaling::None, sp_render::longest_line)
+    }
+
     /// The share of their size, `lowest` or more, at which words fit their box. `Some(None)` when they
     /// don't even then, and `None` when no more can be measured.
     fn share_that_fits(&self, object: &Object, lowest: f32) -> Option<Option<f32>> {

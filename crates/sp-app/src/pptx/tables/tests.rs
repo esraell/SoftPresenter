@@ -740,3 +740,17 @@ fn stopping_ends_the_reading_within_a_table() {
     assert_eq!(asked.get(), half + 1, "it ends the first time it is told to");
     assert!(held.measured > 0 && held.measured < whole.measured, "while its words are measured: {held:?}");
 }
+
+/// Where a cell's words stand is said of the cell, not of its words.
+#[test]
+fn empty_lines_under_a_cells_words_move_them_up_from_its_middle_and_bottom() {
+    let words = |anchor: &str| {
+        let two = format!("<a:tcPr{anchor}/>");
+        let cell = cell("", &two, "Grace").replace("</a:p></a:txBody>", "</a:p><a:p/><a:p/></a:txBody>");
+        let (slide, _) = read_one(&table("", "", 1, &[cell]));
+        text_of(at(&slide, 1, 1)).0.to_owned()
+    };
+    assert_eq!(words(""), "Grace");
+    assert_eq!(words(" anchor=\"ctr\""), "Grace\n\n");
+    assert_eq!(words(" anchor=\"b\""), "Grace\n\n");
+}

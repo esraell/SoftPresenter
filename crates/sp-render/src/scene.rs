@@ -2754,7 +2754,7 @@ const KEEP_LINES_DOWN_TO: f32 = 0.7;
 
 /// Whether a written line of the text runs onto more than one row.
 fn wraps(layout: &Layout<Ink>, text: &str) -> bool {
-    layout.len() > text.trim_end().split('\n').count()
+    layout.len() > text.split('\n').count()
 }
 
 /// The paragraph spacing at a size: set at the box's font size, kept in proportion when the
@@ -3020,6 +3020,13 @@ pub fn words_fit_at(fonts: &mut Fonts, words: &MeasuredWords, size: f32) -> bool
         ..words.look.clone()
     };
     !place_text(fonts, (text, &spans), &style, words.rect, 0.0).overflow
+}
+
+/// How wide the longest line of measured words is, on one row at the size the box gives them.
+pub fn longest_line(fonts: &mut Fonts, words: &MeasuredWords) -> f32 {
+    let ObjectKind::Text { text, spans, .. } = &words.object.kind else { return 0.0 };
+    let drawn = words.look.drawn(text, spans, false);
+    lay_out_within(fonts, &drawn.text, &drawn.spans, words.look, words.look.size, None).width()
 }
 
 /// How high the small letters of a box's font are (its x, or its X where the box draws capitals
@@ -3973,6 +3980,24 @@ mod tests {
             ..TextStyle::default()
         };
         assert!(!overflows(&Slide::new(vec![object])));
+    }
+
+    /// An empty line under a line a little too long for its box is no row of that line.
+    #[test]
+    fn a_line_with_an_empty_one_under_it_is_kept_on_one_row_like_one_without() {
+        let theme = tall(Scaling::TextDown);
+        let size = |text: &str| {
+            let mut size = 0.0;
+            measure_words(&mut Fonts::new(), &slide(text, None), &theme, &mut |_, words| {
+                size = words.size;
+                true
+            });
+            size
+        };
+        let whole = size("Light");
+        let line = (2..80).map(|n| ["Light"; 80][..n].join(" ")).find(|line| size(line) < whole).unwrap();
+        assert!(size(&line) > whole * KEEP_LINES_DOWN_TO, "only a little too long");
+        assert_eq!(size(&format!("{line}\n")), size(&line));
     }
 
     #[test]
