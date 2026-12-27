@@ -6,7 +6,7 @@
 //! The file isn't trusted. A formula only reads what was worked out before it, so none can go
 //! round; formulas and steps are counted; and a value that is no number (something divided by
 //! nothing, the root of less than nothing) is no value: what asks for it has no outline.
-#![cfg_attr(not(test), allow(dead_code, reason = "pptx.rs doesn't call it yet"))]
+#![cfg_attr(not(test), allow(dead_code, reason = "connectors, dashes and line ends aren't asked for yet"))]
 
 use std::collections::HashMap;
 use std::f64::consts::{FRAC_PI_2, TAU};
@@ -16,6 +16,9 @@ use sp_model::{LineEnd, LineEndForm, LineLook, Outline, OutlinePath, OutlineStep
 
 /// The most formulas of one shape.
 const MOST_FORMULAS: usize = 4096;
+/// The longest name, number or formula: real ones are far shorter. One in a layout is read again
+/// for each shape that takes it.
+const LONGEST: usize = 256;
 /// A whole turn: the format counts angles in sixty-thousandths of a degree.
 const TURN: f64 = 21_600_000.0;
 
@@ -32,6 +35,9 @@ pub fn custom(geometry: Node, (w, h): (f64, f64)) -> Option<Outline> {
             return None;
         }
         let (Some(name), Some(formula)) = (formula.attribute("name"), formula.attribute("fmla")) else { continue };
+        if name.len() > LONGEST || formula.len() > LONGEST {
+            continue;
+        }
         values.set(name, formula);
     }
     let mut steps = 0;
@@ -281,7 +287,7 @@ impl<'a> Values<'a> {
     }
 
     fn attribute(&self, node: Node, name: &str) -> Option<f64> {
-        self.of(node.attribute(name)?.trim())
+        self.of(node.attribute(name).filter(|word| word.len() <= LONGEST)?.trim())
     }
 }
 

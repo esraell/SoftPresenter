@@ -546,9 +546,9 @@ fn left_out() -> Vec<Case> {
                 RED,
                 &plain("OwnOutline"),
             ),
-            Came::Marked,
+            Came::In,
         )
-        .look(|seen| lost_unless(seen.filled(red()), "the shape")),
+        .look(|seen| lost_unless(seen.slide.objects.iter().any(|o| o.fill == Some(red()) && o.outline.is_some()), "the outline")),
     ];
     for (id, what, preset, word) in [
         ("A4b", "speech bubble", "wedgeRectCallout", "BubbleWords"),
