@@ -92,3 +92,78 @@ fn a_diagrams_colour_has_its_changes_and_the_slides_names() {
     // (`dk1` is the theme's own dark colour whichever way they are turned.)
     assert_eq!(found(&with_part(&deck, master, &turned)), [&changed[..], &[Rgba::BLACK, Rgba::BLACK]].concat());
 }
+
+/// The first diagram's data with this background.
+fn data_on(background: &str) -> (String, Vec<u8>) {
+    let (name, data) = diagram_data(1, "rIdS1");
+    let data = String::from_utf8(data).unwrap();
+    (name, data.replace("<dgm:cxnLst>", &format!("<dgm:bg>{background}</dgm:bg><dgm:whole/><dgm:cxnLst>")).into_bytes())
+}
+
+/// All the words of [`diagram_data`].
+const ALL: &str = "First &amp; last Under it Second";
+
+/// The objects of the only slide, less the slide's own background, and what is marked on it.
+fn objects_of(parts: Vec<(String, Vec<u8>)>) -> (Vec<Object>, Vec<String>) {
+    let read = read(&diagram_deck(1, parts), "Plan.pptx", 300, &mut numbered_saver(), &on).unwrap();
+    let marked = read.check.into_iter().flat_map(|(_, why)| why).collect();
+    (read.slides[0].objects[1..].to_vec(), marked)
+}
+
+#[test]
+fn a_diagrams_background_is_behind_it_over_its_whole_box() {
+    let green = "<a:solidFill><a:srgbClr val=\"339933\"/></a:solidFill>";
+    // (The shape takes a part of the box only.)
+    let shape = || self::drawing(1, &light("{A}", ALL));
+    let unit = 1920.0 / 9_144_000.0;
+    let whole =
+        |o: &Object| o.frame.map(|f| [f.x, f.y, f.w, f.h].map(|v| (f64::from(v) / unit).round() as i64)).unwrap();
+    let (drawn, marked) = objects_of(vec![data_on(green), shape()]);
+    assert_eq!((drawn.len(), &marked[..]), (3, &[][..]), "the background, a shape and its words: {drawn:?}");
+    assert_eq!(whole(&drawn[0]), [1000000, 500000, 4000000, 2000000]);
+    assert_eq!((drawn[0].fill, drawn[0].name.as_str()), (Some(Rgba::rgb(0x33, 0x99, 0x33)), "Plan 1"));
+    assert!(matches!(drawn[0].kind, ObjectKind::Shape { shape: Shape::Rectangle, .. }));
+    // Behind the words too, when there is no drawing.
+    let (words, _) = objects_of(vec![data_on(green)]);
+    assert_eq!(words.len(), 2);
+    assert_eq!((words[0].fill, text_of(&words[1]).0), (drawn[0].fill, "First & last\nUnder it\nSecond"));
+    // One without a fill has none, whatever else it says.
+    for none in ["", "<a:noFill/>", "<a:effectLst><a:glow rad=\"9\"><a:srgbClr val=\"339933\"/></a:glow></a:effectLst>"]
+    {
+        assert_eq!(objects_of(vec![data_on(none), shape()]).0.len(), 2, "{none}");
+    }
+    let (fading, _) = objects_of(vec![
+        data_on(
+            "<a:gradFill><a:gsLst><a:gs pos=\"0\"><a:srgbClr val=\"339933\"/></a:gs><a:gs pos=\"100000\"><a:srgbClr val=\"FFFFFF\"/></a:gs></a:gsLst></a:gradFill>",
+        ),
+        shape(),
+    ]);
+    assert_eq!((fading[0].fill, fading[0].gradient.map(|g| g.to)), (drawn[0].fill, Some(Rgba::WHITE)));
+}
+
+#[test]
+fn a_picture_behind_a_diagram_comes_from_its_datas_own_links() {
+    let filled = "<a:blipFill><a:blip r:embed=\"rIdB\"/><a:stretch><a:fillRect/></a:stretch></a:blipFill>";
+    let shape = || self::drawing(1, &light("{A}", ALL));
+    let with = vec![
+        data_on(filled),
+        shape(),
+        rels("ppt/diagrams/data1.xml", &[("rIdB", "image", "../media/behind.png")]),
+        ("ppt/media/behind.png".to_owned(), picture_bytes()),
+    ];
+    let (objects, marked) = objects_of(with);
+    assert!(matches!(objects[0].kind, ObjectKind::Image { .. }) && marked.is_empty(), "{objects:?} {marked:?}");
+    let (objects, marked) = objects_of(vec![data_on(filled), shape()]);
+    assert_eq!((objects.len(), &marked[..]), (2, &["a background picture couldn't be read".to_owned()][..]));
+}
+
+/// Nothing of the diagram but its background came: the diagram is still named as missing, and the
+/// background doesn't stand there by itself.
+#[test]
+fn a_background_does_not_stand_for_a_diagram_that_is_missing() {
+    let data = format!(
+        "<dgm:dataModel {NS} xmlns:dgm=\"d\"><dgm:ptLst/><dgm:bg><a:solidFill><a:srgbClr val=\"339933\"/></a:solidFill></dgm:bg></dgm:dataModel>"
+    );
+    let (objects, marked) = objects_of(vec![part("ppt/diagrams/data1.xml", &data)]);
+    assert_eq!((objects.len(), &marked[..]), (0, &["a diagram couldn't come in".to_owned()][..]));
+}

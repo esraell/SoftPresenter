@@ -1,5 +1,5 @@
 //! What a diagram's drawing leaves out of its look: the colour of the words, which the diagram's colours
-//! give.
+//! give, and the background, which its data has.
 
 use super::*;
 
@@ -26,6 +26,29 @@ impl SlideCx<'_, '_> {
             of_shapes.insert(id.to_owned(), *colour);
         }
         of_shapes
+    }
+
+    /// Puts the background of a diagram on the slide, if it has one: over its whole box, whatever its
+    /// shapes take of it. `path` is the part the data is in, whose links a picture's name is one of.
+    pub(super) fn diagram_background(&mut self, data: &Document, path: &str, name: &str, frame: SlideRect) {
+        let filled = child(data.root_element(), "bg").and_then(|bg| read_fill(bg, &self.colours()));
+        let mut object = base_object(name, frame);
+        match filled {
+            None | Some(Fill::None) => return,
+            Some(Fill::Solid(colour)) => object.fill = Some(colour),
+            Some(Fill::Gradient(from, gradient)) => (object.fill, object.gradient) = (Some(from), Some(gradient)),
+            Some(Fill::Picture(id, shown)) => {
+                let links = self.reader.rels(path);
+                match links.get(&id).and_then(|(_, picture)| self.picture_object(name, frame, picture, shown)) {
+                    Some(picture) => object = picture,
+                    None => {
+                        self.flag(t("notices.pptx.background_unread", "a background picture couldn't be read"));
+                        return;
+                    }
+                }
+            }
+        }
+        self.put(object);
     }
 }
 

@@ -2397,11 +2397,8 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         let reader = self.reader;
         let part = |id: &str, kind: &str| parts.rels.get(id).filter(|(k, _)| k == kind).map(|(_, path)| path.as_str());
         let ids = frame.descendants().find(|n| is(*n, "relIds"));
-        let Some(data) = ids
-            .and_then(|ids| r_attr(ids, "dm"))
-            .and_then(|id| part(id, "diagramData"))
-            .and_then(|path| reader.doc(path))
-        else {
+        let data_path = ids.and_then(|ids| r_attr(ids, "dm")).and_then(|id| part(id, "diagramData"));
+        let Some((data_path, data)) = data_path.and_then(|path| Some((path, reader.doc(path)?))) else {
             return false;
         };
         let lines = diagram_words(&data);
@@ -2413,6 +2410,9 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         for paragraph in joints.filter_map(|point| child(point, "t")).flat_map(|words| children(words, "p")) {
             count_letters(&paragraph_words(paragraph), 1, &mut self.letters);
         }
+        // What the whole of it stands on, behind its shapes or words.
+        let background = self.objects.len();
+        self.diagram_background(&data, data_path, &name_of(frame), self.geometry.rect(place.apply(boxed)));
         let from = self.objects.len();
         // The data says which of the slide's drawings is this diagram's.
         let drawn = data
@@ -2452,6 +2452,9 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             return true;
         }
         if lines.is_empty() {
+            if self.objects.len() == from {
+                self.objects.truncate(background);
+            }
             return self.objects.len() > from;
         }
         // Each line and break is written out below, far longer than it is here: they are counted
@@ -3486,7 +3489,7 @@ pub(crate) mod tests {
         (name.to_owned(), format!("<?xml version=\"1.0\"?>{body}").into_bytes())
     }
 
-    fn rels(of: &str, links: &[(&str, &str, &str)]) -> (String, Vec<u8>) {
+    pub(super) fn rels(of: &str, links: &[(&str, &str, &str)]) -> (String, Vec<u8>) {
         let folder = folder_of(of);
         let file = of.rsplit('/').next().unwrap();
         let list: String = links
