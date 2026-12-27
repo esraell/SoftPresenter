@@ -26,6 +26,10 @@ const BOX: usize = 32;
 /// typeface found here may be wider than the one the table was made with. Words that need more room
 /// than that make their row higher.
 const A_LITTLE_SMALLER: f32 = 0.8;
+/// A line a little too long for its box is on one row at this share of its size, or more. One that would
+/// need less than the second share is broken when it is drawn, whatever its box says.
+const NEARLY_ONE_ROW: f32 = 0.92;
+const NEVER_ONE_ROW: f32 = 0.68;
 /// Words that come in smaller than this share of their size are named. A word wider than its column
 /// is made as much smaller as it takes: PowerPoint breaks it anywhere, which can't be done here. So are
 /// words written up or down a cell's side, which don't make its row higher here.
@@ -568,6 +572,28 @@ impl<'p> Reader<'p> {
             && let ObjectKind::Text { text, spans, .. } = &mut object.kind
         {
             (*text, *spans) = (kept, its_spans);
+        }
+    }
+
+    /// Words that all fit their box at their size, with a long line broken, keep that size. Ours would be
+    /// made smaller, to keep the line on one row as a song's is. (One but a little too long is: it may be
+    /// on one row there, in nearly the same typeface.)
+    pub(super) fn keep_the_size_of_words_that_fit(&self, object: &mut Object) {
+        let ObjectKind::Text { style, .. } = &object.kind else { return };
+        if style.scaling != Some(Scaling::TextDown) {
+            return;
+        }
+        let breaks_and_fits = |fonts: &mut sp_render::Fonts, words: &sp_render::MeasuredWords| {
+            let [left, _, right, _] = words.look.margins;
+            let room = (words.rect.w - left - right).max(1.0);
+            let line = sp_render::longest_line(fonts, words);
+            (line * NEARLY_ONE_ROW > room && line * NEVER_ONE_ROW < room)
+                && sp_render::words_fit_at(fonts, words, words.size)
+        };
+        if self.measured(object, Scaling::None, breaks_and_fits) == Some(true)
+            && let ObjectKind::Text { style, .. } = &mut object.kind
+        {
+            style.scaling = Some(Scaling::None);
         }
     }
 

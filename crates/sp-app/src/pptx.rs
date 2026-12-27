@@ -2723,14 +2723,17 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             let own = child(*n, "spPr").and_then(|p| read_fill(p, &self.colours())).map(|_| false);
             own.or_else(|| flag(*n, "useBgFill").filter(|as_behind| *as_behind))
         });
-        // One left as its layout has it, and empty, isn't shown. (One the slide gives anything is, with
-        // all of its look. A blank typed in it, or a second line, is something in it.)
+        // One left empty that looks as its layout has it isn't shown, wherever the slide puts it. (One the
+        // slide gives a look is, with all of it. A blank typed in it, or a second line, is something in it.)
         let typed = |n: Node| match n.tag_name().name() {
             "t" => n.text().is_some_and(|text| !text.is_empty()),
             name => matches!(name, "br" | "fld"),
         };
         let paragraphs = child(shape, "txBody").map_or(0, |body| children(body, "p").count());
-        let given = child(shape, "spPr").is_some_and(|own| own.children().any(|n| n.is_element()));
+        let given = child(shape, "spPr").is_some_and(|own| {
+            let place = |n: Node| matches!(n.tag_name().name(), "xfrm" | "prstGeom" | "custGeom" | "extLst");
+            own.children().any(|n| n.is_element() && !place(n))
+        });
         if key.is_some()
             && !given
             && flag(shape, "useBgFill") != Some(true)
@@ -2860,6 +2863,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                 style.margins = style.margins.map(|margins| margins_on_side(margins, side));
             }
             self.reader.leave_out_lines_that_only_shrink(&mut text);
+            self.reader.keep_the_size_of_words_that_fit(&mut text);
             // How wide the longest line is on one row.
             let line = unbroken.then(|| self.reader.longest_line(&text)).flatten().unwrap_or(0.0);
             let sides = match &text.kind {
@@ -5141,6 +5145,37 @@ pub(crate) mod tests {
         assert_eq!(come(&place, none, "l", "Amen", &format!("<a:prstGeom prst=\"rect\"/>{RED_FILL}")).len(), 1);
     }
 
+    /// A song's line a little too long is made smaller to stay on one row. PowerPoint breaks it.
+    #[test]
+    fn words_that_fit_with_their_lines_broken_keep_their_size() {
+        let come = |wide: f32, high: i64| {
+            let words = "<a:p><a:r><a:rPr sz=\"3200\"/><a:t>Three things are needed here</a:t></a:r></a:p>\
+                         <a:p><a:r><a:rPr sz=\"3200\"/><a:t>Water</a:t></a:r></a:p>";
+            let shape = text_shape("Words", "", &xfrm(0, 0, (wide / 0.00021) as i64, high), words)
+                .replace("<a:bodyPr/>", "<a:bodyPr><a:normAutofit/></a:bodyPr>");
+            let read = read(&one_slide(&shape), "K.pptx", 300, &mut numbered_saver(), &on).unwrap();
+            let object = read.slides[0].objects.last().unwrap().clone();
+            let slide = Slide::new(vec![object.clone()]);
+            let (mut fonts, mut size) = (sp_render::Fonts::new(), 0.0);
+            sp_render::measure_words(&mut fonts, &slide, &sp_model::Theme::builtin(), &mut |_, words| {
+                size = words.size / words.look.size;
+                true
+            });
+            let ObjectKind::Text { style, .. } = object.kind else { panic!("words") };
+            (style.scaling, size)
+        };
+        // How wide the longer line is: the narrowest box in which nothing has to give.
+        let one_row = (300..1900).step_by(4).map(|wide| wide as f32).find(|wide| come(*wide, 1100000).1 > 0.99);
+        let line = one_row.expect("a width it fits") - 38.4;
+        assert_eq!(come(line * 0.8 + 38.4, 4000000), (Some(Scaling::None), 1.0), "broken, at its size");
+        let (scaling, size) = come(line * 0.8 + 38.4, 1100000);
+        assert!(scaling == Some(Scaling::TextDown) && size < 0.9, "no room for the broken line: {size}");
+        assert_eq!(come(line * 0.5 + 38.4, 4000000), (Some(Scaling::TextDown), 1.0), "broken either way");
+        let (scaling, size) = come(line * 0.96 + 38.4, 4000000);
+        assert!(scaling == Some(Scaling::TextDown) && size > 0.9, "a hair too long stays on its row: {size}");
+        assert_eq!(come(line * 1.2 + 38.4, 4000000), (Some(Scaling::TextDown), 1.0), "one with room");
+    }
+
     /// Where PowerPoint lets empty lines run past the box, ours would make the words smaller for them.
     #[test]
     fn empty_lines_around_the_words_never_make_them_smaller() {
@@ -5200,6 +5235,8 @@ pub(crate) mod tests {
             assert_eq!(filled.len(), 1, "{something}");
             assert!(filled[0].fill == Some(Rgba::rgb(255, 0, 0)) && filled[0].stroke.is_some(), "{something}");
         }
+        let moved = format!("{}<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>", xfrm(0, 0, 3000000, 2000000));
+        assert!(on_layout(&moved, "<a:p/>").is_empty(), "only moved");
         let lined =
             on_layout("<a:ln w=\"25400\"><a:solidFill><a:srgbClr val=\"0000FF\"/></a:solidFill></a:ln>", "<a:p/>");
         assert_eq!((lined.len(), lined[0].fill), (1, Some(Rgba::rgb(255, 0, 0))), "the slide gave it a line");
