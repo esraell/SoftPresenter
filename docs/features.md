@@ -998,7 +998,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   playlist or library gets the files. A playlist or library explicitly aimed at in the chooser
   takes the drop without changing the left column; a song pack still makes its own playlist.
   Drop pictures and videos directly on the media strip to add them to the bin, or on a slide in
-  the editor to add them there. The target lights up as files are dragged. On a Mac, the system's file chooser lets you choose a dropped
+  the editor to add them there. The target lights up as files are dragged; over the open
+  playlist's row in the chooser, that row and the place in its list both do. On a Mac, the system's file chooser lets you choose a dropped
   file that macOS refused to open, such as a file dragged from a chat app's own folder.
   On macOS the window asks the system where the pointer is while files are over it
   (redrawing at most 30 times a second, for at most a minute of one drag), as the window

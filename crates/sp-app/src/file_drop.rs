@@ -455,16 +455,22 @@ pub fn paint(ctx: &egui::Context, state: &HomeState) {
     if !state.drop_hover {
         return;
     }
-    let drag = &state.file_drag;
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("file drop")));
     let ink = Stroke::new(2.0, crate::studio::TEXT);
-    let light = |place: &Place| {
+    for place in lit(state) {
         painter.rect_stroke(place.outline, crate::studio::RADIUS, ink, StrokeKind::Inside);
         if let Some(y) = place.line {
             let (left, right) = (place.outline.min.x + 4.0, place.outline.max.x - 4.0);
             painter.line_segment([pos2(left, y), pos2(right, y)], ink);
         }
-    };
+    }
+}
+
+/// The places that light up for the files over the window: where they would go, and the row in
+/// the chooser under the pointer. The open playlist's row lights up like every other playlist's,
+/// beside the place in its list where the files go in. (The media strip lights itself: [`strip_lit`].)
+fn lit(state: &HomeState) -> Vec<&Place> {
+    let drag = &state.file_drag;
     let listed = drag.places.iter().find(|place| place.songs_land);
     let playlist = state.services.front_at();
     let open_row = drag.places.iter().find(|place| {
@@ -472,25 +478,24 @@ pub fn paint(ctx: &egui::Context, state: &HomeState) {
             && place.target == (DropTarget::Playlist { index: playlist, after: state.services.chosen })
     });
     match drag.hit.as_ref() {
-        Some(place) if place.target == DropTarget::MediaStrip => {}
+        Some(place) if place.target == DropTarget::MediaStrip => Vec::new(),
         Some(place)
             if state.playlist_open
                 && matches!(place.target, DropTarget::Playlist { index, .. } if index == playlist) =>
         {
-            if let Some(place) = open_row.or(listed) {
-                light(place);
-            }
+            // The chooser's row aims at the playlist, not at an item, and isn't its list.
+            let named = (place.target == DropTarget::Playlist { index: playlist, after: None } && !place.songs_land)
+                .then_some(place);
+            named.into_iter().chain(open_row.or(listed)).collect()
         }
-        Some(place) => light(place),
+        Some(place) => vec![place],
         // Into the media bin: the strip lights itself (`strip_lit`).
-        None if straight_to_media(&drag.files, None, drag.pointer.is_some(), false) => {}
+        None if straight_to_media(&drag.files, None, drag.pointer.is_some(), false) => Vec::new(),
         // A song pack alone goes into the library and a playlist of its own: nothing listed lights.
         None if drag.has(Kind::Song) || drag.has(Kind::Slides) || drag.has(Kind::Media) => {
-            if let Some(place) = open_row.filter(|_| state.playlist_open).or(listed) {
-                light(place);
-            }
+            open_row.filter(|_| state.playlist_open).or(listed).into_iter().collect()
         }
-        None => {}
+        None => Vec::new(),
     }
 }
 
@@ -1126,6 +1131,42 @@ mod tests {
         // Below the last item: at the end.
         let end = pos2(second.x, rows[2].hit.max.y + 20.0);
         assert_eq!(landing(&state, Some(end)), Some(DropTarget::Playlist { index: 0, after: None }));
+    }
+
+    /// The open playlist's row in the chooser lights up under the pointer as any other's does,
+    /// for songs and presentations, and the place in its list where they go in lights up too. (The
+    /// chooser comes by itself for songs, above the list; opened by hand it is there without it.)
+    #[test]
+    fn the_open_playlists_row_lights_up_under_the_pointer_like_every_other() {
+        let ctx = egui::Context::default();
+        let show = Show::new(vec![Arc::new(sp_model::parse_song_text("Lantern", "A light\n"))]);
+        for (file, by_hand) in [("Harbour Lights.pro", false), ("Harbour Lights.pro", true), ("Sermon.pptx", true)] {
+            for chosen in [None, Some(0)] {
+                let mut state = HomeState { playlist_open: true, chooser_open: by_hand, ..HomeState::default() };
+                state.services.add_service();
+                for name in ["Welcome", "Notices"] {
+                    state.services.add(crate::service::Item::Header { name: name.to_owned() });
+                }
+                state.services.chosen = chosen;
+                state.drop_hover = true;
+                state.file_drag.add(PathBuf::from(file));
+                state.file_drag.pointer = Some(pos2(1270.0, 790.0));
+                frame(&ctx, &show, &mut state);
+                let open = state.services.front_at();
+                for index in 0..2 {
+                    let target = DropTarget::Playlist { index, after: None };
+                    let row = state.file_drag.places.iter().find(|place| place.target == target && !place.songs_land);
+                    let row = row.expect("each playlist has its row").hit;
+                    state.file_drag.pointer = Some(row.center());
+                    frame(&ctx, &show, &mut state);
+                    let lights = lit(&state);
+                    assert!(lights.iter().any(|place| place.outline == row), "{file}, playlist {index}: {lights:?}");
+                    // Only the open one can have a list in view to show the place in.
+                    let list = index == open && !by_hand;
+                    assert_eq!(lights.len(), if list { 2 } else { 1 }, "{file}, playlist {index}");
+                }
+            }
+        }
     }
 
     #[test]
