@@ -177,6 +177,10 @@ fn language_numbered(number: u8) -> Option<Language> {
 
 /// The setting as it is now.
 pub fn choice() -> Choice {
+    // Another test's choice isn't this one's (see `current`).
+    if cfg!(test) && !SETS_IT.get() {
+        return Choice::Computer;
+    }
     language_numbered(CHOICE.load(Ordering::Relaxed)).map_or(Choice::Computer, Choice::Is)
 }
 
@@ -1039,6 +1043,8 @@ mod tests {
         set_choice(Choice::Is(Language::English));
         assert_eq!(current(), Language::English);
         assert_eq!(t("right.clear_all", "Clear All"), "Clear All", "the very next call");
+        let elsewhere = std::thread::spawn(choice).join().expect("another test's thread");
+        assert_eq!(elsewhere, Choice::Computer, "other tests keep their own choice");
         set_choice(Choice::Computer);
         set_computer(&["de-AT", "en-GB"]);
         assert_eq!(current(), Language::German, "a German-speaking computer: German");
