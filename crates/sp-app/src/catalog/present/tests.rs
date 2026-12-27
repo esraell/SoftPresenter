@@ -246,10 +246,10 @@ fn undoing_the_newer_version_puts_the_song_back_with_its_mark() {
     history.remember(0, before.clone());
     let after = Arc::new(refreshed(&offered, present("ru", "k", &newer_text, None, 1)));
     assert_ne!(after.groups, before.groups);
-    let (index, back) = history.step(false, after.clone()).expect("a step to undo");
+    let (index, back) = history.step_song(false, after.clone()).expect("a step to undo");
     assert_eq!(index, 0);
     assert_eq!(*back, offered, "my words, and the offer still showing");
     // And Redo takes the newer version again.
-    let (_, again) = history.step(true, back).expect("a step to redo");
+    let (_, again) = history.step_song(true, back).expect("a step to redo");
     assert_eq!(*again, *after);
 }

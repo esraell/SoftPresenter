@@ -76,6 +76,7 @@ mod integrations;
 mod interface_size;
 mod keep_awake;
 mod kept;
+mod kept_song;
 mod key_table;
 mod keys;
 mod kit;
@@ -245,6 +246,7 @@ use winit::window::{Window, WindowId, WindowLevel};
 use crate::displays::{DisplayInfo, choose_output};
 use crate::editor::EditDraft;
 use crate::home::{HomeState, ThumbOf, home_ui};
+use crate::kept_song::KeptSong;
 use crate::key_table::{ActionGroup, KeyAction, KeyTable, Pressed, ShowKey};
 use crate::output::next_picture::Next;
 use crate::output::{Frame, OutputHandle, OutputMsg};
@@ -1156,6 +1158,20 @@ impl By {
     }
 }
 
+/// The most bytes the songs in the history's steps hold together, about, and the fewest steps kept whatever
+/// they hold. As slides that don't change are held once, only changes to every slide of very large
+/// presentations come to it.
+const MOST_KEPT: usize = 512 * 1024 * 1024;
+const FEWEST_STEPS: usize = 10;
+
+/// The song in place `index` as the last of these steps that changed it has it.
+fn last_of(steps: &[(ShowStep, u64, By)], index: usize) -> Option<&KeptSong> {
+    steps.iter().rev().find_map(|(step, ..)| match step {
+        ShowStep::Song(at, song) if *at == index => Some(&**song),
+        _ => None,
+    })
+}
+
 /// The app's one history, in the order Undo takes it back: songs changed (each step a song's
 /// place and the song as it was: Undo puts the song back and keeps how it is now, to redo), and
 /// things deleted that Undo can bring back (items taken out of a playlist, playlists, libraries,
@@ -1192,7 +1208,7 @@ impl NotStepped {
 /// One step of the app's history.
 enum ShowStep {
     /// A song's place, and the song as it was (or, to redo, as it was before the undo).
-    Song(usize, Arc<sp_model::Presentation>),
+    Song(usize, Box<KeptSong>),
     /// Something deleted.
     Removed(Box<removed::Removed>),
 }
@@ -1213,7 +1229,8 @@ impl ShowHistory {
     /// Keeps a song as it is before a change, and drops what could be redone.
     /// The number the step has from now on, taken back and done again too.
     fn remember(&mut self, index: usize, song: Arc<sp_model::Presentation>) -> u64 {
-        self.keep(ShowStep::Song(index, song));
+        let kept = KeptSong::of(&song, &last_of(&self.undo, index).into_iter().collect::<Vec<_>>());
+        self.keep(ShowStep::Song(index, Box::new(kept)));
         self.next - 1
     }
 
@@ -1228,7 +1245,23 @@ impl ShowHistory {
         if self.undo.len() > 100 {
             self.undo.remove(0);
         }
+        self.keep_within(MOST_KEPT, FEWEST_STEPS);
         self.clear_redo();
+    }
+
+    /// Lets the oldest steps go while the songs in them hold more than `most` bytes together, but never the
+    /// newest `fewest`.
+    fn keep_within(&mut self, most: usize, fewest: usize) {
+        let mut seen = HashSet::new();
+        let mut held = 0;
+        let fits = self.undo.iter().rev().take_while(|(step, ..)| {
+            if let ShowStep::Song(_, song) = step {
+                held += song.bytes_beside(&mut seen);
+            }
+            held <= most
+        });
+        let stay = fits.count().max(fewest);
+        self.undo.drain(..self.undo.len().saturating_sub(stay));
     }
 
     /// Drops every step for a song, after it was changed in a way that isn't kept here.
@@ -1300,7 +1333,7 @@ impl ShowHistory {
     /// Whether Undo or Redo can bring back an object that shows this file: a hundred steps of each at most.
     fn shows_file(&self, path: &std::path::Path) -> bool {
         self.undo.iter().chain(&self.redo).any(|(step, ..)| match step {
-            ShowStep::Song(_, song) => song.slides().any(|(_, slide)| images::on_slide(slide, path)),
+            ShowStep::Song(_, song) => song.slides().any(|slide| images::on_slide(slide, path)),
             ShowStep::Removed(removed) => removed.shows_file(path),
         })
     }
@@ -1393,7 +1426,7 @@ impl ShowHistory {
     /// A song as it was before the first change to it that Undo can still take back.
     fn first_was(&self, song: usize) -> Option<Arc<sp_model::Presentation>> {
         self.undo.iter().find_map(|(step, _, _)| match step {
-            ShowStep::Song(at, was) if *at == song => Some(was.clone()),
+            ShowStep::Song(at, was) if *at == song => Some(Arc::new(was.song())),
             _ => None,
         })
     }
@@ -1408,7 +1441,7 @@ impl ShowHistory {
     /// (`removed::Removed::deleted_by`), of the songs as they are now.
     fn redo_deletes(&self, songs: &[Arc<sp_model::Presentation>]) -> Option<&'static str> {
         match &self.redo.last()?.0 {
-            ShowStep::Song(index, then) => removed::deleted_from_song(songs.get(*index)?, then),
+            ShowStep::Song(index, then) => removed::deleted_from_song(songs.get(*index)?, &then.song()),
             ShowStep::Removed(removed) => removed.deleted_by(),
         }
     }
@@ -1457,7 +1490,7 @@ impl ShowHistory {
         let (step, _, by) = if redo { self.redo.last()? } else { self.undo.last()? };
         let what = match step {
             ShowStep::Song(_, song) => {
-                crate::i18n::tf("notices.undo.song", "a change to {title}", &[("title", &song.title)])
+                crate::i18n::tf("notices.undo.song", "a change to {title}", &[("title", song.title())])
             }
             ShowStep::Removed(removed) => removed.label(),
         };
@@ -1466,13 +1499,17 @@ impl ShowHistory {
 
     /// The song the next undo (or redo) would change, when it changes a song.
     fn peek(&self, redo: bool) -> Option<usize> {
-        self.peek_song(redo).map(|(index, _)| index)
+        self.peek_kept(redo).map(|(index, _)| index)
     }
 
     /// The same, with the song as that step would make it.
-    fn peek_song(&self, redo: bool) -> Option<(usize, &Arc<sp_model::Presentation>)> {
+    fn peek_song(&self, redo: bool) -> Option<(usize, Arc<sp_model::Presentation>)> {
+        self.peek_kept(redo).map(|(index, kept)| (index, Arc::new(kept.song())))
+    }
+
+    fn peek_kept(&self, redo: bool) -> Option<(usize, &KeptSong)> {
         match if redo { self.redo.last() } else { self.undo.last() } {
-            Some((ShowStep::Song(index, song), _, _)) => Some((*index, song)),
+            Some((ShowStep::Song(index, song), _, _)) => Some((*index, &**song)),
             _ => None,
         }
     }
@@ -1514,11 +1551,7 @@ impl ShowHistory {
 
     /// Takes the next undo (or redo) step when it changes a song, keeping the song as it is now
     /// to step back to.
-    fn step(
-        &mut self,
-        redo: bool,
-        current: Arc<sp_model::Presentation>,
-    ) -> Option<(usize, Arc<sp_model::Presentation>)> {
+    fn step(&mut self, redo: bool, current: Arc<sp_model::Presentation>) -> Option<(usize, Box<KeptSong>)> {
         let (from, to) = if redo { (&mut self.redo, &mut self.undo) } else { (&mut self.undo, &mut self.redo) };
         match from.pop()? {
             (ShowStep::Song(index, song), when, by) => {
@@ -1527,7 +1560,9 @@ impl ShowHistory {
                 } else {
                     self.undone_by.insert(when, self.by.clone());
                 }
-                to.push((ShowStep::Song(index, current), when, by));
+                let beside: Vec<_> = last_of(to, index).into_iter().chain([&*song]).collect();
+                let current = KeptSong::of(&current, &beside);
+                to.push((ShowStep::Song(index, Box::new(current)), when, by));
                 Some((index, song))
             }
             other => {
@@ -1535,6 +1570,16 @@ impl ShowHistory {
                 None
             }
         }
+    }
+
+    /// [`step`](Self::step), with the song it gives back put together.
+    #[cfg(test)]
+    fn step_song(
+        &mut self,
+        redo: bool,
+        current: Arc<sp_model::Presentation>,
+    ) -> Option<(usize, Arc<sp_model::Presentation>)> {
+        self.step(redo, current).map(|(index, kept)| (index, Arc::new(kept.song())))
     }
 
     /// Takes the next undo (or redo) step when it is something deleted: it is to be put back
@@ -12949,7 +12994,7 @@ impl App {
             }
             return done.map(|done| done.map(|_| ()));
         }
-        let (index, song) = self.history.peek_song(redo).map(|(index, song)| (index, song.clone()))?;
+        let (index, song) = self.history.peek_song(redo)?;
         self.show.presentations().get(index)?;
         let who = if by_command { Who::Command } else { Who::Here };
         let put = self.put_song(&Change::new(index, song, Kind::Step { redo }), who);
@@ -26331,7 +26376,7 @@ mod tests {
         // The timer, deleted last, is put back first; then the items; then the song's change
         // is undone.
         assert!(history.removed_next(false));
-        assert_eq!((history.peek(false), history.step(false, a.clone())), (None, None), "not a song's step");
+        assert_eq!((history.peek(false), history.step_song(false, a.clone())), (None, None), "not a song's step");
         assert_eq!(history.step_removed(false), Some(timer.clone()));
         assert_eq!(history.step_removed(false), Some(removed.clone()));
         assert_eq!(history.peek(false), Some(0));
@@ -26391,7 +26436,7 @@ mod tests {
             history.by = By::CommandLine;
             let who = |history: &ShowHistory, redo| history.next(redo).unwrap().1.words();
             assert_eq!(who(&history, false), "from Safari on an iPad");
-            let (_, restored) = history.step(false, after).unwrap();
+            let (_, restored) = history.step_song(false, after).unwrap();
             assert_eq!(who(&history, true), "from Safari on an iPad");
             assert!(history.step(true, restored).is_some());
             assert_eq!(who(&history, false), "from Safari on an iPad");
@@ -26491,7 +26536,7 @@ mod tests {
         history.remember(0, a.clone());
         history.remember(1, b.clone());
         assert_eq!(history.peek(false), Some(1));
-        let (index, song) = history.step(false, b.clone()).unwrap();
+        let (index, song) = history.step_song(false, b.clone()).unwrap();
         assert_eq!((index, song.title.as_str()), (1, "B"));
         assert_eq!(history.peek(true), Some(1));
         // A song changed elsewhere (or deleted) loses its steps; another song keeps its own.
@@ -26502,6 +26547,120 @@ mod tests {
         history.step(false, a.clone());
         history.remember(0, a);
         assert_eq!(history.peek(true), None);
+    }
+
+    /// Undo and Redo give back every song just as it was, whatever was changed in it: beside each step a
+    /// whole copy is kept here, and each song that comes back is set against its own.
+    #[test]
+    fn undo_gives_back_exactly_the_song_that_was() {
+        use sp_model::{Arrangement, Presentation, Uuid};
+        /// Numbers that look like chance, the same at every run (xorshift).
+        struct Chance(u64);
+        impl Chance {
+            fn below(&mut self, most: usize) -> usize {
+                self.0 ^= self.0 << 13;
+                self.0 ^= self.0 >> 7;
+                self.0 ^= self.0 << 17;
+                (self.0 % most.max(1) as u64) as usize
+            }
+        }
+        fn change(song: &mut Presentation, chance: &mut Chance, n: usize) {
+            let (group, other) = (chance.below(song.groups.len()), chance.below(song.groups.len()));
+            let at = chance.below(song.groups[group].slides.len());
+            let to = chance.below(song.groups[other].slides.len() + 1);
+            let some = !song.groups[group].slides.is_empty();
+            match chance.below(14) {
+                0..=3 if some => song.groups[group].slides[at].objects[0].set_text(&format!("Changed {n}")),
+                4 if some => {
+                    // Moved, in its group or to another.
+                    let slide = song.groups[group].slides.remove(at);
+                    let to = to.min(song.groups[other].slides.len());
+                    song.groups[other].slides.insert(to, slide);
+                }
+                5 if some => _ = song.groups[group].slides.remove(at),
+                6 if some => {
+                    // A copy with the same id, as a damaged file may have, and a change in one of them.
+                    let mut copy = song.groups[group].slides[at].clone();
+                    copy.label = Some(format!("Copy {n}"));
+                    song.groups[other].slides.insert(to, copy);
+                }
+                7 => {
+                    let mut slide = sp_model::parse_song_text("", "New").groups[0].slides[0].clone();
+                    slide.notes = Some(format!("Note {n}"));
+                    song.groups[other].slides.insert(to, slide);
+                }
+                8 => song.groups.swap(group, other),
+                9 => song.groups[group].name = format!("Group {n}"),
+                10 => {
+                    let groups = vec![song.groups[group].id, song.groups[other].id, song.groups[group].id];
+                    song.arrangements.push(Arrangement {
+                        id: Uuid::new_v4(),
+                        name: format!("Way {n}"),
+                        groups,
+                        auto: false,
+                    });
+                    song.arrangement = song.arrangements.last().map(|way| way.id);
+                }
+                11 => {
+                    song.title = format!("Title {n}");
+                    song.loops = !song.loops;
+                }
+                12 => song.groups.push(song.groups[other].clone()),
+                13 if song.groups.len() > 2 => _ = song.groups.remove(group),
+                _ => song.theme = Some(Uuid::new_v4()),
+            }
+        }
+        for seed in 1..=20 {
+            let mut chance = Chance(0x9E37_79B9_7F4A_7C15_u64.wrapping_mul(seed));
+            let words = "[Verse 1]\nOne\n\nTwo\n\nThree\n\n[Chorus]\nFour\n\nFive\n\n[Ending]\nSix\n";
+            let mut songs = [Arc::new(parse_song_text("A", words)), Arc::new(parse_song_text("B", words))];
+            let mut history = ShowHistory::default();
+            let (mut undo, mut redo): (Vec<(usize, Arc<Presentation>)>, Vec<_>) = (Vec::new(), Vec::new());
+            // Changes with an undo or a redo among them, then all the way back, all the way on, and back.
+            for n in 0..600 {
+                if n < 300 && chance.below(3) > 0 {
+                    let which = chance.below(2);
+                    let mut next = (*songs[which]).clone();
+                    change(&mut next, &mut chance, n);
+                    history.remember(which, songs[which].clone());
+                    undo.push((which, std::mem::replace(&mut songs[which], Arc::new(next))));
+                    undo.drain(..undo.len().saturating_sub(100));
+                    redo.clear();
+                    continue;
+                }
+                let again = if n < 300 { chance.below(2) == 1 } else { (400..500).contains(&n) };
+                let (from, to) = if again { (&mut redo, &mut undo) } else { (&mut undo, &mut redo) };
+                let peeked = history.peek_song(again);
+                assert_eq!(peeked, from.last().cloned(), "seed {seed}, change {n}: looked at");
+                let Some((which, was)) = from.pop() else { continue };
+                let (at, back) = history.step_song(again, songs[which].clone()).expect("a step");
+                assert_eq!((at, &back), (which, &was), "seed {seed}, change {n}");
+                assert_eq!(sp_model::to_library_json(&back), sp_model::to_library_json(&was), "as it is saved");
+                to.push((which, std::mem::replace(&mut songs[which], back)));
+            }
+            assert!(undo.is_empty() && redo.len() > 50, "seed {seed}: {} and {}", undo.len(), redo.len());
+        }
+    }
+
+    /// What a hundred steps hold has a limit, met only by changes to every slide of very large songs. The
+    /// newest steps stay whatever they hold, and those left still give back their songs.
+    #[test]
+    fn the_oldest_steps_go_when_the_songs_in_them_hold_too_much() {
+        let song = |n: usize| Arc::new(parse_song_text("A", &format!("{n} {}", "Amen. ".repeat(2_000))));
+        let steps = |history: &ShowHistory| history.undo.iter().map(|(_, when, _)| *when).collect::<Vec<_>>();
+        let mut history = ShowHistory::default();
+        for n in 0..20 {
+            history.remember(0, song(n));
+        }
+        assert_eq!(steps(&history).len(), 20);
+        // (Some 12 kB of words each, and what else a slide takes.)
+        history.keep_within(100_000, 3);
+        let left = steps(&history);
+        assert!((4..=8).contains(&left.len()) && left.last() == Some(&19), "{left:?}");
+        history.keep_within(0, 3);
+        assert_eq!(steps(&history), [17, 18, 19]);
+        let (_, back) = history.step_song(false, song(20)).unwrap();
+        assert!(sp_model::to_library_json(&back).contains("19 Amen."));
     }
 
     #[test]
@@ -26552,7 +26711,7 @@ mod tests {
             }
             let mut history = ShowHistory::default();
             history.remember(0, song.clone());
-            let (_, undone) = history.step(false, changed).unwrap();
+            let (_, undone) = history.step_song(false, changed).unwrap();
             assert_eq!(undone, song);
             assert_eq!(history.peek(false), None);
         }

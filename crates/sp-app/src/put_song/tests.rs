@@ -65,7 +65,7 @@ impl Bench {
 
     /// The history's next step, as `App::step_show` takes it.
     fn step(&mut self, redo: bool, who: Who) -> Result<Landed, String> {
-        let (at, song) = self.history.peek_song(redo).map(|(at, song)| (at, song.clone())).expect("a step");
+        let (at, song) = self.history.peek_song(redo).expect("a step");
         self.put(&Change::new(at, song, Kind::Step { redo }), who)
     }
 
@@ -156,7 +156,7 @@ fn a_picture_goes_on_the_slide_it_was_asked_for_whatever_is_open_now() {
     assert_eq!(bench.pictures(LANTERN, 0), [""; 0]);
     assert_eq!(bench.held(), held, "the typing goes on");
     // One step for Undo takes both.
-    let (at, back) = bench.history.step(false, bench.song(HARBOUR)).expect("a step");
+    let (at, back) = bench.history.step_song(false, bench.song(HARBOUR)).expect("a step");
     assert_eq!((at, back), (HARBOUR, before));
     // With no editor open.
     bench.state.editing = None;
@@ -349,7 +349,7 @@ fn a_drag_is_one_step_and_takes_its_place_in_the_editors_order() {
     for title in ["Harbour a", "Harbour ab", "Harbour abc"] {
         titled(&mut bench, title, true);
     }
-    assert_eq!(bench.history.step(false, bench.song(HARBOUR)), Some((HARBOUR, was)), "one step for all three");
+    assert_eq!(bench.history.step_song(false, bench.song(HARBOUR)), Some((HARBOUR, was)), "one step for all three");
     // With the editor open, one that comes after typing is a step of its own.
     bench.open(HARBOUR, 0);
     titled(&mut bench, "River", true);
@@ -383,7 +383,7 @@ fn a_step_refused_is_still_the_historys_next() {
     let was = bench.song(HARBOUR);
     let more = Arc::new(was.with_slides_after(1, &[was.slide(0).expect("the slide").1.clone()]).expect("copied"));
     bench.put(&Change::new(HARBOUR, more.clone(), Kind::Slides), Who::Here).expect("put");
-    let next = |bench: &Bench, redo| bench.history.peek_song(redo).map(|(at, song)| (at, song.clone()));
+    let next = |bench: &Bench, redo| bench.history.peek_song(redo);
     // Undo takes the copy (slide 3) away; Redo, with the copy gone, nothing.
     bench.open(HARBOUR, 2);
     assert!(bench.step(false, Who::Command).is_err());

@@ -253,10 +253,10 @@ impl crate::App {
         let what = match step {
             crate::ShowStep::Song(index, kept) => {
                 let now = self.show.presentations().get(*index);
-                let slides = now.map(|now| crate::control::changed_slides(now, kept)).unwrap_or_default();
+                let slides = now.map(|now| crate::control::changed_slides(now, &kept.song())).unwrap_or_default();
                 format!(
                     "{}{slides}",
-                    crate::i18n::tf("notices.undo.song", "a change to {title}", &[("title", &kept.title)])
+                    crate::i18n::tf("notices.undo.song", "a change to {title}", &[("title", kept.title())])
                 )
             }
             crate::ShowStep::Removed(removed) => removed.label(),
@@ -270,14 +270,15 @@ impl crate::App {
         let label = label_of(step);
         let crate::ShowStep::Song(index, kept) = step else { return label };
         let Some(now) = self.show.presentations().get(*index) else { return label };
-        let slides =
-            crate::i18n::with_language(crate::i18n::Language::English, || crate::control::changed_slides(now, kept));
+        let slides = crate::i18n::with_language(crate::i18n::Language::English, || {
+            crate::control::changed_slides(now, &kept.song())
+        });
         let title = crate::i18n::with_language(crate::i18n::Language::English, || {
             crate::i18n::tf("notices.undo.song", "a change to {title}", &[("title", &now.title)])
         });
-        match (slides.is_empty(), now.title == kept.title) {
+        match (slides.is_empty(), now.title == kept.title()) {
             (false, _) => format!("{title}{slides}"),
-            (true, false) => format!("{title}, its title (\u{201c}{}\u{201d} again)", kept.title),
+            (true, false) => format!("{title}, its title (\u{201c}{}\u{201d} again)", kept.title()),
             (true, true) => format!("{title}, its settings"),
         }
     }
@@ -455,7 +456,7 @@ impl crate::ShowHistory {
                 since.push(subject);
                 continue;
             }
-            let moved = matches!(step, crate::ShowStep::Song(index, song) if song_at(*index) != Some(song.id));
+            let moved = matches!(step, crate::ShowStep::Song(index, song) if song_at(*index) != Some(song.id()));
             if moved || since.iter().any(|other| other.meets(&subject)) {
                 plan.stopped = Some(label_of(step));
                 break;
@@ -484,7 +485,7 @@ impl crate::ShowHistory {
 fn label_of(step: &crate::ShowStep) -> String {
     match step {
         crate::ShowStep::Song(_, song) => crate::i18n::with_language(crate::i18n::Language::English, || {
-            crate::i18n::tf("notices.undo.song", "a change to {title}", &[("title", &song.title)])
+            crate::i18n::tf("notices.undo.song", "a change to {title}", &[("title", song.title())])
         }),
         crate::ShowStep::Removed(removed) => {
             crate::i18n::with_language(crate::i18n::Language::English, || removed.label())
@@ -517,6 +518,10 @@ mod tests {
     }
 
     /// A history with these steps, oldest first, each by its maker.
+    fn changed(at: usize, song: &sp_model::Presentation) -> ShowStep {
+        ShowStep::Song(at, Box::new(crate::kept_song::KeptSong::of(song, &[])))
+    }
+
     fn history(steps: Vec<(ShowStep, By)>) -> ShowHistory {
         let mut history = ShowHistory::default();
         for (step, by) in steps {
@@ -553,11 +558,11 @@ mod tests {
     fn only_the_sessions_own_steps_are_taken() {
         let (river, hymn) = (song("River"), song("Hymn"));
         let history = history(vec![
-            (ShowStep::Song(0, river.clone()), agent("aaaa000000000001")),
+            (changed(0, &river), agent("aaaa000000000001")),
             (ShowStep::Removed(Box::new(timer("Sermon"))), By::Computer),
             (ShowStep::Removed(Box::new(message("Parking"))), agent("aaaa000000000001")),
-            (ShowStep::Song(1, hymn.clone()), agent("bbbb000000000002")),
-            (ShowStep::Song(0, river.clone()), agent("aaaa000000000001")),
+            (changed(1, &hymn), agent("bbbb000000000002")),
+            (changed(0, &river), agent("aaaa000000000001")),
         ]);
         assert_eq!(
             history.sessions(),
@@ -579,9 +584,9 @@ mod tests {
     fn it_stops_where_someone_else_changed_the_same_thing_after() {
         let (river, hymn) = (song("River"), song("Hymn"));
         let history = history(vec![
-            (ShowStep::Song(1, hymn.clone()), agent("aaaa000000000001")),
-            (ShowStep::Song(0, river.clone()), agent("aaaa000000000001")),
-            (ShowStep::Song(0, river.clone()), By::Page("Phone".to_owned())),
+            (changed(1, &hymn), agent("aaaa000000000001")),
+            (changed(0, &river), agent("aaaa000000000001")),
+            (changed(0, &river), By::Page("Phone".to_owned())),
             (ShowStep::Removed(Box::new(timer("Sermon"))), agent("aaaa000000000001")),
         ]);
         let plan = history.plan_undo_by("aaaa000000000001", ids(&[&river, &hymn]));
@@ -595,7 +600,7 @@ mod tests {
         let plan = history.plan_undo_by("aaaa000000000001", ids(&[]));
         assert!(plan.take.is_empty() && plan.stopped.is_some(), "{plan:?}");
         let history = self::history(vec![
-            (ShowStep::Song(0, river.clone()), agent("aaaa000000000001")),
+            (changed(0, &river), agent("aaaa000000000001")),
             (
                 ShowStep::Removed(Box::new(Removed::Import(Box::new(crate::file_import::Added::AllSongs(vec![1]))))),
                 By::Computer,
@@ -610,7 +615,7 @@ mod tests {
     #[test]
     fn a_song_no_longer_at_its_place_stops_it() {
         let (river, hymn) = (song("River"), song("Hymn"));
-        let history = history(vec![(ShowStep::Song(0, river.clone()), agent("aaaa000000000001"))]);
+        let history = history(vec![(changed(0, &river), agent("aaaa000000000001"))]);
         let plan = history.plan_undo_by("aaaa000000000001", ids(&[&hymn]));
         assert!(plan.take.is_empty());
         assert_eq!(plan.stopped.as_deref(), Some("a change to River"));
@@ -634,7 +639,7 @@ mod tests {
     /// person's drag never joins an assistant's step, to be undone with it.
     #[test]
     fn a_change_is_folded_only_into_its_own_makers_step() {
-        let mut history = history(vec![(ShowStep::Song(0, song("River")), agent("aaaa000000000001"))]);
+        let mut history = history(vec![(changed(0, &song("River")), agent("aaaa000000000001"))]);
         assert_eq!(history.peek_own(), None, "the window's change is the computer's");
         history.by = agent("aaaa000000000001");
         assert_eq!(history.peek_own(), Some(0));
