@@ -352,7 +352,6 @@ fn free_songbooks(ui: &mut egui::Ui, setup: &mut Setup, state: &mut HomeState, e
         super::words(ui, problem, FontId::proportional(12.0), CARE, 17.0, 1);
         ui.add_space(6.0);
     }
-    let languages = crate::free_songbooks::church_languages_offered(&setup.languages);
     let height = (inside.max.y - ui.cursor().min.y).max(60.0);
     egui::ScrollArea::vertical().id_salt("setup free songbooks").max_height(height).auto_shrink([false, false]).show(
         ui,
@@ -370,7 +369,7 @@ fn free_songbooks(ui: &mut egui::Ui, setup: &mut Setup, state: &mut HomeState, e
                 super::cap(ui, t("freesongbooks.setup.heading", "Free songbooks shared by churches"));
                 ui.add_space(4.0);
             }
-            crate::free_songbooks::setup_rows(ui, &mut setup.shared, &mut state.free_songbooks, &languages);
+            crate::free_songbooks::setup_rows(ui, &mut setup.shared, &mut state.free_songbooks, &setup.languages);
         },
     );
 }

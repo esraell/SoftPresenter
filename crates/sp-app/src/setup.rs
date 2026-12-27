@@ -26,6 +26,7 @@ use crate::i18n::t;
 use crate::quick_help::Hint;
 use crate::studio::{CARD, Flat, HOVER, LINE, SELECTED, TEXT, TEXT_DIM, TEXT_FAINT, semibold};
 
+pub(crate) use bibles::fold_key;
 pub use bibles::{bible_failed_words, place_downloaded};
 
 /// The system the setup speaks of: what it asks permission for, what its menus are, what the

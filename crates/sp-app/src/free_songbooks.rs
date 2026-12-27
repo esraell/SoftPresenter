@@ -243,7 +243,7 @@ pub fn language_english(code: &str) -> &'static str {
 }
 
 /// The language a tag stands for (`ru` for `ru-RU`, `uk_UA.UTF-8`).
-fn base_language(tag: &str) -> String {
+pub(crate) fn base_language(tag: &str) -> String {
     tag.trim().split(['-', '_', '.', '@']).next().unwrap_or("").to_ascii_lowercase()
 }
 
@@ -813,6 +813,8 @@ pub struct Picked {
     pub ticked: Vec<&'static str>,
     /// Ticked or unticked by hand: the recommendation no longer changes the ticks.
     touched: bool,
+    /// Other languages is open: the songbooks of languages the church didn't choose are shown.
+    pub others_open: bool,
     /// The step was left with Continue, so what is ticked is installed. Leaving it any other
     /// way (Skip, Back, Escape, Skip Setup) installs nothing.
     pub confirmed: bool,
@@ -885,30 +887,67 @@ pub fn in_setup_order(languages: &[&'static str]) -> Vec<&'static Offered> {
     languages_in_order(languages).into_iter().flat_map(of_language).collect()
 }
 
-/// The free songbooks on the setup's Songs step: every songbook, the church's languages'
-/// first, the first of each ticked to start with and marked Recommended, and whose songs they
-/// are. The step's card scrolls them.
-pub fn setup_rows(ui: &mut egui::Ui, picked: &mut Picked, view: &mut View, languages: &[&'static str]) {
-    picked.recommend(languages, &view.known);
+/// The church's languages (`church`) that have no free songbook yet.
+pub fn church_languages_without(church: &[String]) -> Vec<&String> {
+    church.iter().filter(|tag| of_language(&base_language(tag)).next().is_none()).collect()
+}
+
+/// The free songbooks on the setup's Songs step: those of the church's languages (`church`),
+/// the first of each ticked to start with and marked Recommended, and which of its languages
+/// have none; every other songbook in a part that opens (Other languages), closed until it is
+/// clicked or one in it is ticked; and whose songs they are. The step's card scrolls them.
+pub fn setup_rows(ui: &mut egui::Ui, picked: &mut Picked, view: &mut View, church: &[String]) {
+    let languages = church_languages_offered(church);
+    picked.recommend(&languages, &view.known);
+    let (theirs, others): (Vec<_>, Vec<_>) =
+        in_setup_order(&languages).into_iter().partition(|book| languages.contains(&book.language));
     let recommended: Vec<&'static str> =
         languages.iter().filter_map(|language| of_language(language).next()).map(|book| book.id).collect();
-    for book in in_setup_order(languages) {
-        let here = view.known.here(book.id);
-        let ticked = here || picked.ticked.contains(&book.id);
-        let mut detail = format!("{} \u{b7} {}", language_name(book.language), view.detail(book));
-        if recommended.contains(&book.id) {
-            detail = crate::setup::recommended_detail(&detail);
-        }
-        if crate::songbooks::tick_card(ui, book.name, &detail, ticked, here, !here).clicked() {
-            picked.toggle(book.id);
-        }
+    for book in theirs {
+        setup_row(ui, picked, view, book, recommended.contains(&book.id));
+    }
+    let without: Vec<String> =
+        church_languages_without(church).into_iter().map(|code| crate::setup::language_own_name(code)).collect();
+    if !without.is_empty() {
+        let languages = without.join(", ");
+        let said = tf("setup.songs.none_in", "{languages}: no free songbook yet.", &[("languages", &languages)]);
+        crate::setup::small(ui, &said, 1);
         ui.add_space(6.0);
+    }
+    if !others.is_empty() {
+        // One ticked in it is on view: the part opens by itself.
+        picked.others_open |= others.iter().any(|book| picked.ticked.contains(&book.id));
+        let n = crate::i18n::count(others.len() as u64);
+        let title = tf("setup.songs.other_languages", "Other languages {n}", &[("n", &n)]);
+        if crate::setup::fold_key(ui, "setup other songbooks", &title, picked.others_open).clicked() {
+            picked.others_open = !picked.others_open;
+        }
+        if picked.others_open {
+            ui.add_space(4.0);
+            for book in others {
+                setup_row(ui, picked, view, book, false);
+            }
+        }
     }
     ui.add_space(4.0);
     ui.add(egui::Label::new(egui::RichText::new(rights_words()).size(11.0).color(TEXT_FAINT)).wrap());
     if view.waiting() {
         ui.ctx().request_repaint_after(Duration::from_millis(250));
     }
+}
+
+/// One songbook of [`setup_rows`].
+fn setup_row(ui: &mut egui::Ui, picked: &mut Picked, view: &View, book: &'static Offered, recommended: bool) {
+    let here = view.known.here(book.id);
+    let ticked = here || picked.ticked.contains(&book.id);
+    let mut detail = format!("{} \u{b7} {}", language_name(book.language), view.detail(book));
+    if recommended {
+        detail = crate::setup::recommended_detail(&detail);
+    }
+    if crate::songbooks::tick_card(ui, book.name, &detail, ticked, here, !here).clicked() {
+        picked.toggle(book.id);
+    }
+    ui.add_space(6.0);
 }
 
 #[cfg(test)]

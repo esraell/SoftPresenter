@@ -438,7 +438,9 @@ fn a_russian_and_ukrainian_church_is_recommended_its_songbooks_and_bibles() {
         // The list starts with the church's languages, Russian first.
         let first = |name: &str| place(&words, name).min.y;
         assert!(first("Песнь Возрождения 3300") < first("Євангельські Пісні"));
-        assert!(first("Євангельські Пісні") < first("Christian Hymns"));
+        // The others wait under them, in the part that opens.
+        assert!(first("Євангельські Пісні") < first("Other languages"));
+        assert!(!said(&words, "Christian Hymns"), "{words:?}");
         assert!(press(&ctx, &mut state, &env, "Continue"));
         assert_eq!(
             state.free_songbooks.asks,
@@ -1210,6 +1212,47 @@ fn every_steps_title_and_the_line_under_it_start_at_one_height() {
                     let same = (title - first.1).abs() < 1.0 && (line - first.2).abs() < 2.0;
                     assert!(same, "{language:?} {displays} displays: {step} starts elsewhere: {starts:?}");
                 }
+            }
+        });
+    }
+}
+
+#[test]
+fn songs_shows_the_churchs_songbooks_and_keeps_the_others_in_a_closed_part() {
+    use crate::free_songbooks::{OFFERED, church_languages_offered};
+    for language in EVERY_LANGUAGE {
+        with_language(language, || {
+            for church in [vec!["ru"], vec!["es"], vec!["es", "uk"]] {
+                let what = format!("{language:?} {church:?}");
+                let ctx = egui::Context::default();
+                let env = env(System::Mac);
+                let mut state = home("other-languages");
+                state.church_languages = church.iter().map(|code| (*code).to_owned()).collect();
+                state.setup = Some(Setup::opened_at("songs"));
+                let theirs = church_languages_offered(&state.church_languages);
+                let (own, others): (Vec<&crate::free_songbooks::Offered>, Vec<_>) =
+                    OFFERED.iter().partition(|book| theirs.contains(&book.language));
+                let closed = draw(&ctx, &mut state, &env);
+                for book in &own {
+                    assert!(said(&closed, book.name), "{what}: {} is the church's", book.name);
+                }
+                for book in &others {
+                    assert!(!closed.iter().any(|(text, _)| text == book.name), "{what}: {} is not", book.name);
+                }
+                // A language with none is said, in its own name.
+                let none = tf(
+                    "setup.songs.none_in",
+                    "{languages}: no free songbook yet.",
+                    &[("languages", &language_own_name("es"))],
+                );
+                assert_eq!(said(&closed, &none), church.contains(&"es"), "{what}: {none}");
+                // The part opens to all of them, and closes again.
+                let count = crate::i18n::count(others.len() as u64);
+                let title = tf("setup.songs.other_languages", "Other languages {n}", &[("n", &count)]);
+                assert!(press(&ctx, &mut state, &env, &title), "{what}: no {title}");
+                assert!(said(&draw(&ctx, &mut state, &env), others[0].name), "{what}: it opens");
+                assert!(press(&ctx, &mut state, &env, &title));
+                assert!(!said(&draw(&ctx, &mut state, &env), others[0].name), "{what}: it closes");
             }
         });
     }

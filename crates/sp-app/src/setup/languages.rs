@@ -61,7 +61,7 @@ pub fn free_songs(code: &str) -> usize {
 }
 
 /// The line under a language's name on its card: its name in English where the window is in
-/// English and the name is written otherwise, and its free songs when it has any.
+/// English and the name is written otherwise, and its free songs, or that there are none yet.
 pub fn card_line(code: &str) -> String {
     let own = language_own_name(code);
     let english = crate::free_songbooks::language_english(code);
@@ -70,9 +70,11 @@ pub fn card_line(code: &str) -> String {
         parts.push(english.to_owned());
     }
     let songs = free_songs(code);
-    if songs > 0 {
-        parts.push(tn("setup.languages.free_songs", songs as u64, "{n} free song", "{n} free songs", &[]));
-    }
+    parts.push(if songs > 0 {
+        tn("setup.languages.free_songs", songs as u64, "{n} free song", "{n} free songs", &[])
+    } else {
+        t("setup.languages.no_free_songs", "No free songs yet").to_owned()
+    });
     parts.join(" \u{b7} ")
 }
 

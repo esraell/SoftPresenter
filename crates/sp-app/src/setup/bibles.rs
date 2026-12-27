@@ -642,7 +642,7 @@ pub fn step(ui: &mut egui::Ui, setup: &mut Setup, state: &mut HomeState, env: &E
 
 /// A fold's key: a triangle pointing at its title while closed, down while open, and the
 /// title; it keeps its size either way.
-pub(super) fn fold_key(ui: &mut egui::Ui, salt: &str, title: &str, open: bool) -> egui::Response {
+pub(crate) fn fold_key(ui: &mut egui::Ui, salt: &str, title: &str, open: bool) -> egui::Response {
     let galley = ui.painter().layout_no_wrap(title.to_owned(), FontId::proportional(13.0), TEXT_DIM);
     let (place, _) = ui.allocate_exact_size(vec2(14.0 + galley.size().x + 4.0, 26.0), Sense::hover());
     let response = ui
