@@ -18,6 +18,7 @@ mod link;
 pub mod mark_picture;
 mod marked_set;
 mod marked_song;
+pub mod metafile;
 mod names;
 mod outline;
 pub mod paragraphs;

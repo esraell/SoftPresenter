@@ -44,8 +44,10 @@ use sp_model::{
 
 mod depth;
 mod diagrams;
+mod drawn;
 mod fills;
 mod lines;
+mod metafiles;
 mod objects;
 mod overlays;
 mod picture_colours;
@@ -1201,6 +1203,8 @@ fn level_from(mut found: Level, containers: &[Node], level: usize, colours: &Col
 
 struct Reader<'p> {
     package: &'p Package,
+    /// The file itself, for what is read of it only when a slide asks.
+    zip: &'p [u8],
     counts: &'p Counts<'p>,
     /// Parts that can't be read, so that one many slides name is tried once.
     unread: RefCell<HashSet<String>>,
@@ -1217,7 +1221,7 @@ struct Reader<'p> {
     drawings: RefCell<HashMap<String, Rc<objects::Drawing>>>,
     /// The pictures that stand before lines, by the picture's part.
     signs: RefCell<HashMap<String, Option<sp_model::MarkPicture>>>,
-    icons: RefCell<svg::Icons>,
+    made: RefCell<drawn::Pictures>,
     /// The videos in the file, where they are to come in.
     videos: Option<&'p Videos<'p>>,
 }
@@ -1226,6 +1230,7 @@ impl<'p> Reader<'p> {
     fn new(package: &'p Package, counts: &'p Counts<'p>) -> Reader<'p> {
         Reader {
             package,
+            zip: &[],
             counts,
             unread: RefCell::default(),
             themes: RefCell::default(),
@@ -1235,7 +1240,7 @@ impl<'p> Reader<'p> {
             tables: tables::Kept::default(),
             drawings: RefCell::default(),
             signs: RefCell::default(),
-            icons: RefCell::default(),
+            made: RefCell::default(),
             videos: None,
         }
     }
@@ -3651,6 +3656,7 @@ fn read_within(
     let package = open_package(bytes, name, counts.stop)?;
     let mut reader = Reader::new(&package, counts);
     reader.videos = videos;
+    reader.zip = bytes;
     let read = read_slides(&reader, most, save);
     match counts.halted.get() {
         Some(Halt::Stopped) => Err(stopped(name)),
@@ -3816,6 +3822,7 @@ pub(crate) mod tests {
     mod everything;
     mod forms;
     mod lines;
+    mod metafiles;
     mod objects;
     mod own_style;
     mod signs;

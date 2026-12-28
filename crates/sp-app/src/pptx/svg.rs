@@ -22,8 +22,6 @@ const MOST_FORMS: usize = 1_000;
 /// 250,000 took 8 s to draw, and 2.3 GB.)
 const MOST_STEPS: usize = 5_000;
 const MOST_RULES: usize = 1_000;
-/// The most bytes of drawn icons kept to be used again while a deck is read; past it they are drawn anew.
-const MOST_KEPT: usize = 64 * 1024 * 1024;
 /// The longer side of the picture made of one, in dots: as wide as a slide on most screens.
 const LONGER: f64 = 1920.0;
 /// How far from the picture anything may lie, in its dots.
@@ -32,71 +30,15 @@ const FARTHEST: f64 = 1e5;
 /// Why one isn't drawn: words of ours, never the file's.
 type No = &'static str;
 
-/// The bytes of a picture of the deck, as one the app reads.
-pub(super) enum Media<'p> {
-    /// As it is in the file.
-    There(&'p [u8]),
-    /// A PNG, drawn from an SVG.
-    Drawn(Rc<Vec<u8>>),
-}
-
-impl std::ops::Deref for Media<'_> {
-    type Target = [u8];
-    fn deref(&self) -> &[u8] {
-        match self {
-            Media::There(bytes) => bytes,
-            Media::Drawn(bytes) => bytes,
-        }
-    }
-}
-
-/// The icons drawn, by the part of each; `None` for one that isn't.
-#[derive(Default)]
-pub(super) struct Icons {
-    made: HashMap<String, Option<Rc<Vec<u8>>>>,
-    size: usize,
-}
-
-impl Icons {
-    pub(super) fn keep(&mut self, path: &str, icon: Option<Rc<Vec<u8>>>) {
-        let more = icon.as_ref().map_or(0, |icon| icon.len());
-        if self.size + more > MOST_KEPT {
-            self.made.retain(|_, icon| icon.is_none());
-            self.size = 0;
-        }
-        self.size += more;
-        self.made.insert(path.to_owned(), icon);
-    }
-
-    pub(super) fn of(&self, path: &str) -> Option<Option<Rc<Vec<u8>>>> {
-        self.made.get(path).cloned()
-    }
-}
-
 /// The link of a blip to its picture: to its drawing where it has no other.
 pub(super) fn picture_id<'a>(blip: Node<'a, '_>) -> Option<&'a str> {
     let drawing = || blip.descendants().filter(|n| is(*n, "svgBlip")).find_map(|n| r_attr(n, "embed"));
     r_attr(blip, "embed").filter(|id| !id.is_empty()).or_else(drawing)
 }
 
-impl<'p> Reader<'p> {
-    /// The picture of this part, and the ending of its kind of file.
-    pub(super) fn media(&self, path: &str) -> Option<(Media<'p>, String)> {
-        let bytes = self.package.media.get(path)?;
-        let ending = path.rsplit('.').next().unwrap_or("png").to_ascii_lowercase();
-        if ending != "svg" {
-            return Some((Media::There(bytes), ending));
-        }
-        let found = self.icons.borrow().of(path);
-        let made = found.unwrap_or_else(|| {
-            let made = self.icon(bytes).map(Rc::new);
-            self.icons.borrow_mut().keep(path, made.clone());
-            made
-        });
-        made.map(|png| (Media::Drawn(png), "png".to_owned()))
-    }
-
-    fn icon(&self, bytes: &[u8]) -> Option<Vec<u8>> {
+impl Reader<'_> {
+    /// An icon drawn, as a PNG.
+    pub(super) fn icon(&self, bytes: &[u8]) -> Option<(Vec<u8>, &'static str)> {
         if bytes.len() > LARGEST || !self.counts.add(|now| &mut now.cut, 1) {
             return None;
         }
@@ -113,14 +55,13 @@ impl<'p> Reader<'p> {
             }
             let mut painter = sp_render::ProcessorPainter::new();
             let dots = painter.paint(&icon.scene, wide, high, true, &[]).map_err(|_| "not painted")?;
-            let mut png = std::io::Cursor::new(Vec::new());
-            let colours = image::ExtendedColorType::Rgba8;
-            image::write_buffer_with_format(&mut png, dots, wide, high, colours, image::ImageFormat::Png)
-                .map_err(|_| "not written")?;
-            let png = png.into_inner();
+            let png = drawn::png_of(dots, [wide, high]).ok_or("not written")?;
             if self.counts.add(|now| &mut now.cut_size, png.len()) { Ok(png) } else { Err("too much") }
         });
-        drawn.inspect_err(|why| crate::applog::event("slides", &format!("An icon isn't drawn: {why}"))).ok()
+        drawn
+            .inspect_err(|why| crate::applog::event("slides", &format!("An icon isn't drawn: {why}")))
+            .ok()
+            .map(|png| (png, "png"))
     }
 }
 

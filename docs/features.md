@@ -647,8 +647,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     and one of whose numbers or names something is missing or can't be read, comes in as the picture
     the file keeps for it if it keeps one (often beside the object), otherwise it is left out. An
     embedded object comes in as the picture the file keeps of it, which is what the presentation shows
-    too (often a WMF or EMF in older files, which isn't read: the object is left out then, and the
-    slide named). Only a shape drawn on top of a chart that the import doesn't know is
+    too. That picture, like others in older files, is often a WMF or EMF: a WMF of lines, forms, bitmaps
+    and plain words is drawn as a PNG, and so is an EMF that is one bitmap; any other isn't read, the
+    object is left out then, and the slide named. Only a shape drawn on top of a chart that the import doesn't know is
     missing from one that is drawn, and the slide is named for it. It is named too when something
     lies on the plot of a chart whose file leaves the plot's place to the program: what it points at
     may be a little beside it here. A slide is named as well, to be compared with the original, when its
