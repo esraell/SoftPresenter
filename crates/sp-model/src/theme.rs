@@ -192,12 +192,16 @@ pub struct Gradient {
     /// For a radial gradient, where it runs from and to: none is the middle of its box out.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::gradient::lenient_path")]
     pub path: Option<Box<crate::GradientPath>>,
+    /// Whether it leaves each colour and comes to the next slowly, mixed as light is: so PowerPoint
+    /// draws one of two colours. (Import only.)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub smooth: bool,
 }
 
 impl Default for Gradient {
     fn default() -> Gradient {
         let stops = crate::GradientStops::default();
-        Gradient { kind: GradientKind::None, to: Rgba::BLACK, angle: 90.0, stops, path: None }
+        Gradient { kind: GradientKind::None, to: Rgba::BLACK, angle: 90.0, stops, path: None, smooth: false }
     }
 }
 

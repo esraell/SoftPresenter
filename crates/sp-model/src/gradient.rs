@@ -124,7 +124,7 @@ impl Gradient {
             stops.pop();
         }
         let stops = GradientStops::new(stops);
-        Some((first.color, Gradient { kind, to: last.color, angle, stops, path: None }))
+        Some((first.color, Gradient { kind, to: last.color, angle, stops, path: None, smooth: false }))
     }
 
     /// All its colours in order, each with its place, from `from` to its last.
@@ -139,22 +139,49 @@ impl Gradient {
         for next in self.colours(from) {
             if place < next.0 {
                 let share = ((place - before.0) / (next.0 - before.0)).clamp(0.0, 1.0);
-                let mix = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * share).round() as u8;
-                let (a, b) = (before.1, next.1);
-                return Rgba { r: mix(a.r, b.r), g: mix(a.g, b.g), b: mix(a.b, b.b), a: mix(a.a, b.a) };
+                return self.between(before.1, next.1, share);
             }
             before = next;
         }
         self.to
     }
 
+    /// The colour a share of the way from one of its colours to the next.
+    fn between(&self, a: Rgba, b: Rgba, share: f32) -> Rgba {
+        let share = if self.smooth { share * share * (3.0 - 2.0 * share) } else { share };
+        let plain = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * share).round() as u8;
+        let mix = |a: u8, b: u8| {
+            let (from, to) = (light(a), light(b));
+            if self.smooth { shown(from + (to - from) * share) } else { plain(a, b) }
+        };
+        Rgba { r: mix(a.r, b.r), g: mix(a.g, b.g), b: mix(a.b, b.b), a: plain(a.a, b.a) }
+    }
+
+    /// The colours to draw it with, each with its place, mixed evenly from one to the next: its own,
+    /// and on a smooth one those between them.
+    pub fn drawn(&self, from: Rgba) -> Vec<(f32, Rgba)> {
+        const PIECES: usize = 12;
+        let own: Vec<_> = self.colours(from).collect();
+        if !self.smooth {
+            return own;
+        }
+        let mut all = vec![own[0]];
+        for pair in own.windows(2) {
+            let ((start, a), (end, b)) = (pair[0], pair[1]);
+            let share = |nth: usize| nth as f32 / PIECES as f32;
+            all.extend((1..PIECES).map(|nth| (start + (end - start) * share(nth), self.between(a, b, share(nth)))));
+            all.push((end, b));
+        }
+        all
+    }
+
     /// The part of it from one place to another, either of which may lie past its ends, as a
     /// gradient of its own.
     pub fn part(&self, from: Rgba, first: f32, last: f32) -> (Rgba, Gradient) {
         let long = last - first;
-        let within = self.colours(from).map(|(at, color)| GradientStop { at: (at - first) / long, color });
+        let within = self.drawn(from).into_iter().map(|(at, color)| GradientStop { at: (at - first) / long, color });
         let stops = GradientStops::new(within.filter(|stop| stop.at > 0.0 && stop.at < 1.0));
-        (self.colour_at(from, first), Gradient { to: self.colour_at(from, last), stops, ..self.clone() })
+        (self.colour_at(from, first), Gradient { to: self.colour_at(from, last), stops, smooth: false, ..self.clone() })
     }
 
     /// The same with each of its colours changed.
@@ -162,6 +189,18 @@ impl Gradient {
         let stops = self.stops.iter().map(|stop| GradientStop { color: change(stop.color), ..*stop });
         Gradient { to: change(self.to), stops: GradientStops::new(stops), ..self.clone() }
     }
+}
+
+/// How much light a colour's channel stands for, from 0 to 1.
+fn light(channel: u8) -> f32 {
+    let c = f32::from(channel) / 255.0;
+    if c <= 0.040_45 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+}
+
+/// The channel that shows this much light.
+fn shown(light: f32) -> u8 {
+    let c = if light <= 0.003_130_8 { light * 12.92 } else { 1.055 * light.powf(1.0 / 2.4) - 0.055 };
+    (c * 255.0).round() as u8
 }
 
 #[cfg(test)]
@@ -225,6 +264,30 @@ mod tests {
         ] {
             assert_eq!(read(&format!(r#""path":{path}"#)).path, None, "{path}");
         }
+    }
+
+    /// As in the picture PowerPoint keeps in a file with such a background, an eighth further each
+    /// time. (Its picture is a JPEG, so not to the very colour.)
+    #[test]
+    fn a_smooth_gradient_has_the_colours_powerpoint_draws() {
+        let to = Rgba::rgb(0, 176, 80);
+        let smooth = Gradient { kind: GradientKind::Linear, to, smooth: true, ..Gradient::default() };
+        let seen = [(250, 40, 17), (237, 73, 35), (214, 103, 47), (185, 128, 59), (150, 147, 66), (107, 163, 74)];
+        for (nth, (r, g, b)) in (1u8..).zip(seen) {
+            let made = smooth.colour_at(RED, f32::from(nth) / 8.0);
+            let off = [(made.r, r), (made.g, g), (made.b, b)].map(|(a, b): (u8, u8)| a.abs_diff(b));
+            assert!(off.iter().all(|off| *off <= 6), "{nth}: {made:?} for {:?}", (r, g, b));
+        }
+        let drawn = smooth.drawn(RED);
+        assert_eq!((drawn.len(), drawn[0], drawn[12]), (13, (0.0, RED), (1.0, to)));
+        assert_eq!(drawn[6].1, smooth.colour_at(RED, 0.5));
+        // A part of it is drawn with the colours it has there.
+        let (first, part) = smooth.part(RED, 0.25, 0.75);
+        assert_eq!((first, part.smooth), (smooth.colour_at(RED, 0.25), false));
+        assert_eq!(part.colour_at(first, 0.5), smooth.colour_at(RED, 0.5));
+        // It is saved, and one that isn't is saved as before.
+        let saved = serde_json::to_value(&smooth).unwrap();
+        assert_eq!(serde_json::from_value::<Gradient>(saved).unwrap(), smooth);
     }
 
     #[test]

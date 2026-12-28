@@ -106,13 +106,20 @@ fn both_ways(gradient: &Gradient, from: Rgba, [left, near, far, right]: [f64; 4]
     let mut stops: Vec<ColorStop> = Vec::new();
     if left < near {
         stops.extend(
-            gradient.colours(from).map(|(share, colour)| stop(near + (left - near) * f64::from(share), colour)),
+            gradient
+                .drawn(from)
+                .into_iter()
+                .map(|(share, colour)| stop(near + (left - near) * f64::from(share), colour)),
         );
         stops.reverse();
     }
     if right > far {
-        stops
-            .extend(gradient.colours(from).map(|(share, colour)| stop(far + (right - far) * f64::from(share), colour)));
+        stops.extend(
+            gradient
+                .drawn(from)
+                .into_iter()
+                .map(|(share, colour)| stop(far + (right - far) * f64::from(share), colour)),
+        );
     }
     if stops.is_empty() {
         stops.push(stop(near, from));
@@ -121,7 +128,7 @@ fn both_ways(gradient: &Gradient, from: Rgba, [left, near, far, right]: [f64; 4]
 }
 
 fn stops(gradient: &Gradient, from: Rgba) -> Vec<ColorStop> {
-    gradient.colours(from).map(|(at, made)| ColorStop::from((at, colour(made)))).collect()
+    gradient.drawn(from).into_iter().map(|(at, made)| ColorStop::from((at, colour(made)))).collect()
 }
 
 /// Sides given as shares of a box, on the slide.

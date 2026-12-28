@@ -23,12 +23,18 @@ pub(super) fn gradient(element: Node, colours: &Colours) -> Fill {
     if gradient.colours(from).all(|(_, colour)| colour == from) {
         return Fill::Solid(from);
     }
+    // PowerPoint draws one of two colours smoothly, and one there and back; others colour by colour.
+    gradient.smooth = match stops.len() {
+        2 => true,
+        3 => from == gradient.to && gradient.stops.iter().any(|stop| stop.at == 0.5),
+        _ => false,
+    };
     gradient.path = path.and_then(|path| {
-        // How far in from each side what it starts from lies. With nothing said: the first corner.
+        // How far in from each side what it starts from lies. With nothing said: the middle.
         let starts = child(path, "fillToRect");
-        let share = |name: &str| starts.map_or(0.0, |starts| num(starts, name).unwrap_or(0.0) / 100_000.0);
+        let share = |name: &str| starts.map_or(0.5, |starts| num(starts, name).unwrap_or(0.0) / 100_000.0);
         let (left, top) = (share("l"), share("t"));
-        let (right, bottom) = if starts.is_some() { (1.0 - share("r"), 1.0 - share("b")) } else { (0.0, 0.0) };
+        let (right, bottom) = (1.0 - share("r"), 1.0 - share("b"));
         // (Where the sides pass each other it starts from between them.)
         let between =
             |one: f64, other: f64| if one <= other { (one, other) } else { ((one + other) / 2.0, (one + other) / 2.0) };

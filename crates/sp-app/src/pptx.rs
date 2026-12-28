@@ -4939,7 +4939,8 @@ pub(crate) mod tests {
         assert_eq!(filled(RED_FILL, ""), (Rgba::rgb(255, 0, 0), None));
         let own = "<a:solidFill><a:srgbClr val=\"0000FF\"/></a:solidFill>";
         assert_eq!(filled(RED_FILL, own), (Rgba::rgb(0, 0, 255), None), "a fill of its own comes first");
-        let down = "<a:gradFill><a:gsLst><a:gs pos=\"0\"><a:srgbClr val=\"000000\"/></a:gs><a:gs pos=\"100000\"><a:srgbClr val=\"C80000\"/></a:gs></a:gsLst><a:lin ang=\"5400000\"/></a:gradFill>";
+        // (Of three colours, so mixed plainly.)
+        let down = "<a:gradFill><a:gsLst><a:gs pos=\"0\"><a:srgbClr val=\"000000\"/></a:gs><a:gs pos=\"25000\"><a:srgbClr val=\"320000\"/></a:gs><a:gs pos=\"100000\"><a:srgbClr val=\"C80000\"/></a:gs></a:gsLst><a:lin ang=\"5400000\"/></a:gradFill>";
         let (from, gradient) = filled(down, "");
         assert_eq!((from, gradient.unwrap().to), (Rgba::rgb(100, 0, 0), Rgba::rgb(200, 0, 0)));
         // Turned or mirrored, by itself or with its group, it still has what is behind it: ours turns
@@ -5010,7 +5011,7 @@ pub(crate) mod tests {
         assert_eq!(path(above), (Circle, [0.5, -0.8, 0.5, -0.8]));
         let middle = "<a:path path=\"rect\"><a:fillToRect l=\"20000\" t=\"50000\" r=\"20000\" b=\"50000\"/></a:path>";
         assert_eq!(path(middle), (Rectangle, [0.2, 0.5, 0.8, 0.5]));
-        assert_eq!(path("<a:path path=\"shape\"/>"), (Rectangle, [0.0; 4]));
+        assert_eq!(path("<a:path path=\"shape\"/>"), (Rectangle, [0.5; 4]));
         // One colour all along is no gradient, however often it is said.
         let same = stops_of(&[(0, "FF0000"), (50_000, "FF0000"), (100_000, "FF0000")]);
         let plain = filled_with(&format!("<a:gradFill>{same}</a:gradFill>"));
@@ -5018,6 +5019,13 @@ pub(crate) mod tests {
         // The ends alike, another between them.
         let ends = stops_of(&[(0, "FF0000"), (50_000, "FFFFFF"), (100_000, "FF0000")]);
         assert_eq!(filled_with(&format!("<a:gradFill>{ends}</a:gradFill>")).gradient.unwrap().stops.len(), 1);
+        // Two colours, or one there and back, run smoothly.
+        let smooth = |stops: &[(u32, &str)]| {
+            filled_with(&format!("<a:gradFill>{}</a:gradFill>", stops_of(stops))).gradient.unwrap().smooth
+        };
+        assert!(smooth(&[(0, "FF0000"), (100_000, "0000FF")]));
+        assert!(smooth(&[(0, "FF0000"), (50_000, "FFFFFF"), (100_000, "FF0000")]));
+        assert!(!smooth(&[(0, "FF0000"), (50_000, "FFFFFF"), (100_000, "0000FF")]));
     }
 
     /// A part of a gradient that runs out from a place runs out from the same place on the slide.

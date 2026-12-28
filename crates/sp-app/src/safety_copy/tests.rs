@@ -1124,7 +1124,7 @@ fn all_filled() -> Vec<(&'static str, Value)> {
         {"id": id(3), "name": "Phone", "kind": "mirror", "sound": true},
         {"id": id(4), "name": "Camera", "kind": "ndi", "source": "PC (Camera)", "sound": true,
             "fill": {"r": 200, "g": 0, "b": 0, "a": 255}, "gradient": {
-                "kind": "radial", "to": {"r": 0, "g": 0, "b": 200, "a": 255}, "angle": 0.0,
+                "kind": "radial", "to": {"r": 0, "g": 0, "b": 200, "a": 255}, "angle": 0.0, "smooth": true,
                 "stops": [{"at": 0.5, "color": {"r": 0, "g": 200, "b": 0, "a": 255}}],
                 "path": {"form": "circle", "from": [0.5, 0.0, 0.5, 0.0], "to": [0.0, 0.0, 1.0, 1.0]}}},
         {"id": id(6), "name": "Points", "kind": "text", "text": "Hope\nin him\nПесня",
