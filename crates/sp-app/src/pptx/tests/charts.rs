@@ -1182,6 +1182,21 @@ fn an_axis_starts_where_the_file_says_even_above_all_the_numbers() {
 }
 
 #[test]
+fn an_empty_title_over_a_series_with_no_name_says_so() {
+    let nameless = |name: &str| {
+        let one = series(0, "Us", &["a"], &["1"], "");
+        let (before, after) = one.split_once("<c:tx>").unwrap();
+        let after = after.split_once("</c:tx>").unwrap().1;
+        let plot = bars("clustered", &(before.to_owned() + name + after)) + CATEGORY_AXIS + VALUE_AXIS;
+        drawn(&space("<c:title/><c:autoTitleDeleted val=\"0\"/>", &plot, ""))
+    };
+    let (slide, check) = nameless("");
+    assert!(check.is_empty() && has(&slide, "Chart Title"), "{check:?} {:?}", words_on(&slide));
+    let (slide, _) = nameless("<c:tx><c:v>Giving</c:v></c:tx>");
+    assert!(has(&slide, "Giving") && !has(&slide, "Chart Title"));
+}
+
+#[test]
 fn an_axis_crosses_through_a_name_where_they_run_from_end_to_end() {
     let one = series(0, "Us", &["a", "b", "c"], &["1", "2", "3"], "");
     let axis = VALUE_AXIS

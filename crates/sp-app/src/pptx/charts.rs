@@ -1358,8 +1358,8 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
             None if deleted == Some(true) || (node.is_none() && deleted.is_none()) => return None,
             // With no words of its own it is the only series' name.
             None => match only {
-                Some(only) => (Said::Plain(only.named.then(|| only.name.clone())?), true),
-                None => {
+                Some(only) if only.named => (Said::Plain(only.name.clone()), true),
+                _ => {
                     node?;
                     (Said::Plain(t("notices.pptx.chart_title", "Chart Title").to_owned()), true)
                 }
