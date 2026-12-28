@@ -2231,6 +2231,10 @@ it), and kept. `look` is a hash of everything that makes the picture what it is 
 objects, its theme, the version, the media behind it): when any of it changes, the slide's
 `thumb` address changes, so a page fetches the new picture and keeps the old address's for good.
 
+The `live` part's picture shows what is on the screens: on a slide that clicks bring in step by
+step it has only what has come by `build`, its look has four more digits for that, and the address
+changes with each click. A slide's `thumb` in `slides` replies is always the whole slide.
+
 - An address whose look is current: `Cache-Control: private, max-age=31536000, immutable`, an
   `ETag`, and `304` to `If-None-Match`.
 - An address whose look isn't the current one (an old look, or one made up) draws nothing: the
