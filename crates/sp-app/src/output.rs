@@ -491,6 +491,16 @@ fn clock_of(step: usize, slide_on: Instant, step_at: Instant, done: BuildsDone, 
     }
 }
 
+/// A click came on a slide whose own builds wait `waits` at the most: they have all started by now. On a
+/// computer that hasn't run for that long there is no such moment to count from (Windows counts from its
+/// start): they are done.
+fn started_by_a_click(slide_on: Instant, done: BuildsDone, waits: Duration, now: Instant) -> (Instant, BuildsDone) {
+    match now.checked_sub(waits) {
+        Some(started) => (slide_on.min(started), done),
+        None => (slide_on, BuildsDone { with_slide: true, ..done }),
+    }
+}
+
 /// Whether every build on a slide has been set going: each click it waits for has come, and
 /// the slide is fully on, which is when the builds that start with it do. (Whether one is still
 /// under way is `Slide::built`'s to say.)
@@ -5591,10 +5601,7 @@ impl Output {
             if let Some(slide) = frame.slide.as_deref().filter(|slide| slide.starts_by_itself())
                 && let Ok(waits) = Duration::try_from_secs_f32(slide.waits(0))
             {
-                match now.checked_sub(waits) {
-                    Some(started) => self.slide_on = self.slide_on.min(started),
-                    None => self.builds_done.with_slide = true,
-                }
+                (self.slide_on, self.builds_done) = started_by_a_click(self.slide_on, self.builds_done, waits, now);
             }
         } else if box_videos_change(&self.frame, &frame) {
             // A video in a box that comes, or left, by itself: the slide around it stays as it is.
@@ -14874,6 +14881,29 @@ mod tests {
         assert_eq!(comes_on(0, false), (vec![true, true], false, false), "its start: all still to come");
         assert_eq!(comes_on(1, true), (vec![false, false], false, true), "as it was left");
         assert_eq!(comes_on(0, true), (vec![false, true], false, true), "what came by itself is there");
+    }
+
+    /// Windows' clock starts with the computer, and a moment before that can't be said: a slide
+    /// shown in its first minutes must come whole all the same.
+    #[test]
+    fn a_click_right_after_the_computer_started_shows_what_came_before_it() {
+        use sp_model::{Build, BuildEffect, Object, Shape};
+        let build = Build { delay: 3.0, ..Build::of(BuildEffect::Dissolve) };
+        let shape = |build_in| Object { build_in: Some(build_in), ..Object::shape(Shape::Rectangle) };
+        let slide = Slide::new(vec![shape(build), shape(Build { on_click: true, delay: 0.0, ..build })]);
+        let (now, none) = (Instant::now(), BuildsDone::default());
+        let on = now + Duration::from_secs(1);
+        let shown = |(slide_on, done): (Instant, BuildsDone)| {
+            let (built, _) =
+                slide.built(&Theme::builtin(), clock_of(1, slide_on, now, done, now + Duration::from_millis(100)));
+            built.objects.iter().map(|object| !object.hidden).collect::<Vec<_>>()
+        };
+        assert_eq!(shown((on, none)), [false, true], "not told of the click");
+        assert_eq!(shown(started_by_a_click(on, none, Duration::from_secs(3), now)), [true, true]);
+        // No clock has run for so long: as one that has only just started.
+        let young = started_by_a_click(on, none, Duration::MAX, now);
+        assert_eq!(young, (on, BuildsDone { with_slide: true, last_click: false }));
+        assert_eq!(shown(young), [true, true]);
     }
 
     #[test]
