@@ -41,6 +41,25 @@ fn a_line_of_the_themes_has_the_colour_and_the_dashes_the_theme_makes_of_it() {
     assert_eq!(line(1, own).0, Some(Rgba::rgb(255, 0, 0)));
 }
 
+/// PowerPoint writes the colour alone where only the colour of a line was changed.
+#[test]
+fn a_line_that_says_its_colour_only_is_as_wide_as_its_styles() {
+    let lines =
+        "<a:lnStyleLst><a:ln w=\"6350\"/><a:ln w=\"25400\"/><a:ln w=\"38100\"><a:noFill/></a:ln><a:ln/></a:lnStyleLst>";
+    let wide = |style: &str, width: &str| {
+        let own = format!("<a:ln{width}><a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill></a:ln>");
+        let line = themed(lines, "", &own, style).stroke.unwrap();
+        assert_eq!(line.color, Rgba::rgb(255, 0, 0));
+        line.width
+    };
+    let style = |idx: u32| format!("<a:lnRef idx=\"{idx}\"><a:srgbClr val=\"4F81BD\"/></a:lnRef>");
+    let of = |width: u32| wide("", &format!(" w=\"{width}\""));
+    assert_eq!([1, 2, 3].map(|idx| wide(&style(idx), "")), [6_350, 25_400, 38_100].map(of));
+    // Its own width goes first, and without one anywhere it is three quarters of a point.
+    assert_eq!(wide(&style(2), " w=\"12700\""), of(12_700));
+    assert_eq!([wide("", ""), wide(&style(0), ""), wide(&style(4), ""), wide(&style(9), "")], [of(9_525); 4]);
+}
+
 /// Some gradient from black on the left to white, `more` about it.
 fn run(angle: u32, scaled: bool, more: &str) -> String {
     format!(

@@ -2388,11 +2388,19 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             let (own, colour) = self.theme_line(idx, colours.inside(reference)?)?;
             Some((wide.or(own).unwrap_or(9525.0), colour))
         };
+        // How wide its style's line is, for one that says its colour only: PowerPoint writes no more
+        // where only the colour of an outline was changed.
+        let styles_width = || {
+            let idx = num(child(style?, "lnRef")?, "idx")?;
+            self.theme_style("lnStyleLst", idx, |style| num(style, "w"))
+        };
         let stroke = match line {
             Some(line) => {
                 let width = num(line, "w");
                 match read_fill(line, &colours) {
-                    Some(Fill::Solid(colour) | Fill::Gradient(colour, _)) => Some((width.unwrap_or(9525.0), colour)),
+                    Some(Fill::Solid(colour) | Fill::Gradient(colour, _)) => {
+                        Some((width.or_else(styles_width).unwrap_or(9525.0), colour))
+                    }
                     Some(_) => None,
                     None => from_style(width),
                 }
