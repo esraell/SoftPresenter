@@ -1011,9 +1011,16 @@ fn looks() -> Vec<Case> {
             "words in two columns",
             &["ColumnOne", "ColumnTwo"],
             text_box(10, 1_500_000, "<a:bodyPr numCol=\"2\"/>", &(plain("ColumnOne") + &plain("ColumnTwo"))),
-            Came::Wrong,
+            Came::In,
         )
-        .look(|seen| wrong_unless(seen.with("ColumnOne").map(|o| o.id) != seen.with("ColumnTwo").map(|o| o.id), "one column")),
+        .look(|seen| {
+            // (Two short lines both stand in the first: it is filled before the second.)
+            let columns = seen.with("ColumnTwo").and_then(|object| match &object.kind {
+                ObjectKind::Text { style, .. } => style.columns,
+                _ => None,
+            });
+            wrong_unless(columns.is_some_and(|columns| columns.count() == 2), "one column")
+        }),
         Case::new("C6", "a tab between words", &["BeforeTab", "AfterTab"], words(&plain("BeforeTab\tAfterTab")), Came::In)
             .look(|seen| {
                 // A tab itself has no letter in the slide's font: it is drawn as an empty box.

@@ -1091,6 +1091,7 @@ fn every_field_added_since_1_0_2_is_on_the_list() {
                 Holder::Gradient => "Gradient".to_owned(),
                 Holder::Timer => "Timer".to_owned(),
                 Holder::ObjectOf(kind) => kind_named(kind),
+                Holder::Style => "TextStyle".to_owned(),
                 Holder::Words => "SpanStyle".to_owned(),
                 Holder::MediaPlaylist => "Playlist".to_owned(),
                 Holder::MediaItem => "Entry".to_owned(),
@@ -1134,7 +1135,8 @@ fn all_filled() -> Vec<(&'static str, Value)> {
                 "angle": 90.0, "stops": [{"at": 0.3, "color": {"r": 0, "g": 200, "b": 0, "a": 255}}]}},
             "paragraphs": [{"list": "bullets", "indent": 40.0, "hang": 40.0}, {"continued": true},
                 {"align": "right", "before": 12.0}]},
-        {"id": id(11), "name": "Verse", "kind": "text", "text": "Holy1 is the LORD", "spans": [
+        {"id": id(11), "name": "Verse", "kind": "text", "text": "Holy1 is the LORD",
+            "style": {"size": 60.0, "columns": {"count": 2, "gap": 24}}, "spans": [
             {"start": 0, "end": 4, "weight": 700}, {"start": 4, "end": 5, "weight": 700, "raised": 0.3},
             {"start": 6, "end": 8, "highlight": sp_model::Rgba::WHITE}, {"start": 13, "end": 17, "capitals": "small"}]},
     ]))
@@ -1221,6 +1223,7 @@ fn saved_by_1_0_2(file: &str, list: &str, value: &mut Value, lost: &mut BTreeSet
                 }
                 (BIBLE_HISTORY, "") => Some(known("HistoryEntry")),
                 (_, "gradient") => Some(known("Gradient")),
+                (_, "style") => Some(known("TextStyle")),
                 (_, "spans") => Some(known("SpanStyle").into_iter().chain(["start", "end"]).collect()),
                 (_, "objects") => {
                     let kind = known(&kind_named(fields["kind"].as_str().unwrap()));
@@ -1296,6 +1299,7 @@ fn what_1_0_2_drops_comes_back_with_the_newer_version() {
                 Holder::Screen => "screens",
                 Holder::Object | Holder::ObjectOf(_) => "objects",
                 Holder::Gradient => "gradient",
+                Holder::Style => "style",
                 Holder::Words => "spans",
                 Holder::MediaPlaylist => "playlists",
                 Holder::MediaItem => "entries",

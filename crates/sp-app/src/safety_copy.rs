@@ -1133,6 +1133,8 @@ enum Holder {
     /// The same as [`Holder::Object`], of one kind only: another kind can have a field of that
     /// name from before.
     ObjectOf(&'static str),
+    /// The look of a text box's words.
+    Style,
     /// Some of the words of a text box ([`bring_in_words`]).
     Words,
     /// A media playlist.
@@ -1155,7 +1157,7 @@ enum Holder {
 /// `mirror.json`): an older version drops it only as AirPlay's settings are changed there, and off
 /// is then somebody's choice, which stays; that file never goes back. And a video's `fit_by_shape`,
 /// which 1.0.2 added and 1.0.1 drops: `media-scaling.json` keeps what it says (`media.rs`).
-static ADDED: [Added; 32] = [
+static ADDED: [Added; 33] = [
     Added { version: "1.1.0-0", of: Holder::Object, field: "value_links" },
     Added { version: "1.1.0-0", of: Holder::ObjectOf("image"), field: "mask" },
     Added { version: "1.1.0-0", of: Holder::ObjectOf("image"), field: "corner" },
@@ -1185,6 +1187,7 @@ static ADDED: [Added; 32] = [
     Added { version: "1.2.0-0", of: Holder::MediaItem, field: "copied_from" },
     Added { version: "1.2.0-0", of: Holder::Passage, field: "counted_by" },
     Added { version: "1.2.0-0", of: Holder::HistoryEntry, field: "counted_by" },
+    Added { version: "1.2.0-0", of: Holder::Style, field: "columns" },
     Added { version: "1.2.0-0", of: Holder::Words, field: "raised" },
     Added { version: "1.2.0-0", of: Holder::Words, field: "capitals" },
     Added { version: "1.2.0-0", of: Holder::Words, field: "highlight" },
@@ -1224,6 +1227,7 @@ impl Added {
             Holder::ObjectOf("text") if self.field == "paragraphs" => {
                 list == "objects" && ["kind", "text", "style"].into_iter().all(same)
             }
+            Holder::Style => list == "style",
             Holder::Words => false,
             Holder::ObjectOf(kind) => {
                 list == "objects" && same("kind") && was.get("kind").and_then(Value::as_str) == Some(kind)

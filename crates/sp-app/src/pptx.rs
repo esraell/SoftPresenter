@@ -3219,6 +3219,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         // The box: insets, anchor and fitting, from the shape or what it inherits.
         let mut inset = [91_440.0, 45_720.0, 91_440.0, 45_720.0];
         let (mut anchor, mut fit, mut scale, mut wrap) = (None, None::<&str>, 1.0, None);
+        let mut columns = (1.0, 0.0);
         for node in chain.iter().rev() {
             let Some(properties) = words_of(*node).and_then(|b| child(b, "bodyPr")) else { continue };
             for (at, name) in ["lIns", "tIns", "rIns", "bIns"].iter().enumerate() {
@@ -3228,6 +3229,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             }
             anchor = properties.attribute("anchor").or(anchor);
             wrap = properties.attribute("wrap").or(wrap);
+            columns = (num(properties, "numCol").unwrap_or(columns.0), num(properties, "spcCol").unwrap_or(columns.1));
             let fitting = properties
                 .children()
                 .filter(Node::is_element)
@@ -3299,6 +3301,8 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             list: Some(list),
             paragraph_spacing: Some(paragraph_spacing),
             baseline: Some(0.0),
+            // (As far apart as a file says, but for what a slide has no room for.)
+            columns: sp_model::Columns::new(columns.0 as u8, g.units(columns.1).max(0.0)).filter(|_| wrap != Some("none")),
             ..TextStyle::default()
         };
         // Words whose run looks different from the box's keep their own look.

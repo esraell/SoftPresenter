@@ -12,7 +12,12 @@ pub(super) fn boxed(body: &str) -> String {
 
 /// The words of a slide's one text box, its own look, and those of its words that have another.
 pub(super) fn came(body: &str) -> (String, TextStyle, Vec<sp_model::TextSpan>) {
-    let read = read(&one_slide(&boxed(body)), "Looks.pptx", 300, &mut numbered_saver(), &on).unwrap();
+    in_box(&boxed(body))
+}
+
+/// The same of a box as given.
+fn in_box(shape: &str) -> (String, TextStyle, Vec<sp_model::TextSpan>) {
+    let read = read(&one_slide(shape), "Looks.pptx", 300, &mut numbered_saver(), &on).unwrap();
     let mut texts = read.slides[0].objects.iter().filter_map(|o| match &o.kind {
         ObjectKind::Text { text, style, spans, .. } => Some((text.clone(), style.clone(), spans.clone())),
         _ => None,
@@ -78,4 +83,19 @@ fn raised_letters_capitals_and_the_colour_behind_words_are_each_runs_own() {
     assert_eq!((style.caps, spans.len()), (Some(Caps::AllCaps), 0));
     let (_, _, spans) = came(&format!("<a:p>{}</a:p>", run("baseline=\"99000000\"", "", "Far")));
     assert_eq!(spans[0].style.raised, Some(1.0));
+}
+
+#[test]
+fn words_in_columns_keep_them_and_the_room_between() {
+    let of = |attrs: &str| {
+        let words = "<a:p><a:r><a:rPr/><a:t>Words</a:t></a:r></a:p>";
+        in_box(&boxed(words).replace("<a:bodyPr/>", &format!("<a:bodyPr {attrs}/>"))).1.columns
+    };
+    let two = of("numCol=\"2\"").unwrap();
+    assert_eq!((two.count(), two.gap), (2, 0), "none between them unless the file says so");
+    let three = of("numCol=\"3\" spcCol=\"127000\"").unwrap();
+    assert!(three.count() == 3 && three.gap > 0);
+    for none in ["", "numCol=\"1\"", "numCol=\"-4\"", "numCol=\"900\"", "numCol=\"2\" wrap=\"none\""] {
+        assert_eq!(of(none), None, "{none}");
+    }
 }

@@ -446,6 +446,9 @@ pub struct BoxStyle {
     /// The text's colour running to another.
     #[serde(default)]
     pub gradient: Gradient,
+    /// Its words in columns. Only a text object has them, no box of a theme.
+    #[serde(skip)]
+    pub columns: Option<crate::Columns>,
 }
 
 /// The distance from one line to the next that text has unless it is given another.
@@ -1216,6 +1219,7 @@ fn builtin_box(role: Role, rect: SlideRect, size: f32, min_size: f32, fill: Rgba
         paragraph_spacing: 0.0,
         baseline: 0.0,
         gradient: Gradient::default(),
+        columns: None,
     }
 }
 
@@ -1673,6 +1677,9 @@ pub struct TextStyle {
     pub baseline: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gradient: Option<Gradient>,
+    /// The words in columns, side by side in the box.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::Columns::lenient")]
+    pub columns: Option<crate::Columns>,
 }
 
 impl TextStyle {
@@ -1709,6 +1716,7 @@ impl TextStyle {
             paragraph_spacing: Some(look.paragraph_spacing),
             baseline: Some(look.baseline),
             gradient: Some(look.gradient.clone()),
+            columns: look.columns,
         }
     }
 
@@ -1748,6 +1756,7 @@ impl TextStyle {
             paragraph_spacing: self.paragraph_spacing.unwrap_or(base.paragraph_spacing),
             baseline: self.baseline.unwrap_or(base.baseline),
             gradient: self.gradient.as_ref().unwrap_or(&base.gradient).clone(),
+            columns: self.columns.or(base.columns),
         }
     }
 
@@ -1779,6 +1788,7 @@ impl TextStyle {
             paragraph_spacing: (wanted.paragraph_spacing != base.paragraph_spacing).then_some(wanted.paragraph_spacing),
             baseline: (wanted.baseline != base.baseline).then_some(wanted.baseline),
             gradient: (wanted.gradient != base.gradient).then(|| wanted.gradient.clone()),
+            columns: wanted.columns.filter(|_| wanted.columns != base.columns),
         }
     }
 }

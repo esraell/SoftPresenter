@@ -710,6 +710,7 @@ fn base_box() -> BoxStyle {
         paragraph_spacing: 0.0,
         baseline: 0.0,
         gradient: sp_model::Gradient::default(),
+        columns: None,
     }
 }
 

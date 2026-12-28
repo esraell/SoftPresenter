@@ -506,6 +506,7 @@ fn look(words: &Words, size: f32) -> BoxStyle {
         paragraph_spacing: 0.0,
         baseline: 0.0,
         gradient: sp_model::Gradient::default(),
+        columns: None,
     }
 }
 

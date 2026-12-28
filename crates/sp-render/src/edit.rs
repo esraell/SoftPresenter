@@ -174,6 +174,11 @@ impl TextPlace {
         self.placed.layout.get(line).map_or(0.0, |line| self.placed.gap_before(line.text_range().start) as f32)
     }
 
+    /// How far right of where the layout says a line lies: that of its column.
+    fn across(&self, line: usize) -> f32 {
+        self.placed.layout.get(line).map_or(0.0, |line| self.placed.across(line.text_range().start) as f32)
+    }
+
     /// A caret in the layout's own space: where it is across, and the line it is on.
     fn caret_in_layout(&self, at: usize, upstream: bool) -> Option<(f32, usize)> {
         let found = self.cursor(at, upstream).geometry(&self.placed.layout, 0.0);
@@ -189,7 +194,7 @@ impl TextPlace {
             let gap = self.gap(line);
             let from = metrics.block_min_coord.min(metrics.content_block_min_coord);
             let to = metrics.block_max_coord.max(metrics.content_block_max_coord);
-            Some(CaretLine { x: left + x, top: top + from + gap, bottom: top + to + gap })
+            Some(CaretLine { x: left + self.across(line) + x, top: top + from + gap, bottom: top + to + gap })
         });
         // No words, and no line to stand on: where the first letter typed will go.
         line.unwrap_or_else(|| {
@@ -210,20 +215,25 @@ impl TextPlace {
 
     /// A point of the box's space, in the layout's own: on the line it is on or nearest to.
     fn in_layout(&self, (x, y): (f32, f32)) -> (f32, f32) {
-        let y = y - self.placed.top as f32;
-        let lines = self.placed.layout.len();
-        let on = (0..lines)
+        let (x, y) = (x - self.placed.left as f32, y - self.placed.top as f32);
+        // The lines of the column it is in or, between two, right of.
+        let lines = 0..self.placed.layout.len();
+        let column = lines.clone().map(|at| self.across(at)).filter(|across| *across <= x.max(0.0)).fold(0.0, f32::max);
+        let mut column = lines.filter(|at| self.across(*at) == column);
+        let mut last = 0;
+        let on = column
             .find(|at| {
+                last = *at;
                 self.placed.layout.get(*at).is_some_and(|line| y < line.metrics().block_max_coord + self.gap(*at))
             })
-            .unwrap_or(lines.saturating_sub(1));
+            .unwrap_or(last);
         let y = self.placed.layout.get(on).map_or(0.0, |line| {
             let metrics = line.metrics();
             let middle = (metrics.block_min_coord + metrics.block_max_coord) / 2.0;
             // Inside the line, clear of its edges, so the line found is this one.
             (y - self.gap(on)).min((metrics.block_max_coord - 0.01).max(middle)).max(metrics.block_min_coord)
         });
-        (x - self.placed.left as f32, y)
+        (x - self.across(on), y)
     }
 
     fn at_point(&self, point: (f32, f32)) -> (usize, bool) {
@@ -260,14 +270,15 @@ impl TextPlace {
         let Some((own_x, line)) = self.caret_in_layout(at, upstream) else {
             return (at.min(self.length), false, x.unwrap_or(left));
         };
-        let x = x.unwrap_or(left + own_x);
+        // (Counted in its column, so that it goes on at the same place in the next.)
+        let x = x.map_or(left + own_x, |x| x - self.across(line));
         let target = if down { line + 1 } else { line.wrapping_sub(1) };
         let Some(metrics) = self.placed.layout.get(target).map(|line| *line.metrics()) else {
-            return (if down { self.length } else { 0 }, false, x);
+            return (if down { self.length } else { 0 }, false, x + self.across(line));
         };
         let middle = (metrics.block_min_coord + metrics.block_max_coord) / 2.0;
         let found = Cursor::from_point(&self.placed.layout, x - left, middle);
-        (self.char_of(found.index()), found.affinity() == Affinity::Upstream, x)
+        (self.char_of(found.index()), found.affinity() == Affinity::Upstream, x + self.across(target))
     }
 
     /// The start (or the `end`) of the drawn line the caret at `at` is on.
@@ -316,7 +327,7 @@ impl TextPlace {
             .map(|(rect, line)| {
                 let gap = f64::from(self.gap(line));
                 SlideRect {
-                    x: (left + rect.x0) as f32,
+                    x: (left + rect.x0) as f32 + self.across(line),
                     y: (top + rect.y0 + gap) as f32,
                     w: (rect.x1 - rect.x0) as f32,
                     h: (rect.y1 - rect.y0) as f32,
@@ -334,6 +345,7 @@ impl TextPlace {
             .enumerate()
             .map(|(at, line)| {
                 let (metrics, range, gap) = (line.metrics(), line.text_range(), self.gap(at));
+                let left = left + self.across(at);
                 // Without the line break that ends it.
                 let ends_in_break = self.placed.text[range.clone()].ends_with('\n');
                 let end = if ends_in_break { range.end - 1 } else { range.end };

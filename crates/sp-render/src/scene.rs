@@ -13,6 +13,7 @@ use vello::{Glyph, Scene};
 
 use crate::{Fonts, LoneMedia, Picture, gradients};
 
+mod columns;
 mod word_looks;
 
 /// The colours a span gives its words, carried through the text layout as their brush.
@@ -2287,6 +2288,10 @@ fn paint_picture(
 
 /// A box made as tall as its text at the text's own size (inside its margins), about its middle.
 fn fitted_container(fonts: &mut Fonts, words: Wording, style: &BoxStyle, rect: SlideRect) -> SlideRect {
+    // (Columns are filled to the foot of the box as it is.)
+    if style.columns.is_some() {
+        return rect;
+    }
     let own = sp_model::paragraphs::drawn(words.2, words.0, style);
     let look = sp_model::paragraphs::look_of_words(own, style);
     let drawn = look.drawn(words.0, words.1, false);
@@ -2633,6 +2638,7 @@ pub(crate) struct Block {
     height: f32,
     width: f32,
     marks: Vec<Mark>,
+    columns: Vec<columns::Column>,
 }
 
 /// The mark before a line that has a look of its own: laid out by itself, never in the words.
@@ -2712,6 +2718,7 @@ impl<'a> Lines<'a> {
                 height: layout.height() + gaps_total(text, style, size),
                 width: layout.width(),
                 marks: Vec::new(),
+                columns: Vec::new(),
                 layout,
             };
         }
@@ -2804,7 +2811,7 @@ impl<'a> Lines<'a> {
                 Some(Mark { layout, line, x, baseline })
             })
             .collect();
-        Block { layout, height: bottom - spare, width: widest, marks }
+        Block { layout, height: bottom - spare, width: widest, marks, columns: Vec::new() }
     }
 }
 
@@ -2967,9 +2974,14 @@ pub fn scrolls_in_layout(slide: &Slide, theme: &Theme) -> bool {
 /// height or reaches the smallest allowed size. Returns the layout and whether it still
 /// overflows.
 fn fit(fonts: &mut Fonts, (text, spans, own): Wording, style: &BoxStyle, rect: SlideRect) -> (Block, bool, f32) {
-    let too_big = |block: &Block| block.height > rect.h || block.width > rect.w + 0.5;
+    let width = columns::width_of(style, rect.w);
+    let too_big = |block: &Block| block.height > rect.h || block.width > width + 0.5;
     let lines = Lines::new(fonts, (text, spans, own), style);
-    let lay_out = |fonts: &mut Fonts, size: f32| lines.lay_out(fonts, (text, spans), style, size, Some(rect.w));
+    let lay_out = |fonts: &mut Fonts, size: f32| {
+        let block = lines.lay_out(fonts, (text, spans), style, size, Some(width));
+        let gap = if own.is_empty() { spacing_at(style, size) } else { 0.0 };
+        columns::share_out(block, text, gap, style, rect)
+    };
     let (shrinks, grows) = match style.scaling {
         Scaling::None => (false, false),
         Scaling::TextDown => (true, false),
@@ -2986,11 +2998,13 @@ fn fit(fonts: &mut Fonts, (text, spans, own): Wording, style: &BoxStyle, rect: S
         return (block, overflow, size);
     }
     let floor = style.min_size.min(style.size).max(1.0);
+    // (What the last column has no room for would run off the slide: they go smaller than others.)
+    let floor = if style.columns.is_some() { floor.min(style.size / 2.0).max(1.0) } else { floor };
     let mut size = style.size.max(floor);
     let mut block = lay_out(fonts, size);
     // A written line a little too long for the box is made a little smaller, so it stays on one
     // row, as lyrics are written; one much too long (a paragraph, a Bible verse) wraps instead.
-    if shrinks && wraps(&block.layout, text) {
+    if shrinks && style.columns.is_none() && wraps(&block.layout, text) {
         let lowest = (style.size * KEEP_LINES_DOWN_TO).max(floor);
         let mut trial = size;
         while trial > lowest {
@@ -3146,14 +3160,22 @@ pub(crate) struct Placed {
     /// The paragraph spacing at that size: each line lies lower by one for each line break
     /// above it. Lines with looks of their own have theirs in the layout already.
     pub spacing: f64,
-    /// The height of the words, their paragraph spacing with them.
+    /// The height of the words, their paragraph spacing with them (of the highest column).
     pub block_height: f32,
+    /// The columns the words are in, or none.
+    pub columns: Vec<columns::Column>,
 }
 
 impl Placed {
     /// How much lower than the layout says a line starting at `line_start` lies.
     pub fn gap_before(&self, line_start: usize) -> f64 {
-        self.spacing * paragraph_of(&self.text, line_start) as f64
+        let up = columns::column_of(&self.columns, line_start).up;
+        self.spacing * paragraph_of(&self.text, line_start) as f64 - f64::from(up)
+    }
+
+    /// How far right of where the layout says it lies.
+    pub fn across(&self, line_start: usize) -> f64 {
+        f64::from(columns::column_of(&self.columns, line_start).across)
     }
 }
 
@@ -3182,7 +3204,7 @@ pub(crate) fn place_text(fonts: &mut Fonts, words: Wording, style: &BoxStyle, re
             (lines.lay_out(fonts, (text, spans), style, style.size, width), false, style.size)
         }
     };
-    let Block { layout, height: block_height, marks, .. } = block;
+    let Block { layout, height: block_height, marks, columns, .. } = block;
     // Paragraph spacing moves each line down by a gap for each line break above it.
     let spacing = if own.is_empty() { f64::from(spacing_at(style, size)) } else { 0.0 };
     // Place the text block in its box (in the middle it may spill both ways when it overflows).
@@ -3201,7 +3223,8 @@ pub(crate) fn place_text(fonts: &mut Fonts, words: Wording, style: &BoxStyle, re
     }
     // The baseline raises (or lowers) the whole block, in proportion to the size it is drawn at.
     top -= f64::from(style.baseline * size / style.size.max(1.0));
-    Placed { text: drawn.text.into_owned(), layout, marks, overflow, size, rect, left, top, spacing, block_height }
+    let text = drawn.text.into_owned();
+    Placed { text, layout, marks, overflow, size, rect, left, top, spacing, block_height, columns }
 }
 
 /// Whether any of a slide's words don't fit their box, as [`Built::overflow`] says of it drawn
@@ -3381,10 +3404,11 @@ fn text_box(
     time: f32,
     paragraphs: Option<usize>,
 ) -> (bool, Option<Laid>) {
-    let Placed { text, layout, marks, overflow, size, rect, left, top, spacing, block_height } =
-        place_text(fonts, words, style, rect, time);
-    let (text, layout, scroll) = (text.as_str(), &layout, style.scroll);
-    let gap_before = |line_start: usize| spacing * paragraph_of(text, line_start) as f64;
+    let placed = place_text(fonts, words, style, rect, time);
+    let Placed { ref text, ref layout, ref marks, overflow, size, rect, left, top, block_height, .. } = placed;
+    let scroll = style.scroll;
+    let text = text.as_str();
+    let gap_before = |line_start: usize| placed.gap_before(line_start);
     // A build delivered bullet by bullet shows only the paragraphs it has reached.
     let own = sp_model::paragraphs::drawn(words.2, words.0, style);
     let reached = |line| paragraphs.is_none_or(|shown| sp_model::paragraphs::paragraph_of(own, line) < shown);
@@ -3396,7 +3420,7 @@ fn text_box(
             let (metrics, gap) = (line.metrics(), gap_before(line.text_range().start));
             let line_top = (top + f64::from(metrics.block_min_coord) + gap) as f32;
             let bottom = (top + f64::from(metrics.block_max_coord) + gap) as f32;
-            let top = laid.map_or(line_top, |above| above.top);
+            let (top, bottom) = laid.map_or((line_top, bottom), |above| (above.top, above.bottom.max(bottom)));
             // The line's reach across: from where it starts to where its last letter ends (a
             // justified line, spread over the box, its whole width).
             let (start, end) = if style.align == Align::Justify {
@@ -3405,6 +3429,7 @@ fn text_box(
                 let start = metrics.inline_min_coord + metrics.offset;
                 (start, start + metrics.advance)
             };
+            let left = left + placed.across(line.text_range().start);
             let (start, end) = ((left + f64::from(start)) as f32, (left + f64::from(end)) as f32);
             let (start, end) = laid.map_or((start, end), |above| (above.left.min(start), above.right.max(end)));
             laid = Some(Laid { size, centre: rect.x + rect.w / 2.0, top, bottom, left: start, right: end });
@@ -3457,9 +3482,10 @@ fn text_box(
             if m.advance - m.hanging_advance <= 0.0 || !shows(line.text_range().start) {
                 continue;
             }
-            let origin = origin * Affine::translate((0.0, gap_before(line.text_range().start)));
+            let start = line.text_range().start;
+            let origin = origin * Affine::translate((placed.across(start), gap_before(start)));
             let (left, right) = if style.line_fill.full_width {
-                (0.0, f64::from(rect.w))
+                (0.0, f64::from(columns::width_of(style, rect.w)))
             } else {
                 let start = m.inline_min_coord + m.offset;
                 (f64::from(start) - pad_x, f64::from(start + m.advance - m.hanging_advance) + pad_x)
@@ -3480,7 +3506,7 @@ fn text_box(
     for line in layout.lines() {
         let start = line.text_range().start;
         if shows(start) {
-            drawn.push((line, (0.0, gap_before(start))));
+            drawn.push((line, (placed.across(start), gap_before(start))));
         }
     }
     for mark in marks.iter().filter(|mark| reached(mark.line)) {
