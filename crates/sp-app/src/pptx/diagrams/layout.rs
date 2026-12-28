@@ -1680,7 +1680,7 @@ impl SlideCx<'_, '_> {
             let form = layout.shapes[at].form.and_then(|form| form.attribute("type")).unwrap_or("");
             let ([.., w_in, h_in], _) = layout.shapes[at].words_stand(room_in(form, 0.0, [0.0, 0.0, w, h]));
             if !given {
-                tables::make_smaller(&mut object, (size / MEASURED_AT) as f32);
+                tables::resize_words(&mut object, (size / MEASURED_AT) as f32);
             }
             object.frame = Some(SlideRect { x: 0.0, y: 0.0, w: units(w_in).max(1.0), h: units(h_in).max(1.0) });
             if let ObjectKind::Text { style, .. } = &mut object.kind {

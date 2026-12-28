@@ -1054,6 +1054,9 @@ fn looks() -> Vec<Case> {
             let right = raised("RaisedLetters") == Some(0.3) && raised("LoweredLetters") == Some(-0.25);
             wrong_unless(right && raised("BaseLetters").is_none(), "they are as large and as high as the rest")
         }),
+        Case::new("C4a", "words bent along a curve", &["BentWords"], text_box(10, 1_500_000, "<a:bodyPr><a:prstTxWarp prst=\"textArchUp\"><a:avLst/></a:prstTxWarp></a:bodyPr>", &plain("BentWords")), Came::In)
+            .look(|seen| wrong_unless(seen.with("BentWords").is_some_and(|o| o.words_along.is_some()), "the words are straight")),
+        Case::new("C4b", "words bent in a form we have no lines for", &["OddWords"], text_box(10, 1_500_000, "<a:bodyPr><a:prstTxWarp prst=\"textSpiral\"/></a:bodyPr>", &plain("OddWords")), Came::Marked),
         Case::new("C4", "words turned by their box (vert)", &["UpwardWords"], text_box(10, 1_500_000, "<a:bodyPr vert=\"vert270\"/>", &plain("UpwardWords")), Came::In)
             .look(|seen| wrong_unless(seen.with("UpwardWords").is_some_and(|o| near(o.rotation, 270.0)), "the words don't run up")),
         Case::new(
@@ -1742,6 +1745,7 @@ const SAID: &[(&str, &str)] = &[
     ("B7", "what comes and goes by animation shows all at once"),
     ("B8a", "some words couldn't come in"),
     ("B8b", "a picture has no place on its slide"),
+    ("C4b", "bent words came in straight"),
     ("D4", "locked.pptx has a password. Save a copy without one, then import that."),
 ];
 

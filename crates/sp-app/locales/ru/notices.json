@@ -261,6 +261,7 @@
   "notices.pptx.diagram_form": "схема может выглядеть немного иначе",
   "notices.pptx.compare_chart": "диаграмма нарисована по числам из файла; сравните её с оригиналом",
   "notices.pptx.words_bent": "изогнутый текст добавлен прямым",
+  "notices.pptx.words_bent_nearly": "изогнутый текст может выглядеть немного иначе",
   "notices.pptx.words_missing": "некоторые слова не удалось добавить",
   "notices.pptx.animated": "то, что появляется и исчезает с анимацией, видно всё сразу",
   "notices.pptx.equation_plain": "формула добавлена обычными буквами",
