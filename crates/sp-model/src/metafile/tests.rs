@@ -388,7 +388,9 @@ fn words_have_their_letters_place_and_look() {
         assert_eq!(one(vec![font(10, 0, charset, "Symbol"), chosen(0), said(b"DW\xb3")]).words, "ΔΩ≥");
     }
     // A typeface of pictures or signs, whatever it says of its letters; one with a like name has letters.
-    for (charset, face) in [(0, "Wingdings"), (1, "Wingdings 2"), (1, "Webdings"), (0, "ITC Zapf Dingbats"), (0, "Symbol")] {
+    for (charset, face) in
+        [(0, "Wingdings"), (1, "Wingdings 2"), (1, "Webdings"), (0, "ITC Zapf Dingbats"), (0, "Symbol")]
+    {
         let why = refused(vec![font(10, 0, charset, face), chosen(0), said(b"JK")]);
         assert_eq!(why, Why::Letters, "{face}, {charset}");
     }
