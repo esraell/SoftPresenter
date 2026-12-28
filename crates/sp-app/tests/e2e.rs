@@ -3838,7 +3838,11 @@ fn starts_that_never_finished_are_each_said_once_and_reported_once() {
     };
     let running = it.run.data.join("running");
     let queue = it.this_run.with_file_name("queue");
-    let waits = || std::fs::read_dir(&queue).is_ok_and(|mut waiting| waiting.next().is_some());
+    // (Its `.part` is still being written: a copy killed then takes that report with it.)
+    let waits = || {
+        std::fs::read_dir(&queue)
+            .is_ok_and(|waiting| waiting.flatten().any(|file| file.path().extension().is_some_and(|end| end == "gz")))
+    };
     // Ended while its reporter says it is starting, and once the ends before it (`ended`) are in the
     // queue or have come.
     let dies_starting = |ended: usize| {
