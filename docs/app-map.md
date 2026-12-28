@@ -833,7 +833,7 @@ drawn from the slides, with outlined, shadowed words and a translation line over
   `_WINDOW_SIZE=WxH`, `_NDI=NAME`, `_HIDE_NDI=1`, `_SLOW_PAGES=MS` (each page of a PDF takes that long longer to draw, to try a quit part way, or to
   see "Page N…"), `_HIDE_PICTURE_APPS=1` (as on a Mac where no app can
   open a presentation to draw it: the import notice and New Slides' cards),
-  `_PRETEND_PICTURE_APPS=FOLDER` (as where apps draw every kind: the folder's pictures are what they drew), `_HIDE_DECKLINK=1`, `_PRETEND_DECKLINK=1` (made-up
+  `_PRETEND_PICTURE_APPS=FOLDER` (as where apps draw every kind: the folder's pictures are what they drew), `_ONLY_PICTURE_APP=ID` (only that exporting app is asked), `_HIDE_DECKLINK=1`, `_PRETEND_DECKLINK=1` (made-up
   DeckLink devices that play into nothing), `_TRACE_PREVIEW=1`, `_LIVE_TAB=NAME` (open a
   tool tab; `kit` draws one of each part of the dashboard kit, `kit.rs`, in the first tab's place), `_REDUCE_MOTION=1` (the kit's lamps, keys and folds change at once, as with the system's reduce motion setting on; `=0` as with it off, whatever the computer is set to), `_TAB_SCROLL=POINTS` (scroll the right column down, for a picture of what is further down it),
   `_LANGUAGE=ru|uk|en` (as if the computer were set to that language, for the Bible view's start),

@@ -180,7 +180,12 @@ impl Program {
     fn installed(self) -> bool {
         // Testing aid: SOFTPRESENTER_HIDE_PICTURE_APPS=1 behaves as on a computer where no app can
         // open a presentation to draw it (what New Slides and an import's notice then say).
-        DRAWS_PDFS && !crate::testing_aids::set("SOFTPRESENTER_HIDE_PICTURE_APPS") && self.app().is_some()
+        // SOFTPRESENTER_ONLY_PICTURE_APP=<bundle id> leaves only that exporting app, where both are.
+        let only = crate::testing_aids::var_os("SOFTPRESENTER_ONLY_PICTURE_APP");
+        DRAWS_PDFS
+            && !crate::testing_aids::set("SOFTPRESENTER_HIDE_PICTURE_APPS")
+            && only.is_none_or(|only| self.exporter_id().is_some_and(|id| *only == *id))
+            && self.app().is_some()
     }
 }
 
