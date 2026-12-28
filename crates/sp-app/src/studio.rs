@@ -7202,6 +7202,7 @@ impl PreviewRoom {
 /// room for the video transport and its handle. That room is empty but while a video, a video
 /// input, a test pattern or Identify is on: every key under the block stays where it is when a
 /// video starts and when it ends.
+#[allow(clippy::too_many_arguments)]
 fn preview_block(
     ui: &mut egui::Ui,
     show: &Show,
