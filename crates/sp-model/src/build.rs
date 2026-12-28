@@ -103,6 +103,15 @@ impl Slide {
             .collect()
     }
 
+    /// The places among the objects of those not on the slide after this many clicks: they come in at a
+    /// later one, or left at one of these.
+    pub fn away_at(&self, clicks: usize) -> Vec<usize> {
+        let steps = self.click_steps();
+        let (reached, left) = steps.split_at(clicks.min(steps.len()));
+        let to_come = left.iter().filter(|step| step.1 && !reached.contains(step));
+        to_come.chain(reached.iter().filter(|step| !step.1)).map(|(at, _)| *at).collect()
+    }
+
     /// The slide as it looks at this point in its builds: objects not yet built in are hidden,
     /// ones built out are gone, and ones on their way are faded, moved or sized part-way.
     /// Also says whether anything is still moving (or waiting to), so it is drawn again.
@@ -265,6 +274,7 @@ mod tests {
         text.build_in = Some(Build { on_click: true, by_paragraph: true, ..Build::of(BuildEffect::Dissolve) });
         let slide = Slide::new(vec![text]);
         assert_eq!(slide.click_steps(), [(0, true), (0, true), (0, true)]);
+        assert!(slide.away_at(1).is_empty(), "its first paragraph is there");
         let theme = Theme::builtin();
         let at = |step| slide.built(&theme, BuildClock::settled(step)).0.objects[0].clone();
         assert!(at(0).hidden);
@@ -296,6 +306,10 @@ mod tests {
             shape_with(Some(click_in), None),
         ]);
         assert_eq!(slide.click_steps(), [(0, true), (1, true), (0, false)]);
+        assert_eq!(
+            [0, 1, 2, 3, 9].map(|clicks| slide.away_at(clicks)),
+            [vec![0, 1], vec![1], vec![], vec![0], vec![0]]
+        );
         let theme = Theme::builtin();
         let hidden = |step: usize| {
             let (built, _) = slide.built(&theme, BuildClock::settled(step));

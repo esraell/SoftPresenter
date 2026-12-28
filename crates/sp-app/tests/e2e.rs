@@ -5839,6 +5839,49 @@ fn a_video_that_failed_on_a_stage_layout_plays_there_once_it_is_mended() {
     a_box_video_mended("a_video_that_failed_on_a_stage_layout_plays_there_once_it_is_mended", true);
 }
 
+/// A video in a box that comes in at a click started, and was heard, as soon as its slide was up. It starts
+/// with the click, Back stops it, and it starts again with the next. One that left at a click played on.
+#[test]
+fn a_video_in_a_box_that_comes_in_at_a_click_starts_with_the_click() {
+    let name = "a_video_in_a_box_that_comes_in_at_a_click_starts_with_the_click";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = video_for_ffmpeg(&run, name) else { return };
+    let copy = run.start(&[]);
+    copy.ok(&["media", "add", &video.to_string_lossy()]);
+    copy.ok(&["song", "new", "Hill Road", "--words", "Morning light"]);
+    copy.ok(&["object", "add", "slide", "Hill Road", "1", "media", "Grey.mkv"]);
+    // (By its place: it lies under the words' box.)
+    copy.ok(&["object", "build", "slide", "Hill Road", "1", "1", "in", "dissolve", "start=click"]);
+    let builds = copy.ok(&["object", "builds", "slide", "Hill Road", "1"]).data;
+    assert_eq!(
+        (&builds["clicks"][0]["name"], &builds["clicks"][0]["build"]),
+        (&"Grey".into(), &"in".into()),
+        "{builds}"
+    );
+    let told = |what: &str| run.log().lines().filter(|line| line.contains(what)).count();
+    let (started, stopped) = (|| told("Grey.mkv in a box on the slide"), || told("stopped a video on the slide"));
+    copy.ok(&["go", "Hill Road", "1"]);
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!((started(), stopped()), (0, 0), "before the click{}", run.context());
+    copy.ok(&["next"]);
+    wait_until(&run, "the video starting with the click", Duration::from_secs(15), || started() == 1);
+    copy.ok(&["previous"]);
+    wait_until(&run, "Back stopping it", Duration::from_secs(15), || stopped() == 1);
+    copy.ok(&["next"]);
+    wait_until(&run, "the video starting again", Duration::from_secs(15), || started() == 2);
+
+    // One that leaves at a click stops with it, though its slide stays up; Back brings it back.
+    copy.ok(&["object", "build", "slide", "Hill Road", "1", "1", "out", "dissolve"]);
+    // (Asked for again, the slide has the new movement, and stays where it is among its clicks.)
+    copy.ok(&["go", "Hill Road", "1"]);
+    let (up, off) = (started(), stopped());
+    copy.ok(&["next"]);
+    wait_until(&run, "the video stopping as its box leaves", Duration::from_secs(15), || stopped() == off + 1);
+    copy.ok(&["previous"]);
+    wait_until(&run, "Back bringing it back", Duration::from_secs(15), || started() == up + 1);
+    copy.quit().assert_clean(&run);
+}
+
 /// A video in a followed folder that failed in a box, and that its check marked, is put right while another
 /// video plays, with nobody asking for it: its still is read anew, it plays in its box again, and its mark
 /// goes though the other plays on.
