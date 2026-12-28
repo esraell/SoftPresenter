@@ -2580,6 +2580,7 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         let band = every as f64 * axis.apart();
         let of_names = matches!(axis.along, Along::Names { .. });
         let asked = axis.node.and_then(|node| number(node, "tickLblSkip")).map_or(1, |n| n.max(1.0) as usize);
+        let widest = axis.labels.iter().map(|(_, words, _)| broken(words, f64::MAX, size).0).fold(0.0, f64::max);
         for (n, (value, words, made)) in axis.labels.iter().enumerate() {
             if n % every != 0 {
                 // One the file wants, but there is no room for it.
@@ -2597,8 +2598,6 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
                 let high = if of_names { (band * plot.h).max(line) } else { line };
                 // (As wide as they may come out in another typeface, a little over the chart's edge too:
                 // a name that breaks for that says itself worse.)
-                let widest =
-                    axis.labels.iter().map(|(_, words, _)| broken(words, f64::MAX, size).0).fold(0.0, f64::max);
                 let left = if far { self.space.right() - x } else { x - self.space.x } - gap + size;
                 let wide = axis.fit.thick.max(if free { (widest * 1.25).min(left) } else { 0.0 }).max(size);
                 let x = if far { x + gap } else { x - gap - wide };
