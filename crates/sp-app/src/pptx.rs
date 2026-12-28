@@ -206,6 +206,18 @@ impl<'a> Counts<'a> {
         self.goes_on()
     }
 
+    /// Counts so many bytes of words that are about to be written, unless the deck may not hold them. It
+    /// isn't refused then: what was to be written is left out.
+    fn may_write(&self, bytes: usize) -> bool {
+        let mut now = self.now.get();
+        now.text = now.text.saturating_add(bytes);
+        if now.text > self.most.text {
+            return false;
+        }
+        self.now.set(now);
+        self.goes_on()
+    }
+
     /// Whether there is still room for so much work on charts.
     fn may_draw(&self, work: usize) -> bool {
         let mut now = self.now.get();

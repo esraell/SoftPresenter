@@ -23,6 +23,13 @@ use super::*;
 const MOST_SHAPES: usize = 400;
 const MOST_NESTED: usize = 40;
 const MOST_STEPS: usize = 1_000_000;
+/// How many steps go by before it is asked again whether the reading is to stop.
+const STEPS_BETWEEN: usize = 4096;
+/// What each of a shape's rules counts as: they are copied for it, and followed more than once.
+const RULE_STEPS: usize = 10;
+/// The most attributes an element of a layout has, and how long they are: they are read again and again.
+const MOST_ATTRIBUTES: usize = 40;
+const LONGEST_ATTRIBUTE: usize = 1_000;
 /// The most times the whole is laid out again with smaller letters.
 const MOST_ROUNDS: usize = 60;
 /// The largest letters a diagram has, in points, and the smallest we show.
@@ -45,9 +52,16 @@ enum Kind {
 struct Point<'a> {
     kind: Kind,
     node: Node<'a, 'a>,
-    /// The points under it, in order, and the one it is under.
+    /// What is set for it, and whether that is a size of its letters.
+    set: Option<Node<'a, 'a>>,
+    sized: bool,
+    /// Its words, when it has any, and how many bytes they may be when they are written.
+    words: Option<Node<'a, 'a>>,
+    long: usize,
+    /// The points under it, in order, and the one it is under, with its place there.
     under: Vec<usize>,
     above: Option<usize>,
+    place: usize,
     /// The points of the ways to it from the one above, and to the next beside it.
     before: Option<usize>,
     after: Option<usize>,
@@ -66,10 +80,11 @@ struct Points<'a> {
     /// The steps so far, and the most there may be.
     steps: &'a Cell<usize>,
     most: usize,
+    counts: &'a Counts<'a>,
 }
 
 impl<'a> Points<'a> {
-    fn read(data: &'a Document<'a>, steps: &'a Cell<usize>, most: usize) -> Option<Points<'a>> {
+    fn read(data: &'a Document<'a>, steps: &'a Cell<usize>, most: usize, counts: &'a Counts<'a>) -> Option<Points<'a>> {
         let list = |name| children(data.root_element(), name);
         let mut all = Vec::new();
         let mut by_id: HashMap<&str, usize> = HashMap::new();
@@ -84,7 +99,21 @@ impl<'a> Points<'a> {
                 _ => continue,
             };
             by_id.insert(node.attribute("modelId")?, all.len());
-            all.push(Point { kind, node, under: vec![], above: None, before: None, after: None });
+            let set = child(node, "prSet");
+            let words = child(node, "t").filter(|words| kind != Kind::Shape && has_letters(*words));
+            all.push(Point {
+                kind,
+                node,
+                set,
+                sized: set.and_then(|set| flag(set, "custT")) == Some(true),
+                words,
+                long: words.map_or(0, written),
+                under: vec![],
+                above: None,
+                place: 0,
+                before: None,
+                after: None,
+            });
         }
         let root = all.iter().position(|point| point.kind == Kind::Doc)?;
         let mut links: Vec<(f64, Node)> = list("cxnLst")
@@ -94,12 +123,15 @@ impl<'a> Points<'a> {
         links.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut inside: HashMap<usize, Vec<usize>> = HashMap::new();
         let mut shows: HashMap<usize, Vec<usize>> = HashMap::new();
+        // (Each point's words are in a shape once, however often the file says so.)
+        let mut said: HashSet<(usize, usize)> = HashSet::new();
         for (_, link) in links {
             let point = |name| link.attribute(name).and_then(|id| by_id.get(id)).copied();
             let (Some(from), Some(to)) = (point("srcId"), point("destId")) else { continue };
             match link.attribute("type").unwrap_or("parOf") {
                 "parOf" if all[to].above.is_none() && to != root && to != from => {
                     let (before, after) = (point("parTransId"), point("sibTransId"));
+                    all[to].place = all[from].under.len();
                     all[from].under.push(to);
                     (all[to].above, all[to].before, all[to].after) = (Some(from), before, after);
                     for way in [before, after].into_iter().flatten() {
@@ -107,7 +139,7 @@ impl<'a> Points<'a> {
                     }
                 }
                 "presParOf" => inside.entry(from).or_default().push(to),
-                "presOf" => shows.entry(to).or_default().push(from),
+                "presOf" if said.insert((from, to)) => shows.entry(to).or_default().push(from),
                 _ => {}
             }
         }
@@ -116,11 +148,11 @@ impl<'a> Points<'a> {
             .enumerate()
             .filter(|(_, point)| point.kind == Kind::Shape)
             .filter_map(|(at, point)| {
-                let id = child(point.node, "prSet")?.attribute("presAssocID")?;
+                let id = point.set?.attribute("presAssocID")?;
                 Some((at, *by_id.get(id)?))
             })
             .collect();
-        let mut points = Points { all, root, inside, stands_for, shows, order: HashMap::new(), steps, most };
+        let mut points = Points { all, root, inside, stands_for, shows, order: HashMap::new(), steps, most, counts };
         let in_order = points.along(root, "desOrSelf");
         points.order = in_order.into_iter().enumerate().map(|(place, point)| (point, place)).collect();
         let order = &points.order;
@@ -128,14 +160,23 @@ impl<'a> Points<'a> {
         Some(points)
     }
 
-    /// Counts so many steps, and whether there may be more.
+    /// Counts so many steps, and whether there may be more. (Once there may not, all that was found out
+    /// may be wrong, and is left.)
     fn goes_on(&self, steps: usize) -> bool {
-        self.steps.set(self.steps.get().saturating_add(steps));
-        self.steps.get() < self.most
+        let before = self.steps.get();
+        let now = before.saturating_add(steps);
+        self.steps.set(now);
+        if before / STEPS_BETWEEN != now / STEPS_BETWEEN {
+            self.counts.goes_on();
+        }
+        now < self.most && self.counts.halted.get().is_none()
     }
 
     /// The points under one, each between the ways to it and from it.
     fn below(&self, point: usize) -> Vec<usize> {
+        if !self.goes_on(self.all[point].under.len()) {
+            return Vec::new();
+        }
         let under = self.all[point].under.iter();
         under.flat_map(|at| [self.all[*at].before, Some(*at), self.all[*at].after]).flatten().collect()
     }
@@ -152,7 +193,7 @@ impl<'a> Points<'a> {
             let mut seen: HashSet<usize> = HashSet::new();
             let mut next: Vec<usize> = self.below(from).into_iter().rev().collect();
             while let Some(at) = next.pop() {
-                if seen.insert(at) && self.goes_on(1) {
+                if seen.insert(at) {
                     found.push(at);
                     next.extend(self.below(at).into_iter().rev());
                 }
@@ -185,7 +226,7 @@ impl<'a> Points<'a> {
             "root" => found.push(self.root),
             _ => {}
         }
-        self.goes_on(found.len() + 1);
+        self.goes_on(1);
         found
     }
 
@@ -205,14 +246,13 @@ impl<'a> Points<'a> {
 
     /// The points an element of the layout names, from this one on.
     fn named(&self, element: Node, from: usize) -> Vec<usize> {
-        let list = |name: &str| -> Vec<String> {
-            element.attribute(name).unwrap_or("").split_whitespace().take(8).map(str::to_owned).collect()
-        };
+        let list =
+            |name: &str| -> Vec<&str> { element.attribute(name).unwrap_or("").split_whitespace().take(8).collect() };
         let (axes, kinds, starts, counts) = (list("axis"), list("ptType"), list("st"), list("cnt"));
         let mut points = vec![from];
         for (nth, axis) in axes.iter().enumerate() {
-            let wanted = kinds.get(nth).map_or("all", String::as_str);
-            let whole = |list: &[String], usual: usize| {
+            let wanted = kinds.get(nth).copied().unwrap_or("all");
+            let whole = |list: &[&str], usual: usize| {
                 list.get(nth).and_then(|n| n.parse::<i64>().ok()).map_or(usual, |n| n.clamp(0, 100_000) as usize)
             };
             let (start, count) = (whole(&starts, 1).max(1), whole(&counts, 0));
@@ -233,8 +273,12 @@ impl<'a> Points<'a> {
     /// A setting of the diagram as it holds for this shape: the shape's own, or that of one around it.
     fn setting(&self, mut shape: usize, name: &str, around: &HashMap<usize, usize>) -> &'a str {
         for _ in 0..MOST_NESTED {
-            let own = child(self.all[shape].node, "prSet").and_then(|set| child(set, "presLayoutVars"));
-            if let Some(value) = own.and_then(|own| own.children().find(|n| is(*n, name))) {
+            // (Once there may be no more steps, whichever is next is as good as any.)
+            let mut own = self.all[shape].set.into_iter().flat_map(|set| set.children());
+            let own = own.find(|n| !self.goes_on(1) || is(*n, "presLayoutVars"));
+            let mut own = own.into_iter().flat_map(|own| own.children());
+            if let Some(value) = own.find(|n| !self.goes_on(1) || is(*n, name)) {
+                self.goes_on(value.attributes().len());
                 let usual = match name {
                     "dir" => "norm",
                     "hierBranch" => "std",
@@ -303,6 +347,8 @@ struct Shape<'a> {
     rules: Vec<Rule<'a>>,
     /// What may be made to fit: (what, whose, named, endless).
     may: Vec<(&'a str, &'a str, &'a str, bool)>,
+    /// Whether it is as high as its words are.
+    grows: bool,
     form: Option<Node<'a, 'a>>,
     /// Whether the first of those in it is before the others, not behind them.
     first_before: bool,
@@ -324,6 +370,8 @@ struct Shape<'a> {
     made: (f64, f64),
     moved: (f64, f64),
     words: Option<Object>,
+    /// Whether somebody gave its letters a size.
+    given: bool,
     /// How slanted a layer's sides are, against its shorter side.
     slant: Option<f64>,
     /// Through where a line of a tree goes.
@@ -357,9 +405,8 @@ impl Shape<'_> {
         ([to_x - w / 2.0, to_y - h / 2.0, w, h], -90.0 * quarters)
     }
 
-    /// Whether it is as high as its words are.
     fn grows(&self) -> bool {
-        self.may.iter().any(|(what, whose, _, endless)| *what == "h" && *whose == "self" && *endless)
+        self.grows
     }
 }
 
@@ -401,9 +448,9 @@ impl<'a> Layout<'a> {
         }
         let named = points.named(choice, point);
         let place = |point: usize| {
-            let beside = points.all[point].above.map(|above| points.all[above].under.clone()).unwrap_or_default();
-            let place = beside.iter().position(|at| *at == point).unwrap_or(0);
-            (place as f64 + 1.0, beside.len() as f64 - place as f64)
+            let beside = points.all[point].above.map_or(0, |above| points.all[above].under.len());
+            let place = points.all[point].place;
+            (place as f64 + 1.0, beside as f64 - place as f64)
         };
         let first = named.first().copied().unwrap_or(point);
         let number = match of {
@@ -437,15 +484,20 @@ impl<'a> Layout<'a> {
     /// The branch of a choice that holds.
     fn branch(&self, choice: Node<'a, 'a>, point: usize, shape: usize) -> Option<Node<'a, 'a>> {
         let holds = |n: &Node<'a, 'a>| is(*n, "else") || (is(*n, "if") && self.holds(*n, point, shape));
-        choice.children().filter(Node::is_element).find(holds)
+        self.elements(choice).find(holds)
+    }
+
+    /// The elements in one of the layout, each counted, as long as there may be more steps.
+    fn elements<'s>(&'s self, of: Node<'a, 'a>) -> impl Iterator<Item = Node<'a, 'a>> + use<'s, 'a> {
+        of.children().take_while(|_| self.points.goes_on(1)).filter(Node::is_element)
     }
 
     /// What a layout node says of its own shape, the choices made.
     fn said(&self, of: Node<'a, 'a>, point: usize, shape: usize, depth: usize, found: &mut Vec<Node<'a, 'a>>) {
-        for element in of.children().filter(Node::is_element) {
-            if !self.points.goes_on(1) || depth > MOST_NESTED {
-                return;
-            }
+        if depth > MOST_NESTED {
+            return;
+        }
+        for element in self.elements(of) {
             match element.tag_name().name() {
                 "choose" => {
                     if let Some(branch) = self.branch(element, point, shape) {
@@ -473,16 +525,10 @@ impl<'a> Layout<'a> {
         if depth > MOST_NESTED {
             return None;
         }
-        for element in of.children().filter(Node::is_element) {
-            if !self.points.goes_on(1) {
-                return None;
-            }
+        for element in self.elements(of) {
             let found = match element.tag_name().name() {
                 "layoutNode" if element.attribute("name") == Some(name) => Some(element),
-                "choose" if any => element
-                    .children()
-                    .filter(Node::is_element)
-                    .find_map(|b| self.find(b, name, at, shape, any, depth + 1)),
+                "choose" if any => self.elements(element).find_map(|b| self.find(b, name, at, shape, any, depth + 1)),
                 "choose" => {
                     self.branch(element, point, shape).and_then(|b| self.find(b, name, at, shape, any, depth + 1))
                 }
@@ -508,6 +554,14 @@ impl<'a> Layout<'a> {
         let stands_for = self.points.stands_for.get(&point).copied().unwrap_or(self.points.root);
         let mut said = Vec::new();
         self.said(node, stands_for, point, 0, &mut said);
+        // What is in these is copied for the shape, or looked through for it: as much as there is room for.
+        let held = said.iter().filter(|n| matches!(n.tag_name().name(), "alg" | "constrLst" | "ruleLst" | "shape"));
+        let held = held.map(|n| n.descendants().len()).fold(0, usize::saturating_add);
+        if !self.points.goes_on(held.saturating_mul(RULE_STEPS)) {
+            return None;
+        }
+        #[cfg(test)]
+        HELD.with(|all| all.set(all.get() + held));
         let placing = said.iter().find(|n| is(**n, "alg"));
         let way = placing.map_or(Some(Way::Nothing), |alg| way_of(alg.attribute("type").unwrap_or("")));
         let way = way?;
@@ -535,7 +589,7 @@ impl<'a> Layout<'a> {
                 part: num(n, "fact").unwrap_or(1.0),
             })
             .collect();
-        let may = said
+        let may: Vec<(&str, &str, &str, bool)> = said
             .iter()
             .filter(|n| is(**n, "ruleLst"))
             .flat_map(|list| children(*list, "rule"))
@@ -543,7 +597,7 @@ impl<'a> Layout<'a> {
                 (text(n, "type", ""), text(n, "for", "self"), text(n, "forName", ""), n.attribute("val") == Some("INF"))
             })
             .collect();
-        let set = child(self.points.all[point].node, "prSet");
+        let set = self.points.all[point].set;
         let custom = |name: &str, usual: f64| set.and_then(|set| num(set, name)).map_or(usual, |part| part / 100_000.0);
         let at = self.shapes.len();
         self.shapes.push(Shape {
@@ -553,6 +607,7 @@ impl<'a> Layout<'a> {
             way,
             params,
             rules,
+            grows: may.iter().any(|(what, whose, _, endless)| *what == "h" && *whose == "self" && *endless),
             may,
             first_before: node.attribute("chOrder") == Some("t"),
             form: said.iter().copied().find(|n| is(*n, "shape")),
@@ -568,14 +623,15 @@ impl<'a> Layout<'a> {
             made: (custom("custScaleX", 1.0), custom("custScaleY", 1.0)),
             moved: (custom("custLinFactNeighborX", 0.0), custom("custLinFactNeighborY", 0.0)),
             words: None,
+            given: self.given(point),
             slant: None,
             line: vec![],
         });
         for inner in self.points.inside.get(&point).cloned().unwrap_or_default() {
-            if self.around.insert(inner, point).is_some() {
+            if self.around.insert(inner, point).is_some() || !self.points.goes_on(1) {
                 return None;
             }
-            let name = child(self.points.all[inner].node, "prSet")?.attribute("presName")?;
+            let name = self.points.all[inner].set?.attribute("presName")?;
             let its = self.points.stands_for.get(&inner).copied().unwrap_or(stands_for);
             let find = |any| self.find(node, name, (stands_for, its), point, any, 0);
             let Some(kid) = find(false).or_else(|| find(true)) else {
@@ -700,6 +756,9 @@ impl<'a> Layout<'a> {
         // What letters give a size to: a bound by a size that itself comes from letters is left.
         let mut by_letters: HashSet<(usize, &str)> = HashSet::new();
         for rule in rules {
+            if !self.points.goes_on(0) {
+                return;
+            }
             let value = if rule.of == "none" {
                 rule.value.map(|value| value * rule.part)
             } else {
@@ -722,8 +781,10 @@ impl<'a> Layout<'a> {
             }
             if rule.what == "h" && rule.value == Some(f64::INFINITY) {
                 for at in self.meant(shape, rule.whose, rule.named, rule.kind) {
+                    self.points.goes_on(self.shapes[at].may.len());
                     self.shapes[at].may.retain(|may| may.0 != "h");
                     self.shapes[at].may.push(("h", "self", "", true));
+                    self.shapes[at].grows = true;
                 }
             }
             let margin = rule.what.ends_with("Marg");
@@ -771,7 +832,7 @@ impl<'a> Layout<'a> {
     /// Gives a shape's children their sizes and places, and theirs theirs. False when that can't be done.
     fn place(&mut self, shape: usize, depth: usize) -> bool {
         let own = &self.shapes[shape];
-        if !self.points.goes_on(1 + own.kids.len() + own.rules.len()) || depth > MOST_NESTED {
+        if !self.points.goes_on(1 + own.kids.len() + own.rules.len() + own.may.len()) || depth > MOST_NESTED {
             return false;
         }
         let ratio = self.shapes[shape].params.get("ar").and_then(|ar| ar.parse::<f64>().ok());
@@ -862,6 +923,8 @@ impl<'a> Layout<'a> {
         let (across, down) = (part(w, old_w), part(h, old_h));
         for inner in self.all_in(shape) {
             let grows = self.shapes[inner].grows();
+            // (One has some ten of them. More are counted.)
+            self.points.goes_on(self.shapes[inner].known.len() / 16);
             for (what, value) in &mut self.shapes[inner].known {
                 match *what {
                     "w" | "l" | "r" | "ctrX" | "lOff" | "rOff" | "ctrXOff" => *value *= across,
@@ -939,6 +1002,7 @@ impl<'a> Layout<'a> {
         let sides = |rule: &Rule| matches!((rule.what, rule.of), ("w", "h") | ("h", "w"));
         let own = |rule: &Rule| sides(rule) && rule.whose == "self" && rule.of_whose == "self";
         let its = &self.shapes[kid];
+        self.points.goes_on(self.shapes[shape].rules.len() + its.rules.len());
         // (Unless its words say how high it is.)
         let own = !its.grows() && its.rules.iter().any(own);
         let given = self.shapes[shape].rules.iter().filter(|rule| sides(rule) && rule.of_whose != "self");
@@ -1274,6 +1338,9 @@ impl<'a> Layout<'a> {
         let free = whole.min(most);
         let begin = begin + (whole - free) / 2.0;
         self.shapes[joint].known.insert("connDist", free);
+        if !self.points.goes_on(self.shapes[joint].rules.len()) {
+            return false;
+        }
         self.follow(joint, false);
         let known = |what: &str| self.shapes[joint].known.get(what).copied();
         let part_of_width = self.shapes[joint].rules.iter().find(|rule| rule.what == "h" && rule.of == "w");
@@ -1424,6 +1491,8 @@ const BETWEEN_ROWS: f64 = 0.66;
 thread_local! {
     /// How many shapes were looked at in walks through them, for the tests that count work.
     pub(super) static LOOKED_AT: Cell<usize> = const { Cell::new(0) };
+    /// How many rules, and what else a layout says of its shapes, were copied for them.
+    pub(super) static HELD: Cell<usize> = const { Cell::new(0) };
 }
 
 /// The letters of what is laid out are at least this large, in points, but for those somebody gave a
@@ -1446,7 +1515,8 @@ impl SlideCx<'_, '_> {
         let before = counts.now.get().laid_out;
         let most = counts.most.laid_out.saturating_sub(before).min(MOST_STEPS);
         // (One that used up its steps may have been left half done.)
-        let drawing = self.laid_out_within(of, parts, frame, &steps, most).filter(|_| steps.get() < most);
+        let drawing = self.laid_out_within(of, parts, frame, &steps, most);
+        let drawing = drawing.filter(|_| steps.get() < most && counts.halted.get().is_none());
         counts.now.set(Amounts { laid_out: before.saturating_add(steps.get()), ..counts.now.get() });
         drawing
     }
@@ -1463,7 +1533,7 @@ impl SlideCx<'_, '_> {
         let definition = of.layout.root_element();
         let name = definition.attribute("uniqueId").and_then(|id| id.rsplit('/').next()).unwrap_or("");
         let proven = PROVEN.contains(&name.split('#').next().unwrap_or(""));
-        let points = Points::read(of.data, steps, most)?;
+        let points = Points::read(of.data, steps, most, self.reader.counts)?;
         let backwards = |n: Node| {
             (is(n, "dir") && n.attribute("val") == Some("rev")) || (is(n, "pPr") && flag(n, "rtl") == Some(true))
         };
@@ -1476,11 +1546,14 @@ impl SlideCx<'_, '_> {
             return None;
         };
         let node = child(definition, "layoutNode")?;
-        let loops = definition
-            .descendants()
-            .filter(|n| is(*n, "forEach"))
-            .filter_map(|n| Some((n.attribute("name")?, n)))
-            .collect();
+        let long = |n: Node| {
+            n.attributes().len() > MOST_ATTRIBUTES || n.attributes().any(|a| a.value().len() > LONGEST_ATTRIBUTE)
+        };
+        if node.descendants().any(long) {
+            return None;
+        }
+        let loops =
+            node.descendants().filter(|n| is(*n, "forEach")).filter_map(|n| Some((n.attribute("name")?, n))).collect();
         let mut layout = Layout { points, shapes: vec![], around: HashMap::new(), loops };
         let root = layout.shape(top, node, 0);
         let root = root?;
@@ -1492,9 +1565,8 @@ impl SlideCx<'_, '_> {
             .flat_map(|shape| layout.points.shows.get(&shape.point).into_iter().flatten())
             .copied()
             .collect();
-        let worded = |at: usize| child(layout.points.all[at].node, "t").is_some_and(has_letters);
         let all = &layout.points.all;
-        if (0..all.len()).any(|at| all[at].kind != Kind::Shape && worded(at) && !shown.contains(&at)) {
+        if (0..all.len()).any(|at| all[at].words.is_some() && !shown.contains(&at)) {
             return None;
         }
         let frame = (wide / MM, high / MM);
@@ -1505,6 +1577,10 @@ impl SlideCx<'_, '_> {
             }
             if round == 0 {
                 for at in 0..layout.shapes.len() {
+                    let long = layout.long(at)?;
+                    if !self.reader.counts.may_write(long) {
+                        return None;
+                    }
                     let body = layout.body(at, MEASURED_AT, [0.0; 4]);
                     let Some(body) = body else { continue };
                     let written = format!("<sp>{body}</sp>");
@@ -1580,7 +1656,7 @@ impl SlideCx<'_, '_> {
         }
         // (Points under points under a point: we don't draw each further in.)
         let proven = proven && !layout.has_deep_lists();
-        Some((self.drawing_of(&layout, of), proven))
+        Some((self.drawing_of(&layout, of)?, proven))
     }
 
     /// Whether the words of all shapes fit theirs. If not, those that don't are made smaller, or their
@@ -1591,17 +1667,18 @@ impl SlideCx<'_, '_> {
         // (The margins get smaller with the letters: not all of it is taken at once.)
         let step = |share: f32| f64::from(share).sqrt().clamp(0.8, 0.985);
         for at in 0..layout.shapes.len() {
+            // (Letters somebody gave a size keep it, and only make their shape higher.)
+            let given = layout.shapes[at].given;
+            if given && !layout.shapes[at].grows() {
+                continue;
+            }
             let Some(mut object) = layout.shapes[at].words.clone() else { continue };
             let (size, _) = layout.letters(at);
             let (w, h) = layout.shapes[at].size();
             let form = layout.shapes[at].form.and_then(|form| form.attribute("type")).unwrap_or("");
             let ([.., w_in, h_in], _) = layout.shapes[at].words_stand(room_in(form, 0.0, [0.0, 0.0, w, h]));
-            // (Letters somebody gave a size keep it, and only make their shape higher.)
-            let given = layout.given(at);
             if !given {
                 tables::make_smaller(&mut object, (size / MEASURED_AT) as f32);
-            } else if !layout.shapes[at].grows() {
-                continue;
             }
             object.frame = Some(SlideRect { x: 0.0, y: 0.0, w: units(w_in).max(1.0), h: units(h_in).max(1.0) });
             if let ObjectKind::Text { style, .. } = &mut object.kind {
@@ -1657,14 +1734,21 @@ impl SlideCx<'_, '_> {
         Some(false)
     }
 
-    /// The shapes laid out, written as a diagram's drawing is.
-    fn drawing_of(&self, layout: &Layout, of: &DiagramParts) -> String {
+    /// The shapes laid out, written as a diagram's drawing is. `None` when that is more than a deck may hold.
+    fn drawing_of(&self, layout: &Layout, of: &DiagramParts) -> Option<String> {
         let given = PartColours::read(of.colours, &self.colours());
-        let styles: HashMap<&str, Node> = of
+        let read = |style: Node| {
+            let idx = ["lnRef", "fillRef", "effectRef", "fontRef"].map(|name| {
+                let found = child(style, name)?.attribute("idx")?;
+                Some(found.chars().take(16).filter(char::is_ascii_alphanumeric).collect::<String>())
+            });
+            (idx, child(style, "fontRef").and_then(|font| self.colours().inside(font)))
+        };
+        let styles: HashMap<&str, ([Option<String>; 4], Option<Rgba>)> = of
             .style
             .into_iter()
             .flat_map(|style| children(style.root_element(), "styleLbl"))
-            .filter_map(|part| Some((part.attribute("name")?, child(part, "style")?)))
+            .filter_map(|part| Some((part.attribute("name")?, read(child(part, "style")?))))
             .collect();
         let mut out = format!("<drawing xmlns:r=\"{R_NS}\"><spTree>");
         for at in layout.as_drawn() {
@@ -1680,12 +1764,17 @@ impl SlideCx<'_, '_> {
             let hidden = shape.form.and_then(|form| flag(form, "hideGeom")) == Some(true);
             let drawn = !form.is_empty() && form != "none" && !hidden && (line.is_some() || w > 0.0 && h > 0.0);
             let (size, _) = layout.letters(at);
+            let point = layout.points.all[shape.point].node;
+            let own = child(point, "spPr");
+            let long = layout.long(at)?.saturating_add(own.map_or(0, written));
+            if !self.reader.counts.may_write(long) {
+                return None;
+            }
             let body = shape.words.as_ref().and_then(|_| layout.body(at, size, layout.margins(at)));
             if !drawn && body.is_none() {
                 continue;
             }
-            let point = layout.points.all[shape.point].node;
-            let set = child(point, "prSet");
+            let set = layout.points.all[shape.point].set;
             let part = set.and_then(|set| set.attribute("presStyleLbl")).unwrap_or("node1");
             let count = |name| set.and_then(|set| num(set, name)).unwrap_or(0.0).max(0.0) as usize;
             let (nth, all) = (count("presStyleIdx"), count("presStyleCnt"));
@@ -1702,7 +1791,6 @@ impl SlideCx<'_, '_> {
                 "<sp><nvSpPr><cNvPr id=\"0\" name=\"\"/><cNvSpPr/></nvSpPr><spPr><xfrm{}</xfrm>",
                 xfrm(stands, shape.turn + tilt)
             );
-            let own = child(point, "spPr");
             if !drawn {
                 out += "<noFill/><ln><noFill/></ln>";
             } else if let Some(own) = own {
@@ -1750,10 +1838,8 @@ impl SlideCx<'_, '_> {
             }
             out += "</spPr>";
             let style = styles.get(part);
-            let idx = |name: &str, usual: &str| {
-                let found =
-                    style.and_then(|style| child(*style, name)).and_then(|r| r.attribute("idx")).unwrap_or(usual);
-                found.chars().filter(char::is_ascii_alphanumeric).collect::<String>()
+            let idx = |nth: usize, usual: &str| {
+                style.and_then(|(idx, _)| idx[nth].clone()).unwrap_or_else(|| usual.to_owned())
             };
             let colour = |colour: Option<Rgba>| {
                 colour.map_or(String::new(), |c| {
@@ -1767,23 +1853,21 @@ impl SlideCx<'_, '_> {
             };
             let line_colour = theirs(&|part| given.line(part, nth, all));
             let fill_colour = theirs(&|part| given.fill(part, nth, all));
-            let its_words = given.words(part, nth, all).or_else(|| {
-                style.and_then(|style| child(*style, "fontRef")).and_then(|font| self.colours().inside(font))
-            });
+            let its_words = given.words(part, nth, all).or_else(|| style.and_then(|(_, letters)| *letters));
             if drawn {
                 out += &format!(
                     "<style><lnRef idx=\"{}\">{}</lnRef><fillRef idx=\"{}\">{}</fillRef><effectRef idx=\"{}\">{}</effectRef>",
-                    idx("lnRef", if line.is_some() { "1" } else { "0" }),
+                    idx(0, if line.is_some() { "1" } else { "0" }),
                     colour(line_colour),
-                    idx("fillRef", "1"),
+                    idx(1, "1"),
                     colour(fill_colour),
-                    idx("effectRef", "0"),
+                    idx(2, "0"),
                     colour(fill_colour),
                 );
             } else {
                 out += "<style>";
             }
-            out += &format!("<fontRef idx=\"{}\">{}</fontRef></style>", idx("fontRef", "minor"), colour(its_words));
+            out += &format!("<fontRef idx=\"{}\">{}</fontRef></style>", idx(3, "minor"), colour(its_words));
             if let Some(body) = body {
                 out += &body;
                 let (stand, turn) = shape.words_stand(room_in(form, tilt, place));
@@ -1791,7 +1875,7 @@ impl SlideCx<'_, '_> {
             }
             out += "</sp>";
         }
-        out + "</spTree></drawing>"
+        Some(out + "</spTree></drawing>")
     }
 }
 
@@ -1807,6 +1891,34 @@ fn hang(size: f64, depth: usize) -> String {
     format!(" lvl=\"{}\" marL=\"{}\" indent=\"-{step}\"", depth.min(9) - 1, step * depth.min(9))
 }
 
+/// How many bytes an element may have, at the most, when [`copy`] and [`Layout::body`] write it.
+fn written(node: Node) -> usize {
+    let escaped = |text: &str| -> usize {
+        let long = |byte: u8| match byte {
+            b'"' => 6,
+            b'&' | b'\n' => 5,
+            b'<' | b'>' => 4,
+            _ => 1,
+        };
+        text.bytes().map(long).sum()
+    };
+    let one = |n: Node| {
+        if n.is_text() {
+            return escaped(n.text().unwrap_or(""));
+        }
+        let name = n.tag_name().name();
+        // (A paragraph and a run get looks they don't have in the file.)
+        let more = match name {
+            "p" => 500,
+            "r" | "br" | "fld" => 400,
+            _ => 0,
+        };
+        let attributes = n.attributes().map(|a| a.name().len() + 6 + escaped(a.value()));
+        more + 2 * name.len() + 5 + attributes.sum::<usize>()
+    };
+    node.descendants().map(one).fold(0, usize::saturating_add)
+}
+
 /// Whether there are words in this part.
 fn has_letters(node: Node) -> bool {
     node.descendants().any(|n| is(n, "t") && n.text().is_some_and(|text| !text.trim().is_empty()))
@@ -1815,12 +1927,19 @@ fn has_letters(node: Node) -> bool {
 impl Layout<'_> {
     /// Whether somebody gave the letters of this point a size.
     fn sized(&self, point: usize) -> bool {
-        child(self.points.all[point].node, "prSet").and_then(|set| flag(set, "custT")) == Some(true)
+        self.points.all[point].sized
     }
 
-    /// Whether somebody gave its letters a size.
-    fn given(&self, shape: usize) -> bool {
-        let point = self.shapes[shape].point;
+    /// How many bytes the words of a shape may be when they are written. `None` when there may be no more
+    /// steps.
+    fn long(&self, shape: usize) -> Option<usize> {
+        let shown = self.points.shows.get(&self.shapes[shape].point).map_or(&[][..], Vec::as_slice);
+        let long = shown.iter().map(|at| self.points.all[*at].long).fold(400, usize::saturating_add);
+        self.points.goes_on(shown.len()).then_some(long)
+    }
+
+    /// Whether somebody gave the letters of the shape of this point a size.
+    fn given(&self, point: usize) -> bool {
         self.sized(point) || self.points.shows.get(&point).is_some_and(|shown| shown.iter().any(|at| self.sized(*at)))
     }
 
@@ -1828,7 +1947,7 @@ impl Layout<'_> {
     fn has_deep_lists(&self) -> bool {
         self.shapes.iter().filter(|shape| shape.words.is_some()).any(|shape| {
             let shown = self.points.shows.get(&shape.point).into_iter().flatten();
-            let worded = |at: &&usize| child(self.points.all[**at].node, "t").is_some_and(has_letters);
+            let worded = |at: &&usize| self.points.all[**at].words.is_some();
             let mut depths: Vec<usize> = shown.filter(worded).map(|at| self.points.depth(*at)).collect();
             depths.sort_unstable();
             depths.dedup();
@@ -1842,7 +1961,7 @@ impl Layout<'_> {
         let it = &self.shapes[shape];
         let shown = self.points.shows.get(&it.point).filter(|_| it.way == Way::Words)?;
         let shown: Vec<usize> = shown.iter().copied().filter(|at| self.points.all[*at].kind != Kind::Shape).collect();
-        let words = |at: &usize| child(self.points.all[*at].node, "t").filter(|words| has_letters(*words));
+        let words = |at: &usize| self.points.all[*at].words;
         if !shown.iter().any(|at| words(at).is_some()) {
             return None;
         }
@@ -1905,6 +2024,8 @@ impl Layout<'_> {
                 out += "</p>";
             }
         }
-        Some(out + "</txBody>")
+        out += "</txBody>";
+        debug_assert!(self.long(shape).is_none_or(|long| out.len() <= long), "{} bytes", out.len());
+        Some(out)
     }
 }

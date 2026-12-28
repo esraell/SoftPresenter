@@ -641,6 +641,98 @@ fn a_ring_turns_its_shapes_and_keeps_their_words_as_upright_as_may_be() {
     assert_eq!(turned(&turns(3, &with("grav"))), [0.0, 300.0, 60.0]);
 }
 
+/// Words the file puts into a shape again and again are there once, and words shown by many shapes are
+/// counted each time before they are written: a small file can ask for more than there is memory.
+#[test]
+fn words_shown_again_and_again_are_counted_before_they_are_written() {
+    let long = "Amen ".repeat(200);
+    let link = "<dgm:cxn type=\"presOf\" srcId=\"m0\" destId=\"p1\"/>";
+    let deck = |of: &str, more: usize| {
+        let shapes: String = (0..more).map(|nth| format!("<dgm:pt modelId=\"p{nth}\" type=\"pres\"><dgm:prSet presAssocID=\"m0\" presName=\"box\"/><dgm:spPr/></dgm:pt>")).collect();
+        let inside: String = (0..more).map(|nth| format!("<dgm:cxn type=\"presParOf\" srcId=\"all\" destId=\"p{nth}\" srcOrd=\"{nth}\"/><dgm:cxn type=\"presOf\" srcId=\"m0\" destId=\"p{nth}\"/>")).collect();
+        let all =
+            "<dgm:pt modelId=\"all\" type=\"pres\"><dgm:prSet presAssocID=\"0\" presName=\"all\"/><dgm:spPr/></dgm:pt>";
+        with_layout(data_of(&[(of, &[])], &format!("{all}{shapes}"), &inside), &row("fromL", "w"))
+    };
+    let equal = deck("One", 2);
+    let data = "ppt/diagrams/data1.xml";
+    let text = unzip_all(&equal).into_iter().find(|(at, _)| at == data).unwrap().1;
+    let text = String::from_utf8(text).unwrap();
+    let many = text.replace("</dgm:cxnLst>", &format!("{}</dgm:cxnLst>", link.repeat(20_000)));
+    let (read, held) = read_counted(&with_part(&equal, data, &many), MOST, &on);
+    let slide = &read.unwrap().slides[0];
+    let words: Vec<&str> =
+        slide.objects.iter().filter(|o| matches!(o.kind, ObjectKind::Text { .. })).map(|o| text_of(o).0).collect();
+    assert_eq!(words, ["One", "One"]);
+    assert!(held.text < 10_000, "{}", held.text);
+    // A hundred shapes with the same thousand letters: there is no room for that, but for the boxes.
+    let deck = deck(&long, 100);
+    let (read, held) = read_counted(&deck, Amounts { text: 50_000, ..MOST }, &on);
+    let read = read.unwrap();
+    assert_eq!(read.check[0].1, [IN_BOXES]);
+    let texts = read.slides[0].objects.iter().filter(|o| matches!(o.kind, ObjectKind::Text { .. }));
+    assert_eq!(texts.count(), 1);
+    assert!(held.text <= 50_000, "{}", held.text);
+}
+
+/// What a layout says of a shape is counted before it is copied for it.
+#[test]
+fn rules_are_counted_before_they_are_copied() {
+    let rule = "<dgm:constr type=\"w\" for=\"ch\" forName=\"none\" val=\"1\"/>";
+    let deck = |rules: usize| {
+        let words: Vec<String> = (0..20).map(|nth| format!("W{nth}")).collect();
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        let layout = row("fromL", "w")
+            .replace(ITS_WORDS, &format!("{ITS_WORDS}<dgm:constrLst>{}</dgm:constrLst>", rule.repeat(rules)));
+        laid_out(&words, &layout)
+    };
+    for (rules, most) in [(2_000, 100_000), (100_000, MOST.laid_out)] {
+        layout::HELD.with(|held| held.set(0));
+        let (read, _) = read_counted(&deck(rules), Amounts { laid_out: most, ..MOST }, &on);
+        assert_eq!(read.unwrap().check[0].1, [IN_BOXES]);
+        let held = layout::HELD.with(|held| held.get());
+        assert!(held < 50_000, "{held} of {rules}");
+    }
+}
+
+/// Each question a layout asks costs steps, and so does each setting or point looked at for its answer.
+#[test]
+fn the_questions_of_a_layout_are_counted() {
+    let deck = |question: &str, questions: usize, settings: usize, points: usize| {
+        let ifs = format!("<dgm:if name=\"i\" {question}/>").repeat(questions);
+        let layout = row("fromL", "w")
+            .replace(ITS_WORDS, &format!("<dgm:choose name=\"c\">{ifs}<dgm:else name=\"e\"/></dgm:choose>{ITS_WORDS}"));
+        let deck = laid_out(&["One", "Two"], &layout);
+        let data = "ppt/diagrams/data1.xml";
+        let text = unzip_all(&deck).into_iter().find(|(at, _)| at == data).unwrap().1;
+        let more: String = (0..points).map(|nth| format!("<dgm:pt modelId=\"e{nth}\"/>")).collect();
+        let links: String =
+            (0..points).map(|nth| format!("<dgm:cxn srcId=\"0\" destId=\"e{nth}\" srcOrd=\"9\"/>")).collect();
+        let settings = format!(
+            "presName=\"box\" presStyleLbl=\"node1\"><dgm:presLayoutVars>{}</dgm:presLayoutVars></dgm:prSet>",
+            "<dgm:other/>".repeat(settings)
+        );
+        let text = String::from_utf8(text)
+            .unwrap()
+            .replace("presName=\"box\" presStyleLbl=\"node1\"/>", &settings)
+            .replace("</dgm:ptLst>", &format!("{more}</dgm:ptLst>"))
+            .replace("</dgm:cxnLst>", &format!("{links}</dgm:cxnLst>"));
+        with_part(&deck, data, &text)
+    };
+    let check = |deck: Vec<u8>, most: usize| {
+        let (read, _) = read_counted(&deck, Amounts { laid_out: most, ..MOST }, &on);
+        read.unwrap().check[0].1.clone()
+    };
+    let setting = "func=\"var\" arg=\"chMax\" op=\"equ\" val=\"7\"";
+    let before = "axis=\"precedSib\" ptType=\"node\" func=\"cnt\" op=\"equ\" val=\"9999\"";
+    let few = ["a diagram may look a little different"];
+    for (question, settings, points) in [(setting, 1_000, 0), (before, 0, 1_000)] {
+        assert_eq!(check(deck(question, 3, settings, points), 200_000), few);
+        assert_eq!(check(deck(question, 1_000, settings, points), 200_000), [IN_BOXES], "{question}");
+    }
+    assert_eq!(check(deck(setting, 100_000, 100_000, 0), MOST.laid_out), [IN_BOXES]);
+}
+
 /// Rows in rows, as deep as a layout may go and each too long for the one around it, are laid out again
 /// at each depth. All that work is counted, for the diagram and for the whole file.
 #[test]
@@ -684,6 +776,10 @@ fn a_layout_of_rows_in_rows_ends() {
     let looked = work();
     assert!((1_000_000..1_010_000).contains(&held.laid_out), "{}", held.laid_out);
     assert!((50_000..held.laid_out).contains(&looked), "{looked}");
+    // A stop is heard while it is laid out, not after.
+    let (read, _) = read_counted(&deck, MOST, &|| layout::LOOKED_AT.with(|looked| looked.get() > 20_000));
+    let looked = work();
+    assert!(read.is_err() && (20_000..40_000).contains(&looked), "{looked}");
     // As many shapes as there may be, each of a tree: every one looks for the tree around it.
     let shape = |id: &str, name: &str| {
         format!(
