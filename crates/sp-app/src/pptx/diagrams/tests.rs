@@ -482,6 +482,11 @@ fn with_layout(data: (String, Vec<u8>), layout: &str) -> Vec<u8> {
     with_part(&with_part(&deck, slide, &named), links, &linked)
 }
 
+fn layout_part(deck: &[u8]) -> String {
+    let part = unzip_all(deck).into_iter().find(|(at, _)| at == "ppt/diagrams/layout1.xml");
+    String::from_utf8(part.unwrap().1).unwrap()
+}
+
 /// The boxes with words of the only slide, by their words, and what is marked on it.
 fn boxes_of(deck: &[u8]) -> (Vec<(String, SlideRect)>, Vec<String>) {
     let read = read(deck, "Plan.pptx", 300, &mut numbered_saver(), &on).unwrap();
@@ -731,6 +736,118 @@ fn the_questions_of_a_layout_are_counted() {
         assert_eq!(check(deck(question, 1_000, settings, points), 200_000), [IN_BOXES], "{question}");
     }
     assert_eq!(check(deck(setting, 100_000, 100_000, 0), MOST.laid_out), [IN_BOXES]);
+}
+
+/// A tree of seventeen has small letters, and is a tree all the same: in even boxes nobody would see who
+/// is under whom.
+#[test]
+fn a_large_tree_stays_a_tree_with_small_letters() {
+    let shape = |id: &str, name: &str, of: &str| {
+        format!(
+            "<dgm:pt modelId=\"{id}\" type=\"pres\"><dgm:prSet presAssocID=\"{of}\" presName=\"{name}\" presStyleLbl=\"node1\"/><dgm:spPr/></dgm:pt>"
+        )
+    };
+    let (mut points, mut links, mut nth) = (shape("all", "tree", "0"), String::new(), 0);
+    let mut inside = |id: &str, name: &str, of: &str, into: &str| {
+        nth += 1;
+        points += &shape(id, name, of);
+        links += &format!("<dgm:cxn type=\"presParOf\" srcId=\"{into}\" destId=\"{id}\" srcOrd=\"{nth}\"/>");
+        if name == "box" {
+            links += &format!("<dgm:cxn type=\"presOf\" srcId=\"{of}\" destId=\"{id}\"/>");
+        }
+    };
+    let mut own = |of: &str, into: &str, level: usize| {
+        let id = |kind: &str| format!("{kind}{of}");
+        if level > 0 {
+            inside(&id("line"), &format!("line{level}"), of, into);
+        }
+        inside(&id("root"), &format!("root{level}"), of, into);
+        inside(&id("box"), "box", of, &id("root"));
+        inside(&id("under"), &format!("under{level}"), of, &id("root"));
+    };
+    let mut joined = Vec::new();
+    let mut people = String::new();
+    let mut person = |id: &str, words: &str, above: &str, nth: usize| {
+        people += &format!(
+            "<dgm:pt modelId=\"{id}\"><dgm:t><a:bodyPr/><a:p><a:r><a:t>{words}</a:t></a:r></a:p></dgm:t></dgm:pt>"
+        );
+        format!("<dgm:cxn srcId=\"{above}\" destId=\"{id}\" srcOrd=\"{nth}\"/>")
+    };
+    let mut ways = person("t", "T", "0", 0);
+    own("t", "all", 0);
+    for lead in 0..4 {
+        let (id, words) = (format!("l{lead}"), format!("L{lead}"));
+        ways += &person(&id, &words, "t", lead);
+        own(&id, "undert", 1);
+        joined.push((words.clone(), "T".to_owned()));
+        for one in 0..3 {
+            let (its, name) = (format!("{id}o{one}"), format!("{lead}{one}"));
+            ways += &person(&its, &name, &id, one);
+            own(&its, &format!("under{id}"), 2);
+            joined.push((name, words.clone()));
+        }
+    }
+    let line = |level: usize| {
+        format!(
+            "<dgm:layoutNode name=\"line{level}\"><dgm:alg type=\"conn\"><dgm:param type=\"connRout\" val=\"bend\"/><dgm:param type=\"begPts\" val=\"bCtr\"/><dgm:param type=\"endPts\" val=\"tCtr\"/></dgm:alg><dgm:shape type=\"conn\"/></dgm:layoutNode>"
+        )
+    };
+    let mut layout = String::new();
+    for level in (0..3).rev() {
+        let line = if level > 0 { line(level) } else { String::new() };
+        layout = format!(
+            "<dgm:forEach axis=\"ch\" ptType=\"node\">{line}<dgm:layoutNode name=\"root{level}\"><dgm:alg type=\"hierRoot\"/>\
+             <dgm:layoutNode name=\"box\">{ITS_WORDS}</dgm:layoutNode>\
+             <dgm:layoutNode name=\"under{level}\"><dgm:alg type=\"hierChild\"/>{layout}</dgm:layoutNode></dgm:layoutNode></dgm:forEach>"
+        );
+    }
+    let apart: String = (0..3)
+        .map(|level| {
+            format!(
+                "<dgm:constr type=\"sibSp\" for=\"des\" forName=\"under{level}\" refType=\"w\" fact=\"0.1\"/><dgm:constr type=\"sp\" for=\"des\" forName=\"root{level}\" refType=\"w\" fact=\"0.25\"/>"
+            )
+        })
+        .collect();
+    let layout = format!(
+        "<dgm:layoutNode name=\"tree\"><dgm:alg type=\"hierChild\"/><dgm:shape/><dgm:constrLst>\
+         <dgm:constr type=\"w\" for=\"des\" forName=\"box\" refType=\"w\"/><dgm:constr type=\"h\" for=\"des\" forName=\"box\" refType=\"w\" fact=\"0.5\"/>{apart}\
+         <dgm:constr type=\"primFontSz\" for=\"des\" forName=\"box\" op=\"equ\" val=\"65\"/></dgm:constrLst>{layout}</dgm:layoutNode>"
+    );
+    let deck = with_layout(data_of(&[], &(people + &points), &(ways + &links)), &layout);
+    let (boxes, marked) = boxes_of(&deck);
+    assert_eq!(marked, ["a diagram may look a little different"]);
+    // (Also with a layout that is known to come out right: letters this small are to be checked.)
+    let named = layout_part(&deck).replace("layout/test", "layout/orgChart1");
+    assert_eq!(boxes_of(&with_part(&deck, "ppt/diagrams/layout1.xml", &named)).1, marked);
+    assert_eq!(boxes.len(), 17, "{boxes:?}");
+    for (nth, (_, a)) in boxes.iter().enumerate() {
+        for (_, b) in &boxes[..nth] {
+            let beside = a.x >= b.x + b.w || b.x >= a.x + a.w;
+            assert!(beside || a.y >= b.y + b.h || b.y >= a.y + a.h, "{a:?} {b:?}");
+        }
+    }
+    // One line to each from the middle of the box it is under.
+    let lines = lines_of(&deck);
+    assert_eq!(lines.len(), 16);
+    let at = |words: &str| boxes.iter().find(|(its, _)| its == words).unwrap().1;
+    let middle = |f: SlideRect| f.x + f.w / 2.0;
+    let near = |a: f32, b: f32| (a - b).abs() < 1.0;
+    for (under, above) in joined {
+        let (to, from) = (at(&under), at(&above));
+        let (left, right) = (middle(to).min(middle(from)), middle(to).max(middle(from)));
+        let is_it = |f: &SlideRect| {
+            near(f.x, left) && near(f.x + f.w, right) && near(f.y, from.y + from.h) && near(f.y + f.h, to.y)
+        };
+        assert_eq!(
+            lines.iter().filter(|(f, _)| is_it(f)).count(),
+            1,
+            "{under} under {above}: {from:?} {to:?} {lines:?}"
+        );
+    }
+    let read = read(&deck, "Plan.pptx", 300, &mut numbered_saver(), &on).unwrap();
+    let texts = read.slides[0].objects.iter().filter(|o| matches!(o.kind, ObjectKind::Text { .. }));
+    let letters: Vec<i32> = texts.flat_map(sizes).collect();
+    assert!(letters.len() >= 17 && letters.iter().all(|size| (5..12).contains(size)), "{letters:?}");
 }
 
 /// Rows in rows, as deep as a layout may go and each too long for the one around it, are laid out again

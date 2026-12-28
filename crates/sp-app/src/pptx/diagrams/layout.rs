@@ -1496,7 +1496,8 @@ thread_local! {
 }
 
 /// The letters of what is laid out are at least this large, in points, but for those somebody gave a
-/// smaller size: the boxes show them larger.
+/// smaller size: the boxes show them larger. (A tree may have letters down to the smallest: in boxes
+/// nobody sees who is under whom.)
 const LARGE_ENOUGH: f64 = 12.0;
 
 /// The size words are measured at first.
@@ -1597,7 +1598,8 @@ impl SlideCx<'_, '_> {
         }
         let worded = layout.shapes.iter().enumerate().filter(|(_, shape)| shape.words.is_some());
         let smallest = worded.clone().map(|(at, _)| layout.letters(at).0).fold(LARGEST, f64::min);
-        if !done || smallest < LARGE_ENOUGH {
+        let tree = layout.shapes.iter().any(|shape| matches!(shape.way, Way::Root | Way::Under));
+        if !done || smallest < if tree { SMALLEST } else { LARGE_ENOUGH } {
             return None;
         }
         // (One moved by hand may have gone where we can't tell it to be right.)
@@ -1655,7 +1657,7 @@ impl SlideCx<'_, '_> {
             return None;
         }
         // (Points under points under a point: we don't draw each further in.)
-        let proven = proven && !layout.has_deep_lists();
+        let proven = proven && !layout.has_deep_lists() && smallest >= LARGE_ENOUGH;
         Some((self.drawing_of(&layout, of)?, proven))
     }
 
