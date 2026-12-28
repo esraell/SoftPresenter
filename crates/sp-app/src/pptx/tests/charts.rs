@@ -278,7 +278,35 @@ fn a_chart_of_a_kind_not_drawn_leaves_nothing_half_done_and_says_so() {
     for plot in [pie, radar] {
         let (slide, check) = drawn(&space("", &plot, LEGEND));
         assert_eq!(slide.objects.len(), 1, "only the background: {:?}", slide.objects);
-        assert_eq!(check, ["a chart couldn't come in", "some words couldn't come in"]);
+        assert_eq!(check, NOT_IN);
+    }
+}
+
+/// What a slide says of a chart that isn't on it.
+const NOT_IN: [&str; 1] = ["a chart couldn't come in"];
+
+/// Nothing of a chart is on its slide, and the slide says so once.
+fn left_out(chart: &str) {
+    let (slide, check) = drawn(chart);
+    assert_eq!((slide.objects.len(), check), (1, NOT_IN.map(str::to_owned).to_vec()), "{chart}");
+}
+
+#[test]
+fn pies_rings_and_areas_are_left_out_however_they_are_filled() {
+    let line = "<a:ln w=\"9525\"><a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill></a:ln>";
+    let axes = "<c:axId val=\"1\"/><c:axId val=\"2\"/>";
+    for look in ["", "<c:spPr><a:noFill/></c:spPr>", &format!("<c:spPr><a:noFill/>{line}</c:spPr>")] {
+        for kind in ["pieChart", "pie3DChart", "doughnutChart", "areaChart", "area3DChart"] {
+            for values in [["3", "1"], ["0", "0"]] {
+                let one = series(0, "Budget", &["Missions", "Rent"], &values, &(look.to_owned() + VALUES));
+                let (axes, after) = if kind.starts_with("area") {
+                    (axes, CATEGORY_AXIS.to_owned() + VALUE_AXIS)
+                } else {
+                    ("", String::new())
+                };
+                left_out(&space("", &format!("<c:{kind}>{one}{axes}</c:{kind}>{after}"), LEGEND));
+            }
+        }
     }
 }
 
@@ -345,20 +373,26 @@ fn a_chart_is_drawn_sooner_than_taken_as_the_picture_kept_of_it() {
 }
 
 #[test]
-fn what_a_chart_has_beyond_what_is_drawn_marks_its_slide() {
+fn a_chart_with_more_in_it_than_is_drawn_is_left_out() {
     let one = series(0, "Us", &["a", "b"], &["1", "2"], "");
     let table = "<c:dTable><c:showKeys val=\"1\"/></c:dTable>";
-    let (_, check) = drawn(&space("", &(bars("clustered", &one) + CATEGORY_AXIS + VALUE_AXIS + table), ""));
-    assert_eq!(check, ["some words couldn't come in"]);
-    let trend =
-        series(0, "Us", &["a", "b"], &["1", "2"], "<c:trendline><c:trendlineType val=\"linear\"/></c:trendline>");
-    let (_, check) = drawn(&space("", &(bars("clustered", &trend) + CATEGORY_AXIS + VALUE_AXIS), ""));
-    assert_eq!(check, ["a shape couldn't be drawn"]);
-    // A name longer than any is cut, and that is said.
+    left_out(&space("", &(bars("clustered", &one) + CATEGORY_AXIS + VALUE_AXIS + table), ""));
+    let more = |of: &str| {
+        let one = series(0, "Us", &["a", "b"], &["1", "2"], of);
+        left_out(&space("", &(bars("clustered", &one) + CATEGORY_AXIS + VALUE_AXIS), ""));
+        left_out(&space("", &line_plot(&one), ""));
+    };
+    more("<c:trendline><c:trendlineType val=\"linear\"/></c:trendline>");
+    more("<c:errBars><c:errBarType val=\"both\"/></c:errBars>");
+    for lines in ["hiLowLines", "dropLines", "upDownBars"] {
+        left_out(&space("", &line_plot(&one).replace("<c:marker", &format!("<c:{lines}/><c:marker")), ""));
+    }
+    let stacked = bars("stacked", &one).replace("<c:gapWidth", "<c:serLines/><c:gapWidth");
+    left_out(&space("", &(stacked + CATEGORY_AXIS + VALUE_AXIS), ""));
+    // A name longer than any would be cut.
     let long = "Q".repeat(1_000);
     let long = series(0, "Us", &[&long], &["1"], "");
-    let (_, check) = drawn(&space("", &(bars("clustered", &long) + CATEGORY_AXIS + VALUE_AXIS), ""));
-    assert_eq!(check, ["some words couldn't come in"]);
+    left_out(&space("", &(bars("clustered", &long) + CATEGORY_AXIS + VALUE_AXIS), ""));
 }
 
 #[test]
@@ -1032,7 +1066,11 @@ fn a_chart_that_can_not_all_be_drawn_is_taken_as_its_picture() {
     let one = |more: &str| bars("clustered", &series(0, "Us", &["a", "b"], &["1", "2"], more));
     let lines = one("").replace("<c:gapWidth", "<c:serLines/><c:gapWidth");
     let table = "<c:dTable><c:showKeys val=\"1\"/></c:dTable>";
-    for (plot, more) in [(one(trend), ""), (lines, ""), (one(""), table)] {
+    // Numbers at bars that run into each other are easier to read in the picture.
+    let names: Vec<String> = (0..60).map(|n| format!("n{n}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let crowded = bars("clustered", &series(0, "Us", &names, &["12345"; 60], VALUES));
+    for (plot, more) in [(one(trend), ""), (lines, ""), (one(""), table), (crowded, "")] {
         let chart = space("", &(plot + CATEGORY_AXIS + VALUE_AXIS + more), "");
         let links = vec![("rId9", "chart", "../charts/chart1.xml"), ("rId3", "image", "../media/a.png")];
         let parts = vec![part("ppt/charts/chart1.xml", &chart), ("ppt/media/a.png".to_owned(), picture_bytes())];
@@ -1041,9 +1079,10 @@ fn a_chart_that_can_not_all_be_drawn_is_taken_as_its_picture() {
         assert_eq!(read.check, [(1, vec!["a chart came in as its picture".to_owned()])]);
         assert!(read.slides[0].objects.iter().any(|o| matches!(o.kind, ObjectKind::Image { .. })));
         assert!(!read.slides[0].objects.iter().any(|o| o.name.starts_with("Chart")));
-        // Without a picture it is drawn, and what is missing is said.
-        let (slide, check) = drawn(&chart);
-        assert_eq!((named(&slide, "Chart, Us, ").len(), check.len()), (2, 1));
+        // Without a picture there is nothing of it: never a part.
+        if !chart.contains("12345") {
+            left_out(&chart);
+        }
     }
 }
 

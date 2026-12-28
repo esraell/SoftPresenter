@@ -2536,12 +2536,8 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         }
         // (The picture kept of an embedded object. One in a table's cell isn't the table's.)
         let embed = if what == "a table" { None } else { picture_in(frame, parts) };
-        let mut left_out = Letters::new();
-        if what == "a chart" {
-            match self.chart(frame, boxed, parts, place, embed.is_some()) {
-                Ok(()) => return,
-                Err(words) => left_out = words,
-            }
+        if what == "a chart" && self.chart(frame, boxed, parts, place, embed.is_some()).is_some() {
+            return;
         }
         let rect = self.geometry.rect(place.apply(boxed));
         match embed.and_then(|path| self.picture_object(what, rect, &path, WHOLE)) {
@@ -2550,12 +2546,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                 self.flag(&came_in_as_picture(what));
                 count_words(frame, -1, &mut self.letters);
             }
-            None => {
-                self.flag(&could_not_come_in(what));
-                for (letter, count) in left_out {
-                    *self.letters.entry(letter).or_default() += count;
-                }
-            }
+            None => self.flag(&could_not_come_in(what)),
         }
     }
 

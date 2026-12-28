@@ -676,6 +676,15 @@ thread_local! {
     pub(super) static FILLED: Cell<bool> = const { Cell::new(false) };
 }
 
+/// Whether the kinds that need a filled outline (pies, rings and areas) are drawn: not yet, but in
+/// the tests of where their parts are.
+fn outlines_filled() -> bool {
+    #[cfg(test)]
+    return FILLED.with(Cell::get);
+    #[cfg(not(test))]
+    false
+}
+
 #[cfg(test)]
 fn in_rows(name: &str, path: &Path, paint: &Paint) -> Vec<Object> {
     const ROW: f64 = 2.0;
@@ -709,7 +718,7 @@ fn in_rows(name: &str, path: &Path, paint: &Paint) -> Vec<Object> {
 fn outlined(name: &str, path: &Path, paint: &Paint, pieces: usize) -> Option<Vec<Object>> {
     if !matches!(paint.fill, None | Some(Fill::None)) {
         #[cfg(test)]
-        if FILLED.with(Cell::get) {
+        if outlines_filled() {
             return Some(in_rows(name, path, paint));
         }
         return None;
@@ -1035,16 +1044,14 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         let area = child(chart, "plotArea")?;
         let mut axes = self.axes(area);
         let groups = self.groups(area, &mut axes)?;
+        // A chart is drawn with all it has or not at all.
         let extra = |name: &str| {
             matches!(name, "trendline" | "errBars" | "hiLowLines" | "upDownBars" | "dropLines" | "serLines")
         };
         let mut drawn =
             groups.iter().flat_map(|g| g.node.children().chain(g.series.iter().flat_map(|s| s.node.children())));
-        if drawn.any(|n| extra(n.tag_name().name())) {
-            self.partly(t("notices.pptx.shape_not_drawn", "a shape couldn't be drawn"))?;
-        }
-        if child(area, "dTable").is_some() {
-            self.partly(t("notices.pptx.words_missing", "some words couldn't come in"))?;
+        if drawn.any(|n| extra(n.tag_name().name())) || child(area, "dTable").is_some() {
+            return None;
         }
         self.boxed("Chart background", root, self.space);
         let margin = self.space.w.min(self.space.h) * 0.025;
@@ -1065,7 +1072,11 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
             self.plot(area, chart, &groups, &mut axes, room)?;
         }
         if self.crowded {
-            self.partly(t("notices.pptx.labels_overlap", "numbers in a chart run into each other"))?;
+            // All of it is there, but not all of it can be read: the file's own picture is better.
+            if self.pictured {
+                return None;
+            }
+            self.cx.flag(t("notices.pptx.labels_overlap", "numbers in a chart run into each other"));
         }
         if let Some((said, look, area, made)) = title {
             let stand = Stand { fit: true, made, ..MIDDLE };
@@ -1149,6 +1160,9 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
                 "doughnutChart" => Kind::Ring,
                 _ => return None,
             };
+            if matches!(kind, Kind::Area | Kind::Pie | Kind::Ring) && !outlines_filled() {
+                return None;
+            }
             count += children(node, "ser").take(MOST_SERIES + 1).count();
             if groups.len() == MOST_GROUPS || count > MOST_SERIES {
                 return None;
@@ -2664,10 +2678,10 @@ fn spans(group: &Group, zero: bool) -> Vec<Vec<Option<(f64, f64)>>> {
 }
 
 impl SlideCx<'_, '_> {
-    /// A chart, drawn from its own part. Otherwise the letters of the words it shows, none of
-    /// which came in.
+    /// A chart, drawn from its own part with all that is in it. `None` for one of which something
+    /// can't be drawn or read; then nothing of it is on the slide.
     ///
-    /// `pictured`: the file keeps a picture of it, which is taken where a part of it can't be drawn.
+    /// `pictured`: the file keeps a picture of it, which is taken where the drawing is hard to read.
     pub(super) fn chart(
         &mut self,
         frame: Node,
@@ -2675,24 +2689,24 @@ impl SlideCx<'_, '_> {
         parts: &Parts,
         place: Place,
         pictured: bool,
-    ) -> Result<(), Letters> {
+    ) -> Option<()> {
         let reader = self.reader;
         let link = frame.descendants().find(|n| is(*n, "chart")).and_then(|chart| r_attr(chart, "id"));
         let path = link.and_then(|id| parts.rels.get(id)).filter(|(kind, _)| kind == "chart").map(|(_, path)| path);
         // (A chart may be drawn upon, but with no chart.)
-        let Some(path) = path.filter(|_| !self.in_chart) else { return Err(Letters::new()) };
+        let path = path.filter(|_| !self.in_chart)?;
         if !reader.counts.may_draw(0) {
-            return Err(Letters::new());
+            return None;
         }
-        let Some(document) = reader.doc(path) else { return Err(Letters::new()) };
+        let document = reader.doc(path)?;
         let root = document.root_element();
         let nodes = document.descendants().len();
         if !reader.counts.may_draw(nodes) || nodes > MOST_NODES {
-            return Err(Letters::new());
+            return None;
         }
         let widest = document.descendants().map(|node| node.children().count()).max().unwrap_or(0);
         if widest > MOST_SIDE_BY_SIDE {
-            return Err(Letters::new());
+            return None;
         }
         let rels = reader.rels(path);
         let upon = child(root, "userShapes").and_then(|upon| rels.get(r_attr(upon, "id")?));
@@ -2719,7 +2733,7 @@ impl SlideCx<'_, '_> {
             || space.w < 1.0
             || space.h < 1.0
         {
-            return Err(letters);
+            return None;
         }
         let style = child(root, "AlternateContent")
             .and_then(|two| number(child(two, "Choice")?, "style"))
@@ -2769,9 +2783,7 @@ impl SlideCx<'_, '_> {
         };
         plot.base = Level { size: Some(10.0), colour: Some(plot.dark()), ..Level::default() };
         plot.base = plot.look(Some(root), &plot.base);
-        if plot.lay_out(root).is_none() {
-            return Err(letters);
-        }
+        plot.lay_out(root)?;
         let Plot { mut cx, items, made, .. } = plot;
         let outlines = items.iter().filter_map(|item| match item {
             Item::Path(_, path, paint) if paint.look != sp_model::LineLook::default() => {
@@ -2784,7 +2796,7 @@ impl SlideCx<'_, '_> {
             Item::Path(..) => None,
         });
         if !cx.steps_fit(outlines.sum()) {
-            return Err(letters);
+            return None;
         }
         // (Curves are drawn in pieces as long as there aren't too many.)
         let curved = items.iter().map(|item| if let Item::Path(_, path, _) = item { path.0.len() } else { 0 }).sum();
@@ -2793,10 +2805,10 @@ impl SlideCx<'_, '_> {
         for item in items {
             match item {
                 Item::Object(object, still) => objects.push((*object, still)),
-                Item::Path(name, path, paint) => match outlined(&name, &path, &paint, pieces) {
-                    Some(drawn) => objects.extend(drawn.into_iter().map(|object| (object, false))),
-                    None => return Err(letters),
-                },
+                Item::Path(name, path, paint) => {
+                    let drawn = outlined(&name, &path, &paint, pieces)?;
+                    objects.extend(drawn.into_iter().map(|object| (object, false)));
+                }
             }
         }
         objects.into_iter().for_each(|(object, still)| cx.put_shadowed(object, still));
@@ -2804,6 +2816,18 @@ impl SlideCx<'_, '_> {
             cx.drawn_upon(on.root_element(), &reader.rels(path), space);
         }
         let SlideCx { mut objects, flags, letters: inside, as_behind, unbroken, steps, leaning, still, .. } = cx;
+        for (letter, count) in inside.into_iter().chain(made) {
+            *letters.entry(letter).or_default() += count;
+        }
+        let mut lost = letters.clone();
+        for object in &objects {
+            if let ObjectKind::Text { text, .. } = &object.kind {
+                count_letters(text, -1, &mut lost);
+            }
+        }
+        if lost.values().any(|missing| *missing > 0) {
+            return None;
+        }
         // What is known of the objects drawn on it is known by their place, which moves.
         let before = self.objects.len();
         self.as_behind.extend(as_behind.into_iter().map(|at| at + before));
@@ -2811,15 +2835,12 @@ impl SlideCx<'_, '_> {
         self.steps.set(steps.get());
         self.leaning.extend(leaning.into_iter().map(|(at, by)| (at + before, by)));
         self.still.extend(still.into_iter().map(|at| at + before));
-        for (letter, count) in inside.into_iter().chain(made) {
-            *letters.entry(letter).or_default() += count;
-        }
         for (letter, count) in letters {
             *self.letters.entry(letter).or_default() += count;
         }
         self.objects.append(&mut objects);
         flags.iter().for_each(|flag| self.flag(flag));
-        Ok(())
+        Some(())
     }
 
     /// The boxes and lines drawn on a chart, each placed by shares of it.
@@ -2860,6 +2881,6 @@ impl SlideCx<'_, '_> {
             return false;
         }
         let boxed = child(frame, "xfrm").and_then(box_of);
-        boxed.is_some_and(|boxed| self.chart(frame, boxed, parts, place, pictured).is_ok())
+        boxed.is_some_and(|boxed| self.chart(frame, boxed, parts, place, pictured).is_some())
     }
 }
