@@ -21,7 +21,7 @@ const MOST_SERIES: usize = 64;
 const MOST_GROUPS: usize = 8;
 /// The most elements side by side anywhere in a chart's part, and in all of it. Each number is looked
 /// up among its series' own, so a list of anything else would be gone through for every number.
-const MOST_SIDE_BY_SIDE: usize = 2_500;
+const MOST_SIDE_BY_SIDE: usize = MOST_POINTS + 100;
 const MOST_NODES: usize = 60_000;
 /// The most levels of names under one another.
 const MOST_NAME_LEVELS: usize = 4;
@@ -1144,6 +1144,11 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
             for ser in children(node, "ser") {
                 let values = cache(child(ser, if kind == Kind::Scatter { "yVal" } else { "val" }));
                 numbers += values.count.max(1);
+                // (For each number its series is looked through, and its label is held against the others.)
+                let work = values.count.min(MOST_POINTS) * (ser.children().count() + numbers.min(MOST_POINTS));
+                if !self.cx.reader.counts.may_draw(work) {
+                    return None;
+                }
                 if numbers > MOST_POINTS || !self.cx.reader.counts.add(|now| &mut now.shapes, values.count) {
                     return None;
                 }
@@ -2652,10 +2657,17 @@ impl SlideCx<'_, '_> {
         let path = link.and_then(|id| parts.rels.get(id)).filter(|(kind, _)| kind == "chart").map(|(_, path)| path);
         // (A chart may be drawn upon, but with no chart.)
         let Some(path) = path.filter(|_| !self.in_chart) else { return Err(Letters::new()) };
+        if !reader.counts.may_draw(0) {
+            return Err(Letters::new());
+        }
         let Some(document) = reader.doc(path) else { return Err(Letters::new()) };
         let root = document.root_element();
+        let nodes = document.descendants().len();
+        if !reader.counts.may_draw(nodes) || nodes > MOST_NODES {
+            return Err(Letters::new());
+        }
         let widest = document.descendants().map(|node| node.children().count()).max().unwrap_or(0);
-        if widest > MOST_SIDE_BY_SIDE || document.descendants().count() > MOST_NODES {
+        if widest > MOST_SIDE_BY_SIDE {
             return Err(Letters::new());
         }
         let rels = reader.rels(path);

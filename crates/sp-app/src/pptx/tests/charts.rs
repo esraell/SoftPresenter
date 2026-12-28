@@ -1135,3 +1135,25 @@ fn a_chart_drawn_upon_with_itself_is_read_once() {
     let unit = 1920.0 / 9_144_000.0;
     assert!(close(note.x, 4_500_000.0 * unit) && close(note.w, 2_000_000.0 * unit), "{note:?}");
 }
+
+#[test]
+fn charts_past_what_a_deck_has_room_for_are_marked_and_the_deck_still_comes_in() {
+    // As much to look through for each number as there may be: 600 bars of no height, each with a
+    // look of its own.
+    let own: String = (0..600).map(|n| format!("<c:dPt><c:idx val=\"{n}\"/></c:dPt>")).collect();
+    let names: Vec<&str> = vec!["a"; 600];
+    let costly = bars("clustered", &series(0, "Us", &names, &vec!["0"; 600], &own)) + CATEGORY_AXIS + VALUE_AXIS;
+    let costly = space("", &costly, "");
+    let of = |frames: usize| chart_deck(frames, vec![part("ppt/charts/chart1.xml", &costly)]);
+    let (one, most) = (read_counted(&of(1), MOST, &on).1, 3);
+    assert!(one.charts > 600 * 600, "{one:?}");
+    let least = Amounts { charts: one.charts * most, ..MOST };
+    let (read, now) = read_counted(&of(10), least, &on);
+    let read = read.unwrap();
+    assert!(read.check[0].1.contains(&"a chart couldn't come in".to_owned()), "{:?}", read.check);
+    let drawn = |read: &Read| read.slides[0].objects.iter().filter(|o| o.name == "Chart axis").count();
+    let all = drawn(&read_counted(&of(10), MOST, &on).0.unwrap());
+    assert_eq!((drawn(&read), all), (2 * most, 20));
+    // Past it they aren't even opened.
+    assert!(now.charts < one.charts * (most + 1) + 1, "{now:?}");
+}

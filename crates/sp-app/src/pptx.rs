@@ -103,6 +103,10 @@ struct Amounts {
     /// A deck with more isn't refused: its rows keep the heights the file gives them, and how large
     /// their words can be is guessed.
     measured: usize,
+    /// What drawing the charts takes: the elements of their parts, and those looked through again for
+    /// each number, each time a chart is drawn. A deck with more isn't refused: its further charts
+    /// come in as their picture, or are marked.
+    charts: usize,
 }
 
 /// The most a deck may hold, far past any presentation. 300 slides (as many as are read) with 60
@@ -126,6 +130,7 @@ const MOST: Amounts = Amounts {
     unpacked: 50_000_000,
     cut_size: 8 * 1024 * 1024 * 1024,
     measured: 5_000_000,
+    charts: 40_000_000,
 };
 
 /// A path of an outline counts as this many steps besides its own: what is written round it is as
@@ -180,6 +185,14 @@ impl<'a> Counts<'a> {
             self.halted.set(Some(Halt::TooMuch));
         }
         self.goes_on()
+    }
+
+    /// Whether there is still room for so much work on charts.
+    fn may_draw(&self, work: usize) -> bool {
+        let mut now = self.now.get();
+        now.charts = now.charts.saturating_add(work);
+        self.now.set(now);
+        now.charts <= self.most.charts && self.goes_on()
     }
 }
 
