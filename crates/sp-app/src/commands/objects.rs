@@ -1241,8 +1241,7 @@ mod tests {
         assert!(set(&mut title, place, &words(&["size=nine"])).is_err());
     }
 
-    /// `object build`'s words are the Animation tab's settings, as `set` takes them; and builds are
-    /// refused where the tab isn't shown (a template's and a stage layout's objects).
+    /// What is set for a box is so for each of its lines; what isn't leaves them their own.
     #[test]
     fn a_side_set_for_a_box_is_each_lines_and_a_weight_leaves_them_theirs() {
         let own = |align| sp_model::ParagraphStyle {
@@ -1270,6 +1269,8 @@ mod tests {
         assert!(after("reset").is_empty());
     }
 
+    /// `object build`'s words are the Animation tab's settings, as `set` takes them; and builds are
+    /// refused where the tab isn't shown (a template's and a stage layout's objects).
     #[test]
     fn a_build_is_set_as_the_animation_tab_sets_it_on_slides_and_props_only() {
         let settings = build_settings(&words(&["in", "fly", "side=left", "Seconds=1", "start=click"])).expect("words");

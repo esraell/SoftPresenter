@@ -786,6 +786,13 @@ fn mini(
     mini_named(ui, (width, hint), &name, value, make)
 }
 
+/// [`note_used`] for a number that Enter was pressed in, also with what it showed.
+fn note_entered(ui: &egui::Ui, number: &egui::Response, salt: &str) {
+    if number.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+        note_used(ui, salt);
+    }
+}
+
 /// The face of the name over a [`mini`] number.
 fn mini_font() -> FontId {
     crate::studio::fixed_semibold(10.5)
@@ -3320,7 +3327,12 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
     // What was chosen for the box is so for each of its lines, also where the box had it already.
     let used = ui.data(|data| data.get_temp::<Vec<String>>(controls_used_id())).unwrap_or_default();
     let used = |control: &str| used.iter().any(|name| name == control);
-    let chosen = WholeBox { align: used("align"), list: used("list"), ..WholeBox::default() };
+    let chosen = WholeBox {
+        align: used("align"),
+        list: used("list"),
+        line_height: used("line height"),
+        spacing: used("paragraph spacing"),
+    };
     let now = style.over(&base);
     sp_model::paragraphs::follow_box(paragraphs, WholeBox::changed(&box_look, &now).or(chosen), now.list);
 
@@ -3982,10 +3994,11 @@ fn text_look(
             d.speed(0.2).range(-20.0..=100.0).max_decimals(1)
         })
         .hint(t("inspector.spacing.letters.hint", "Extra room between letters, in points at the box's font size"));
-        mini(ui, (each, ""), tk("inspector.mini.lines", "Lines"), &mut wanted.line_height, |d| {
+        let lines = mini(ui, (each, ""), tk("inspector.mini.lines", "Lines"), &mut wanted.line_height, |d| {
             d.speed(0.01).range(0.5..=3.0).fixed_decimals(2)
-        })
-        .hint(t(
+        });
+        note_entered(ui, &lines, "line height");
+        lines.hint(t(
             "inspector.spacing.line_height.hint",
             "The distance from one line to the next, as a multiple of the font size",
         ));
@@ -4024,10 +4037,11 @@ fn text_look(
         });
         row_tall(ui, column, captions[1], MINI, |ui| {
             let each = mini_width(room, 2).min(96.0);
-            mini(ui, (each, ""), tk("inspector.mini.paragraph", "Paragraph"), &mut wanted.paragraph_spacing, |d| {
-                d.speed(0.5).range(0.0..=400.0)
-            })
-            .hint(t(
+            let name = tk("inspector.mini.paragraph", "Paragraph");
+            let paragraph =
+                mini(ui, (each, ""), name, &mut wanted.paragraph_spacing, |d| d.speed(0.5).range(0.0..=400.0));
+            note_entered(ui, &paragraph, "paragraph spacing");
+            paragraph.hint(t(
                 "inspector.spacing.paragraph.hint",
                 "Extra room after each paragraph (each line break typed), in points",
             ));
@@ -4047,6 +4061,8 @@ fn text_look(
                 wanted.paragraph_spacing = 0.0;
                 wanted.baseline = 0.0;
                 wanted.margins = [0.0; 4];
+                note_used(ui, "line height");
+                note_used(ui, "paragraph spacing");
             }
         });
     });
@@ -6620,6 +6636,17 @@ mod tests {
                 let sides: Vec<_> = now(&state).iter().map(|own| own.align).collect();
                 assert_eq!(sides, [None, None], "words {select}");
                 assert!(now(&state).iter().all(|own| own.list.is_some() && own.indent.is_some()));
+                // The height between lines, looked at and left, and then entered as it is.
+                let shown =
+                    format!("{:.2}", theme.templates[0].style_for(&sp_model::Role::primary()).unwrap().line_height);
+                let words = words_placed(&mut state, &theme);
+                let (_, x, y) = words.iter().find(|(said, ..)| *said == shown).expect("the box's line height");
+                click_point(&ctx, &mut time, &mut state, &theme, pos2(*x as f32 + 4.0, *y as f32 + 4.0));
+                assert!(now(&state).iter().all(|own| own.line_height == Some(1.5)), "words {select}");
+                let enter = vec![crate::studio::tests::key(egui::Key::Enter)];
+                frame_with((&ctx, &mut time), &mut state, &theme, enter, "");
+                let lines: Vec<_> = now(&state).iter().map(|own| (own.line_height, own.before)).collect();
+                assert_eq!(lines, [(None, Some(12.0)); 2], "words {select}");
             }
         });
     }

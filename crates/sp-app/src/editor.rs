@@ -832,7 +832,12 @@ impl Chosen {
 
     /// What was chosen of the settings a box's lines may have for themselves.
     fn whole_box(&self) -> WholeBox {
-        WholeBox { align: self.used(&["align"]), list: self.used(&["list"]), ..WholeBox::default() }
+        WholeBox {
+            align: self.used(&["align"]),
+            list: self.used(&["list"]),
+            line_height: self.used(&["line height"]),
+            spacing: self.used(&["paragraph spacing"]),
+        }
     }
 
     /// Whether one of these controls was used.
