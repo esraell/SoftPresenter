@@ -278,6 +278,8 @@ struct Fit {
     size: f64,
     every: usize,
     thick: f64,
+    /// The most lines a turned name is broken into.
+    lines: usize,
 }
 
 /// Where the file puts a part of the chart, in shares of the whole.
@@ -524,6 +526,11 @@ fn broken(words: &str, room: f64, size: f64) -> (f64, usize) {
         }
     }
     (widest, count)
+}
+
+/// How long the box of turned words so wide is, with a little room for another typeface.
+fn turned_long(wide: f64, size: f64) -> f64 {
+    wide * 1.12 + size * 0.3
 }
 
 struct Plot<'x, 'b, 'p> {
@@ -847,7 +854,7 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
             }
             self.pies(area, &groups, room);
         } else {
-            self.plot(area, chart, &groups, &mut axes, room);
+            self.plot(area, chart, &groups, &mut axes, room)?;
         }
         if let Some((said, look, area, made)) = title {
             let stand = Stand { fit: true, made, ..MIDDLE };
@@ -1398,8 +1405,11 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
     // ---- axes --------------------------------------------------------------------------------
 
     /// How names fit side by side, each with so much room: as they are, broken into lines, turned,
-    /// smaller, and only then some of them left out.
-    fn fitted(&self, axis: &Axis, band: f64, limit: f64) -> Fit {
+    /// smaller, and only then some of them left out. `None` when the file turns them so that some run
+    /// off the chart's side whatever is done.
+    fn fitted(&self, axis: &Axis, plot: Area, band: f64, limit: f64) -> Option<Fit> {
+        /// Smaller than this share of their size, names are hard to read.
+        const LEAST: f64 = 0.6;
         let look = &axis.look;
         let (size, line) = (self.size(look), self.line_height(look));
         let own = points(look);
@@ -1407,16 +1417,31 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         let every = said.unwrap_or(1);
         let room = band * every as f64;
         let longest = axis.labels.iter().map(|(_, words, _)| broken(words, f64::MAX, size).0).fold(0.0, f64::max);
-        let fit = |turn: f64, less: f64, every: usize| {
-            let (sin, cos) = (turn.to_radians().sin().abs(), turn.to_radians().cos().abs());
-            Fit { turn, size: own * less, every, thick: ((longest * sin + line * cos) * less).min(limit) }
-        };
         let left = |least: f64| if said.is_some() { every } else { (least / band).ceil().max(1.0) as usize };
+        // Turned, as large as they can be with each of them inside the chart.
+        let turned = |turn: f64, most: f64, least: f64, every: usize| {
+            let (sin, cos) = (turn.to_radians().sin().abs(), turn.to_radians().cos().abs());
+            let as_large = |less: f64, limit: f64| {
+                let (size, line) = (size * less, line * less);
+                let thick = (turned_long(longest, size) * sin + line * cos).min(limit);
+                let lines = (band * every as f64 * sin / line).clamp(1.0, 3.0) as usize;
+                let fit = Fit { turn, size: own * less, every, thick, lines };
+                let mut shown = axis.labels.iter().step_by(every).filter(|(_, words, _)| !words.trim().is_empty());
+                let fits = |x, words: &str| self.turned_words(&fit, axis.far(), x, words, size, line).is_some();
+                shown.all(|(value, words, _)| fits(plot.x + axis.at(*value) * plot.w, words)).then_some(fit)
+            };
+            let sizes = || (0..=4).map(|n| most - 0.1 * f64::from(n)).filter(|less| *less > least - 1e-6);
+            // (What only runs too far down is made to fit the room there, however small that is.)
+            sizes().find_map(|less| as_large(less, limit)).or_else(|| {
+                let fit = sizes().find_map(|less| as_large(less, f64::MAX))?;
+                Some(Fit { thick: fit.thick.min(limit), ..fit })
+            })
+        };
+        let close = line * 0.8;
         match axis.node.and_then(Self::turn) {
             Some(turn) if turn.abs() > 1.0 => {
-                let close = line * 0.8;
-                let less = (room / close).clamp(0.6, 1.0);
-                return fit(turn, less, if room < close * 0.6 { left(close * 0.6) } else { every });
+                let less = (room / close).clamp(LEAST, 1.0);
+                return turned(turn, less, LEAST, if room < close * LEAST { left(close * LEAST) } else { every });
             }
             _ => {}
         }
@@ -1430,27 +1455,53 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
             let lines =
                 axis.labels.iter().map(|(_, words, _)| broken(words, room * 0.95, size * less).1).max().unwrap_or(1);
             (widest <= room * 0.97 && lines <= 4).then(|| Fit {
-                turn: 0.0,
                 size: own * less,
                 every,
                 thick: (lines as f64 * line * less).min(limit),
+                ..Fit::default()
             })
         };
         if let Some(fits) = as_it_is(1.0) {
-            return fits;
+            return Some(fits);
         }
         if axis.node.and_then(Self::turn).is_some() {
             // The file says they aren't turned.
-            return as_it_is(0.75).unwrap_or_else(|| fit(0.0, 0.75, left(longest * 0.8)));
+            let thick = (line * 0.75).min(limit);
+            let fewer = Fit { size: own * 0.75, every: left(longest * 0.8), thick, ..Fit::default() };
+            return Some(as_it_is(0.75).unwrap_or(fewer));
         }
-        let close = line * 0.8;
-        if room >= line {
-            fit(-45.0, 1.0, every)
-        } else if room >= close * 0.6 {
-            fit(-90.0, (room / close).min(1.0), every)
+        // Slanting if they stay inside the chart, else upright.
+        if room >= line
+            && let Some(slanting) = turned(-45.0, 1.0, 0.8, every)
+        {
+            return Some(slanting);
+        }
+        if room >= close * LEAST {
+            turned(-90.0, (room / close).min(1.0), LEAST, every)
         } else {
-            fit(-90.0, 0.6, left(close * 0.6))
+            turned(-90.0, LEAST, LEAST, left(close * LEAST))
         }
+    }
+
+    /// How a turned name stands at its place along an axis: how long its box is, and how many lines
+    /// it has. `None` when it would run off the chart, or further from the plot than there is room.
+    fn turned_words(&self, fit: &Fit, far: bool, x: f64, words: &str, size: f64, line: f64) -> Option<(f64, usize)> {
+        (1..=fit.lines.max(1)).find_map(|lines| {
+            let room = self.turned_room(fit, far, x, line * lines as f64);
+            let (wide, count) = broken(words, (room - size * 0.3) / 1.12, size);
+            let long = turned_long(wide, size);
+            (count <= lines && long <= room + 1e-6).then_some((long, count))
+        })
+    }
+
+    /// How long the box of a turned name may be, when it is so high.
+    fn turned_room(&self, fit: &Fit, far: bool, x: f64, high: f64) -> f64 {
+        let (sin, cos) = fit.turn.to_radians().sin_cos();
+        let to_right = ((sin > 0.0) != far) == (cos > 0.0);
+        let side = if to_right { self.space.right() - x } else { x - self.space.x };
+        let (sin, cos) = (sin.abs(), cos.abs());
+        let aside = if cos < 0.01 { f64::MAX } else { (side - high / 2.0 * sin) / cos };
+        aside.min((fit.thick - high * cos) / sin.max(0.015))
     }
 
     /// How much room an axis' title takes, with the gap to its words.
@@ -1555,7 +1606,7 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         }
     }
 
-    /// The plot of bars, lines and the like, with its axes.
+    /// The plot of bars, lines and the like, with its axes. `None` when its names can't be kept on it.
     fn plot(
         &mut self,
         area: Node<'n, 'p>,
@@ -1563,7 +1614,7 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         groups: &[Group<'n, 'p>],
         axes: &mut [Axis<'n, 'p>],
         room: Area,
-    ) {
+    ) -> Option<()> {
         let place = manual(area);
         let own = place.as_ref().map_or(room, |place| place.over(room, self.space));
         self.scaled(groups, axes, own);
@@ -1584,7 +1635,7 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
                 } else if matches!(axis.along, Along::Numbers(_)) {
                     let widest = axis.labels.iter().map(|(_, words, _)| ems(words) * size).fold(0.0, f64::max);
                     let thick = if flat { self.line_height(&axis.look) } else { widest * 1.08 };
-                    Fit { size: points(&axis.look), every: 1, thick, turn: 0.0 }
+                    Fit { size: points(&axis.look), every: 1, thick, ..Fit::default() }
                 } else {
                     let band = long / axis.labels.len().max(1) as f64;
                     // Where the file says how large the plot is, there is the room beside it.
@@ -1596,7 +1647,7 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
                     };
                     let most = if flat { self.space.h * 0.45 } else { self.space.w * 0.38 };
                     let limit = if inner { (left - size * GAP).max(size * 2.0).min(most) } else { most };
-                    if flat { self.fitted(axis, band, limit) } else { self.beside(axis, band, limit) }
+                    if flat { self.fitted(axis, plot, band, limit)? } else { self.beside(axis, band, limit) }
                 };
                 let title = self.title_room(axis, long).map_or(0.0, |(.., room)| room);
                 let words = if fit.thick > 0.0 { fit.thick + size * GAP } else { 0.0 };
@@ -1651,6 +1702,7 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         for group in groups {
             self.labels(group, axes, plot);
         }
+        Some(())
     }
 
     /// How the names beside a plot of lying bars fit.
@@ -1662,7 +1714,7 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         let every = if said.is_none() { (line * 0.9 * 0.6 / band).ceil().max(1.0) as usize } else { every };
         let widest = axis.labels.iter().map(|(_, words, _)| broken(words, f64::MAX, size * less).0).fold(0.0, f64::max);
         let thick = (widest * 1.12 + size * 0.4).min(limit);
-        Fit { turn: 0.0, size: points(&axis.look) * less, every, thick }
+        Fit { size: points(&axis.look) * less, every, thick, ..Fit::default() }
     }
 
     fn point(axis: &Axis, plot: Area, along: f64, across: f64) -> Point {
@@ -1762,15 +1814,16 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
             } else {
                 // Turned words end at their place, or start there when they run down from it.
                 let (sin, cos) = axis.fit.turn.to_radians().sin_cos();
-                let (wide, lines) = broken(words, f64::MAX, size);
-                let most = (axis.fit.thick - line * cos.abs()).max(line) / sin.abs().max(0.2);
-                let long = wide.min(most) * 1.12 + size * 0.3;
+                let stands = self.turned_words(&axis.fit, far, x, words, size, line);
+                // (One with too little room under the plot gets that, and is made smaller in it.)
+                let (long, lines) = stands.unwrap_or_else(|| (self.turned_room(&axis.fit, far, x, line).max(size), 1));
+                let high = line * lines as f64;
                 let from = (sin > 0.0) != far;
                 let to = if from { 1.0 } else { -1.0 };
-                let end = (x, y + out * (gap + line * 0.3 * cos.abs()));
+                let end = (x, y + out * (gap + (high * 0.5 - line * 0.2) * cos.abs()));
                 let middle = (end.0 + to * cos * long / 2.0, end.1 + to * sin * long / 2.0);
                 let align = if from { Align::Left } else { Align::Right };
-                (Area::around(middle, long, line * lines as f64), Stand { align, turn: axis.fit.turn, ..stand })
+                (Area::around(middle, long, high), Stand { align, turn: axis.fit.turn, ..stand })
             };
             self.say(Self::named(&["axis", words]), &Said::Plain(words.clone()), &look, area, stand);
         }

@@ -406,6 +406,68 @@ fn turned_names_stay_in_the_room_the_file_leaves_under_the_plot() {
     assert!(close(bar.y + bar.h, top + high * 0.8), "the plot is where the file says");
 }
 
+/// A chart ten times under a name, with the names turned so far (or as it fits), and the plot so far
+/// from the chart's sides and half as high.
+fn turned_names(name: &str, rot: &str, plot: Option<&str>) -> (Slide, Vec<String>) {
+    let rot = if rot.is_empty() { String::new() } else { format!(" rot=\"{rot}\"") };
+    let axis =
+        CATEGORY_AXIS.replace("<c:crossAx", &format!("<c:txPr><a:bodyPr{rot}/><a:lstStyle/><a:p/></c:txPr><c:crossAx"));
+    let all = bars("clustered", &series(0, "Us", &[name; 10], &["5"; 10], ""));
+    let chart = space("", &(all + &axis + VALUE_AXIS), "");
+    let manual = |x: &str| {
+        format!(
+            "<c:layout><c:manualLayout><c:layoutTarget val=\"inner\"/><c:xMode val=\"edge\"/><c:yMode val=\"edge\"/>\
+             <c:x val=\"{x}\"/><c:y val=\"0.05\"/><c:w val=\"0.8\"/><c:h val=\"0.4\"/></c:manualLayout></c:layout>"
+        )
+    };
+    drawn(&plot.map_or(chart.clone(), |x| chart.replace("<c:layout/>", &manual(x))))
+}
+
+#[test]
+fn turned_names_stay_inside_the_chart_at_its_sides() {
+    let name = "Money given for the building of the new church hall";
+    let unit = 1920.0 / 9_144_000.0;
+    let (left, right) = (500_000.0 * unit, 8_500_000.0 * unit);
+    for (rot, plot) in [
+        ("", None),
+        ("", Some("0.05")),
+        ("-2700000", None),
+        ("-2700000", Some("0.1")),
+        ("-3600000", Some("0.05")),
+        ("2700000", Some("0.1")),
+        ("-5400000", None),
+    ] {
+        let (slide, check) = turned_names(name, rot, plot);
+        assert!(check.is_empty(), "{rot} {plot:?}: {check:?}");
+        let turned: Vec<&Object> = slide.objects.iter().filter(|o| o.name.starts_with("Chart, axis, Money")).collect();
+        assert_eq!(turned.len(), 10);
+        for object in turned {
+            let (at, (sin, cos)) = (object.frame.unwrap(), object.rotation.to_radians().sin_cos());
+            assert!(sin != 0.0, "{rot} {plot:?}");
+            let (middle, half) = (at.x + at.w / 2.0, (at.w * cos.abs() + at.h * sin.abs()) / 2.0);
+            assert!(middle - half > left - 1.0 && middle + half < right + 1.0, "{rot} {plot:?}: {at:?}");
+            // As large as can be read, and with room for all of the words at that size.
+            let size = text_of(object).1.size.unwrap();
+            assert!(size > 15.9, "{size}");
+            let lines = (at.h / size).floor();
+            assert!(at.w * lines > name.len() as f32 * size * 0.45, "{rot} {plot:?}: {at:?} at {size}");
+        }
+    }
+}
+
+#[test]
+fn a_chart_whose_turned_names_have_no_room_at_its_side_is_not_drawn_wrong() {
+    // One word can't be broken, and the file says how it is turned.
+    let name = "Kindergottesdienstvorbereitungsgruppenleiterinnenversammlung";
+    let (slide, check) = turned_names(name, "-2700000", Some("0.05"));
+    assert_eq!(check[0], "a chart couldn't come in", "{check:?}");
+    assert!(!slide.objects.iter().any(|o| o.name.starts_with("Chart")));
+    // Where the file leaves it open they stand upright.
+    let (slide, check) = turned_names(name, "", Some("0.05"));
+    assert!(check.is_empty(), "{check:?}");
+    assert!(slide.objects.iter().filter(|o| o.name.starts_with("Chart, axis, Kind")).all(|o| o.rotation == -90.0));
+}
+
 // ---- files made to do harm ---------------------------------------------------------------
 
 #[test]
