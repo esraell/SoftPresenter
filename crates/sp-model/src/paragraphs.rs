@@ -34,6 +34,9 @@ pub struct ParagraphStyle {
     /// The number a numbered list starts with here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<u32>,
+    /// A numbered list begins here, also where the number would go on from the lines above.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub anew: bool,
     /// How far in from the box's side the words start, on every row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub indent: Option<f32>,
@@ -190,6 +193,19 @@ pub(crate) fn edit(paragraphs: &mut Vec<ParagraphStyle>, text: &str, start: usiz
     } else if added > 0 {
         new[added].continued = false;
     }
+    // A list that begins at the first of these lines begins at the first of them that has words, or
+    // at the line after where that line goes.
+    let begins = match with.split('\n').position(|line| !line.trim().is_empty()) {
+        Some(at) => at,
+        None if whole => added,
+        None => 0,
+    };
+    let begins = if whole { begins } else { 0 };
+    let own = if keeps { &mut new[..added] } else { &mut new[..] };
+    own.iter_mut().enumerate().filter(|(at, _)| *at != begins).for_each(|(_, own)| own.anew = false);
+    if keeps && begins == added && paragraphs[first].anew && !new[added].anew {
+        (new[added].anew, new[added].start) = (true, new[added].start.or(paragraphs[first].start));
+    }
     // The same where the lines above go with the break before them, and nothing of them is left.
     let left = text.chars().nth(end).is_some_and(|c| c != '\n');
     if !keeps
@@ -276,7 +292,7 @@ pub fn follow_box(paragraphs: &mut Vec<ParagraphStyle>, set: WholeBox, list: Lis
             own.align = None;
         }
         if set.list {
-            (own.list, own.marker, own.start) = (None, None, None);
+            (own.list, own.marker, own.start, own.anew) = (None, None, None, false);
             if list == ListStyle::None {
                 (own.indent, own.hang) = (None, None);
             }
@@ -341,7 +357,7 @@ fn numbered(first: Option<&str>, number: u32) -> String {
 /// Counts the numbered lines of a box, from its first line on.
 ///
 /// Numbers count for each indent by itself, and start again after a line further out, or after one
-/// at the same indent that isn't numbered or is counted another way.
+/// at the same indent that isn't numbered or is counted another way; and where a line says so.
 #[derive(Clone, Debug, Default)]
 pub struct Counter {
     /// The numbered lists that are open, from the outermost in.
@@ -372,7 +388,9 @@ impl Counter {
             return None;
         }
         // (The same first number on each line is how one list is written.)
-        let goes_on = |list: &Counting| list.marker == own.marker && own.start.is_none_or(|start| start == list.first);
+        let goes_on = |list: &Counting| {
+            !own.anew && list.marker == own.marker && own.start.is_none_or(|start| start == list.first)
+        };
         if let Some(list) = self.open.last_mut().filter(|list| here && goes_on(list)) {
             list.last = list.last.saturating_add(1);
             return Some(list.last);
@@ -714,5 +732,32 @@ mod tests {
         assert!(object.paragraphs().is_empty(), "words written past the way that keeps them in step");
         object.replace_text(0, 0, "x");
         assert!(matches!(&object.kind, ObjectKind::Text { paragraphs, .. } if paragraphs.is_empty()));
+    }
+
+    /// A list that begins anew keeps its numbers as its lines are parted, joined and taken out.
+    #[test]
+    fn a_list_that_begins_anew_goes_on_doing_so() {
+        let numbered = |anew| ParagraphStyle { list: Some(ListStyle::Numbers), anew, ..ParagraphStyle::default() };
+        let after = |start: usize, end: usize, with: &str| {
+            let mut own = vec![numbered(false), numbered(false), numbered(true), numbered(false)];
+            let text = "aa\nbb\ncc\ndd";
+            edit(&mut own, text, start, end, with);
+            let all: Vec<char> = text.chars().collect();
+            let now: String =
+                all[..start].iter().copied().chain(with.chars()).chain(all[end..].iter().copied()).collect();
+            let marks = marks(&own, &now, ListStyle::None);
+            marks.into_iter().map(Option::unwrap_or_default).collect::<Vec<_>>().join(" ")
+        };
+        assert_eq!(after(0, 0, ""), "1. 2. 1. 2.");
+        assert_eq!(after(8, 8, "\nx"), "1. 2. 1. 2. 3.", "Enter after its first line");
+        assert_eq!(after(7, 7, "\n"), "1. 2. 1. 2. 3.", "and within it");
+        assert_eq!(after(6, 6, "\n"), "1. 2.  1. 2.", "and before it");
+        assert_eq!(after(6, 6, "x\n"), "1. 2. 1. 2. 3.", "a line put in before it");
+        assert_eq!(after(6, 9, ""), "1. 2. 1.", "its first line taken out");
+        assert_eq!(after(5, 6, ""), "1. 2. 3.", "joined with the one above");
+        let mut own = vec![numbered(false), numbered(true)];
+        follow_box(&mut own, WholeBox { list: true, ..WholeBox::default() }, ListStyle::Numbers);
+        assert_eq!(own, []);
+        assert_eq!(serde_json::to_string(&ParagraphStyle::default()).unwrap(), "{}");
     }
 }

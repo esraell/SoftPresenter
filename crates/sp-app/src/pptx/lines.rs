@@ -92,6 +92,8 @@ pub(super) struct Laid {
     pub(super) depth: usize,
     pub(super) size: f64,
     pub(super) worded: bool,
+    /// Its first row has none: no dot or number shows there, but it is counted.
+    pub(super) begins_empty: bool,
 }
 
 impl Laid {
@@ -176,20 +178,17 @@ pub(super) fn looks_of_lines(
             before: (!even).then_some(rooms[*at][0]),
             after: (!even).then_some(rooms[*at][1]),
             line_height: ((own_height - line_height).abs() > 0.005).then_some(own_height),
+            anew: false,
             continued,
         }
     });
     let mut paragraphs: Vec<ParagraphStyle> = paragraphs.collect();
-    let alike = paragraphs.iter().all(|own| *own == ParagraphStyle::default());
-    if alike {
-        return (list, gap, Vec::new());
-    }
     // There, a paragraph's number goes by how deep it is; here, by how far in. Where that comes to
     // another number, the line says its own.
     let mut there: Vec<Option<(u32, Count)>> = Vec::new();
     let mut here = Counter::default();
     for (own, at) in paragraphs.iter_mut().zip(line_of) {
-        let Laid { level, depth, worded, .. } = &laid[*at];
+        let Laid { level, depth, worded, begins_empty, .. } = &laid[*at];
         if own.continued || !worded {
             continue;
         }
@@ -200,13 +199,24 @@ pub(super) fn looks_of_lines(
             Some((number, count)) if count == level.count => (number.saturating_add(1), count),
             _ => (level.count.1, level.count),
         });
+        if *begins_empty {
+            continue;
+        }
         let before = here.clone();
         let number = here.next(own, kind);
         if let Some((wanted, _)) = there[*depth].filter(|(wanted, _)| Some(*wanted) != number) {
             own.start = Some(wanted);
-            here = before;
-            here.next(own, kind);
+            here = before.clone();
+            // (The first number of the list it would go on with says nothing new.)
+            if here.next(own, kind) != Some(wanted) {
+                (own.anew, here) = (true, before);
+                here.next(own, kind);
+            }
         }
+    }
+    let alike = paragraphs.iter().all(|own| *own == ParagraphStyle::default());
+    if alike {
+        return (list, gap, Vec::new());
     }
     // A mark with no room of its own stands right before the words, and further rows under it.
     for own in &mut paragraphs {

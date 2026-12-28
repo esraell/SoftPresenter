@@ -3096,6 +3096,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             lined.push(line);
             pos += 1;
             let worded = lined.iter().any(|l| !l.trim().is_empty());
+            let begins_empty = lined[0].split('\n').next().is_none_or(|row| row.trim().is_empty());
             let size = if worded {
                 first.get_or_insert_with(|| level.clone());
                 // The paragraph's rows are as high as its largest letters.
@@ -3115,7 +3116,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             line_of.extend(lined.iter().flat_map(|line| line.split('\n')).map(|_| nth));
             // (Past so many, lines have no looks of their own.)
             if laid.len() < MOST_PARAGRAPHS {
-                laid.push(Laid { level, depth: at, size, worded });
+                laid.push(Laid { level, depth: at, size, worded, begins_empty });
             }
             lines.extend(lined);
         }

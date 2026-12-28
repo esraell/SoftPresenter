@@ -109,6 +109,8 @@ fn a_line_keeps_its_own_sign_and_number() {
     ];
     assert_eq!(marks_of(&nested.concat()), ["1.", "2.", "a.", "", "a.", "3.", "4.", "a."]);
     assert_eq!(marks_of(&[deep(0, 0, &arabic), deep(0, 0, &letter)].concat()), ["1.", "a."]);
+    let under = format!("<a:p><a:pPr>{arabic}</a:pPr><a:br/><a:r><a:t>x</a:t></a:r></a:p>");
+    assert_eq!(marks_of(&[deep(0, 0, &arabic), under, deep(0, 0, &arabic)].concat()), ["1.", "", "", "3."]);
     // Fewer lines with a number than without, and one with a dot.
     let mixed = [paragraph("", "", "a"), paragraph("", "", "b"), paragraph("", &number("arabicPeriod"), "c")].concat();
     assert_eq!(marks_of(&mixed), ["", "", "1."]);
@@ -174,4 +176,57 @@ fn lines_left_out_take_their_looks_along() {
     let (text, _, kept) = without_lines_around(" \nFaith\nHope\n", &[], &all).unwrap();
     assert_eq!((text.as_str(), kept), ("Faith\nHope", vec![own(2.0, false), own(3.0, false)]));
     assert_eq!(without_lines_around("\nFaith", &[], &[]).unwrap().2, []);
+}
+
+/// Whatever levels, indents, plain lines and ways of counting come after each other, each line shows the
+/// number the file means: a level counts on past deeper ones, and anew after one further out, after a
+/// line of its own that isn't numbered, and where the way of counting or the first number is another.
+#[test]
+fn every_line_has_the_number_its_level_gives_it() {
+    let ways = [("arabicPeriod", 1), ("arabicPeriod", 3), ("alphaLcPeriod", 1), ("alphaLcPeriod", 2)];
+    let mut seed = 7_u32;
+    let mut any = |of: usize| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 16) as usize % of
+    };
+    let line = |level: usize, indent: usize, way: Option<usize>| {
+        let mut own = Level { margin: Some(indent as f64 * 300_000.0), ..Level::default() };
+        (own.bullet, own.count) = match way {
+            Some(way) => (Some(Bullet::Numbers), (first_number(ways[way].0), ways[way].1)),
+            None => (Some(Bullet::None), (None, 1)),
+        };
+        Laid { level: own, depth: level, size: 18.0, worded: true, begins_empty: false }
+    };
+    let shown_as = |lines: &[(usize, usize, Option<usize>)]| {
+        let laid: Vec<Laid> = lines.iter().map(|(level, indent, way)| line(*level, *indent, *way)).collect();
+        let line_of: Vec<usize> = (0..lines.len()).collect();
+        let (list, _, own) =
+            looks_of_lines(&laid, &line_of, (Align::Left, 1.2), 1.0, Geometry::new(9_144_000.0, 5_143_500.0));
+        let own = if own.is_empty() { vec![ParagraphStyle::default(); lines.len()] } else { own };
+        let text = vec!["x"; lines.len()].join("\n");
+        let shown: Vec<_> = sp_model::paragraphs::marks(&own, &text, list);
+        let meant: Vec<Option<String>> = (0..lines.len())
+            .map(|at| {
+                let (level, _, way) = lines[at];
+                let way = way?;
+                let before = lines[..at].iter().rev().take_while(|(other, ..)| *other >= level);
+                let same = before.filter(|(other, ..)| *other == level).take_while(|(.., other)| *other == Some(way));
+                let number = ways[way].1 + same.count() as u32;
+                Some(if way < 2 { format!("{number}.") } else { format!("{}.", char::from(b'a' + number as u8 - 1)) })
+            })
+            .collect();
+        assert_eq!(shown, meant, "{lines:?}");
+        own.iter().any(|own| own.anew)
+    };
+    // A plain line further in; a second level further out; two levels at one indent; three of them.
+    let (one, plain) = (Some(0), None);
+    assert!(shown_as(&[(0, 0, one), (0, 0, one), (0, 1, plain), (0, 0, one), (0, 0, one)]));
+    assert!(shown_as(&[(0, 1, one), (1, 0, one), (1, 0, one), (0, 1, one), (1, 0, one)]));
+    assert!(shown_as(&[(0, 1, one), (1, 1, one), (1, 1, one), (0, 1, one), (1, 1, one)]));
+    assert!(shown_as(&[(0, 0, one), (1, 0, one), (2, 0, one)]));
+    assert!(!shown_as(&[(0, 0, one), (1, 1, one), (1, 1, one), (0, 0, one), (1, 1, one)]), "as one writes them");
+    for _ in 0..20_000 {
+        let lines: Vec<_> = (0..8).map(|_| (any(3), any(3), Some(any(6)).filter(|way| *way < 4))).collect();
+        shown_as(&lines);
+    }
 }
