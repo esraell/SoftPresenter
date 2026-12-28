@@ -60,6 +60,8 @@ pub enum Command {
     /// Shows hidden words again. With nothing live, puts back the slide the last clear took off,
     /// if no slide has gone up since and it is still there.
     ShowAgain,
+    /// The live slide as it is after its last click, its words with it.
+    ShowAll,
     SetOutputEnabled(bool),
 }
 
@@ -728,6 +730,11 @@ impl Show {
                 self.build_step += 1;
                 Changes { builds: true, slides: std::mem::take(&mut self.words_hidden), ..Changes::default() }
             }
+            Command::ShowAll if self.builds_left() => {
+                self.build_step = self.build_steps();
+                Changes { builds: true, slides: std::mem::take(&mut self.words_hidden), ..Changes::default() }
+            }
+            Command::ShowAll => Changes::default(),
             Command::Next => self.step_to(self.next_target()),
             Command::Previous if self.live.is_some() && self.build_step > 0 => {
                 self.build_step -= 1;

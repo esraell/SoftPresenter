@@ -188,7 +188,15 @@ impl Slide {
     /// Each object's moments in the order they go, with the clicks numbered from 1 without a gap; and
     /// how many clicks there are.
     fn moments(&self) -> (Vec<Vec<Moment>>, usize) {
-        let own = |object: &Object| object.moments.iter().take(MOST_MOMENTS).copied().collect::<Vec<_>>();
+        let own = |object: &Object| {
+            let mut moments: Vec<Moment> = object.moments.iter().take(MOST_MOMENTS).copied().collect();
+            if self.all_at_once {
+                // What comes again after it left still does.
+                let leaves = moments.iter().filter(|moment| moment.leaves).map(|moment| moment.click).min();
+                moments.retain(|moment| leaves.is_some_and(|first| moment.leaves || moment.click > first));
+            }
+            moments
+        };
         let mut all: Vec<Vec<Moment>> = self.objects.iter().map(own).collect();
         let mut numbers: Vec<u16> =
             all.iter().flatten().map(|moment| moment.click).filter(|click| *click > 0).collect();
@@ -207,7 +215,7 @@ impl Slide {
             u16::try_from(clicks).unwrap_or(u16::MAX)
         };
         for (object, moments) in self.objects.iter().zip(&mut all).filter(|(object, _)| object.goes_by_its_builds()) {
-            let Some(build) = object.build_in else { continue };
+            let Some(build) = object.build_in.filter(|_| !self.all_at_once) else { continue };
             let whole = |click: u16| Moment::of(build, click, false);
             let Some(count) = paragraphs(object).filter(|_| build.by_paragraph) else {
                 moments.push(whole(if build.on_click { click() } else { 0 }));
@@ -257,10 +265,7 @@ impl Slide {
     /// Whether anything comes, or leaves, with the slide and no click.
     pub fn starts_by_itself(&self) -> bool {
         let itself = |moment: &Moment| moment.click == 0 && moment.part != MomentPart::Nothing;
-        self.objects.iter().any(|object| {
-            object.moments.iter().take(MOST_MOMENTS).any(itself)
-                || object.goes_by_its_builds() && object.build_in.is_some_and(|build| !build.on_click)
-        })
+        self.moments().0.iter().flatten().any(itself)
     }
 
     /// The places among the objects of those not on the slide after this many clicks: they come in at a
@@ -609,6 +614,32 @@ mod tests {
         // A build made here for the object it is noted on still goes.
         slide.objects[0].build_out = Some(Build::of(BuildEffect::Dissolve));
         assert_eq!((slide.click_steps().len(), seen(&slide, 5).as_str()), (5, "- / [b / [c"));
+    }
+
+    #[test]
+    fn all_at_once_leaves_only_the_clicks_that_take_something_away() {
+        let click = Build { on_click: true, ..Build::of(BuildEffect::Dissolve) };
+        let mut made_here = words("m", &[]);
+        (made_here.build_in, made_here.build_out) = (Some(click), Some(click));
+        let mut slide = Slide::new(vec![
+            words("a", &[comes(1, MomentPart::Whole), leaves(3)]),
+            words("b\nc", &[comes(2, MomentPart::Paragraphs(1, 1)), comes(4, MomentPart::Nothing)]),
+            words("d", &[leaves(2), comes(5, MomentPart::Whole)]),
+            words("e", &[comes(0, MomentPart::Whole)]),
+            made_here,
+        ]);
+        assert_eq!(slide.click_steps().len(), 7);
+        slide.all_at_once = true;
+        let all = [
+            "[a / [b c / [d / [e / [m",
+            "[a / [b c / - / [e / [m",
+            "- / [b c / - / [e / [m",
+            "- / [b c / [d / [e / [m",
+            "- / [b c / [d / [e / -",
+        ];
+        assert_eq!(all_seen(&slide), all);
+        assert!(!slide.starts_by_itself());
+        assert!(slide.built(&Theme::builtin(), BuildClock { step: 0, since_on: None, since_step: 0.0 }).0 == slide);
     }
 
     #[test]

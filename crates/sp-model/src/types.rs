@@ -1259,6 +1259,10 @@ pub struct Slide {
     /// Kept with the slide, so it survives a restart, until the person marks it as checked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check: Option<String>,
+    /// Everything that comes at a click, or by itself, is there from the start; what leaves still
+    /// leaves at its click. Chosen for a whole presentation, and kept on each of its slides.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub all_at_once: bool,
     /// Its words are hidden (Hide the Words): the same slide, its words and all, marked so that
     /// they are not drawn. Everything that is worked out from the words stays as it is: its
     /// click builds and their steps, the size of a box fitted to its text, the template the
@@ -1394,6 +1398,7 @@ impl Slide {
             hot_key: None,
             advance: None,
             check: None,
+            all_at_once: false,
             words_hidden: false,
             end_mark: None,
             layout_filled: Vec::new(),
