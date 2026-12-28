@@ -58,14 +58,15 @@ const UNITS_AHEAD: usize = 16;
 /// decoder that gives none by then is taken to have failed, and FFmpeg decodes the video.
 const FIRST_PICTURE_WITHIN: Duration = Duration::from_secs(5);
 
-/// FFmpeg asked for a video's access units from `from` seconds, untouched, with the file's own
+/// FFmpeg asked for a video's access units from `from` seconds (the file being read from `read`, see
+/// [`super::read_from`]), untouched, with the file's own
 /// times; for `limit` seconds of the file at most. For `own`'s decoder: H.264 as FLV, HEVC as
 /// a transport stream, whose writer is told to leave the times as they are (it adds 1.4 s of
 /// its own otherwise).
 pub(super) fn command(
     ffmpeg: &Path,
     path: &Path,
-    from: f64,
+    (from, read): (f64, f64),
     goes_round: bool,
     limit: Option<f64>,
     own: Own,
@@ -75,16 +76,14 @@ pub(super) fn command(
     if goes_round {
         command.args(["-stream_loop", "-1"]);
     }
-    // (A start near the file's own isn't looked for: see `NEAR_THE_START`. The pictures before it are
-    // left out here, as those between a keyframe and any other start are.)
-    let looked_for = super::is_looked_for(from);
-    // (As an input option: as an output one it would count from the file's own times.)
+    // (The pictures from where the file is read to the start are left out here, as those between a
+    // keyframe and any other start are. As an input option: as an output one it would count from the file's own times.)
     if let Some(limit) = limit {
-        let limit = if looked_for { limit } else { from + limit };
+        let limit = limit + (from - read);
         command.args(["-t", &format!("{limit:.6}")]);
     }
-    if looked_for {
-        command.args(["-ss", &format!("{from:.3}")]);
+    if read > 0.0 {
+        command.args(["-ss", &format!("{read:.3}")]);
     }
     command.args(["-copyts", "-i"]).arg(path).stdin(Stdio::null());
     command
@@ -1006,7 +1005,8 @@ mod tests {
     #[test]
     fn the_access_units_are_asked_for_with_the_files_own_times_and_an_input_limit() {
         let args = |from: f64, goes_round: bool, limit: Option<f64>| {
-            command(Path::new("ffmpeg"), Path::new("clip.mp4"), from, goes_round, limit, Own::H264)
+            let read = if from < 0.25 { 0.0 } else { from };
+            command(Path::new("ffmpeg"), Path::new("clip.mp4"), (from, read), goes_round, limit, Own::H264)
                 .get_args()
                 .map(|arg| arg.to_string_lossy().into_owned())
                 .collect::<Vec<_>>()
@@ -1027,7 +1027,7 @@ mod tests {
         let near = args(0.1, false, Some(2.5));
         assert!(at(&near, "-ss").is_none() && near.windows(2).any(|pair| pair == ["-t", "2.600000"]), "{near:?}");
         // HEVC as a transport stream, its times left as they are.
-        let hevc = command(Path::new("ffmpeg"), Path::new("clip.mp4"), 5.0, false, None, Own::Hevc)
+        let hevc = command(Path::new("ffmpeg"), Path::new("clip.mp4"), (5.0, 5.0), false, None, Own::Hevc)
             .get_args()
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect::<Vec<_>>();
@@ -1375,7 +1375,7 @@ mod tests {
                 crate::skipped(&format!("this FFmpeg has no {codec}: its times past the clock weren't read"));
                 continue;
             }
-            let asked = command(&ffmpeg, &clip, 0.0, false, None, own);
+            let asked = command(&ffmpeg, &clip, (0.0, 0.0), false, None, own);
             let mut args: Vec<std::ffi::OsString> = asked.get_args().map(Into::into).collect();
             let at = args.iter().position(|arg| arg == "-output_ts_offset").expect("an offset");
             args[at + 1] = offset.to_string().into();
