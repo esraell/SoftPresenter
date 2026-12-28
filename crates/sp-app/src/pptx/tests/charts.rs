@@ -149,7 +149,7 @@ fn line_plot(series: &str) -> String {
 #[test]
 fn a_line_chart_comes_in_as_lines_that_join_with_a_gap_where_a_number_is_missing() {
     let circles = "<c:marker><c:symbol val=\"circle\"/></c:marker>";
-    let one = series(0, "Visits", &["a", "b", "c", "d", "e"], &["1", "2", "#N/A", "4", "NaN"], circles);
+    let one = series(0, "Visits", &["a", "b", "c", "d", "e"], &["1", "2", "", "4", ""], circles);
     let (slide, check) = drawn(&space("", &line_plot(&one), ""));
     assert!(check.is_empty(), "{check:?}");
     let all = named(&slide, "Chart, Visits");
@@ -652,12 +652,14 @@ fn a_chart_whose_numbers_were_not_kept_is_not_drawn_empty() {
         assert!(after.ends_with("</c:val></c:ser>"));
         format!("{before}<c:val><c:numRef><c:f>S!$B$2</c:f></c:numRef></c:val></c:ser>")
     };
-    let (slide, check) = columns(&lost(0), CATEGORY_AXIS, VALUE_AXIS);
-    assert_eq!(check[0], "a chart couldn't come in", "{check:?}");
-    assert_eq!(slide.objects.len(), 1);
-    let (slide, check) = columns(&(kept.clone() + &lost(1)), CATEGORY_AXIS, VALUE_AXIS);
-    assert_eq!(check, ["a shape couldn't be drawn"]);
-    assert_eq!(named(&slide, "Chart, Us, ").len(), 2);
+    // Without one of them what stands on it would come down, and the shares would change.
+    let third = series(2, "Third", &["a", "b"], &["1", "2"], "");
+    for all in [lost(0), kept.clone() + &lost(1), kept.clone() + &lost(1) + &third] {
+        for grouping in ["clustered", "stacked", "percentStacked"] {
+            left_out(&space("", &(bars(grouping, &all) + CATEGORY_AXIS + VALUE_AXIS), LEGEND));
+        }
+        left_out(&space("", &line_plot(&all), LEGEND));
+    }
     // One that was never filled in is as empty there.
     let empty = series(1, "Next year", &["a", "b"], &[], "");
     let (_, check) = columns(&(kept + &empty), CATEGORY_AXIS, VALUE_AXIS);
@@ -672,8 +674,7 @@ fn a_chart_whose_numbers_were_not_kept_is_not_drawn_empty() {
     // Names that weren't kept.
     let nameless =
         series(0, "Us", &["a"], &["1"], "").replace(&format!("<c:strCache>{}</c:strCache>", points(&["a"])), "");
-    let (_, check) = columns(&nameless, CATEGORY_AXIS, VALUE_AXIS);
-    assert_eq!(check, ["some words couldn't come in"]);
+    left_out(&space("", &(bars("clustered", &nameless) + CATEGORY_AXIS + VALUE_AXIS), LEGEND));
 }
 
 #[test]
@@ -743,10 +744,15 @@ fn points_without_numbers_across_count_from_one_on_any_axis() {
     for (mark, bar) in marks.iter().zip(&bars) {
         assert!(close(mark.1.x + mark.1.w / 2.0, bar.1.x + bar.1.w / 2.0), "{mark:?} {bar:?}");
     }
-    // One with no place across is missing, and that is said.
+    // One with no place across would be missing.
     let some = format!("{}{}", numbered("xVal", &["1", "", "3"], "General"), numbered("yVal", &["5", "5", "5"], "0"));
+    left_out(&space("", &scatter(&some, ACROSS), ""));
+    // A row left empty in both isn't.
+    let some = format!("{}{}", numbered("xVal", &["1", "", "3"], "General"), numbered("yVal", &["5", "", "5"], "0"));
     let (slide, check) = drawn(&space("", &scatter(&some, ACROSS), ""));
-    assert_eq!((named(&slide, "Chart, Series 1").len(), check.len()), (2, 1), "{check:?}");
+    assert_eq!((named(&slide, "Chart, Series 1").len(), check.len()), (2, 0), "{check:?}");
+    let odd = format!("{}{}", numbered("xVal", &["one", "two"], "General"), numbered("yVal", &["5", "5"], "0"));
+    left_out(&space("", &scatter(&odd, ACROSS), ""));
     // Places across that weren't kept would be anywhere.
     let lost = format!("<c:xVal><c:numRef><c:f>S!A1</c:f></c:numRef></c:xVal>{ser}");
     assert_eq!(drawn(&space("", &scatter(&lost, ACROSS), "")).1[0], "a chart couldn't come in");
@@ -859,9 +865,19 @@ fn a_date_axis_has_its_numbers_in_the_order_of_the_dates_and_as_far_apart() {
     assert!(!has(&slide, "1/2/2025") && !has(&slide, "1/9/2025"));
     let markers = |slide: &Slide| named(slide, "Chart, Us, ").len();
     assert_eq!(markers(&slide), 2, "the third is past the end");
-    // What is no date is marked.
-    let (_, check) = plot(&["-5", "45658"], &["1", "2"], "");
-    assert_eq!(check, ["a shape couldn't be drawn"]);
+    // What is no date has no place.
+    for days in [["-5", "45658"], ["", "45658"], ["soon", "45658"]] {
+        left_out(&space("", &line_plot(&dated(&days, &["1", "2"])).replace(CATEGORY_AXIS, &axis("")), ""));
+    }
+    // Rows left empty at the end of the sheet need none.
+    for blanks in ["gap", "zero"] {
+        let line = line_plot(&dated(&["45658", "45659", "", ""], &["1", "2", "", ""]));
+        let line = space("", &line.replace(CATEGORY_AXIS, &axis("")), "");
+        let line = line.replace("</c:chart>", &format!("<c:dispBlanksAs val=\"{blanks}\"/></c:chart>"));
+        let (slide, check) = drawn(&line);
+        assert_eq!((markers(&slide), check.len()), (2, 0), "{check:?}");
+        assert!(slide.objects.iter().all(|o| o.frame.is_none_or(|at| at.x.is_finite() && at.w.is_finite())));
+    }
 }
 
 #[test]
@@ -1087,6 +1103,33 @@ fn a_chart_that_can_not_all_be_drawn_is_taken_as_its_picture() {
 }
 
 #[test]
+fn a_number_that_can_not_be_read_leaves_the_chart_out_and_an_error_in_bars_a_gap() {
+    let plot = |bar: bool, value: &str| {
+        let two = series(0, "Us", &["a", "b", "c"], &["1", value, "3"], "")
+            + &series(1, "Them", &["a", "b", "c"], &["2", "2", "2"], "");
+        let bars = bars("stacked", &two) + CATEGORY_AXIS + VALUE_AXIS;
+        space("", &if bar { bars } else { line_plot(&two) }, "")
+    };
+    for value in ["1,5", "abc", "NaN", "inf", "1e100"] {
+        left_out(&plot(true, value));
+        left_out(&plot(false, value));
+    }
+    for value in ["#N/A", "#DIV/0!"] {
+        let (slide, check) = drawn(&plot(true, value));
+        assert!(check.is_empty(), "{check:?}");
+        assert_eq!((named(&slide, "Chart, Us, ").len(), named(&slide, "Chart, Them, ").len()), (2, 3));
+        // Whether a line goes on past it can't be known.
+        left_out(&plot(false, value));
+        let ser = numbered("xVal", &["1", "2"], "0") + &numbered("yVal", &["5", value], "0");
+        left_out(&space("", &scatter(&ser, ACROSS), ""));
+    }
+    // An empty cell is no fault.
+    for bar in [true, false] {
+        assert!(drawn(&plot(bar, " ")).1.is_empty());
+    }
+}
+
+#[test]
 fn a_chart_linked_to_a_spreadsheet_elsewhere_is_drawn_from_what_the_file_keeps() {
     let one = bars("clustered", &series(0, "Us", &["a"], &["7"], "")) + CATEGORY_AXIS + VALUE_AXIS;
     let chart = space("", &one, "").replace("</c:chartSpace>", "<c:externalData r:id=\"rId1\"/></c:chartSpace>");
@@ -1126,13 +1169,19 @@ fn numbers_no_chart_has_make_no_work_and_no_harm() {
         let (_, now) = read_counted(&deck_of(&of(&cache)), MOST, &on);
         assert!(now.objects < 100, "{cache}: {now:?}");
     }
-    // Drawn, with nothing in it past the chart's own box.
+    // At a place the list doesn't have, or none at all.
     for cache in [
         count("2") + &pt("4000000000", "1") + &pt("0", "3"),
+        count("-5") + &pt("0", "7") + &pt("-1", "7") + &pt("0", "8"),
+    ] {
+        left_out(&of(&cache));
+    }
+    // Drawn, with nothing in it past the chart's own box.
+    for cache in [
         count("2") + &pt("0", "1e99") + &pt("1", "-1e99"),
         count("2") + &pt("0", "0") + &pt("1", "0"),
         count("2") + &pt("0", "1e-320") + &pt("1", "1e-320"),
-        count("-5") + &pt("0", "7") + &pt("-1", "7") + &pt("0", "8"),
+        count("-5") + &pt("0", "7") + &pt("0", "8"),
     ] {
         let (slide, check) = drawn(&of(&cache));
         assert!(slide.objects.len() > 5, "{cache}: {check:?}");

@@ -102,6 +102,8 @@ struct Cache<'n> {
     are_numbers: bool,
     /// Whether there is a list at all, even one with nothing in it.
     kept: bool,
+    /// Whether a point of it is at a place the list doesn't have.
+    astray: bool,
 }
 
 fn listed<'n>(list: Node<'n, '_>) -> Vec<(usize, &'n str, Option<&'n str>)> {
@@ -140,7 +142,12 @@ fn cache<'n>(holder: Option<Node<'n, '_>>) -> Cache<'n> {
     };
     let count = found.count;
     found.points.retain(|(at, ..)| *at < count);
+    found.astray = children(list, "pt").take(MOST_POINTS + 1).any(|pt| place_of(pt).is_none_or(|at| at >= count));
     found
+}
+
+fn a_number(words: &str) -> Option<f64> {
+    words.trim().parse::<f64>().ok().filter(|v| v.is_finite() && v.abs() < 1e100)
 }
 
 impl Cache<'_> {
@@ -148,11 +155,27 @@ impl Cache<'_> {
         let mut found = vec![None; self.count.min(MOST_POINTS)];
         for (at, words, _) in &self.points {
             if let Some(place) = found.get_mut(*at) {
-                *place = words.trim().parse::<f64>().ok().filter(|v| v.is_finite() && v.abs() < 1e100);
+                *place = a_number(words);
             }
         }
         found
     }
+
+    /// Whether it says something that is no number: a number is missing then, and not an empty cell.
+    /// `errors`: what a formula came to that couldn't be worked out (#N/A) counts too.
+    fn unread(&self, errors: bool) -> bool {
+        let odd = |words: &str| {
+            let words = words.trim();
+            !words.is_empty() && a_number(words).is_none() && (errors || !words.starts_with('#'))
+        };
+        self.astray || self.points.iter().any(|(_, words, _)| odd(words))
+    }
+}
+
+/// Whether the numbers across of a series of points say something that is no number.
+fn unread_across(ser: Node) -> bool {
+    let across = cache(child(ser, "xVal"));
+    across.are_numbers && across.unread(true)
 }
 
 /// The series of a group in the order they are drawn in, which is that of its legend too.
@@ -1019,16 +1042,6 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         Some(Pen { look: self.cx.line_look(chain, Some(&stroke)), stroke })
     }
 
-    /// Something of the chart isn't drawn: the file's own picture of the chart is taken if there is
-    /// one, else the slide says what is missing.
-    fn partly(&mut self, what: &str) -> Option<()> {
-        if self.pictured {
-            return None;
-        }
-        self.cx.flag(what);
-        Some(())
-    }
-
     fn named(parts: &[&str]) -> String {
         let words = std::iter::once("Chart").chain(parts.iter().copied().filter(|part| !part.is_empty()));
         let name = words.collect::<Vec<_>>().join(", ").replace('\n', " ");
@@ -1149,7 +1162,7 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
     fn groups(&mut self, area: Node<'n, 'p>, axes: &mut Vec<Axis<'n, 'p>>) -> Option<Vec<Group<'n, 'p>>> {
         let mut groups = Vec::new();
         let (mut numbers, mut count) = (0, 0);
-        let (mut unread, mut nameless) = (false, false);
+        let mut nameless = false;
         for node in area.children().filter(|n| n.tag_name().name().ends_with("Chart")) {
             let kind = match node.tag_name().name() {
                 "barChart" | "bar3DChart" => Kind::Bars,
@@ -1180,19 +1193,25 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
                 if numbers > MOST_POINTS || !self.cx.reader.counts.add(|now| &mut now.shapes, values.count) {
                     return None;
                 }
-                // (A list with nothing in it is a column nobody filled in; none at all is one that
-                // wasn't kept. Points whose places across weren't kept would stand anywhere.)
-                unread |= !values.kept;
+                // Without one of its numbers a chart would say something else: what stands on it comes
+                // down, and shares change. (A list with nothing in it is a column nobody filled in;
+                // none at all is one that wasn't kept. Whether a line goes on past a cell with an
+                // error in it depends on the error.)
+                if !values.kept || values.unread(matches!(kind, Kind::Lines | Kind::Scatter)) {
+                    return None;
+                }
                 let refers = |name| child(ser, name).filter(|list| !cache(Some(*list)).kept).is_some();
                 nameless |= refers("cat");
-                if kind == Kind::Scatter && refers("xVal") {
+                // (Points whose places across weren't kept would stand anywhere.)
+                if kind == Kind::Scatter && (refers("xVal") || unread_across(ser)) {
                     return None;
                 }
                 let read = self.series(ser, &values, count - 1)?;
                 // (Nor is there a place for a point whose number across isn't there.)
                 let across = |at: usize| read.across.get(at).is_some_and(Option::is_some);
-                unread |= read.values.iter().enumerate().any(|(at, value)| value.is_some() && !across(at))
-                    && kind == Kind::Scatter;
+                if kind == Kind::Scatter && (0..read.values.len()).any(|at| read.values[at].is_some() && !across(at)) {
+                    return None;
+                }
                 series.push(read);
             }
             series.sort_by_key(|ser| ser.order);
@@ -1220,12 +1239,9 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         if !groups.iter().flat_map(|group: &Group| &group.series).any(|s| s.values.iter().any(Option::is_some)) {
             return None;
         }
-        if unread {
-            self.partly(t("notices.pptx.shape_not_drawn", "a shape couldn't be drawn"))?;
-        }
         // (One series' names are enough for all.)
         if nameless && categories(groups.iter().map(|group: &Group| group.node)).count == 0 {
-            self.partly(t("notices.pptx.words_missing", "some words couldn't come in"))?;
+            return None;
         }
         self.many = count;
         if count > 1 {
@@ -1839,7 +1855,6 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
 
     /// Gives each axis what it runs over, and the words along it.
     fn scaled(&mut self, groups: &[Group<'n, 'p>], axes: &mut [Axis<'n, 'p>], room: Area) -> Option<()> {
-        let mut undated = false;
         for at in 0..axes.len() {
             let on_it: Vec<&Group> = groups.iter().filter(|group| group.along == at || group.up == at).collect();
             let Some(first) = on_it.first() else { continue };
@@ -1860,14 +1875,19 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
                 if node.is_some_and(|node| is(node, "dateAx")) {
                     let cats = categories(on_it.iter().map(|group| group.node));
                     let long = if axes[at].flat { room.w } else { room.h };
-                    match self.dated(&axes[at], &cats, count, code, long) {
+                    let filled = on_it.iter().flat_map(|group| &group.series);
+                    let filled = filled.filter_map(|s| s.values.iter().rposition(Option::is_some)).max();
+                    let filled = filled
+                        .max(cats.points.iter().filter(|(_, day, _)| !day.trim().is_empty()).map(|(at, ..)| *at).max())
+                        .map_or(0, |last| last + 1);
+                    match self.dated(&axes[at], &cats, filled, code, long) {
                         Some((dates, slots, labels)) => {
                             axes[at].along = Along::Names { count: slots, ends };
                             (axes[at].dates, axes[at].labels) = (Some(dates), labels);
                             continue;
                         }
                         // Dates that can't be read would stand as if they were all as far apart.
-                        None if cats.are_numbers => undated = true,
+                        None if cats.are_numbers => return None,
                         None => {}
                     }
                 }
@@ -1948,14 +1968,11 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
                 axis.labels.clear();
             }
         }
-        if undated {
-            self.partly(t("notices.pptx.shape_not_drawn", "a shape couldn't be drawn"))?;
-        }
         Some(())
     }
 
     /// Where the numbers are on an axis of dates, how many places it has, and the dates along it.
-    /// `None` when a number has no date.
+    /// `None` when one of them has no date.
     #[allow(clippy::type_complexity)]
     fn dated(
         &self,
@@ -1973,8 +1990,9 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
             _ => None,
         };
         let calendar = self.calendar;
-        let days =
-            cats.numbers().into_iter().map(|day| calendar.place(day?, Unit::Days)).collect::<Option<Vec<_>>>()?;
+        // (`count`: rows left empty at the end of the sheet need no date.)
+        let days = cats.numbers().into_iter().take(count).map(|day| calendar.place(day?, Unit::Days));
+        let days = days.collect::<Option<Vec<_>>>()?;
         if days.len() < count || days.is_empty() {
             return None;
         }
@@ -2418,7 +2436,7 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
                 Along::Names { .. } => (*across.get(at)?)? - 1.0,
                 Along::Numbers(_) => (*across.get(at)?)?,
             };
-            let (a, u) = (along.at(x), up.at((*span)?.1));
+            let (a, u) = (Some(along.at(x)).filter(|a| a.is_finite())?, up.at((*span)?.1));
             let near = |share: f64| (-1e-6..=1.0 + 1e-6).contains(&share);
             Some(Spot { at: Self::point(along, plot, a, u), inside: near(a) && near(u) })
         };
