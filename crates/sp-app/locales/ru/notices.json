@@ -262,6 +262,7 @@
   "notices.pptx.equation_plain": "формула добавлена обычными буквами",
   "notices.pptx.kind.equation": "формула",
   "notices.pptx.background_unread": "не удалось прочитать фоновую картинку",
+  "notices.pptx.three_d_flat": "объёмная фигура добавлена плоской",
   "notices.pptx.too_deep": "фигуры внутри слишком многих групп пропущены",
   "notices.pptx.media_left_out": "встроенный звук или видео не добавлены",
   "notices.pptx.password": "Файл {name} защищён паролем. Сохраните копию без пароля и импортируйте её.",

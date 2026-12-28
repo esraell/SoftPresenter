@@ -40,6 +40,7 @@ use sp_model::{
     Rgba, Scaling, Shadow, Shape, Slide, SlideRect, StrokeLook, TextStyle, VAlign,
 };
 
+mod depth;
 mod diagrams;
 mod fills;
 mod lines;
@@ -2266,6 +2267,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             }
             None => from_style(None),
         };
+        let stroke = stroke.or_else(|| depth::contour(chain, &colours));
         let cast = chain.iter().filter_map(|n| child(*n, "spPr")).find_map(|p| cast_of(p, &colours));
         let cast = cast.or_else(|| {
             let reference = child(style?, "effectRef")?;
@@ -2346,6 +2348,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                 }
                 let properties = child(shape, "grpSpPr");
                 let own_fill = properties.and_then(|p| read_fill(p, &self.colours()));
+                self.flag_turned_in_depth(shape);
                 let around = self.group_fill.clone();
                 let boxed = properties.and_then(|p| child(p, "xfrm")).and_then(box_of).unwrap_or_default();
                 let area = self.geometry.rect(place.apply(boxed));
@@ -2573,6 +2576,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             self.flag(t("notices.pptx.picture_no_place", "a picture has no place on its slide"));
             return;
         };
+        self.flag_turned_in_depth(shape);
         let rect = self.geometry.rect(place.apply_turned(boxed, xfrm_of(shape).map_or(0.0, turn_of)));
         let fill = child(shape, "blipFill");
         let path = fill
@@ -2778,6 +2782,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             self.line(shape, place);
             return;
         }
+        self.flag_turned_in_depth(shape);
         // The shape, then the layout's and the master's for the same placeholder.
         let mut chain = vec![shape];
         if let Some(key) = &key
@@ -3595,7 +3600,7 @@ pub(crate) mod tests {
         out
     }
 
-    fn text_shape(tag: &str, ph: &str, xfrm: &str, body: &str) -> String {
+    pub(super) fn text_shape(tag: &str, ph: &str, xfrm: &str, body: &str) -> String {
         format!(
             "<p:sp><p:nvSpPr><p:cNvPr id=\"2\" name=\"{tag}\"/><p:cNvSpPr/><p:nvPr>{ph}</p:nvPr></p:nvSpPr>\
              <p:spPr>{xfrm}</p:spPr><p:txBody><a:bodyPr/><a:lstStyle/>{body}</p:txBody></p:sp>"

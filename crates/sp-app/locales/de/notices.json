@@ -262,6 +262,7 @@
   "notices.pptx.equation_plain": "eine Formel wurde als einfache Buchstaben übernommen",
   "notices.pptx.kind.equation": "eine Formel",
   "notices.pptx.background_unread": "ein Hintergrundbild konnte nicht gelesen werden",
+  "notices.pptx.three_d_flat": "eine 3-D-Form wurde flach übernommen",
   "notices.pptx.too_deep": "Formen in zu tief verschachtelten Gruppen wurden weggelassen",
   "notices.pptx.media_left_out": "eingebetteter Ton oder eingebettetes Video wurde nicht übernommen",
   "notices.pptx.password": "{name} hat ein Passwort. Speichere eine Kopie ohne Passwort und importiere diese.",

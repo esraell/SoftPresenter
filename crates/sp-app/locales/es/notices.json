@@ -262,6 +262,7 @@
   "notices.pptx.equation_plain": "una ecuación entró como letras normales",
   "notices.pptx.kind.equation": "una ecuación",
   "notices.pptx.background_unread": "no se pudo leer una imagen de fondo",
+  "notices.pptx.three_d_flat": "una forma en 3D entró plana",
   "notices.pptx.too_deep": "se dejaron fuera formas metidas en demasiados grupos",
   "notices.pptx.media_left_out": "no entró el sonido o vídeo incrustado",
   "notices.pptx.password": "{name} tiene una contraseña. Guarda una copia sin ella e importa esa copia.",

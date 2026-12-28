@@ -262,6 +262,7 @@
   "notices.pptx.equation_plain": "формулу вставлено звичайними літерами",
   "notices.pptx.kind.equation": "формула",
   "notices.pptx.background_unread": "не вдалося прочитати фонове зображення",
+  "notices.pptx.three_d_flat": "об’ємну фігуру вставлено пласкою",
   "notices.pptx.too_deep": "фігури, вкладені в забагато груп, пропущено",
   "notices.pptx.media_left_out": "вбудований звук чи відео не імпортовано",
   "notices.pptx.password": "Файл {name} захищено паролем. Збережіть копію без пароля та імпортуйте її.",
