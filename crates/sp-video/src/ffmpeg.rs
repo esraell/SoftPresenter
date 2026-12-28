@@ -1731,11 +1731,12 @@ fn read_from(path: &Path, info: &Info, from: f64) -> f64 {
         return from;
     }
     let stamp = Stamp::of(path);
-    if stamp.is_some_and(|stamp| KEYLESS.lock().get(path, stamp).is_some()) {
+    // (Nearer the start than is looked through, the film's first picture is one.)
+    if from > FARTHEST_KEY && stamp.is_some_and(|stamp| KEYLESS.lock().get(path, stamp).is_some()) {
         return from;
     }
     // (Most have one every second or two; what is read again costs little.)
-    for back in [3.0, 12.0, 40.0] {
+    for back in [3.0, 12.0, FARTHEST_KEY] {
         if from <= back {
             return 0.0;
         }
@@ -1755,7 +1756,10 @@ fn read_from(path: &Path, info: &Info, from: f64) -> f64 {
     from
 }
 
-/// The files in which [`read_from`] found no key picture in 40 s (some encoders renew the picture bit by
+/// How far back [`read_from`] looks for a key picture, in seconds.
+const FARTHEST_KEY: f64 = 40.0;
+
+/// The files in which [`read_from`] found no key picture that far back (some encoders renew the picture bit by
 /// bit and mark none): not looked through again, up to 100 MB of a recording at every start and jump.
 static KEYLESS: Memory<()> = Memory::new(REMEMBERED);
 
@@ -6798,6 +6802,7 @@ pub(crate) mod tests {
         assert_eq!(read_from(&path, &info, 44.0), 44.0);
         assert!(KEYLESS.lock().get(&path, stamp).is_some());
         assert_eq!(read_from(&path, &info, 45.0), 45.0);
+        assert_eq!(read_from(&path, &info, 30.0), 0.0, "its first picture still is");
     }
 
     #[test]
