@@ -1248,3 +1248,36 @@ fn a_slide_gone_back_to_is_finished_and_one_shown_again_keeps_its_click() {
     s.apply(Command::ClearAll);
     assert_eq!(s.apply(Command::ShowAll), Changes::default(), "nothing is up");
 }
+
+/// What comes after some time by itself is never passed over unseen: Next shows it first.
+#[test]
+fn next_shows_what_still_waits_before_it_goes_on() {
+    let mut song = parse_song_text("Song", "A\n\nB\n");
+    let later = sp_model::Build { delay: 1000.0, ..sp_model::Build::of(sp_model::BuildEffect::Dissolve) };
+    let words = &mut song.groups[0].slides[0].objects[0];
+    (words.build_in, words.build_out) = (Some(later), Some(later));
+    let mut s = Show::new(vec![Arc::new(song)]);
+    let now = |s: &Show| (s.live(), s.build_step(), s.build_finished(), s.builds_left());
+    s.apply(Command::Next);
+    assert_eq!(now(&s), (at(0, 0), 0, false, true));
+    assert!(s.waits_until().is_some());
+    for step in [(at(0, 0), 0, true, true), (at(0, 0), 1, false, true), (at(0, 0), 1, true, false)] {
+        assert!(s.apply(Command::Next).builds);
+        assert_eq!(now(&s), step);
+    }
+    assert!(s.waits_until().is_none());
+    s.apply(Command::Next);
+    assert_eq!(now(&s), (at(0, 1), 0, false, false));
+    // Gone back to, nothing waits again; the click before is all there too.
+    s.apply(Command::Previous);
+    assert_eq!(now(&s), (at(0, 0), 1, true, false));
+    s.apply(Command::Previous);
+    assert_eq!(now(&s), (at(0, 0), 0, true, true));
+    // Cleared while it waits, nothing comes; shown again, it is there.
+    s.apply(Command::GoTo(SlideRef { presentation: 0, slide: 1 }));
+    s.apply(Command::GoTo(SlideRef { presentation: 0, slide: 0 }));
+    s.apply(Command::ClearAll);
+    assert!(s.waits_until().is_none());
+    s.apply(Command::ShowAgain);
+    assert_eq!(now(&s), (at(0, 0), 0, true, true));
+}

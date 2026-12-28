@@ -190,6 +190,8 @@ pub struct Frame {
     pub about: crate::stage::About,
     /// How many of the slide's click builds have been set going.
     pub build_step: usize,
+    /// They are all there, and nothing of them waits or moves ([`sp_engine::Show::build_finished`]).
+    pub build_finished: bool,
     /// The slide's words are hidden (Hide the Words): the audience screens draw it without them
     /// ([`drawn_slide`]); the stage screens show `slide` as it is, words and all.
     pub words_hidden: bool,
@@ -218,6 +220,7 @@ impl Frame {
             slide: None,
             next: None,
             build_step: 0,
+            build_finished: false,
             end_mark: None,
             voxlive: false,
             ..self.clone()
@@ -455,10 +458,10 @@ pub(crate) fn drawn_slide(
 }
 
 /// From when the builds that start with a slide just going on count, and those of its last click. They
-/// wait for its transition, so many seconds. One with clicks done is gone back to, or shown again: it is
+/// wait for its transition, so many seconds. One that is `finished` was gone back to, or shown again: it is
 /// as it was left, and nothing on it moves once more.
-fn clocks_of_a_new_slide(clicks: usize, transition: f32, now: Instant) -> (Instant, Instant) {
-    if clicks > 0 {
+fn clocks_of_a_new_slide(finished: bool, transition: f32, now: Instant) -> (Instant, Instant) {
+    if finished {
         let long_ago = now.checked_sub(Duration::from_secs(3600)).unwrap_or(now);
         return (long_ago, long_ago);
     }
@@ -5542,11 +5545,15 @@ impl Output {
             (self.waits_wasted, self.no_waiting) = (0, false);
             // Builds that start with the slide wait for its transition to end.
             let seconds = if self.only_cuts() { 0.0 } else { frame.transition.duration() };
-            (self.slide_on, self.step_at) = clocks_of_a_new_slide(frame.build_step, seconds, now);
+            (self.slide_on, self.step_at) =
+                clocks_of_a_new_slide(frame.build_finished || frame.build_step > 0, seconds, now);
             new = true;
             // Testing aid: SOFTPRESENTER_OUTPUT_PANIC (see `PretendPanic`).
             self.pretend_panic.iter_mut().for_each(PretendPanic::new_slide);
             crate::graphics_lost::new_slide();
+        } else if frame.build_finished && !self.frame.build_finished {
+            // What was still to come is there now.
+            (self.slide_on, self.step_at) = clocks_of_a_new_slide(true, 0.0, now);
         } else if frame.build_step > self.frame.build_step {
             // A click build is drawn moving on the slide already there, not faded to.
             self.step_at = now;
@@ -5723,6 +5730,7 @@ impl Output {
                 next: None,
                 about: crate::stage::About::default(),
                 build_step: 0,
+                build_finished: false,
                 words_hidden: false,
                 end_mark: None,
                 voxlive: false,
@@ -9531,7 +9539,14 @@ impl Output {
             return;
         }
         let asking = Instant::now();
-        let mut frame = Frame { slide: next.clone(), next: None, build_step: 0, end_mark: None, ..self.frame.clone() };
+        let mut frame = Frame {
+            slide: next.clone(),
+            next: None,
+            build_step: 0,
+            build_finished: false,
+            end_mark: None,
+            ..self.frame.clone()
+        };
         if let Some(ahead) = from_empty {
             frame.theme = ahead.theme.clone();
             frame.version = ahead.version;
@@ -13583,6 +13598,7 @@ mod tests {
             next: None,
             about: crate::stage::About::default(),
             build_step: show.build_step(),
+            build_finished: show.build_finished(),
             words_hidden: show.words_hidden(),
             end_mark: None,
             voxlive: false,
@@ -14814,15 +14830,16 @@ mod tests {
         let slide = Slide::new(vec![shape(build), shape(Build { on_click: true, ..build })]);
         let now = Instant::now() + Duration::from_secs(7200);
         // As the screens show it as it comes on with so many clicks done, fading in over a second.
-        let comes_on = |step| {
-            let (on, step_at) = clocks_of_a_new_slide(step, 1.0, now);
+        let comes_on = |step, finished| {
+            let (on, step_at) = clocks_of_a_new_slide(finished, 1.0, now);
             let since_on = now.checked_duration_since(on).map(|since| since.as_secs_f32());
             let clock = BuildClock { step, since_on, since_step: now.duration_since(step_at).as_secs_f32() };
             let (built, moving) = slide.built(&Theme::builtin(), clock);
             (built.objects.iter().map(|object| object.hidden).collect::<Vec<_>>(), moving, clock.since_on.is_some())
         };
-        assert_eq!(comes_on(0), (vec![true, true], false, false), "its start: all still to come");
-        assert_eq!(comes_on(1), (vec![false, false], false, true), "as it was left");
+        assert_eq!(comes_on(0, false), (vec![true, true], false, false), "its start: all still to come");
+        assert_eq!(comes_on(1, true), (vec![false, false], false, true), "as it was left");
+        assert_eq!(comes_on(0, true), (vec![false, true], false, true), "what came by itself is there");
     }
 
     #[test]
