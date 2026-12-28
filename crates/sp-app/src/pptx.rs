@@ -5317,6 +5317,13 @@ pub(crate) mod tests {
         assert_eq!(seen(Rectangle, 0.0, true), [[1.0, 0.0, 1.0, 0.0], [-3.8, -5.4, 5.8, 5.4]]);
         // Turned a quarter, the slide's left is the object's lower side.
         assert_eq!(seen(Rectangle, 90.0, false)[0], [0.25, 1.5, 0.25, 1.5]);
+        // One a hair high has the colour there, not the whole gradient: halfway to the right edge.
+        for (form, share) in [(Rectangle, 0.5), (Circle, 480.0 / 960.0_f32.hypot(540.0))] {
+            let object = base_object("Hair", SlideRect { x: 1340.0, y: 539.95, w: 200.0, h: 0.1 });
+            let there = fills::part_of(Rgba::BLACK, &round(form), whole, &object, object.frame.unwrap());
+            let Fill::Solid(colour) = there else { panic!("a gradient") };
+            assert_eq!(colour.r, (255.0 * share).round() as u8);
+        }
         let [from, to] = seen(Circle, 0.0, false);
         let reach = ((to[2] - from[2]) * 200.0).hypot((to[3] - from[3]) * 100.0);
         assert_eq!((from, reach.round()), ([0.0; 4], 960.0_f32.hypot(540.0).round()));

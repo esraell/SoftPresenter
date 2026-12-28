@@ -66,10 +66,12 @@ pub(super) fn part_of(from: Rgba, gradient: &Gradient, whole: SlideRect, object:
     let middle = |rect: SlideRect| [rect.x + rect.w / 2.0, rect.y + rect.h / 2.0];
     let (all, own) = (middle(whole), middle(frame));
     if gradient.kind == GradientKind::Radial {
-        let path = gradient.path.as_deref().and_then(|path| seen_from(path, whole, object, frame));
-        return match path {
+        let Some(path) = gradient.path.as_deref() else { return Fill::Gradient(from, gradient.clone()) };
+        let seen = seen_from(path, whole, object, frame).filter(|_| frame.w.min(frame.h) >= 1.0);
+        return match seen {
             Some(path) => Fill::Gradient(from, Gradient { path: Some(Box::new(path)), ..gradient.clone() }),
-            None => Fill::Gradient(from, gradient.clone()),
+            // (Too thin a shape to say it by: one colour, that at its middle.)
+            None => Fill::Solid(gradient.colour_at(from, way_out(path, whole, own))),
         };
     }
     let away = [own[0] - all[0], own[1] - all[1]];
@@ -89,6 +91,22 @@ pub(super) fn part_of(from: Rgba, gradient: &Gradient, whole: SlideRect, object:
         return Fill::Solid(from);
     }
     Fill::Gradient(from, Gradient { angle, ..part })
+}
+
+/// How far a place is on the way out of a gradient over `whole`: 0 where it starts, 1 at its end.
+fn way_out(path: &GradientPath, whole: SlideRect, [x, y]: [f32; 2]) -> f32 {
+    let (x, y) = ((x - whole.x) / whole.w.max(1.0), (y - whole.y) / whole.h.max(1.0));
+    let (from, to) = (path.from, path.to);
+    if path.form == GradientForm::Circle {
+        let start = [(from[0] + from[2]) / 2.0, (from[1] + from[3]) / 2.0];
+        let away = |x: f32, y: f32| ((x - start[0]) * whole.w).hypot((y - start[1]) * whole.h);
+        let corner = |x: f32, y: f32| away(x, y).max(1.0);
+        let far = corner(to[0], to[1]).max(corner(to[2], to[1])).max(corner(to[0], to[3])).max(corner(to[2], to[3]));
+        return away(x, y) / far;
+    }
+    let side = |at: f32, near: f32, end: f32| if near == end { 0.0 } else { (at - near) / (end - near) };
+    let ways = [side(x, from[0], to[0]), side(y, from[1], to[1]), side(x, from[2], to[2]), side(y, from[3], to[3])];
+    ways.into_iter().fold(0.0, f32::max)
 }
 
 /// Where a gradient over `whole` starts and ends, as an object in it has it: shares of its box
