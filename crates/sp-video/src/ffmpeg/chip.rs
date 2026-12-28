@@ -75,11 +75,18 @@ pub(super) fn command(
     if goes_round {
         command.args(["-stream_loop", "-1"]);
     }
+    // (A start near the file's own isn't looked for: see `NEAR_THE_START`. The pictures before it are
+    // left out here, as those between a keyframe and any other start are.)
+    let looked_for = super::is_looked_for(from);
     // (As an input option: as an output one it would count from the file's own times.)
     if let Some(limit) = limit {
+        let limit = if looked_for { limit } else { from + limit };
         command.args(["-t", &format!("{limit:.6}")]);
     }
-    command.args(["-ss", &format!("{from:.3}"), "-copyts", "-i"]).arg(path).stdin(Stdio::null());
+    if looked_for {
+        command.args(["-ss", &format!("{from:.3}")]);
+    }
+    command.args(["-copyts", "-i"]).arg(path).stdin(Stdio::null());
     command
         .args(["-map", "0:v:0", "-an", "-sn", "-dn", "-c:v", "copy"])
         .args(["-output_ts_offset", &format!("{OFFSET}")]);
@@ -1016,6 +1023,9 @@ mod tests {
         let input = at(&limited, "-i").expect("an input");
         assert!(at(&limited, "-t").is_some_and(|t| t < input), "the limit reads less of the file: {limited:?}");
         assert!(at(&limited, "-stream_loop").is_some_and(|looped| looped < input));
+        assert!(at(&limited, "-ss").is_none(), "a start is looked for only further in: {limited:?}");
+        let near = args(0.1, false, Some(2.5));
+        assert!(at(&near, "-ss").is_none() && near.windows(2).any(|pair| pair == ["-t", "2.600000"]), "{near:?}");
         // HEVC as a transport stream, its times left as they are.
         let hevc = command(Path::new("ffmpeg"), Path::new("clip.mp4"), 5.0, false, None, Own::Hevc)
             .get_args()
