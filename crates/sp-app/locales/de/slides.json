@@ -22,6 +22,8 @@
   "slides.left_out": "Nicht in diesem Arrangement · trotzdem anklickbar",
   "slides.tag.again": "Nochmal",
   "slides.tag.off": "Aus",
+  "slides.tag.steps": ["{n} Schritt", "{n} Schritte"],
+  "slides.tag.step_of": "{step} von {of}",
   "slides.tag.check": "Prüfen",
   "slides.tag.check.hint": "Prüfe diese Folie: {why}. „Als geprüft markieren“ in ihrem Menü entfernt diese Markierung.",
   "slides.tag.actions": "{n} Akt.",

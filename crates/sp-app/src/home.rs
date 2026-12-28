@@ -465,6 +465,8 @@ pub struct HomeState {
     pub announcement_video_request: Option<VideoRequest>,
     /// A song given a transition of its own (or none, to follow the one for all).
     pub song_transition_request: Option<(usize, Option<sp_model::Transition>)>,
+    /// A presentation whose slides are to come whole, or as its file has them (`false`).
+    pub song_at_once_request: Option<(usize, bool)>,
     /// A theme chosen for a song from its menu: the song, and the theme by its place (`None`
     /// puts it back on the songs theme).
     pub song_theme_request: Option<(usize, Option<sp_model::Uuid>)>,
@@ -3361,6 +3363,7 @@ impl Default for HomeState {
             show_file_request: None,
             song_files_given: Vec::new(),
             song_transition_request: None,
+            song_at_once_request: None,
             announcement_request: None,
             announcement_live: None,
             announced_last: None,

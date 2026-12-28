@@ -5313,6 +5313,11 @@ fn songs_menu_adds(show: &Show, state: &HomeState, index: usize, item: Option<us
         .collect()
 }
 
+/// What says that a slide, or something on it, comes and goes as the file it came from has it.
+pub(crate) fn as_in_the_file() -> &'static str {
+    t("left.song.animation.file", "As in the File")
+}
+
 /// A song's right-click menu, in the library or for an item of the playlist in front (`item`,
 /// its place there), which then isn't offered as a playlist to add it to, and acts on this song
 /// alone but for Add to Playlist. From a playlist its Delete is "Delete from Library…", at
@@ -5467,6 +5472,26 @@ pub fn song_menu(
             state.song_transition_request = Some((index, Some(look)));
         }
     });
+    // Whether its slides come click by click, as their file has them, or whole.
+    if let Some(song) = show.presentations().get(index)
+        && song.slides().any(|(_, slide)| slide.has_clicks())
+    {
+        let now = song.all_at_once();
+        ui.menu_button(t("left.song.animation", "Animation"), |ui| {
+            let as_in_file = egui::Button::selectable(now == Some(false), as_in_the_file());
+            if ui.add(as_in_file).clicked() {
+                state.song_at_once_request = Some((index, false));
+                ui.close();
+            }
+            let words = t("left.song.animation.at_once", "Everything at Once");
+            let hint =
+                t("left.song.animation.at_once.hint", "Every slide comes whole. What leaves at a step still leaves.");
+            if ui.add(egui::Button::selectable(now == Some(true), words)).hint(hint).clicked() {
+                state.song_at_once_request = Some((index, true));
+                ui.close();
+            }
+        });
+    }
     // The theme this song is drawn with.
     let own = show.presentations().get(index).and_then(|song| song.theme);
     ui.menu_button(t("left.song.theme", "Theme"), |ui| {
@@ -6940,7 +6965,7 @@ fn column_page(
     let with_slides = kit::Pace::screens(crate::slide_transition(show, state.transition).duration());
     let with_media = kit::Pace::screens(state.media_transition.duration());
     let room = PreviewRoom { block, picture: crate::small_window::picture(column.width()), narrow, fold: Some(fold) };
-    preview_block(&mut over, show, state, preview, room, on_screen, with_slides);
+    preview_block(&mut over, show, state, commands, preview, room, on_screen, with_slides);
 
     // The six layer keys: each is lit while its layer shows, and clears that layer alone. They
     // stand in the order the screens stack the layers, from the back: the media, the slide,
@@ -7181,6 +7206,7 @@ fn preview_block(
     ui: &mut egui::Ui,
     show: &Show,
     state: &mut HomeState,
+    commands: &mut Vec<Command>,
     preview: crate::home::Preview,
     room: PreviewRoom,
     anything_shows: bool,
@@ -7382,9 +7408,20 @@ fn preview_block(
         Rect::from_min_max(pos2(readout.min.x + figures.max(kept) + 10.0, readout.min.y), readout.max)
     };
     // The second line is there only when there is something to say: that the slide's words are
-    // hidden (it is up without them), the one screen looked at, or how far the slide's click
-    // builds have got.
+    // hidden (it is up without them), the one screen looked at, or at which of its steps the
+    // slide is.
     let builds = show.live_slide().map_or(0, |(_, slide)| slide.click_steps().len());
+    // Show All, at the right of the lines, while the slide has steps left. A slide with steps
+    // keeps its room when none are, so no line changes as the last one comes.
+    let show_all = t("right.preview.show_all", "Show All");
+    let (words, show_all_at) = if builds > 0 {
+        let wide = kit::word_key_width(ui, &[show_all]);
+        let centre = if narrow { words.center().y + READOUT_LINE / 2.0 } else { middle };
+        let at = Rect::from_center_size(pos2(words.max.x - wide / 2.0, centre), vec2(wide, LEAST_CLICK));
+        (words.with_max_x((at.min.x - 8.0).max(words.min.x)), Some(at))
+    } else {
+        (words, None)
+    };
     let second = match looked_at(state) {
         _ if show.words_hidden() => Some(t("program.words_hidden", "Words hidden").to_uppercase()),
         Some(screen) => {
@@ -7393,7 +7430,7 @@ fn preview_block(
         None if builds > 0 => Some(
             tf(
                 "right.preview.build",
-                "Build {step}/{of}",
+                "Step {step} of {of}",
                 &[("step", &show.build_step().to_string()), ("of", &builds.to_string())],
             )
             .to_uppercase(),
@@ -7465,7 +7502,8 @@ fn preview_block(
     let id = ui.scope_id().with("readout go");
     if at.is_some() {
         let go_live = t("right.preview.go_live", "Go to the slide on screen");
-        let go = ui.interact(readout, id, Sense::click());
+        let lines = show_all_at.map_or(readout, |key| readout.with_max_x(key.min.x - 4.0));
+        let go = ui.interact(lines, id, Sense::click());
         let go = go.full_name_and_hint(go_live, whole.as_deref()).on_hover_cursor(egui::CursorIcon::PointingHand);
         if go.clicked() {
             state.menu_asked = Some(crate::menubar::Action::ShowLiveSong);
@@ -7474,7 +7512,7 @@ fn preview_block(
         ui.interact(readout, id, Sense::hover()).full_name(whole);
     }
     if let Some(second) = second {
-        let line = spaced(ui, &second, label, SCREEN_DIM, 0.7);
+        let line = spaced_within(ui, &second, label, SCREEN_DIM, 0.7, words.width());
         painter.galley(pos2(words.min.x, first_y + READOUT_LINE - line.size().y / 2.0), line, TEXT_FAINT);
     }
     // Under them, beside the figure, what Next will put on screen; for media by itself, its
@@ -7489,11 +7527,16 @@ fn preview_block(
     };
     let under_room = Rect::from_min_size(pos2(readout.min.x, readout.max.y), vec2(readout.width(), NEXT_LINE));
     let under_y = if has_second { under_room.center().y } else { first_y + READOUT_LINE };
-    let under_line = Rect::from_min_max(
-        pos2(words.min.x, under_y - NEXT_LINE / 2.0),
-        pos2(readout.max.x, under_y + NEXT_LINE / 2.0),
-    );
+    let under_line =
+        Rect::from_min_max(pos2(words.min.x, under_y - NEXT_LINE / 2.0), pos2(words.max.x, under_y + NEXT_LINE / 2.0));
     next_line(ui, state, under_room, under_line, under.as_deref());
+    if let Some(key) = show_all_at.filter(|_| show.builds_left()) {
+        let id = ui.scope_id().with("show all");
+        let hint = t("right.preview.show_all.hint", "Show the slide as after its last step");
+        if kit::word_key(ui, key, id, show_all, false, true).hint(hint).clicked() {
+            commands.push(Command::ShowAll);
+        }
+    }
 
     let row = Rect::from_min_max(
         pos2(inner.min.x + 2.0, readout.max.y + NEXT_LINE + 6.0),
@@ -12728,7 +12771,16 @@ pub mod tests {
             let preview = crate::home::Preview { amount: 1.0, ..Default::default() };
             let output = ctx.run_ui(input, |ui| {
                 crate::quick_help::set_on(ui.ctx(), state.quick_help);
-                preview_block(ui, show, state, preview, PreviewRoom::whole(block), true, kit::Pace::Lamp)
+                preview_block(
+                    ui,
+                    show,
+                    state,
+                    &mut Vec::new(),
+                    preview,
+                    PreviewRoom::whole(block),
+                    true,
+                    kit::Pace::Lamp,
+                )
             });
             drawn.clear();
             output.shapes.iter().for_each(|clipped| words(&clipped.shape, &mut drawn));
@@ -12758,12 +12810,141 @@ pub mod tests {
         };
         let preview = crate::home::Preview { amount: 1.0, ..Default::default() };
         let output = ctx.run_ui(input, |ui| {
-            preview_block(ui, show, state, preview, PreviewRoom::whole(block), true, kit::Pace::Lamp)
+            preview_block(ui, show, state, &mut Vec::new(), preview, PreviewRoom::whole(block), true, kit::Pace::Lamp)
         });
         let mut drawn = Vec::new();
         output.shapes.iter().for_each(|clipped| words(&clipped.shape, &mut drawn));
         output.drop_without_applying_deltas();
         drawn
+    }
+
+    /// A song whose first slide has two clicks (one brings a box, one takes it away); the second none.
+    fn song_with_clicks() -> sp_model::Presentation {
+        let mut song = sp_model::parse_song_text("Sermon slides", "[Verse 1]\nThe Lord\n\n[Verse 2]\nHe leadeth me\n");
+        let build = sp_model::Build { on_click: true, ..sp_model::Build::of(sp_model::BuildEffect::Dissolve) };
+        let words = &mut song.groups[0].slides[0].objects[0];
+        (words.build_in, words.build_out) = (Some(build), Some(build));
+        song
+    }
+
+    #[test]
+    fn show_all_stands_beside_the_steps_while_some_are_left_and_moves_nothing() {
+        use crate::i18n::{Language, with_language};
+        fn words(shape: &egui::Shape, into: &mut Vec<(String, Rect)>) {
+            match shape {
+                egui::Shape::Text(text) => {
+                    let said = text.galley.rows.iter().map(|row| row.text()).collect();
+                    into.push((said, Rect::from_min_size(text.pos, text.galley.size())));
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| words(shape, into)),
+                _ => {}
+            }
+        }
+        // The key's place, the words with theirs, and what a click on the key asks for.
+        let drawn = |show: &Show, narrow: bool, press: Option<Rect>| {
+            let ctx = styled();
+            let mut state = HomeState { next_line: Some("Next: step 2 of 2".to_owned()), ..HomeState::default() };
+            let mut room = PreviewRoom::whole(Rect::from_min_size(
+                pos2(10.0, 10.0),
+                vec2(if narrow { 244.0 } else { 320.0 }, PREVIEW_HEIGHT + NEXT_LINE),
+            ));
+            room.narrow = narrow;
+            let (mut key, mut said, mut asked) = (None, Vec::new(), Vec::new());
+            let button = |at: Rect, pressed| Event::PointerButton {
+                pos: at.center(),
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            let frames = match press {
+                None => vec![vec![]],
+                Some(at) => {
+                    vec![
+                        vec![],
+                        vec![Event::PointerMoved(at.center())],
+                        vec![button(at, true)],
+                        vec![button(at, false)],
+                    ]
+                }
+            };
+            for (n, events) in frames.into_iter().enumerate() {
+                let input = RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 700.0))),
+                    time: Some(n as f64 * 0.1),
+                    events,
+                    ..RawInput::default()
+                };
+                let preview = crate::home::Preview { amount: 1.0, ..Default::default() };
+                let output = ctx.run_ui(input, |ui| {
+                    preview_block(ui, show, &mut state, &mut asked, preview, room, true, kit::Pace::Lamp);
+                    key = ui.ctx().read_response(ui.scope_id().with("show all")).map(|response| response.rect);
+                });
+                said.clear();
+                output.shapes.iter().for_each(|clipped| words(&clipped.shape, &mut said));
+                output.drop_without_applying_deltas();
+            }
+            (key, said, asked)
+        };
+        for language in Language::ALL {
+            with_language(language, || {
+                for narrow in [false, true] {
+                    let what = format!("{language:?}, narrow {narrow}");
+                    let mut show = Show::new(vec![Arc::new(song_with_clicks())]);
+                    show.apply(Command::Next);
+                    show.apply(Command::Next);
+                    let step = tf("right.preview.build", "Step {step} of {of}", &[("step", "1"), ("of", "2")]);
+                    let (key, left, _) = drawn(&show, narrow, None);
+                    let key = key.unwrap_or_else(|| panic!("{what}: no key with a step left"));
+                    assert!(key.height() >= LEAST_CLICK, "{what}: {key:?}");
+                    let line = left.iter().find(|(said, _)| *said == step.to_uppercase());
+                    let line = line.unwrap_or_else(|| panic!("{what}: the step is not said whole: {left:?}")).1;
+                    for (said, at) in &left {
+                        let own = *said == t("right.preview.show_all", "Show All");
+                        assert!(own || !at.intersects(key), "{what}: {said:?} at {at:?} runs under {key:?}");
+                    }
+                    let (_, _, asked) = drawn(&show, narrow, Some(key));
+                    assert_eq!(asked, [Command::ShowAll], "{what}");
+                    // None left: the key goes, and the lines stay as they were.
+                    show.apply(Command::ShowAll);
+                    let (gone, done, _) = drawn(&show, narrow, None);
+                    assert_eq!(gone, None, "{what}");
+                    let first =
+                        |all: &[(String, Rect)]| all.iter().find(|(said, _)| said.starts_with("VERSE 1")).cloned();
+                    assert_eq!(first(&left), first(&done), "{what}");
+                    assert!(done.iter().any(|(_, at)| at.min == line.min), "{what}");
+                    // A slide without steps has no key and no step.
+                    show.apply(Command::Next);
+                    let (none, plain, _) = drawn(&show, narrow, None);
+                    assert_eq!(none, None, "{what}");
+                    assert!(plain.iter().any(|(said, _)| said == "VERSE 2"), "{what}: {plain:?}");
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn a_presentations_menu_offers_everything_at_once_only_when_its_slides_have_clicks() {
+        fn words(shape: &egui::Shape, into: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => into.push(text.galley.text().to_owned()),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| words(shape, into)),
+                _ => {}
+            }
+        }
+        let offered = |song: sp_model::Presentation| {
+            let show = Show::new(vec![Arc::new(song)]);
+            let mut state = HomeState { song_keys: vec!["one".to_owned()], ..HomeState::default() };
+            let mut said = Vec::new();
+            let output = drawn(&styled(), vec![], |ui| {
+                song_menu(ui, &show, &mut state, &mut Vec::new(), 0, &mut SongAsks::default(), None);
+            });
+            output.shapes.iter().for_each(|clipped| words(&clipped.shape, &mut said));
+            output.drop_without_applying_deltas();
+            said.iter().any(|said| said.starts_with("Animation"))
+        };
+        assert!(offered(song_with_clicks()));
+        assert!(offered(song_with_clicks().with_all_at_once(true)), "to take it back");
+        assert!(!offered(sp_model::parse_song_text("One", "Words\n")));
     }
 
     #[test]
@@ -18088,6 +18269,7 @@ pub mod tests {
                 ui,
                 &show,
                 &mut state,
+                &mut Vec::new(),
                 crate::home::Preview::default(),
                 PreviewRoom::whole(block),
                 false,

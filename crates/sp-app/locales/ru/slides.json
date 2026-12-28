@@ -24,6 +24,8 @@
   "slides.left_out": "Не входит в этот порядок · можно нажать",
   "slides.tag.again": "Снова",
   "slides.tag.off": "Выкл.",
+  "slides.tag.steps": ["{n} шаг", "{n} шага", "{n} шагов"],
+  "slides.tag.step_of": "{step} из {of}",
   "slides.tag.check": "Проверить",
   "slides.tag.check.hint": "Проверьте этот слайд: {why}. «Отметить как проверенный» в его меню снимает эту метку.",
   "slides.tag.actions": "{n} действ.",

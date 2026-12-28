@@ -1281,3 +1281,40 @@ fn next_shows_what_still_waits_before_it_goes_on() {
     s.apply(Command::ShowAgain);
     assert_eq!(now(&s), (at(0, 0), 0, true, true));
 }
+
+/// Everything at Once switched while a slide with clicks is up, and back: what is there stays.
+#[test]
+fn a_slide_set_to_come_whole_while_it_is_up_keeps_what_is_there() {
+    let click = |leaves| sp_model::Moment { click: if leaves { 3 } else { 1 }, leaves, ..moment() };
+    let mut song = parse_song_text("Song", "A\n\nB\n");
+    let slide = &mut song.groups[0].slides[0];
+    slide.objects.push(sp_model::Object::text(sp_model::Role::primary(), "second"));
+    slide.objects[0].moments = vec![click(false), click(true)];
+    slide.objects[1].moments = vec![sp_model::Moment { click: 2, ..moment() }];
+    let mut s = Show::new(vec![Arc::new(song.clone())]);
+    let up = |s: &Show| s.live_slide().map(|(_, slide)| slide.away_at(s.build_step())).unwrap();
+    s.apply(Command::Next);
+    s.apply(Command::Next);
+    assert_eq!((s.build_step(), up(&s)), (1, vec![1]));
+    s.put_presentation(0, Arc::new(song.with_all_at_once(true)));
+    assert_eq!((s.build_step(), up(&s), s.build_finished()), (0, vec![], true), "all of it is there");
+    assert!(s.builds_left(), "the first still leaves at a click");
+    s.put_presentation(0, Arc::new(song.clone()));
+    assert_eq!((s.build_step(), up(&s)), (2, vec![]), "and stays there");
+    s.apply(Command::Next);
+    assert_eq!((s.build_step(), up(&s)), (3, vec![0]));
+    s.put_presentation(0, Arc::new(song.with_all_at_once(true)));
+    assert_eq!((s.build_step(), up(&s)), (1, vec![0]), "what left stays away");
+}
+
+fn moment() -> sp_model::Moment {
+    sp_model::Moment {
+        click: 1,
+        leaves: false,
+        part: sp_model::MomentPart::Whole,
+        effect: sp_model::BuildEffect::Dissolve,
+        direction: sp_model::Direction::default(),
+        seconds: 0.5,
+        after: 0.0,
+    }
+}
