@@ -759,15 +759,17 @@ fn unsaid() -> Vec<Case> {
             "shape with a gradient outline",
             &[],
             sp(32, "Outlined", &at(), &form("rect"), &format!("<a:noFill/><a:ln w=\"38100\">{gradient}</a:ln>"), ""),
-            Came::Wrong,
+            Came::In,
         )
         .look(|seen| {
             lost_unless(seen.slide.objects.iter().any(|o| o.stroke.is_some()), "the outline")?;
-            Err(Wrong("the outline has one colour"))
+            let runs = |o: &Object| o.line_look.as_ref().is_some_and(|look| look.gradient.is_some());
+            wrong_unless(seen.slide.objects.iter().any(runs), "the outline has one colour")
         }),
-        Case::new("B3c", "line with a gradient", &[], connector(gradient), Came::Wrong).look(|seen| {
+        Case::new("B3c", "line with a gradient", &[], connector(gradient), Came::In).look(|seen| {
             lost_unless(seen.slide.objects.iter().any(|o| o.name == "Line"), "the line")?;
-            Err(Wrong("the line has one colour"))
+            let runs = |o: &Object| o.name == "Line" && o.gradient.is_some();
+            wrong_unless(seen.slide.objects.iter().any(runs), "the line has one colour")
         }),
         Case::new("B3d", "plain line", &[], connector(RED), Came::In)
             .look(|seen| lost_unless(seen.slide.objects.iter().any(|o| o.name == "Line"), "the line")),
@@ -1074,8 +1076,11 @@ fn looks() -> Vec<Case> {
                 let look = seen.style("LinkedWords").map(|s| (s.underline, s.fill));
                 wrong_unless(look == Some((Some(true), Some(Rgba::rgb(0, 0, 255)))), "drawn as plain words")
             }),
-        Case::new("C15", "dashed outline", &[], shape_with(&format!("<a:noFill/><a:ln w=\"38100\">{RED}<a:prstDash val=\"dash\"/></a:ln>")), Came::Wrong)
-            .look(|_| Err(Wrong("the outline is one line"))),
+        Case::new("C15", "dashed outline", &[], shape_with(&format!("<a:noFill/><a:ln w=\"38100\">{RED}<a:prstDash val=\"dash\"/></a:ln>")), Came::In)
+            .look(|seen| {
+                let dashed = |o: &Object| o.line_look.as_ref().is_some_and(|look| look.dashes == [4.0, 3.0]);
+                wrong_unless(named(seen, "Look").is_some_and(dashed), "the outline is one line")
+            }),
         Case::new("C16", "words turned with their shape", &["TiltedWords"], words(&plain("TiltedWords")).replace("<a:xfrm>", "<a:xfrm rot=\"2700000\">"), Came::In)
             .look(|seen| wrong_unless(seen.with("TiltedWords").is_some_and(|o| near(o.rotation, 45.0)), "not turned")),
     ]

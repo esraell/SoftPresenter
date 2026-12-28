@@ -74,7 +74,31 @@ pub enum LineEndForm {
     Round,
 }
 
-/// How an outline's lines are drawn, beyond the width and colour of the object's line.
+/// How a line, or each dash of it, ends.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LineCap {
+    /// Where it ends.
+    #[default]
+    Flat,
+    /// Half its width further on, round or square.
+    Round,
+    Square,
+}
+
+/// How a line turns a corner.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LineJoin {
+    #[default]
+    Round,
+    /// To a point.
+    Miter,
+    /// Cut off.
+    Bevel,
+}
+
+/// How the lines of an outline, or round an object, are drawn, beyond the width and colour of the object's line.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct LineLook {
     /// The lengths drawn and left out, by turns, in widths of the line. None: it is unbroken.
@@ -85,6 +109,17 @@ pub struct LineLook {
     pub start: Option<LineEnd>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub end: Option<LineEnd>,
+    #[serde(skip_serializing_if = "is_usual")]
+    pub cap: LineCap,
+    #[serde(skip_serializing_if = "is_usual")]
+    pub join: LineJoin,
+    /// The line runs from its colour through these, over the object's box.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gradient: Option<crate::Gradient>,
+}
+
+fn is_usual<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
 }
 
 impl LineEnd {
@@ -103,7 +138,7 @@ impl LineLook {
     pub const SHORTEST_PATTERN: f32 = 0.5;
 
     /// The same without what isn't sound: such a pattern is an unbroken line, such an end none.
-    fn sound(mut self) -> LineLook {
+    pub(crate) fn sound(mut self) -> LineLook {
         let lengths = self.dashes.iter().all(|length| (0.0..=LineLook::LONGEST_DASH).contains(length));
         // (An uneven count would swap what is drawn and what is left out each time round.)
         if !lengths
@@ -115,6 +150,7 @@ impl LineLook {
         }
         self.start = self.start.filter(|end| end.sound());
         self.end = self.end.filter(|end| end.sound());
+        self.gradient = self.gradient.filter(|gradient| gradient.on() && gradient.angle.is_finite());
         self
     }
 }
@@ -295,7 +331,16 @@ fn read_look(saved: &serde_json::Value) -> LineLook {
         dashes: saved.get("dashes").and_then(|dashes| Vec::deserialize(dashes).ok()).unwrap_or_default(),
         start: end("start"),
         end: end("end"),
+        cap: saved.get("cap").and_then(|cap| LineCap::deserialize(cap).ok()).unwrap_or_default(),
+        join: saved.get("join").and_then(|join| LineJoin::deserialize(join).ok()).unwrap_or_default(),
+        gradient: saved.get("gradient").and_then(|gradient| crate::Gradient::deserialize(gradient).ok()),
     }
+}
+
+/// Reads the look of the line round an object.
+pub(crate) fn lenient_look<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<Box<LineLook>>, D::Error> {
+    let look = read_look(&serde_json::Value::deserialize(from)?).sound();
+    Ok((!is_usual(&look)).then(|| Box::new(look)))
 }
 
 fn write_steps(steps: &[OutlineStep]) -> String {

@@ -780,6 +780,10 @@ pub struct Object {
     /// A line round the object's box or shape. `None` draws none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stroke: Option<StrokeLook>,
+    /// How that line is dashed, joined and coloured along, if not as usual. (Import only. One with an
+    /// outline has it there: [`crate::Outline::look`].)
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::outline::lenient_look")]
+    pub line_look: Option<Box<crate::LineLook>>,
     /// For a shape: the outline it has in place of its own (its `shape`), if it was given one. A
     /// version from before outlines leaves this unread and draws the `shape`, so that is the one
     /// most like it. For a picture: what it is cut to, in place of its `mask`; such a version
@@ -850,6 +854,12 @@ impl<'de> Deserialize<'de> for Object {
 }
 
 impl Object {
+    /// Draws the line round the object so.
+    pub fn set_line_look(&mut self, look: crate::LineLook) {
+        let look = look.sound();
+        self.line_look = (look != crate::LineLook::default()).then(|| Box::new(look));
+    }
+
     pub fn is_clock(&self) -> bool {
         matches!(self.link, Some(crate::TextLink::Clock { .. })) && matches!(self.kind, ObjectKind::Text { .. })
     }
@@ -875,6 +885,7 @@ impl Object {
             locked: false,
             fill: None,
             stroke: None,
+            line_look: None,
             outline: None,
             shadow: None,
             flip_h: false,
@@ -908,6 +919,7 @@ impl Object {
             locked: false,
             fill: Some(Rgba::rgb(110, 170, 240)),
             stroke: None,
+            line_look: None,
             outline: None,
             shadow: None,
             flip_h: false,

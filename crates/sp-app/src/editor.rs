@@ -1164,6 +1164,7 @@ impl EditDraft {
             locked: false,
             fill: None,
             stroke: None,
+            line_look: None,
             outline: None,
             shadow: None,
             flip_h: false,

@@ -1124,6 +1124,7 @@ fn all_filled() -> Vec<(&'static str, Value)> {
             "value_links": {"fill": {"value": "fund.raised", "out_of": "fund.goal"}}},
         {"id": id(3), "name": "Phone", "kind": "mirror", "sound": true},
         {"id": id(4), "name": "Camera", "kind": "ndi", "source": "PC (Camera)", "sound": true,
+            "stroke": {"width": 4.0, "color": {"r": 0, "g": 0, "b": 0, "a": 255}}, "line_look": {"dashes": [4.0, 3.0]},
             "fill": {"r": 200, "g": 0, "b": 0, "a": 255}, "gradient": {
                 "kind": "radial", "to": {"r": 0, "g": 0, "b": 200, "a": 255}, "angle": 0.0, "smooth": true,
                 "stops": [{"at": 0.5, "color": {"r": 0, "g": 200, "b": 0, "a": 255}}],

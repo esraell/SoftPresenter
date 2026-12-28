@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::f64::consts::{FRAC_PI_2, TAU};
 
 use roxmltree::Node;
-use sp_model::{LineEnd, LineEndForm, LineLook, Outline, OutlinePath, OutlineStep, PathFill, Shape};
+use sp_model::{LineCap, LineEnd, LineEndForm, LineLook, Outline, OutlinePath, OutlineStep, PathFill, Shape};
 
 pub mod forms;
 
@@ -180,6 +180,19 @@ pub fn line_look(line: Node, thin: f32) -> LineLook {
         let length = |stop: Node, name: &str| stop.attribute(name).and_then(share_of).unwrap_or(0.0) as f32;
         dashes = stops.flat_map(|stop| [length(stop, "d"), length(stop, "sp")]).collect();
     }
+    let cap = match line.attribute("cap") {
+        Some("rnd") => LineCap::Round,
+        Some("sq") => LineCap::Square,
+        _ => LineCap::Flat,
+    };
+    if cap != LineCap::Flat {
+        // The lengths include the caps, half a width at each end.
+        for pair in dashes.as_chunks_mut::<2>().0 {
+            let less = (pair[0] - 0.01).clamp(0.0, 1.0);
+            pair[0] -= less;
+            pair[1] += less;
+        }
+    }
     let end = |name: &str| {
         let end = child(name)?;
         let form = match end.attribute("type")? {
@@ -203,7 +216,7 @@ pub fn line_look(line: Node, thin: f32) -> LineLook {
         };
         Some(LineEnd { form, width: size("w"), length: size("len") })
     };
-    LineLook { dashes, start: end("headEnd"), end: end("tailEnd") }
+    LineLook { dashes, start: end("headEnd"), end: end("tailEnd"), cap, ..LineLook::default() }
 }
 
 /// A share as the format writes one: `50%`, or in thousandths of a hundredth.

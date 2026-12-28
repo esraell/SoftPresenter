@@ -8,7 +8,7 @@ use vello::kurbo::{
     Affine, BezPath, Cap, CircleSegment, Ellipse, Join, ParamCurve as _, ParamCurveArclen as _, PathEl, PathSeg, Rect,
     RoundedRect, Shape as _, Stroke, Vec2,
 };
-use vello::peniko::{Color, Fill, Mix};
+use vello::peniko::{Brush, Color, Fill, Mix};
 use vello::{Glyph, Scene};
 
 use crate::{Fonts, LoneMedia, Picture, gradients};
@@ -1344,7 +1344,14 @@ fn draw_objects(
             }
         }
         if let Some(line) = object.stroke.filter(|line| line.width > 0.0 && own.is_none()) {
-            scene.stroke(&Stroke::new(f64::from(line.width)), placed, color(line.color), None, &outline);
+            match object.line_look.as_deref() {
+                None => scene.stroke(&Stroke::new(f64::from(line.width)), placed, color(line.color), None, &outline),
+                Some(look) => {
+                    let pattern = dashes_of(scene, look, line.width, longest(&outline.to_path(0.1)));
+                    let stroke = lined_stroke(look, &pattern, f64::from(line.width));
+                    scene.stroke(&stroke, placed, &line_brush(line, Some(look), bounds), None, &outline);
+                }
+            }
         }
         if let ObjectKind::Image { file, fit, .. } = &object.kind {
             if let Some(own) = own {
@@ -1479,14 +1486,11 @@ fn draw_own_outline(scene: &mut Scene, placed: Affine, object: &Object, outline:
     let shadow = object.shadow.filter(|look| shadow_alpha(*look) > 0.0);
     let drawn: Vec<_> = outline.paths().iter().map(|path| (path, own_path(&path.steps, bounds))).collect();
     // Its dashes, or an unbroken line when they would take the scene past its most.
-    let pattern: Vec<f64> = line.zip(outline.look()).map_or_else(Vec::new, |(line, look)| {
-        look.dashes.iter().map(|length| f64::from(*length) * f64::from(line.width)).collect()
-    });
     let along: f64 = drawn.iter().filter(|(path, _)| path.line).map(|(_, drawn)| longest(drawn)).sum();
     let times = if shadow.is_some() { 2.0 } else { 1.0 };
-    let dashes = along / pattern.iter().sum::<f64>() * pattern.len() as f64 * times;
-    let dashed = !pattern.is_empty() && dashes + f64::from(scene.encoding().n_path_segments) <= MOST_WITH_DASHES;
-    let pattern = if dashed { pattern } else { Vec::new() };
+    let pattern = line
+        .zip(outline.look())
+        .map_or_else(Vec::new, |(line, look)| dashes_of(scene, look, line.width, along * times));
     let mut ends_left = MOST_LINE_ENDS;
     // Each path with what is filled of it, the line along it and that line's ends.
     let paths: Vec<_> = drawn
@@ -1499,7 +1503,7 @@ fn draw_own_outline(scene: &mut Scene, placed: Affine, object: &Object, outline:
             (path, drawn, lined)
         })
         .collect();
-    let draw_line = |scene: &mut Scene, placed: Affine, ink: Color, drawn: &BezPath, lined: &Lined| {
+    let draw_line = |scene: &mut Scene, placed: Affine, ink: &Brush, drawn: &BezPath, lined: &Lined| {
         scene.stroke(&lined.stroke, placed, ink, None, lined.along.as_ref().unwrap_or(drawn));
         if !lined.ends.elements().is_empty() {
             scene.fill(Fill::NonZero, placed, ink, None, &lined.ends);
@@ -1535,7 +1539,7 @@ fn draw_own_outline(scene: &mut Scene, placed: Affine, object: &Object, outline:
                 scene.fill(Fill::EvenOdd, shadowed, ink, None, drawn);
             }
             if line_width(path).is_some() {
-                draw_line(scene, shadowed, ink, drawn, lined);
+                draw_line(scene, shadowed, &ink.into(), drawn, lined);
             }
         }
         scene.pop_layer();
@@ -1552,7 +1556,7 @@ fn draw_own_outline(scene: &mut Scene, placed: Affine, object: &Object, outline:
             }
         }
         if let Some(line) = line.filter(|_| path.line) {
-            draw_line(scene, placed, color(line.color), drawn, lined);
+            draw_line(scene, placed, &line_brush(line, outline.look(), bounds), drawn, lined);
         }
     }
 }
@@ -1567,6 +1571,41 @@ fn filled_path(outline: &sp_model::Outline, bounds: Rect) -> BezPath {
 /// An open line ends where it ends, not half its width further on.
 fn plain_line(width: f64) -> Stroke {
     Stroke::new(width).with_caps(Cap::Butt)
+}
+
+/// A line as its look has it, but for its ends: `pattern` is its dashes in slide units.
+fn lined_stroke(look: &sp_model::LineLook, pattern: &[f64], width: f64) -> Stroke {
+    use sp_model::{LineCap, LineJoin};
+    let cap = match look.cap {
+        LineCap::Flat => Cap::Butt,
+        LineCap::Round => Cap::Round,
+        LineCap::Square => Cap::Square,
+    };
+    let join = match look.join {
+        LineJoin::Round => Join::Round,
+        LineJoin::Miter => Join::Miter,
+        LineJoin::Bevel => Join::Bevel,
+    };
+    // (How far a sharp corner reaches: as the files we take them from have it.)
+    let stroke = Stroke::new(width).with_caps(cap).with_join(join).with_miter_limit(8.0);
+    if pattern.is_empty() { stroke } else { stroke.with_dashes(0.0, pattern.iter().copied()) }
+}
+
+/// The dashes of lines so long in all, or none (an unbroken line) when they would take the scene
+/// past its most.
+fn dashes_of(scene: &Scene, look: &sp_model::LineLook, width: f32, along: f64) -> Vec<f64> {
+    let pattern: Vec<f64> = look.dashes.iter().map(|length| f64::from(*length) * f64::from(width)).collect();
+    let dashes = along / pattern.iter().sum::<f64>() * pattern.len() as f64;
+    let few = dashes + f64::from(scene.encoding().n_path_segments) <= MOST_WITH_DASHES;
+    if few { pattern } else { Vec::new() }
+}
+
+/// What a line is drawn with: its colour, or a gradient over the object's box.
+fn line_brush(line: sp_model::StrokeLook, look: Option<&sp_model::LineLook>, bounds: Rect) -> Brush {
+    match look.and_then(|look| look.gradient.as_ref()) {
+        Some(gradient) => gradients::brush(gradient, line.color, bounds),
+        None => color(line.color).into(),
+    }
 }
 
 /// A path's line as its look has it.
@@ -1597,10 +1636,7 @@ fn longest(drawn: &BezPath) -> f64 {
 
 impl Lined {
     fn new(drawn: &BezPath, look: &sp_model::LineLook, pattern: &[f64], width: f64, ends_left: &mut usize) -> Lined {
-        let mut stroke = plain_line(width);
-        if !pattern.is_empty() {
-            stroke = stroke.with_dashes(0.0, pattern.iter().copied());
-        }
+        let stroke = lined_stroke(look, pattern, width);
         if look.start.is_none() && look.end.is_none() {
             return Lined { along: None, stroke, ends: BezPath::new() };
         }
@@ -5999,11 +6035,38 @@ mod tests {
                 drop(painted_outline(vec![OutlinePath { steps, fill: PathFill::None, line: true }], |object| {
                     object.stroke = Some(sp_model::StrokeLook { width: 6.0, color: Rgba::WHITE });
                     object.shadow = Some(sp_model::Shadow::default());
-                    let look = LineLook { dashes: vec![1.0, 1.0], start: arrow(form), end: arrow(form) };
+                    let look =
+                        LineLook { dashes: vec![1.0, 1.0], start: arrow(form), end: arrow(form), ..Default::default() };
                     object.outline = object.outline.take().map(|outline| outline.with_look(look));
                 }));
             }
         }
+    }
+
+    /// The line round a plain shape: dashed, sharp or round at its corners, and running from one
+    /// colour to another; without a look, as ever.
+    #[test]
+    fn the_line_round_a_plain_shape_is_drawn_as_its_look_says() {
+        use sp_model::{Gradient, GradientKind, LineJoin, LineLook};
+        const BLUE: [u8; 3] = [0, 0, 255];
+        // Its corners at (100, 100) and (700, 500), the line 20 wide.
+        let drawn = |look: LineLook| {
+            painted_outline(vec![square(0.0, 1.0, PathFill::Own, true)], move |object| {
+                (object.fill, object.outline) = (None, None);
+                object.stroke = Some(sp_model::StrokeLook { width: 20.0, color: Rgba::rgb(0, 0, 255) });
+                object.set_line_look(look.clone());
+            })
+        };
+        let at = drawn(LineLook::default());
+        assert_eq!((at(185, 100), at(300, 100), at(91, 91)), (BLUE, BLUE, [0; 3]));
+        let at = drawn(LineLook { dashes: vec![4.0, 3.0], ..LineLook::default() });
+        assert_eq!((at(150, 100), at(200, 100), at(260, 100)), (BLUE, [0; 3], BLUE));
+        assert_eq!(drawn(LineLook { join: LineJoin::Miter, ..LineLook::default() })(91, 91), BLUE);
+        let gradient =
+            Gradient { kind: GradientKind::Linear, to: Rgba::rgb(255, 0, 0), angle: 0.0, ..Default::default() };
+        let at = drawn(LineLook { gradient: Some(gradient), ..LineLook::default() });
+        let (left, right) = (at(102, 300), at(698, 300));
+        assert!(left[2] > 245 && left[0] < 10 && right[0] > 245 && right[2] < 10, "{left:?} {right:?}");
     }
 
     /// How many lines and curves a slide of these shapes comes to.

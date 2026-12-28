@@ -1578,7 +1578,7 @@ struct SlideCx<'a, 'p> {
     /// there before anything could lie on each. Each as an object, to be turned with its group.
     own_plots: Vec<(usize, Object)>,
     /// What the group being read is filled with, for the shapes that take it.
-    group_fill: Option<Fill>,
+    group_fill: Option<(Fill, SlideRect)>,
     /// What fills the slide's background, for the shapes filled with the same (`useBgFill`).
     behind: Option<Fill>,
     /// The objects, by their place among `objects`, whose gradient is still the whole background's:
@@ -1647,6 +1647,8 @@ fn style_of(key: &PlaceholderKey) -> Style {
 /// A shape's line and fill, from its own properties or from the theme style it names.
 struct Look {
     fill: Option<Fill>,
+    /// The fill is the one of the group the shape is in.
+    of_group: bool,
     stroke: Option<StrokeLook>,
     shadow: Option<Shadow>,
     /// Its shadow falls the same way however it is turned.
@@ -2208,9 +2210,11 @@ impl<'a, 'p> SlideCx<'a, 'p> {
     /// A shape's fill, line and shadow.
     fn look(&self, chain: &[Node], uses_style: bool) -> Look {
         let colours = self.colours();
+        let mut of_group = false;
         let fill = chain.iter().filter_map(|n| child(*n, "spPr")).find_map(|p| {
             // `grpFill`: what the group it is in is filled with.
-            if child(p, "grpFill").is_some() { self.group_fill.clone() } else { read_fill(p, &colours) }
+            of_group = child(p, "grpFill").is_some();
+            if of_group { self.group_fill.as_ref().map(|(fill, _)| fill.clone()) } else { read_fill(p, &colours) }
         });
         let style = chain.first().and_then(|n| child(*n, "style")).filter(|_| uses_style);
         let fill = fill.or_else(|| {
@@ -2250,6 +2254,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         let shadow = cast.map(|cast| self.geometry.shadow(cast));
         Look {
             fill,
+            of_group,
             stroke: stroke.map(|(w, color)| StrokeLook { width: self.geometry.units(w).max(1.0), color }),
             shadow,
             still: cast.is_some_and(|cast| cast.still),
@@ -2320,7 +2325,9 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                 let properties = child(shape, "grpSpPr");
                 let own_fill = properties.and_then(|p| read_fill(p, &self.colours()));
                 let around = self.group_fill.clone();
-                self.group_fill = own_fill.or_else(|| around.clone());
+                let boxed = properties.and_then(|p| child(p, "xfrm")).and_then(box_of).unwrap_or_default();
+                let area = self.geometry.rect(place.apply(boxed));
+                self.group_fill = own_fill.map(|fill| (fill, area)).or_else(|| around.clone());
                 let from = self.objects.len();
                 self.shapes(shape, parts, inner, is_slide, depth + 1);
                 self.group_fill = around;
@@ -2571,10 +2578,12 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         let look = self.look(&[shape], false);
         // (Ours is the shadow of the whole box, which one with clear parts doesn't fill.)
         (object.stroke, object.shadow) = (look.stroke, look.shadow.filter(|_| solid));
+        let line = self.line_look(&[shape], object.stroke.as_ref());
         if !self.cut_picture(&mut object, form_of(&chain), rect, (boxed[2], boxed[3])) {
             self.flag(t("notices.pptx.picture_not_cut", "a picture isn't cut to its shape"));
         }
         self.flag_coloured_over(&chain);
+        fills::give_line_look(&mut object, &line);
         self.put_shadowed(object, look.still);
     }
 
@@ -2643,23 +2652,16 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         Some(outline)
     }
 
-    /// How the line of a shape is dashed and ended: as its own says, or its placeholder's.
-    fn line_look(&self, chain: &[Node], stroke: Option<&StrokeLook>) -> sp_model::LineLook {
-        let thin = stroke.map_or(1.0, |stroke| self.geometry.units(25_400.0) / stroke.width);
-        let line = chain.iter().find_map(|n| child(child(*n, "spPr")?, "ln"));
-        line.map(|line| crate::pptx_outline::line_look(line, thin)).unwrap_or_default()
-    }
-
     /// A connector or line: a thin box, turned, or with an outline where it isn't one plain
     /// straight line.
     fn line(&mut self, shape: Node, place: Place) {
         let Some(xfrm) = xfrm_of(shape) else { return };
         let Some(boxed) = box_of(xfrm) else { return };
         let own = self.look(&[shape], true);
-        let (Some(stroke), shadow, still) = (own.stroke, own.shadow_of_line(), own.still) else { return };
+        let (Some(mut stroke), shadow, still) = (own.stroke, own.shadow_of_line(), own.still) else { return };
         let area = self.geometry.rect(place.apply(boxed));
         let (flip_h, flip_v) = (flag(xfrm, "flipH") == Some(true), flag(xfrm, "flipV") == Some(true));
-        let look = self.line_look(&[shape], Some(&stroke));
+        let mut look = self.line_look(&[shape], Some(&stroke));
         let form = child(shape, "spPr").and_then(|p| child(p, "prstGeom"));
         let bent = form.and_then(|form| form.attribute("prst")).is_some_and(|name| {
             (name.starts_with("bentConnector") || name.starts_with("curvedConnector")) && !name.ends_with('1')
@@ -2680,9 +2682,10 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         if flip_h != flip_v {
             angle = -angle;
         }
+        let gradient = look.gradient.take();
         // Plain, it is the same from either end.
         let plain = look == sp_model::LineLook::default();
-        if flip_h && !plain {
+        if flip_h && !(plain && gradient.is_none()) {
             angle += 180.0;
         }
         // (With an outline the line itself is what an older version shows, in a box of no height.)
@@ -2695,12 +2698,31 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             h: high,
         };
         let mut object = base_object(&name_of(shape), frame);
+        // A gradient runs over the shape the line is drawn across, not along the line.
+        let gradient = gradient.and_then(|gradient| {
+            let half = stroke.width / 2.0;
+            let whole = SlideRect { x: -half, y: -half, w: area.w + stroke.width, h: area.h + stroke.width };
+            let own = SlideRect { x: (area.w - frame.w) / 2.0, y: (area.h - high) / 2.0, ..frame };
+            object.rotation = area.h.atan2(area.w).to_degrees();
+            match fills::part_of(stroke.color, &gradient, whole, &object, own) {
+                Fill::Gradient(from, gradient) => {
+                    stroke.color = from;
+                    Some(gradient)
+                }
+                Fill::Solid(colour) => {
+                    stroke.color = colour;
+                    None
+                }
+                _ => None,
+            }
+        });
         if plain {
-            object.fill = Some(stroke.color);
+            (object.fill, object.gradient) = (Some(stroke.color), gradient);
         } else {
             use sp_model::OutlineStep::{Line, Move};
             let steps = vec![Move([0.0, 0.0]), Line([1.0, 0.0])];
             let across = sp_model::OutlinePath { steps, fill: sp_model::PathFill::None, line: true };
+            look.gradient = gradient;
             object.stroke = Some(stroke);
             object.outline = sp_model::Outline::new(vec![across]).map(|outline| outline.with_look(look));
         }
@@ -2786,6 +2808,14 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         if let (Some(fill), Some(own)) = (&mut look.fill, filled_by.filter(|_| as_behind != Some(true))) {
             fills::turn_to_box(fill, own, frame);
         }
+        if look.of_group
+            && let Some(fill) = look.fill.take()
+        {
+            let mut own = base_object("", frame);
+            (own.rotation, own.flip_h, own.flip_v) = (rotation, flip_h, flip_v);
+            look.fill = Some(self.part_of_groups(fill, &own, frame));
+        }
+        let line = self.line_look(&chain, look.stroke.as_ref());
         let first = self.objects.len();
         let name = name_of(shape);
         let split = |look: &Look| match &look.fill {
@@ -2818,8 +2848,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                     object.shadow = look.shadow.filter(|_| solid);
                     let cut = self.cut_picture(&mut object, form, frame, (boxed[2], boxed[3]));
                     self.flag_coloured_over(&chain);
-                    let line = self.line_look(&chain, object.stroke.as_ref());
-                    object.outline = object.outline.take().map(|outline| outline.with_look(line));
+                    fills::give_line_look(&mut object, &line);
                     object.rotation = rotation;
                     object.flip_h = flip_h;
                     object.flip_v = flip_v;
@@ -2833,7 +2862,6 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         }
         let outline =
             custom.filter(|_| visible && !filled).and_then(|form| self.outline_or_guess(form, (boxed[2], boxed[3])));
-        let outline = outline.map(|outline| outline.with_look(self.line_look(&chain, look.stroke.as_ref())));
         // (An older version, which knows no outlines, draws the box it stands in.)
         let drawn = drawn.or(outline.as_ref().map(|_| Shape::Rectangle));
         if filled {
@@ -2868,6 +2896,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                         object.shadow = look.shadow_of_line();
                     }
                     object.outline = outline;
+                    fills::give_line_look(&mut object, &line);
                     self.put_shadowed(object, look.still);
                 }
                 None => self.flag(t("notices.pptx.shape_not_drawn", "a shape couldn't be drawn")),
@@ -2922,6 +2951,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                 let mut object = base_object(&name, frame);
                 (object.fill, object.gradient) = (box_fill.take(), box_gradient.take());
                 object.stroke = box_stroke.take();
+                fills::give_line_look(&mut object, &line);
                 object.shadow = look.shadow_of_fill();
                 (object.rotation, object.flip_h, object.flip_v) = (rotation, flip_h, flip_v);
                 self.put_shadowed(object, look.still);
@@ -2931,6 +2961,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             text.fill = box_fill;
             text.gradient = box_gradient;
             text.stroke = box_stroke;
+            fills::give_line_look(&mut text, &line);
             if leaning != 0.0 {
                 self.leaning.insert(self.objects.len(), leaning);
             }
@@ -2955,6 +2986,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             // Without words there is still the box.
             let mut object = base_object(&name, frame);
             (object.fill, object.gradient, object.stroke) = (box_fill, box_gradient, box_stroke);
+            fills::give_line_look(&mut object, &line);
             object.shadow = look.shadow_of_fill();
             (object.rotation, object.flip_h, object.flip_v) = (rotation, flip_h, flip_v);
             self.put_shadowed(object, look.still);
@@ -5083,6 +5115,89 @@ pub(crate) mod tests {
         assert!(smooth(&[(0, "FF0000"), (100_000, "0000FF")]));
         assert!(smooth(&[(0, "FF0000"), (50_000, "FFFFFF"), (100_000, "FF0000")]));
         assert!(!smooth(&[(0, "FF0000"), (50_000, "FFFFFF"), (100_000, "0000FF")]));
+    }
+
+    #[test]
+    fn a_line_round_a_shape_is_dashed_joined_and_coloured_as_the_file_says() {
+        let look =
+            |inside: &str| *filled_with(&format!("{RED_FILL}<a:ln w=\"76200\"{inside}</a:ln>")).line_look.unwrap();
+        let red = "<a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill>";
+        let dashed = look(&format!(
+            " cap=\"rnd\">{red}<a:prstDash val=\"sysDot\"/><a:miter lim=\"800000\"/><a:tailEnd type=\"triangle\"/>"
+        ));
+        assert_eq!(
+            (dashed.cap, dashed.join, &dashed.end),
+            (sp_model::LineCap::Round, sp_model::LineJoin::Miter, &None)
+        );
+        assert!(
+            (dashed.dashes[0] - 0.01).abs() < 1e-3 && (dashed.dashes[1] - 1.99).abs() < 1e-3,
+            "{:?}",
+            dashed.dashes
+        );
+        let runs = look(&format!(
+            ">{}",
+            format_args!("<a:gradFill>{}</a:gradFill>", stops_of(&[(0, "00FF00"), (100_000, "0000FF")]))
+        ));
+        assert_eq!(runs.gradient.unwrap().to, Rgba::rgb(0, 0, 255));
+        // A line as usual has none.
+        assert_eq!(filled_with(&format!("<a:ln w=\"76200\">{red}<a:round/></a:ln>")).line_look, None);
+    }
+
+    /// The colours of a gradient lie across the box a line is drawn over: from its left to its right,
+    /// whichever end the line starts at.
+    #[test]
+    fn a_line_has_the_part_of_its_gradient_it_runs_through() {
+        let run = |turns: &str, cy: i64, angle: usize, more: &str| {
+            let stops = stops_of(&[(0, "000000"), (100_000, "C8C8C8")]);
+            let place = xfrm(0, 1000000, 4000000, cy).replace("<a:xfrm>", &format!("<a:xfrm {turns}>"));
+            let line = format!(
+                "<p:cxnSp><p:nvCxnSpPr><p:cNvPr id=\"3\" name=\"L\"/></p:nvCxnSpPr><p:spPr>{place}<a:prstGeom prst=\"line\"/><a:ln w=\"25400\"><a:gradFill>{stops}<a:lin ang=\"{angle}\"/></a:gradFill>{more}</a:ln></p:spPr></p:cxnSp>"
+            );
+            let read = read(&one_slide(&line), "L.pptx", 300, &mut numbered_saver(), &on).unwrap();
+            let line = read.slides[0].objects.iter().find(|object| object.name == "L").unwrap().clone();
+            let (from, gradient) = match line.outline.as_ref().and_then(|outline| outline.look()) {
+                Some(look) => (line.stroke.unwrap().color, look.gradient.clone()),
+                None => (line.fill.unwrap(), line.gradient),
+            };
+            // Where the colour is darkest: at the line's start, or its end.
+            gradient.map(|gradient| (from.r, gradient.to.r, line.rotation.round()))
+        };
+        for more in ["", "<a:prstDash val=\"dash\"/>"] {
+            let (from, to, turn) = run("", 0, 0, more).unwrap();
+            assert!(from < 3 && to > 197 && turn == 0.0, "{from} {to} {turn}");
+            let (from, to, turn) = run("flipH=\"1\"", 0, 0, more).unwrap();
+            assert!(from < 3 && to > 197 && turn == 180.0, "mirrored: {from} {to} {turn}");
+            let (from, to, turn) = run("", 4000000, 5400000, more).unwrap();
+            assert!(from < 3 && to > 197 && turn == 45.0, "slanted: {from} {to} {turn}");
+        }
+        // Across a level line it is no wider than the line: with dashes, one colour.
+        assert_eq!(run("", 0, 5400000, "<a:prstDash val=\"dash\"/>"), None);
+    }
+
+    #[test]
+    fn a_groups_gradient_runs_over_all_of_the_group() {
+        let stops = stops_of(&[(0, "000000"), (50_000, "646464"), (100_000, "C8C8C8")]);
+        let fill = format!("<a:gradFill>{stops}<a:lin ang=\"0\"/></a:gradFill>");
+        let shape = |name: &str, x: i64| {
+            text_shape(
+                name,
+                "",
+                &format!("{}<a:prstGeom prst=\"rect\"/><a:grpFill/>", xfrm(x, 0, 1000000, 1000000)),
+                "<a:p/>",
+            )
+        };
+        let place = "<a:off x=\"0\" y=\"0\"/><a:ext cx=\"4000000\" cy=\"1000000\"/><a:chOff x=\"0\" y=\"0\"/><a:chExt cx=\"4000000\" cy=\"1000000\"/>";
+        let group = format!(
+            "<p:grpSp><p:nvGrpSpPr/><p:grpSpPr><a:xfrm>{place}</a:xfrm>{fill}</p:grpSpPr>{}{}</p:grpSp>",
+            shape("First", 0),
+            shape("Last", 3000000)
+        );
+        let read = read(&one_slide(&group), "G.pptx", 300, &mut numbered_saver(), &on).unwrap();
+        let ends = |name: &str| {
+            let object = read.slides[0].objects.iter().find(|object| object.name == name).unwrap();
+            (object.fill.unwrap().r, object.gradient.as_ref().unwrap().to.r)
+        };
+        assert_eq!((ends("First"), ends("Last")), ((0, 50), (150, 200)));
     }
 
     /// A part of a gradient that runs out from a place runs out from the same place on the slide.

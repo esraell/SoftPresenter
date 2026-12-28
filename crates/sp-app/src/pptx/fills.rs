@@ -122,3 +122,58 @@ fn seen_from(path: &GradientPath, whole: SlideRect, object: &Object, frame: Slid
     };
     GradientPath::new(path.form, own(start, false), own(end, circle))
 }
+
+/// From how wide a line's corners are seen to be sharp or round, in slide units: two points.
+const CORNERS_SEEN: f32 = 4.0;
+
+/// The corners a line (`a:ln`) says it has.
+fn join_of(line: Node) -> Option<sp_model::LineJoin> {
+    use sp_model::LineJoin::{Bevel, Miter, Round};
+    [("miter", Miter), ("bevel", Bevel), ("round", Round)]
+        .iter()
+        .find_map(|(name, join)| child(line, name).map(|_| *join))
+}
+
+/// Gives an object's line its look: beside its outline where it has one of its own.
+pub(super) fn give_line_look(object: &mut Object, look: &sp_model::LineLook) {
+    if object.stroke.is_none() {
+        return;
+    }
+    match object.outline.take() {
+        Some(outline) => object.outline = Some(outline.with_look(look.clone())),
+        // (Only an open line has ends.)
+        None => object.set_line_look(sp_model::LineLook { start: None, end: None, ..look.clone() }),
+    }
+}
+
+impl SlideCx<'_, '_> {
+    /// How the line of a shape is dashed, ended, joined and coloured along: as its own says, or its
+    /// placeholder's, and its corners as the theme's line has them when it doesn't say.
+    pub(super) fn line_look(&self, chain: &[Node], stroke: Option<&StrokeLook>) -> sp_model::LineLook {
+        let thin = stroke.map_or(1.0, |stroke| self.geometry.units(25_400.0) / stroke.width);
+        let line = chain.iter().find_map(|n| child(child(*n, "spPr")?, "ln"));
+        let mut look = line.map(|line| crate::pptx_outline::line_look(line, thin)).unwrap_or_default();
+        if let Some(Fill::Gradient(_, gradient)) = line.and_then(|line| read_fill(line, &self.colours())) {
+            look.gradient = Some(gradient);
+        }
+        if stroke.is_some_and(|stroke| stroke.width >= CORNERS_SEEN) {
+            let theirs = || {
+                let reference = child(child(*chain.first()?, "style")?, "lnRef")?;
+                self.theme_style("lnStyleLst", num(reference, "idx")?, join_of)
+            };
+            look.join = line.and_then(join_of).or_else(theirs).unwrap_or_default();
+        }
+        look
+    }
+
+    /// What the group a shape is in is filled with, as the shape has it: the part of a gradient over
+    /// all of the group that is behind the shape.
+    pub(super) fn part_of_groups(&self, fill: Fill, shape: &Object, frame: SlideRect) -> Fill {
+        match (&fill, &self.group_fill) {
+            (Fill::Gradient(from, gradient), Some((_, whole))) if whole.w > 0.0 && whole.h > 0.0 => {
+                part_of(*from, gradient, *whole, shape, frame)
+            }
+            _ => fill,
+        }
+    }
+}
