@@ -670,6 +670,35 @@ fn what_lies_on_a_plot_the_file_has_no_place_for_is_to_be_checked() {
     assert!(check(&plain, "", &shape(-0.3, 0.1, 0.302, 0.01, 0)).is_empty());
     assert_eq!(check(&plain, "", &shape(-0.1, 0.1, 0.004, 0.9, 90)), MAYBE);
 
+    // In a group that is turned or mirrored the plot goes with the chart. (The group is as wide as
+    // three charts, with this one at its left.)
+    let grouped = |attributes: &str, on_it: &str| {
+        let [x, y, w, h] = frame_of;
+        let place = format!("<a:off x=\"{x}\" y=\"{y}\"/><a:ext cx=\"{}\" cy=\"{h}\"/>", w * 3);
+        let inner = place.replace("a:off", "a:chOff").replace("a:ext", "a:chExt");
+        let group = format!(
+            "<p:grpSp><p:nvGrpSpPr><p:cNvPr id=\"8\" name=\"G\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>\
+             <p:grpSpPr><a:xfrm{attributes}>{place}{inner}</a:xfrm></p:grpSpPr>{}</p:grpSp>",
+            graphic("rId9")
+        );
+        let links = vec![("rId9", "chart", "../charts/chart1.xml")];
+        let shapes = slide("", "", &(group + on_it));
+        let deck = frame(&[(String::new(), shapes, links)], vec![part("ppt/charts/chart1.xml", &plain)]);
+        read(&deck, "Deck.pptx", 9, &mut numbered_saver(), &on)
+            .unwrap()
+            .check
+            .pop()
+            .map(|(_, why)| why)
+            .unwrap_or_default()
+    };
+    let at_the_right = shape(2.45, 0.4, 0.1, 0.1, 0);
+    assert_eq!(grouped("", &on_plot), MAYBE);
+    assert!(grouped("", &at_the_right).is_empty());
+    for turned in [" flipH=\"1\"", " rot=\"10800000\""] {
+        assert!(grouped(turned, &on_plot).is_empty(), "{turned}");
+        assert_eq!(grouped(turned, &at_the_right), MAYBE, "{turned}");
+    }
+
     // One of the chart's own drawing.
     let upon = |chart: &str, x: f64| {
         let chart = chart.replacen("</c:chartSpace>", "<c:userShapes r:id=\"rId1\"/></c:chartSpace>", 1);

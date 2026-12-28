@@ -3089,7 +3089,7 @@ impl SlideCx<'_, '_> {
         }
         // What is known of the objects drawn on it is known by their place, which moves.
         let before = self.objects.len();
-        self.own_plots.extend(own_plot.map(|plot| (before + of_chart, plot.rect())));
+        self.own_plots.extend(own_plot.map(|plot| (before + of_chart, base_object("Plot", plot.rect()))));
         self.as_behind.extend(as_behind.into_iter().map(|at| at + before));
         self.unbroken.extend(unbroken.into_iter().map(|(at, wide)| (at + before, wide)));
         self.steps.set(steps.get());
@@ -3110,10 +3110,10 @@ impl SlideCx<'_, '_> {
         /// Every object is held against the plots of so many charts; past that it isn't looked at.
         const MOST_PLOTS: usize = 64;
         let plots = std::mem::take(&mut self.own_plots);
-        let lies_on = |(before, plot): &(usize, SlideRect)| {
-            let plot = Area::of(*plot);
-            let after = self.objects.iter().skip(*before).filter_map(|object| Some((object.frame?, object.rotation)));
-            after.map(|(frame, turn)| Area::of(frame).turned(f64::from(turn))).any(|frame| frame.meets(plot))
+        let around = |object: &Object| Some(Area::of(object.frame?).turned(f64::from(object.rotation)));
+        let lies_on = |(before, plot): &(usize, Object)| {
+            let Some(plot) = around(plot) else { return false };
+            self.objects.iter().skip(*before).filter_map(around).any(|area| area.meets(plot))
         };
         if plots.len() > MOST_PLOTS || plots.iter().any(lies_on) {
             self.flag(t("notices.pptx.on_chart", "what lies on a chart may be a little beside its place"));

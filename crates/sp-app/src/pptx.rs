@@ -1549,8 +1549,8 @@ struct SlideCx<'a, 'p> {
     in_chart: bool,
     words_from: Option<Level>,
     /// The plots of the slide's charts that the file has no place for, and how many objects were
-    /// there before anything could lie on each.
-    own_plots: Vec<(usize, SlideRect)>,
+    /// there before anything could lie on each. Each as an object, to be turned with its group.
+    own_plots: Vec<(usize, Object)>,
     /// What the group being read is filled with, for the shapes that take it.
     group_fill: Option<Fill>,
     /// What fills the slide's background, for the shapes filled with the same (`useBgFill`).
@@ -2311,6 +2311,9 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                         for (at, object) in self.objects.iter_mut().enumerate().skip(from) {
                             let leaning = self.leaning.get(&at).copied().unwrap_or(0.0);
                             move_with_group(object, middle, turn, (flip_h, flip_v), leaning);
+                        }
+                        for (_, plot) in self.own_plots.iter_mut().filter(|(before, _)| *before > from) {
+                            move_with_group(plot, middle, turn, (flip_h, flip_v), 0.0);
                         }
                     }
                 }
