@@ -311,7 +311,7 @@ impl Object {
             }
             let mut stay = (usize::from(first)..=usize::from(last).min(was.len() - 1)).filter_map(place);
             let Some(from) = stay.next() else { return false };
-            let to = stay.last().unwrap_or(from);
+            let to = stay.next_back().unwrap_or(from);
             let number = |at: usize| u16::try_from(at).unwrap_or(u16::MAX);
             moment.part = MomentPart::Paragraphs(number(from), number(to));
             true
