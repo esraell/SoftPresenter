@@ -9,7 +9,7 @@
 mod numbers;
 mod outline;
 
-use numbers::{Asked, Calendar, Scale, shown};
+use numbers::{Asked, Calendar, Scale, in_percent, shown};
 use outline::{Path, Point, between, on_circle, slice, straight, through};
 
 use super::*;
@@ -1272,8 +1272,9 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         let code = first("numFmt").filter(|f| flag(*f, "sourceLinked") != Some(true));
         let code = code.and_then(|f| f.attribute("formatCode"));
         let source = series.codes.get(&at).copied().unwrap_or(series.code);
-        let number = shown(value, code.filter(|c| !c.contains('%') || share.is_nan()).unwrap_or(source), self.calendar);
-        let percent = shown(share, code.filter(|c| c.contains('%')).unwrap_or("0%"), self.calendar);
+        let of_number = code.filter(|c| share.is_nan() || !in_percent(c)).unwrap_or(source);
+        let number = shown(value, of_number, self.calendar);
+        let percent = shown(share, code.filter(|c| in_percent(c)).unwrap_or("0%"), self.calendar);
         let mut look = self.look(own, &self.look(Some(all), &self.base));
         let rich = own.and_then(|own| child(own, "tx")).filter(|tx| child(*tx, "rich").is_some());
         let stand = Stand { made: true, ..MIDDLE };
@@ -1318,6 +1319,9 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
                 (Said::Plain(words.join(between.filter(|b| b.len() <= 8).unwrap_or(", "))), stand)
             }
         };
+        if matches!(&said, Said::Plain(words) if words.trim().is_empty()) {
+            return;
+        }
         let (wide, high) = self.measured(&said, &look, self.space.w * 0.25);
         let (wide, high) = (wide * 1.1 + self.size(&look) * 0.5, high * 1.05);
         let gap = self.size(&look) * 0.2;
@@ -1585,8 +1589,11 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
             };
             let most = most.clamp(2.0, 10.0) as usize;
             let zero = on_it.iter().any(|group| matches!(group.kind, Kind::Bars | Kind::Area));
-            let scale =
-                if shares { Scale::shares(most, asked) } else { Scale::new(low, high, zero && !along, most, asked) };
+            let scale = if shares {
+                Scale::shares(low, high, most, asked)
+            } else {
+                Scale::new(low, high, zero && !along, most, asked)
+            };
             axes[at].along = Along::Numbers(scale);
             axes[at].labels = scale
                 .steps()

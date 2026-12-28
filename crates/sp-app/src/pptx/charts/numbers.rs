@@ -66,6 +66,8 @@ enum Piece {
     Words(String),
     /// The digits' pattern (`#,##0.00`).
     Digits(String),
+    /// A percent sign that counts in hundredths, not one that is only written.
+    Percent,
     /// A letter of a date, and how many of it.
     Date(char, usize),
     /// AM or PM.
@@ -105,7 +107,7 @@ fn pieces(section: &[char]) -> Option<Vec<Piece>> {
             '[' => {
                 let inside: String = section[at..].iter().take_while(|c| **c != ']').collect();
                 at += inside.chars().count() + 1;
-                if inside.starts_with(['=', '<', '>']) || inside.starts_with(['h', 'm', 's', 'H', 'M', 'S']) {
+                if inside.starts_with(['h', 'm', 's', 'H', 'M', 'S']) {
                     return None;
                 }
                 if let Some(money) = inside.strip_prefix('$') {
@@ -131,6 +133,7 @@ fn pieces(section: &[char]) -> Option<Vec<Piece>> {
                     _ => found.push(Piece::Date(c, 1)),
                 }
             }
+            '%' => found.push(Piece::Percent),
             '@' => return None,
             c if c.is_ascii_alphabetic() => return None,
             c => say(&mut found, c),
@@ -139,50 +142,115 @@ fn pieces(section: &[char]) -> Option<Vec<Piece>> {
     Some(found)
 }
 
-/// A number as its format code writes it; one it doesn't know comes as a plain number.
+/// Which numbers a section is for, where it says (`[>=1000]`): what it compares with, and how.
+type Condition = (String, f64);
+
+/// A section's condition, taken out of it. An error for one that is no condition.
+fn condition(section: &mut Vec<char>) -> Result<Option<Condition>, ()> {
+    let (mut quoted, mut at) = (false, 0);
+    while let Some(&c) = section.get(at) {
+        match c {
+            '"' => quoted = !quoted,
+            '\\' if !quoted => at += 1,
+            '[' if !quoted => {
+                let inside: String = section[at + 1..].iter().take_while(|c| **c != ']').collect();
+                let end = (at + 2 + inside.chars().count()).min(section.len());
+                if inside.starts_with(['=', '<', '>']) {
+                    let number = inside.trim_start_matches(['=', '<', '>']);
+                    let how = inside[..inside.len() - number.len()].to_owned();
+                    let known = matches!(how.as_str(), "=" | "<" | ">" | "<=" | ">=" | "<>");
+                    let number = number.trim().parse::<f64>().ok().filter(|v| known && v.is_finite()).ok_or(())?;
+                    section.drain(at..end);
+                    return Ok(Some((how, number)));
+                }
+                at = end;
+                continue;
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+    Ok(None)
+}
+
+/// The section for a number, and whether that leaves it to us to write a minus.
+fn section_for(value: f64, code: &str) -> Option<(Vec<char>, bool)> {
+    let mut sections = sections(code);
+    // (A fourth is for words.)
+    sections.truncate(3);
+    let conditions = sections.iter_mut().map(condition).collect::<Result<Vec<_>, ()>>().ok()?;
+    let (at, sign) = if conditions.iter().any(Option::is_some) {
+        let last = sections.len() - 1;
+        let is_for = |at: usize| match &conditions[at] {
+            Some((how, than)) => match how.as_str() {
+                "=" => value == *than,
+                "<>" => value != *than,
+                "<" => value < *than,
+                "<=" => value <= *than,
+                ">" => value > *than,
+                _ => value >= *than,
+            },
+            None if at == last => true,
+            None if at == 0 => value > 0.0,
+            None => value < 0.0,
+        };
+        let at = (0..=last).find(|at| is_for(*at))?;
+        // One that is for all numbers below zero says so itself.
+        let only_below = match &conditions[at] {
+            Some((how, than)) => how == "<" && *than == 0.0,
+            None => at != last,
+        };
+        (at, value < 0.0 && !only_below)
+    } else {
+        match sections.len() {
+            0 | 1 => (0, value < 0.0),
+            2 => (usize::from(value < 0.0), false),
+            _ if value < 0.0 => (1, false),
+            _ if value == 0.0 => (2, false),
+            _ => (0, false),
+        }
+    };
+    Some((sections.swap_remove(at), sign))
+}
+
+/// Whether a format code writes numbers in hundredths.
+pub fn in_percent(code: &str) -> bool {
+    let section = if code.len() > LONGEST_CODE { None } else { section_for(1.0, code) };
+    section.and_then(|(section, _)| pieces(&section)).is_some_and(|pieces| pieces.contains(&Piece::Percent))
+}
+
+/// A number as its format code writes it, which may be nothing at all; one it doesn't know comes as
+/// a plain number.
 pub fn shown(value: f64, code: &str, calendar: Calendar) -> String {
     if !value.is_finite() {
         return String::new();
     }
-    if code.len() > LONGEST_CODE {
+    if code.len() > LONGEST_CODE || code.trim().is_empty() {
         return plain(value);
     }
-    let sections = sections(code);
-    let (at, sign) = match sections.len() {
-        0 | 1 => (0, value < 0.0),
-        2 if value < 0.0 => (1, false),
-        2 => (0, false),
-        _ if value < 0.0 => (1, false),
-        _ if value == 0.0 => (2, false),
-        _ => (0, false),
-    };
-    let Some(pieces) = pieces(&sections[at]).filter(|pieces| !pieces.is_empty()) else { return plain(value) };
+    let Some((section, sign)) = section_for(value, code) else { return plain(value) };
+    let Some(pieces) = pieces(&section) else { return plain(value) };
     let dated = pieces.iter().any(|piece| matches!(piece, Piece::Date(..)));
-    let numbers = pieces.iter().filter(|piece| matches!(piece, Piece::Digits(_) | Piece::General)).count();
     // (In a date a point or a comma is itself.)
-    let written = if dated { date(value, &pieces, calendar) } else { number(value.abs(), &pieces, numbers) };
-    match written {
-        Some(words) if !words.trim().is_empty() => {
-            let words = words.trim();
-            // What rounds to nothing isn't below it.
-            let below = sign && !dated && words.chars().any(|c| matches!(c, '1'..='9'));
-            if below { format!("-{words}") } else { words.to_owned() }
-        }
-        _ => plain(value),
-    }
+    let written = if dated { date(value, &pieces, calendar) } else { number(value.abs(), &pieces) };
+    let Some(words) = written else { return plain(value) };
+    let words = words.trim();
+    // What rounds to nothing isn't below it.
+    let below = sign && !dated && !words.starts_with(['-', '(']) && words.chars().any(|c| matches!(c, '1'..='9'));
+    if below { format!("-{words}") } else { words.to_owned() }
 }
 
-fn number(value: f64, pieces: &[Piece], numbers: usize) -> Option<String> {
-    if numbers != 1 {
+fn number(value: f64, pieces: &[Piece]) -> Option<String> {
+    if pieces.iter().filter(|piece| matches!(piece, Piece::Digits(_) | Piece::General)).count() > 1 {
         return None;
     }
-    let hundredths: i32 =
-        pieces.iter().map(|p| if let Piece::Words(w) = p { w.matches('%').count() as i32 } else { 0 }).sum();
-    let mut value = value * 100_f64.powi(hundredths.min(3));
+    let hundredths = pieces.iter().filter(|piece| **piece == Piece::Percent).count();
+    let mut value = value * 100_f64.powi(hundredths.min(3) as i32);
     let mut out = String::new();
     for piece in pieces {
         match piece {
             Piece::Words(words) => out.push_str(words),
+            Piece::Percent => out.push('%'),
             Piece::General => out.push_str(&plain(value)),
             Piece::Digits(pattern) => {
                 // Commas at the end show thousands, or millions.
@@ -300,7 +368,7 @@ fn date(value: f64, pieces: &[Piece], calendar: Calendar) -> Option<String> {
                 });
                 last = *letter;
             }
-            Piece::Digits(_) | Piece::General => return None,
+            Piece::Digits(_) | Piece::General | Piece::Percent => return None,
         }
     }
     Some(out)
@@ -333,7 +401,8 @@ impl Scale {
         if let Some(base) = asked.log.filter(|base| (2.0..=1000.0).contains(base) && high > 0.0) {
             let power = |v: f64| (v.ln() / base.ln() * 1e9).round() / 1e9;
             let low = if low > 0.0 { low } else { high.min(1.0) };
-            let min = asked.min.filter(|v| *v > 0.0).unwrap_or_else(|| base.powf(power(low).floor()));
+            // (From one, or from less when there is less: a bar at the axis' start would not be seen.)
+            let min = asked.min.filter(|v| *v > 0.0).unwrap_or_else(|| base.powf(power(low).floor().min(0.0)));
             let max = asked.max.filter(|v| *v > min).unwrap_or_else(|| base.powf(power(high).ceil()));
             let max = if max > min { max } else { min * base };
             if max.is_finite() && min > 0.0 {
@@ -368,9 +437,11 @@ impl Scale {
             let max = if asked.max == Some(high) { high } else { min + ((high - min) / step - 1e-9).ceil() * step };
             (min, max, (max - min) / step)
         };
+        // (A step far larger than the axis can put its two ends the wrong way round.)
+        let whole = Scale { min: low, max: high, step: high - low, log: None };
         let made = |step: f64| {
             let (min, max, _) = fits(step);
-            Scale { min, max, step, log: None }
+            if min < max { Scale { min, max, step, log: None } } else { whole }
         };
         if let Some(step) = asked.step.filter(|step| *step > 0.0 && fits(*step).2 <= MOST_STEPS as f64) {
             return made(step);
@@ -384,25 +455,36 @@ impl Scale {
             }
             size *= 10.0;
         }
-        Scale { min: low, max: high, step: high - low, log: None }
+        whole
     }
 
-    /// From nothing to all, for shares of a whole.
-    pub fn shares(most: usize, asked: Asked) -> Scale {
-        let step = if most >= 10 {
-            0.1
-        } else if most >= 5 {
-            0.2
-        } else {
-            0.5
-        };
-        let made = Scale::new(0.0, 1.0, true, most, Asked { log: None, ..asked });
-        Scale {
-            min: asked.min.map_or(0.0, |_| made.min),
-            max: asked.max.map_or(1.0, |_| made.max),
-            step: asked.step.map_or(step, |_| made.step),
-            log: None,
-        }
+    /// For shares of a whole, which run from `low` to `high`: from nothing to all, and below nothing
+    /// only when some of them do.
+    pub fn shares(low: f64, high: f64, most: usize, asked: Asked) -> Scale {
+        let asked = Asked { log: None, ..asked };
+        let (low, high) = if low <= high { (low.clamp(-1.0, 0.0), high.clamp(0.0, 1.0)) } else { (0.0, 1.0) };
+        let usual = [asked.min, asked.max].iter().flatten().all(|end| (-1.0..=1.0).contains(end));
+        let step = asked.step.or_else(|| {
+            if !usual {
+                return None;
+            }
+            let step = if most >= 10 {
+                0.1
+            } else if most >= 5 {
+                0.2
+            } else {
+                0.5
+            };
+            // From end to end twice as many would be too many.
+            Some(if low < 0.0 && high > 0.0 { if step == 0.1 { 0.2 } else { 0.5 } } else { step })
+        });
+        let made = Scale::new(low, high, true, most, Asked { step, ..asked });
+        // Nothing is more than all.
+        let min = if asked.min.is_none() { made.min.max(-1.0) } else { made.min };
+        let max = if asked.max.is_none() { made.max.min(1.0) } else { made.max };
+        // (All of a positive whole is always shown.)
+        let max = if asked.max.is_none() && low >= 0.0 && min < 1.0 { 1.0 } else { max };
+        if min < max { Scale { min, max, ..made } } else { made }
     }
 
     /// The numbers written along the axis.
@@ -462,7 +544,8 @@ mod tests {
             (-0.001, "0.0", "0.0"),
             (7.0, "00", "07"),
             // Stranger ones: a plain number.
-            (56.25, "[=0]0;[<0.05]\"n.\";0", "56.25"),
+            (56.25, "[=0]0;[<0.05]\"n.\";0", "56"),
+            (0.01, "[=0]0;[<0.05]\"n.\";0", "n."),
             (12.5, "0.00E+00", "12.5"),
             (0.5, "# ?/?", "0.5"),
         ] {
@@ -470,6 +553,49 @@ mod tests {
         }
         assert_eq!(shown(f64::NAN, "0", ENGLISH), "");
         assert_eq!(shown(1.0, &"0".repeat(10_000), ENGLISH), "1");
+    }
+
+    #[test]
+    fn a_percent_sign_that_is_only_written_leaves_the_number_as_it_is() {
+        for (value, code, wanted) in
+            [(45.0, "0\"%\"", "45%"), (45.0, "0\\%", "45%"), (0.45, "0%", "45%"), (0.45, "0.0 %", "45.0 %")]
+        {
+            assert_eq!(shown(value, code, ENGLISH), wanted, "{value} as {code}");
+        }
+        assert!(in_percent("0.0%") && !in_percent("0\"%\"") && !in_percent("0\\%") && !in_percent("0"));
+    }
+
+    #[test]
+    fn a_minus_is_kept_where_a_section_is_for_other_numbers_too() {
+        for (value, code, wanted) in [
+            (-500.0, "[>=1000]#,##0,\"K\";0", "-500"),
+            (2_000.0, "[>=1000]#,##0,\"K\";0", "2K"),
+            (20.0, "[>=1000]#,##0,\"K\";0", "20"),
+            (-2_000.0, "[<=-1000]0,\"K\";0", "-2K"),
+            (-2_000.0, "[<=-1000]-0;0", "-2000"),
+            (-5.0, "[<100]0;0.0", "-5"),
+            (-5.0, "[<0](0);0", "(5)"),
+            (-5.0, "[>oops]0;0", "-5"),
+            (-5.0, "[Red][<100]0.0;0", "-5.0"),
+        ] {
+            assert_eq!(shown(value, code, ENGLISH), wanted, "{value} as {code}");
+        }
+    }
+
+    #[test]
+    fn a_section_with_nothing_in_it_writes_nothing() {
+        for (value, code, wanted) in [
+            (5.0, ";;;", ""),
+            (-5.0, "0;;0", ""),
+            (0.0, "0;-0;", ""),
+            (0.0, "0;-0;;@", ""),
+            (7.0, "0;-0;", "7"),
+            (0.0, "#", ""),
+            (0.0, "0;-0;\"none\"", "none"),
+            (5.0, "", "5"),
+        ] {
+            assert_eq!(shown(value, code, ENGLISH), wanted, "{value} as {code}");
+        }
     }
 
     #[test]
@@ -523,6 +649,36 @@ mod tests {
         let log = Scale::new(3.0, 4_000.0, true, 10, Asked { log: Some(10.0), ..Asked::default() });
         assert_eq!(log.steps(), [1.0, 10.0, 100.0, 1000.0, 10_000.0]);
         assert!((log.at(100.0) - 0.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn shares_run_below_nothing_only_when_some_do() {
+        let of = |low, high, most| {
+            let scale = Scale::shares(low, high, most, Asked::default());
+            (scale.min, scale.max)
+        };
+        assert_eq!((of(0.0, 1.0, 10), of(0.0, 0.4, 4)), ((0.0, 1.0), (0.0, 1.0)));
+        let (min, max) = of(-0.3, 0.7, 10);
+        assert!(min <= -0.3 && (-1.0..=-0.3).contains(&min) && (0.7..=1.0).contains(&max), "{min} {max}");
+        assert_eq!(of(-1.0, 0.0, 10), (-1.0, 0.0));
+        assert_eq!(of(-1.0, 1.0, 3), (-1.0, 1.0));
+    }
+
+    #[test]
+    fn whatever_is_asked_an_axis_starts_before_it_ends() {
+        let ends = [None, Some(-5.0), Some(1.02), Some(0.0), Some(1e12), Some(-1e90), Some(5.0)];
+        for min in ends {
+            for max in ends {
+                for step in [None, Some(1e12), Some(1e-12), Some(3.0)] {
+                    for (low, high) in [(-10.0, -6.0), (0.0, 1.0), (-0.5, 0.5), (3.0, 9.0), (1.0, 0.0)] {
+                        let asked = Asked { min, max, step, log: None };
+                        for scale in [Scale::new(low, high, true, 10, asked), Scale::shares(low, high, 10, asked)] {
+                            assert!(scale.min < scale.max && scale.step > 0.0, "{asked:?} {low} {high}: {scale:?}");
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

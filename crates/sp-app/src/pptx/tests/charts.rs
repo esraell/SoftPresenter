@@ -544,6 +544,56 @@ fn shapes_drawn_on_a_chart_in_a_mirrored_group_look_as_they_do_beside_one() {
     assert!(get(&on_chart, "Behind").gradient.is_some());
 }
 
+// ---- a value is never shown as another ------------------------------------------------------
+
+fn has(slide: &Slide, words: &str) -> bool {
+    words_on(slide).contains(&words)
+}
+
+fn columns(all: &str, category: &str, value: &str) -> (Slide, Vec<String>) {
+    drawn(&space("", &(bars("clustered", all) + category + value), LEGEND))
+}
+
+#[test]
+fn shares_of_a_whole_below_zero_hang_under_it() {
+    let names = ["a", "b"];
+    let two = series(0, "In", &names, &["70", "50"], "") + &series(1, "Out", &names, &["-30", "50"], "");
+    let (slide, _) = drawn(&space("", &(bars("percentStacked", &two) + CATEGORY_AXIS + VALUE_AXIS), ""));
+    let at = |name: &str| named(&slide, name).first().expect("a bar").1;
+    let (over, under, whole) = (at("Chart, In, a"), at("Chart, Out, a"), at("Chart, In, b").h + at("Chart, Out, b").h);
+    assert!(close(under.y, over.y + over.h) && close(over.h, whole * 0.7) && close(under.h, whole * 0.3));
+    assert!(words_on(&slide).iter().any(|word| word.starts_with('-') && word.ends_with('%')), "{:?}", words_on(&slide));
+}
+
+#[test]
+fn ends_and_steps_that_make_no_sense_leave_a_chart_or_a_mark() {
+    let one = series(0, "Us", &["a", "b"], &["-10", "-6"], "");
+    let end = |scaling: &str, more: &str| {
+        VALUE_AXIS
+            .replace("<c:delete", &format!("<c:scaling>{scaling}</c:scaling><c:delete"))
+            .replace("</c:valAx>", &format!("{more}</c:valAx>"))
+    };
+    columns(&one, CATEGORY_AXIS, &end("<c:max val=\"-5\"/>", "<c:majorUnit val=\"1000000000000\"/>"));
+    let two = series(0, "Us", &["a"], &["1"], "") + &series(1, "Them", &["a"], &["1"], "");
+    let shares = bars("percentStacked", &two) + CATEGORY_AXIS + &end("<c:min val=\"1.02\"/>", "");
+    drawn(&space("", &shares, ""));
+}
+
+#[test]
+fn an_axis_in_powers_of_ten_has_equal_steps_between_them() {
+    let one = series(0, "Us", &["a", "b", "c"], &["10", "100", "1000"], "");
+    let axis = VALUE_AXIS.replace("<c:delete", "<c:scaling><c:logBase val=\"10\"/></c:scaling><c:delete");
+    let (slide, check) = columns(&one, CATEGORY_AXIS, &axis);
+    assert!(check.is_empty(), "{check:?}");
+    let all = named(&slide, "Chart, Us, ");
+    assert!(close(all[1].1.h - all[0].1.h, all[2].1.h - all[1].1.h) && all[1].1.h > all[0].1.h + 5.0, "{all:?}");
+    assert!(
+        has(&slide, "1") && has(&slide, "10") && has(&slide, "100") && !has(&slide, "200"),
+        "{:?}",
+        words_on(&slide)
+    );
+}
+
 // ---- files made to do harm ---------------------------------------------------------------
 
 #[test]
