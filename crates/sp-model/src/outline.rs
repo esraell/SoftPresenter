@@ -563,7 +563,7 @@ mod tests {
     fn how_lines_are_drawn_is_kept_when_it_is_sound() {
         let line = || Outline::new(vec![path(&[Move([0.0, 0.0]), Line([1.0, 1.0])])]).unwrap();
         let arrow = LineEnd { form: LineEndForm::Triangle, width: 3.0, length: 5.0 };
-        let look = LineLook { dashes: vec![4.0, 3.0], start: None, end: Some(arrow) };
+        let look = LineLook { dashes: vec![4.0, 3.0], start: None, end: Some(arrow), ..LineLook::default() };
         let with = line().with_look(look.clone());
         assert_eq!((with.look(), with == line()), (Some(&look), false));
         let saved = serde_json::to_value(&with).unwrap();
@@ -587,14 +587,15 @@ mod tests {
                 dashes,
                 start: Some(arrow),
                 end: Some(LineEnd { width: f32::NAN, ..arrow }),
+                ..LineLook::default()
             });
-            assert_eq!(kept.look(), Some(&LineLook { dashes: Vec::new(), start: Some(arrow), end: None }));
+            assert_eq!(kept.look(), Some(&LineLook { start: Some(arrow), ..LineLook::default() }));
         }
         let odd = r#"{"paths":[{"path":"M0 0L1 1"}],"look":{"dashes":"many","start":{"form":"feather","width":1,"length":1},
-            "end":{"form":"triangle","width":3,"length":5},"glow":1}}"#;
+            "end":{"form":"triangle","width":3,"length":5},"cap":"wavy","join":"miter","gradient":7,"glow":1}}"#;
         assert_eq!(
             read(odd).outline.unwrap().look(),
-            Some(&LineLook { dashes: Vec::new(), start: None, end: Some(arrow) })
+            Some(&LineLook { end: Some(arrow), join: LineJoin::Miter, ..LineLook::default() })
         );
     }
 

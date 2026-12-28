@@ -1040,7 +1040,7 @@ fn looks() -> Vec<Case> {
         Case::new("C10a", "half see-through picture", &[], picture(24, "rId2", "<a:alphaModFix amt=\"50000\"/>", &form("rect")), Came::In)
             .links(green)
             .look(|seen| wrong_unless(seen.pictures().iter().any(|(o, _)| (o.opacity - 0.5).abs() < 0.01), "the picture isn't half see-through")),
-        Case::new("C10b", "picture made grey", &[], picture(24, "rId2", "<a:grayscl/>", &form("rect")), Came::Wrong)
+        Case::new("C10b", "picture made grey", &[], picture(24, "rId2", "<a:grayscl/>", &form("rect")), Came::In)
             .links(green)
             .look(|seen| wrong_unless(seen.pictures().iter().any(|(_, [r, g, b])| r == g && g == b), "the picture keeps its colours")),
         Case::new("C10c", "picture cut to a circle", &[], picture(24, "rId2", "", &form("ellipse")), Came::In)
@@ -1065,9 +1065,12 @@ fn looks() -> Vec<Case> {
             "pattern fill",
             &[],
             shape_with("<a:pattFill prst=\"dkUpDiag\"><a:fgClr><a:srgbClr val=\"CC2222\"/></a:fgClr><a:bgClr><a:srgbClr val=\"FFFFFF\"/></a:bgClr></a:pattFill>"),
-            Came::Wrong,
+            Came::In,
         )
-        .look(|seen| wrong_unless(named(seen, "Look").is_some_and(|o| o.fill != Some(red())), "one colour all over")),
+        .look(|seen| {
+            let drawn = |o: &Object| o.fill.is_none() && matches!(o.kind, ObjectKind::Image { .. });
+            wrong_unless(named(seen, "Look").is_some_and(drawn), "one colour all over")
+        }),
         Case::new("C13", "a font this computer doesn't have", &["StrangeFont"], run("", "<a:latin typeface=\"No Such Font\"/>", "StrangeFont"), Came::In)
             .look(|seen| wrong_unless(seen.style("StrangeFont").and_then(|s| s.font_family.as_deref()) == Some("No Such Font"), "the font's name is gone")),
         Case::new("C14", "words that are a link", &["LinkedWords"], run("", "<a:hlinkClick r:id=\"rId2\"/>", "LinkedWords"), Came::In)

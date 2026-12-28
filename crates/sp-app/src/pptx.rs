@@ -43,6 +43,7 @@ use sp_model::{
 mod diagrams;
 mod fills;
 mod lines;
+mod picture_colours;
 mod table_styles;
 mod tables;
 mod word_looks;
@@ -679,6 +680,8 @@ struct Shown {
     opacity: f32,
     /// How it is repeated over the box, if it is.
     repeated: Option<Repeated>,
+    /// What is done to its colours.
+    colours: picture_colours::Changes,
 }
 
 /// How a picture is repeated over a box (`a:tile`).
@@ -847,15 +850,16 @@ fn widen(object: &mut Object, wide: f32) {
 }
 
 /// All of a picture, as it is.
-const WHOLE: Shown = Shown { crop: None, opacity: 1.0, repeated: None };
+const WHOLE: Shown = Shown { crop: None, opacity: 1.0, repeated: None, colours: [None; 5] };
 
 /// How a `blipFill` shows its picture.
-fn shown(fill: Node) -> Shown {
+fn shown(fill: Node, colours: &Colours) -> Shown {
     let faint = child(fill, "blip").and_then(|blip| child(blip, "alphaModFix")).and_then(|a| num(a, "amt"));
     Shown {
         crop: crop_of(fill),
         opacity: faint.map_or(1.0, |amount| (amount / 100_000.0).clamp(0.0, 1.0) as f32),
         repeated: child(fill, "tile").map(repeated),
+        colours: picture_colours::changes(child(fill, "blip"), colours),
     }
 }
 
@@ -888,7 +892,7 @@ fn read_fill_element(element: Node, colours: &Colours) -> Option<Fill> {
             // (Kept for each shape of a group it fills, so one longer than any real one is none.)
             let id = child(element, "blip").and_then(|b| r_attr(b, "embed")).filter(|id| id.len() <= LONGEST_ID);
             let id = id.unwrap_or("");
-            Some(Fill::Picture(id.to_owned(), shown(element)))
+            Some(Fill::Picture(id.to_owned(), shown(element, colours)))
         }
         _ => None,
     }
@@ -1553,8 +1557,8 @@ fn cut_to(preset: &str, corner: Option<f32>, frame: SlideRect) -> Option<ImageMa
 type Kept = (String, u64);
 /// What was kept of one picture, by the part of it shown (`None` when it can't be kept).
 /// What sets a repeated picture apart: its part, the piece of it, the box and how it is repeated.
-type RepeatedKey = (String, [u32; 4], [u32; 2], [[u64; 2]; 3], [bool; 2]);
-type Crops = HashMap<Option<[u32; 4]>, Option<Kept>>;
+type RepeatedKey = (String, [u32; 4], [u32; 2], [[u64; 2]; 3], [bool; 2], picture_colours::Changes);
+type Crops = HashMap<(Option<[u32; 4]>, picture_colours::Changes), Option<Kept>>;
 
 type Save<'a> = dyn FnMut(&[u8], &str, Option<[f32; 4]>) -> Result<Kept, String> + 'a;
 
@@ -2020,14 +2024,15 @@ impl<'a, 'p> SlideCx<'a, 'p> {
     }
 
     /// Keeps a picture from the package, once however many slides show it.
-    fn picture(&mut self, path: &str, crop: Option<[f32; 4]>) -> Option<Kept> {
+    fn picture(&mut self, path: &str, crop: Option<[f32; 4]>, changes: &picture_colours::Changes) -> Option<Kept> {
         let bytes = self.reader.package.media.get(path)?;
-        let part = crop.map(|crop| crop.map(f32::to_bits));
+        let part = (crop.map(|crop| crop.map(f32::to_bits)), *changes);
+        let changed = changes[0].is_some();
         if let Some(found) = self.reader.pictures.borrow().get(path).and_then(|kept| kept.get(&part)) {
             return found.clone();
         }
         let counts = self.reader.counts;
-        if crop.is_some() {
+        if crop.is_some() || changed {
             // (One too large isn't unpacked.)
             let bounds = Bounds { pixels: crate::deck::MOST_PIXELS, ..Bounds::default() };
             let pixels = stored_size(std::io::Cursor::new(bytes), &bounds).map_or(0, |(w, h)| w as usize * h as usize);
@@ -2037,11 +2042,13 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         }
         let saved = if bytes.is_empty() {
             None
+        } else if changed {
+            picture_colours::changed(bytes, changes).and_then(|(file, ending)| (self.save)(&file, ending, crop).ok())
         } else {
             let ending = path.rsplit('.').next().unwrap_or("png").to_ascii_lowercase();
             (self.save)(bytes, &ending, crop).ok()
         };
-        if let (Some(_), Some((_, size))) = (crop, &saved) {
+        if let (true, Some((_, size))) = (crop.is_some() || changed, &saved) {
             counts.add(|now| &mut now.cut_size, *size as usize);
         }
         self.reader.pictures.borrow_mut().entry(path.to_owned()).or_default().insert(part, saved.clone());
@@ -2049,11 +2056,16 @@ impl<'a, 'p> SlideCx<'a, 'p> {
     }
 
     fn picture_object(&mut self, name: &str, frame: SlideRect, path: &str, shown: Shown) -> Option<Object> {
-        let over = shown.repeated.and_then(|how| self.repeated_picture(path, shown.crop, how, frame));
+        let over = shown.repeated.and_then(|how| self.repeated_picture(path, shown.crop, how, frame, &shown.colours));
         if shown.repeated.is_some() && over.is_none() {
             self.flag(t("notices.pptx.picture_stretched", "a repeated picture came in stretched"));
         }
-        let (file, _) = over.or_else(|| self.picture(path, shown.crop))?;
+        let (file, _) = over.or_else(|| self.picture(path, shown.crop, &shown.colours)).or_else(|| {
+            // (With its own colours where they can't be changed.)
+            let plain = shown.colours[0].is_some().then(|| self.picture(path, shown.crop, &WHOLE.colours)).flatten()?;
+            self.flag_colours();
+            Some(plain)
+        })?;
         let mut object = base_object(name, frame);
         object.kind = ObjectKind::image(file, None, ImageFit::Stretch);
         object.opacity = shown.opacity;
@@ -2067,6 +2079,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         crop: Option<[f32; 4]>,
         how: Repeated,
         frame: SlideRect,
+        changes: &picture_colours::Changes,
     ) -> Option<Kept> {
         let bytes = self.reader.package.media.get(path)?;
         if !(1.0..=WIDEST_REPEATED).contains(&frame.w) || !(1.0..=WIDEST_REPEATED).contains(&frame.h) {
@@ -2082,7 +2095,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         let corner: [f64; 2] =
             std::array::from_fn(|side| f64::from(corner[side]) + how.from[side] * self.geometry.scale);
         let how_bits = [how.scale, corner, how.corner].map(|pair| pair.map(f64::to_bits));
-        let key = (path.to_owned(), part, size, how_bits, how.mirrored);
+        let key = (path.to_owned(), part, size, how_bits, how.mirrored, *changes);
         if let Some(found) = self.reader.repeated.borrow().get(&key) {
             return found.clone();
         }
@@ -2102,7 +2115,8 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                 (first, (((1.0 - to) * dots as f32).round() as u32).clamp(first + 1, dots) - first)
             };
             let ((x, w), (y, h)) = (part(left, right, wide), part(top, bottom, high));
-            let picture = if crop.is_some() { picture.crop_imm(x, y, w, h) } else { picture }.into_rgba8();
+            let mut picture = if crop.is_some() { picture.crop_imm(x, y, w, h) } else { picture }.into_rgba8();
+            picture_colours::change_all(&mut picture, changes);
             let (own, inch) = (picture.dimensions(), dots_an_inch(bytes));
             let long = |dots: u32, inch: f64, share: f64| {
                 (f64::from(dots) / inch * 914_400.0 * share * self.geometry.scale).max(1.0)
@@ -2153,6 +2167,14 @@ impl<'a, 'p> SlideCx<'a, 'p> {
     fn add_background(&mut self, sources: &[(Option<Node>, &Rels)]) {
         for (bg, rels) in sources {
             let Some(bg) = *bg else { continue };
+            let pattern = child(bg, "bgPr").and_then(|own| picture_colours::pattern(own, &self.colours()));
+            if let Some(pattern) = pattern
+                && let Some(object) = self.pattern_object("Background", sp_model::WHOLE_SLIDE, pattern)
+            {
+                self.behind = Some(Fill::Solid(pattern.1));
+                self.put(object);
+                return;
+            }
             let fill = if let Some(properties) = child(bg, "bgPr") {
                 let mut fill = read_fill(properties, &self.colours());
                 fill.iter_mut().for_each(|fill| fills::turn_to_box(fill, properties, sp_model::WHOLE_SLIDE));
@@ -2327,7 +2349,11 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                 let around = self.group_fill.clone();
                 let boxed = properties.and_then(|p| child(p, "xfrm")).and_then(box_of).unwrap_or_default();
                 let area = self.geometry.rect(place.apply(boxed));
-                self.group_fill = own_fill.map(|fill| (fill, area)).or_else(|| around.clone());
+                let own_fill = own_fill.map(|mut fill| {
+                    properties.iter().for_each(|own| fills::turn_to_box(&mut fill, *own, area));
+                    (fill, area)
+                });
+                self.group_fill = own_fill.or_else(|| around.clone());
                 let from = self.objects.len();
                 self.shapes(shape, parts, inner, is_slide, depth + 1);
                 self.group_fill = around;
@@ -2554,7 +2580,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             .and_then(|b| r_attr(b, "embed"))
             .and_then(|id| parts.rels.get(id))
             .map(|(_, p)| p.clone());
-        let how = fill.map_or(WHOLE, shown);
+        let how = fill.map_or(WHOLE, |fill| shown(fill, &self.colours()));
         if shape.descendants().any(|n| matches!(n.tag_name().name(), "videoFile" | "audioFile" | "wavAudioFile")) {
             self.flag(t("notices.pptx.media_left_out", "embedded sound or video didn't come in"));
         }
@@ -2565,7 +2591,8 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             return;
         }
         let name = name_of(shape);
-        let solid = path.as_ref().and_then(|p| self.reader.package.media.get(p)).is_some_and(|b| has_no_clear_dots(b));
+        let solid = path.as_ref().and_then(|p| self.reader.package.media.get(p)).is_some_and(|b| has_no_clear_dots(b))
+            && !picture_colours::clears(&how.colours);
         let Some(mut object) = path.and_then(|p| self.picture_object(&name, rect, &p, how)) else {
             self.flag(t("notices.pptx.picture_unread", "a picture couldn't be read"));
             return;
@@ -2589,8 +2616,12 @@ impl<'a, 'p> SlideCx<'a, 'p> {
 
     fn flag_coloured_over(&mut self, chain: &[Node]) {
         if is_coloured_over(chain) {
-            self.flag(t("notices.pptx.picture_colours", "the colours over a picture didn't come in"));
+            self.flag_colours();
         }
+    }
+
+    fn flag_colours(&mut self) {
+        self.flag(t("notices.pptx.picture_colours", "the colours over a picture didn't come in"));
     }
 
     /// Cuts a picture to a form, for a box of this size in the file's own units: to one of the masks
@@ -2815,7 +2846,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             (own.rotation, own.flip_h, own.flip_v) = (rotation, flip_h, flip_v);
             look.fill = Some(self.part_of_groups(fill, &own, frame));
         }
-        let line = self.line_look(&chain, look.stroke.as_ref());
+        let edge = self.line_look(&chain, look.stroke.as_ref());
         let first = self.objects.len();
         let name = name_of(shape);
         let split = |look: &Look| match &look.fill {
@@ -2826,7 +2857,16 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         let visible = split(&look).0.is_some() || look.stroke.is_some();
         let (mut box_fill, mut box_gradient, mut box_stroke) = (None, None, None);
         let mut filled = false;
-        if let Some(Fill::Picture(id, shown)) = &look.fill {
+        // A fill of small dots, unless the shape has it from its group or the theme.
+        let pattern =
+            filled_by.and_then(|own| picture_colours::pattern(own, &self.colours())).filter(|_| look.fill.is_some());
+        let patterned = pattern.and_then(|pattern| {
+            let solid = pattern.1.a == 255 && pattern.2.a == 255;
+            self.pattern_object(&name, frame, pattern).map(|object| (Some(object), solid))
+        });
+        let picture = if patterned.is_some() {
+            patterned
+        } else if let Some(Fill::Picture(id, shown)) = &look.fill {
             // A shape filled with a picture: the picture, in the shape's box.
             let own =
                 child(shape, "spPr").is_some_and(|p| child(p, "blipFill").or_else(|| child(p, "grpFill")).is_some());
@@ -2840,15 +2880,21 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                 })
                 .filter(|_| !own);
             let path = from.map_or(parts.rels, |base| &base.rels).get(id);
-            let solid = path.and_then(|(_, p)| self.reader.package.media.get(p)).is_some_and(|b| has_no_clear_dots(b));
-            match path.and_then(|(_, path)| self.picture_object(&name, frame, path, *shown)) {
+            let solid = path.and_then(|(_, p)| self.reader.package.media.get(p)).is_some_and(|b| has_no_clear_dots(b))
+                && !picture_colours::clears(&shown.colours);
+            Some((path.and_then(|(_, path)| self.picture_object(&name, frame, path, *shown)), solid))
+        } else {
+            None
+        };
+        if let Some((object, solid)) = picture {
+            match object {
                 Some(mut object) => {
                     filled = true;
                     object.stroke = look.stroke;
                     object.shadow = look.shadow.filter(|_| solid);
                     let cut = self.cut_picture(&mut object, form, frame, (boxed[2], boxed[3]));
                     self.flag_coloured_over(&chain);
-                    fills::give_line_look(&mut object, &line);
+                    fills::give_line_look(&mut object, &edge);
                     object.rotation = rotation;
                     object.flip_h = flip_h;
                     object.flip_v = flip_v;
@@ -2896,7 +2942,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                         object.shadow = look.shadow_of_line();
                     }
                     object.outline = outline;
-                    fills::give_line_look(&mut object, &line);
+                    fills::give_line_look(&mut object, &edge);
                     self.put_shadowed(object, look.still);
                 }
                 None => self.flag(t("notices.pptx.shape_not_drawn", "a shape couldn't be drawn")),
@@ -2946,12 +2992,14 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             // (One whose words may run past it stays as wide as it is, and they get a wider one.)
             let boxed = box_fill.is_some() || box_stroke.is_some();
             if boxed
-                && (runs_over || (leaning - side) % 180.0 != 0.0 || (leaning % 360.0 != 0.0 && box_gradient.is_some()))
+                && (runs_over
+                    || (leaning - side) % 180.0 != 0.0
+                    || (leaning % 360.0 != 0.0 && (box_gradient.is_some() || edge.gradient.is_some())))
             {
                 let mut object = base_object(&name, frame);
                 (object.fill, object.gradient) = (box_fill.take(), box_gradient.take());
                 object.stroke = box_stroke.take();
-                fills::give_line_look(&mut object, &line);
+                fills::give_line_look(&mut object, &edge);
                 object.shadow = look.shadow_of_fill();
                 (object.rotation, object.flip_h, object.flip_v) = (rotation, flip_h, flip_v);
                 self.put_shadowed(object, look.still);
@@ -2961,7 +3009,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             text.fill = box_fill;
             text.gradient = box_gradient;
             text.stroke = box_stroke;
-            fills::give_line_look(&mut text, &line);
+            fills::give_line_look(&mut text, &edge);
             if leaning != 0.0 {
                 self.leaning.insert(self.objects.len(), leaning);
             }
@@ -2986,7 +3034,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             // Without words there is still the box.
             let mut object = base_object(&name, frame);
             (object.fill, object.gradient, object.stroke) = (box_fill, box_gradient, box_stroke);
-            fills::give_line_look(&mut object, &line);
+            fills::give_line_look(&mut object, &edge);
             object.shadow = look.shadow_of_fill();
             (object.rotation, object.flip_h, object.flip_v) = (rotation, flip_h, flip_v);
             self.put_shadowed(object, look.still);
@@ -4467,6 +4515,47 @@ pub(crate) mod tests {
             panic!("a picture")
         };
         assert!(id.is_empty());
+    }
+
+    /// A background in a pattern, and a red picture twice in two tones and once as it is: each kept
+    /// once, in the colours it has on the slide.
+    #[test]
+    fn patterns_and_pictures_with_changed_colours_are_kept_as_they_look() {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        let red = image::RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255]));
+        red.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        let colour = |name: &str, hex: &str| format!("<a:{name}><a:srgbClr val=\"{hex}\"/></a:{name}>");
+        let pattern = colour("fgClr", "0000FF") + &colour("bgClr", "FFFF00");
+        let background = format!("<p:bg><p:bgPr><a:pattFill prst=\"dkVert\">{pattern}</a:pattFill></p:bgPr></p:bg>");
+        let picture = |change: &str| {
+            let place = xfrm(0, 0, 1000000, 1000000);
+            format!(
+                "<p:pic><p:nvPicPr><p:cNvPr id=\"4\" name=\"P\"/></p:nvPicPr><p:blipFill><a:blip r:embed=\"rId2\">{change}</a:blip></p:blipFill><p:spPr>{place}<a:prstGeom prst=\"rect\"/></p:spPr></p:pic>"
+            )
+        };
+        let two = "<a:duotone><a:prstClr val=\"black\"/><a:srgbClr val=\"00FF00\"/></a:duotone>";
+        let shapes = picture(two) + &picture("") + &picture(two);
+        let deck = frame(
+            &[(String::new(), slide("", &background, &shapes), vec![("rId2", "image", "../media/image1.png")])],
+            vec![("ppt/media/image1.png".to_owned(), bytes.into_inner())],
+        );
+        let mut kept = Vec::new();
+        let mut save = |bytes: &[u8], ending: &str, _: Option<[f32; 4]>| {
+            kept.push(image::load_from_memory(bytes).unwrap().into_rgba8());
+            Ok((format!("p{}.{ending}", kept.len()), bytes.len() as u64))
+        };
+        let read = read(&deck, "T.pptx", 300, &mut save, &on).unwrap();
+        assert!(read.check.is_empty(), "{:?}", read.check);
+        let file = |object: &Object| match &object.kind {
+            ObjectKind::Image { file, .. } => file.clone(),
+            other => panic!("{other:?}"),
+        };
+        let files: Vec<_> = read.slides[0].objects.iter().map(file).collect();
+        assert_eq!(files, ["p1.png", "p2.png", "p3.png", "p2.png"]);
+        let first = |of: usize| kept[of].get_pixel(0, 0).0;
+        assert_eq!((first(1), first(2)), ([0, 76, 0, 255], [255, 0, 0, 255]));
+        assert_eq!((first(0), kept[0].get_pixel(4, 0).0), ([0, 0, 255, 255], [255, 255, 0, 255]));
+        assert_eq!(kept[0].dimensions(), (1920, 1080));
     }
 
     #[test]
