@@ -193,7 +193,7 @@ impl SlideCx<'_, '_> {
     /// placeholder's, and its corners as the theme's line has them when it doesn't say.
     pub(super) fn line_look(&self, chain: &[Node], stroke: Option<&StrokeLook>) -> sp_model::LineLook {
         let thin = stroke.map_or(1.0, |stroke| self.geometry.units(25_400.0) / stroke.width);
-        let line = chain.iter().find_map(|n| child(child(*n, "spPr")?, "ln"));
+        let line = line_of(chain);
         let mut look = line.map(|line| crate::pptx_outline::line_look(line, thin)).unwrap_or_default();
         let own = line.and_then(|line| read_fill(line, &self.colours()));
         // (The theme's line has its dashes, and few have any. Its gradients are drawn as one colour.)
