@@ -178,6 +178,7 @@ fn a_video_that_waits_for_a_click_comes_in_over_its_still_picture_at_one() {
     assert_eq!((file(still).as_str(), still.build_in, still.frame), ("picture-1.png", None, video.frame));
     assert!(file(video).ends_with(".mp4"));
     assert_eq!((slide.click_steps(), check), (vec![vec![(1, true)]], vec![]));
+    assert!(video.build_in.is_some() && video.moments.is_empty(), "written as older versions know it");
     let there = |clicks| slide.built(&sp_model::Theme::builtin(), sp_model::BuildClock::settled(clicks)).0;
     assert_eq!([0, 1].map(|clicks| there(clicks).objects[1].hidden), [true, false]);
 
@@ -186,8 +187,9 @@ fn a_video_that_waits_for_a_click_comes_in_over_its_still_picture_at_one() {
     assert!(slide.click_steps().is_empty() && slide.objects.len() == 1);
     assert_eq!(check, ["a video starts by itself and repeats"]);
 
-    // Something else waits for a click too, which in ours is there from the start.
-    let other = "<p:par><p:cTn id=\"8\" presetClass=\"entr\" nodeType=\"clickEffect\"/></p:par>";
+    // Something else waits for a click before it, and the video for the one after.
+    let other = "<p:par><p:cTn><p:stCondLst><p:cond delay=\"indefinite\"/></p:stCondLst><p:childTnLst>\
+        <p:par><p:cTn id=\"8\" presetClass=\"entr\" nodeType=\"clickEffect\"/></p:par></p:childTnLst></p:cTn></p:par>";
     let both = click.replacen(
         "<p:childTnLst><p:par><p:cTn id=\"3\">",
         &format!("<p:childTnLst>{other}<p:par><p:cTn id=\"3\">"),
@@ -195,8 +197,9 @@ fn a_video_that_waits_for_a_click_comes_in_over_its_still_picture_at_one() {
     );
     assert_ne!(both, click);
     let (slide, check) = read(&film(STILL, ""), &both);
-    assert_eq!(slide.click_steps(), [[(1, true)]]);
-    assert_eq!(check, ["what comes and goes by animation shows all at once"]);
+    let moments = |object: &Object| object.moments.iter().map(|m| (m.click, m.leaves, m.seconds)).collect::<Vec<_>>();
+    assert_eq!((moments(&slide.objects[0]), moments(&slide.objects[1])), (vec![], vec![(2, false, 0.0)]));
+    assert_eq!((slide.objects[1].build_in, check), (None, vec![]));
 }
 
 #[test]

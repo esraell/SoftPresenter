@@ -943,9 +943,16 @@ fn unsaid() -> Vec<Case> {
         &["ShownFirst", "ShownAfter"],
         text_box(10, 1_500_000, "<a:bodyPr/>", &plain("ShownFirst"))
             + &text_box(11, 1_500_000, "<a:bodyPr/>", &plain("ShownAfter")),
-        Came::Marked,
+        Came::In,
     )
-    .look(|_| Err(Wrong("both show at once, on top of each other")));
+    .look(|seen| {
+        let leaves = |word: &str| {
+            let of = seen.slide.objects.iter().find(|o| o.as_text().is_some_and(|text| text.contains(word)))?;
+            of.moments.iter().map(|moment| (moment.click, moment.leaves)).next()
+        };
+        let right = (leaves("ShownFirst"), leaves("ShownAfter")) == (Some((1, true)), Some((1, false)));
+        if right { Ok(()) } else { Err(Wrong("both show at once, on top of each other")) }
+    });
     animated.after = replaced(10, 11);
     all.push(animated);
     all.push(Case::new(
@@ -1742,7 +1749,6 @@ const SAID: &[(&str, &str)] = &[
     ("B6a", "an embedded object came in as its picture"),
     ("B6b", "something couldn't come in"),
     ("B6c", "something couldn't come in, some words couldn't come in"),
-    ("B7", "what comes and goes by animation shows all at once"),
     ("B8a", "some words couldn't come in"),
     ("B8b", "a picture has no place on its slide"),
     ("C4b", "bent words came in straight"),

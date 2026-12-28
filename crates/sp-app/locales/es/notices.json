@@ -264,6 +264,7 @@
   "notices.pptx.words_bent_nearly": "un texto curvado puede verse un poco distinto",
   "notices.pptx.words_missing": "algunas palabras no pudieron entrar",
   "notices.pptx.animated": "lo que aparece y desaparece con animación se ve todo a la vez",
+  "notices.pptx.animated_change": "faltó un movimiento o un cambio con animación",
   "notices.pptx.equation_plain": "una ecuación entró como letras normales",
   "notices.pptx.kind.equation": "una ecuación",
   "notices.pptx.background_unread": "no se pudo leer una imagen de fondo",
