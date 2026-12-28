@@ -639,6 +639,23 @@ fn laid_as_slides(path: &Path, title: String, read: crate::pptx::Read, draws: fn
     Laid { presentation: presentation(title, slides), said: Some(said), to_check, pending: Pending::Nothing }
 }
 
+/// Does some work that ends early once the flag it is given is set, and sets that as soon as `stop` says
+/// so: a video that gives no picture can hold its check for half a minute. `None` when the work broke off.
+fn heeding<T: Send>(stop: &dyn Fn() -> bool, work: impl FnOnce(&AtomicBool) -> T + Send) -> Option<T> {
+    const ASKED_EVERY: std::time::Duration = std::time::Duration::from_millis(10);
+    let stopped = AtomicBool::new(stop());
+    std::thread::scope(|scope| {
+        let working = scope.spawn(|| work(&stopped));
+        while !working.is_finished() {
+            if stop() {
+                stopped.store(true, Relaxed);
+            }
+            std::thread::sleep(ASKED_EVERY);
+        }
+        working.join().ok()
+    })
+}
+
 /// Reads a `.pptx` into slides, its pictures, and the videos this computer plays, kept in `folder`:
 /// all of them, or none when it doesn't come in.
 pub(crate) fn read_pptx(
@@ -656,7 +673,7 @@ pub(crate) fn read_pptx(
         Ok((file, size))
     };
     let plays = |path: &Path| {
-        let found = sp_video::check::check(path, &AtomicBool::new(stop()));
+        let Some(found) = heeding(stop, |stop| sp_video::check::check(path, stop)) else { return false };
         found.picture.is_ok() && found.sound != sp_video::check::Sound::CantDecode
     };
     let videos = crate::pptx::Videos::new(bytes, folder, &plays, stop);
@@ -1098,6 +1115,22 @@ impl Decks {
 mod tests {
     use super::*;
     use sp_model::ObjectKind;
+
+    /// Stop is heard in the middle of work that only looks at a flag.
+    #[test]
+    fn work_that_heeds_a_flag_is_stopped_while_it_goes_on() {
+        let asked = std::cell::Cell::new(0);
+        let stop = || asked.replace(asked.get() + 1) >= 3;
+        let ended = heeding(&stop, |stopped| {
+            let began = std::time::Instant::now();
+            while !stopped.load(Relaxed) && began.elapsed().as_secs() < 10 {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            stopped.load(Relaxed)
+        });
+        assert_eq!(ended, Some(true));
+        assert_eq!(heeding(&|| false, |_| 7), Some(7));
+    }
 
     /// A deck is being laid out until it is handed over, also when nothing came of it.
     #[test]
