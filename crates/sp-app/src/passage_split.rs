@@ -657,6 +657,10 @@ impl Splits {
     /// Takes in the answers that have come: as a drawing begins (`HomeState::take_answers`), and
     /// before the passages in the show's places are split again.
     pub fn take_in(&mut self) {
+        #[cfg(test)]
+        if self.held_back {
+            return;
+        }
         while let Some(measurer) = &self.measurer {
             match measurer.answers.try_recv() {
                 Ok(answer) => {
