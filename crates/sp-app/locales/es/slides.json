@@ -23,6 +23,8 @@
   "slides.left_out": "No está en este arreglo · sigue ahí para hacer clic",
   "slides.tag.again": "Otra vez",
   "slides.tag.off": "Apagada",
+  "slides.tag.steps": ["{n} paso", "{n} pasos"],
+  "slides.tag.step_of": "{step} de {of}",
   "slides.tag.check": "Revisar",
   "slides.tag.check.hint": "Revisa esta diapositiva: {why}. Marcar como revisada, en su menú, quita esta etiqueta.",
   "slides.tag.actions": "{n} acc.",

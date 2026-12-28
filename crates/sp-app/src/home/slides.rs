@@ -1894,7 +1894,7 @@ fn draw_slides(
                 crate::kit::paint_slide_lamp(ui.painter(), pos2(centre, middle), own, live);
                 let mut right =
                     pencil.map_or(if has_menu { more.min.x } else { rect.max.x - 3.0 }, |pencil| pencil.min.x) - 4.0;
-                let mut tags = slide_tags(slide);
+                let mut tags = slide_tags(slide, is_live.then(|| show.build_step()));
                 if entry.again {
                     tags.insert(0, Tag::new(t("slides.tag.again", "Again").to_uppercase(), TagLook::Plain));
                 }
@@ -1903,6 +1903,7 @@ fn draw_slides(
                         TagLook::Check => (crate::studio::CARE, Color32::from_gray(0x11)),
                         TagLook::Key => (crate::studio::BUTTON, TEXT),
                         TagLook::Plain => (CARD, TEXT_DIM),
+                        TagLook::OnScreen => (CARD, TALLY),
                     };
                     let galley = crate::studio::spaced(ui, &tag.words, fixed_semibold(11.0), ink, 0.3);
                     let place = Rect::from_min_max(
@@ -1988,11 +1989,25 @@ fn draw_slides(
                     ui.painter().circle_filled(pos2(columns.dot, middle), 4.0, dot.gamma_multiply(strength));
                 }
                 let dim = if slide.enabled { 1.0 } else { 0.45 };
+                // The steps Next goes through on it, at the end of its words.
+                let steps = steps_tag(slide, is_live.then(|| show.build_step()));
+                let mut words_end = columns.words.max;
+                if let Some(tag) = steps {
+                    let ink = if is_live { TALLY } else { TEXT_DIM };
+                    let galley = crate::studio::spaced(ui, &tag.words, fixed_semibold(11.0), ink, 0.3);
+                    let place = Rect::from_min_max(
+                        pos2(words_end - galley.size().x - 8.0, middle - 8.5),
+                        pos2(words_end, middle + 8.5),
+                    );
+                    ui.painter().rect_filled(place, 4.0, CARD);
+                    ui.painter().galley(pos2(place.min.x + 4.0, middle - galley.size().y / 2.0), galley, ink);
+                    words_end = place.min.x - 8.0;
+                }
                 let words = ui.painter().layout(
                     slide_words(slide, &state.timers),
                     columns.font.clone(),
                     TEXT.gamma_multiply(dim),
-                    columns.words.span().max(20.0),
+                    (words_end - columns.words.min).max(20.0),
                 );
                 let at = pos2(columns.words.min, middle - words.size().y / 2.0);
                 ui.painter().with_clip_rect(rect).galley(at, words, TEXT);
@@ -2189,6 +2204,8 @@ pub(super) fn dot_colour(colour: Rgba) -> Color32 {
 pub(super) enum TagLook {
     /// Grey on a card.
     Plain,
+    /// The same in the colour of what is on screen.
+    OnScreen,
     /// A key, on a button's grey.
     Key,
     /// Amber, black words: the slide came in from a presentation and needs a look.
@@ -2237,9 +2254,10 @@ fn card_on_slide(
 
 /// The small tags in a slide's strip for what the slide does: its hot key, the time after which
 /// it goes on by itself, how many actions it has, its own transition, that it is switched off,
-/// and last (so it is the one nearest the pencil, and the last to go when there is no room) that
-/// it came in from a presentation and is to be checked, with why.
-pub(super) fn slide_tags(slide: &Slide) -> Vec<Tag> {
+/// how many steps Next goes through on it, and that it came in from a presentation and is to be
+/// checked, with why. The last is the one nearest the pencil, and the last to go when there is no
+/// room: the check, for whoever prepares; on screen (`on_screen`: the step it is at) the steps.
+pub(super) fn slide_tags(slide: &Slide, on_screen: Option<usize>) -> Vec<Tag> {
     let mut tags = Vec::new();
     if let Some(key) = slide.hot_key {
         tags.push(Tag::new(key.to_string(), TagLook::Key));
@@ -2261,6 +2279,8 @@ pub(super) fn slide_tags(slide: &Slide) -> Vec<Tag> {
     if !slide.enabled {
         tags.push(Tag::new(t("slides.tag.off", "Off").to_uppercase(), TagLook::Plain));
     }
+    let steps = steps_tag(slide, on_screen);
+    let at = tags.len();
     if let Some(why) = slide.check.as_deref() {
         let hover = tf(
             "slides.tag.check.hint",
@@ -2272,7 +2292,26 @@ pub(super) fn slide_tags(slide: &Slide) -> Vec<Tag> {
             ..Tag::new(t("slides.tag.check", "Check").to_uppercase(), TagLook::Check)
         });
     }
+    if let Some(steps) = steps {
+        tags.insert(if on_screen.is_some() { tags.len() } else { at }, steps);
+    }
     tags
+}
+
+/// The tag of a slide Next goes through in steps: how many, or on screen the one it is at.
+fn steps_tag(slide: &Slide, on_screen: Option<usize>) -> Option<Tag> {
+    let steps = if slide.has_clicks() { slide.click_steps().len() } else { 0 };
+    if steps == 0 {
+        return None;
+    }
+    let (words, look) = match on_screen {
+        Some(step) => {
+            let numbers = [("step", &*step.min(steps).to_string()), ("of", &*steps.to_string())];
+            (tf("slides.tag.step_of", "{step} of {of}", &numbers), TagLook::OnScreen)
+        }
+        None => (tn("slides.tag.steps", steps as u64, "{n} step", "{n} steps", &[]), TagLook::Plain),
+    };
+    Some(Tag::new(words.to_uppercase(), look))
 }
 
 /// Rings a control for a moment, as a slide found with the find box is, when the person was just
@@ -4082,6 +4121,32 @@ mod tests {
         let slide = song.slide(0).expect("a slide").1;
         assert_eq!(slide_words(slide, &[timer]), "Welcome / 25:00");
         assert_eq!(slide_words(slide, &[]), "Welcome / [Timer]", "a timer deleted");
+    }
+
+    #[test]
+    fn a_slides_steps_are_counted_and_give_way_to_a_check_until_it_is_on_screen() {
+        use crate::i18n::{Language, with_language};
+        let song = parse_song_text("S", "[Verse 1]\nThe Lord\n");
+        let mut slide = song.slide(0).expect("a slide").1.clone();
+        let said = |slide: &Slide, on_screen| -> Vec<String> {
+            slide_tags(slide, on_screen).into_iter().map(|tag| tag.words).collect()
+        };
+        assert!(said(&slide, None).is_empty() && said(&slide, Some(0)).is_empty(), "no clicks, no tag");
+        let build = sp_model::Build { on_click: true, ..sp_model::Build::of(sp_model::BuildEffect::Dissolve) };
+        slide.objects[0].build_in = Some(build);
+        with_language(Language::English, || {
+            assert_eq!(said(&slide, None), ["1 STEP"]);
+            slide.objects[0].build_out = Some(build);
+            slide.check = Some("a picture is missing".to_owned());
+            slide.enabled = false;
+            // The last is the one that stays when there is no room.
+            assert_eq!(said(&slide, None), ["OFF", "2 STEPS", "CHECK"]);
+            assert_eq!(said(&slide, Some(1)), ["OFF", "CHECK", "1 OF 2"]);
+            slide.all_at_once = true;
+            assert_eq!(said(&slide, None), ["OFF", "1 STEP", "CHECK"], "only what leaves");
+            slide.objects[0].build_out = None;
+            assert_eq!(said(&slide, None), ["OFF", "CHECK"]);
+        });
     }
 
     #[test]

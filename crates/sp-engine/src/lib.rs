@@ -688,6 +688,7 @@ impl Show {
         };
         let words_hidden = self.words_hidden;
         let held_live = self.held_live.clone();
+        let was_up = self.live_slide().map(|(_, slide)| slide.clone());
         let changes = self.replace_presentation(index, presentation);
         // Each found again by its id, wherever it now is. (`replace_presentation` goes by place
         // alone, and takes off one past the new end: the last slide when one before it went.)
@@ -704,6 +705,9 @@ impl Show {
             }
             None => {}
         }
+        if let Some(was) = was_up {
+            self.keep_what_is_up(&was);
+        }
         if cursor_id.is_some() {
             self.cursor = cursor_at.map(|slide| SlideRef { presentation: index, slide });
             if deleted {
@@ -718,6 +722,16 @@ impl Show {
             self.step = self.cursor.filter(|c| c.presentation == index).and_then(|cursor| self.nth_place(cursor, was));
         }
         changes
+    }
+
+    /// The live slide `was` this one until now: set to come whole meanwhile, or as in its file again,
+    /// it goes on from the click that leaves all that is on the screens there.
+    fn keep_what_is_up(&mut self, was: &Slide) {
+        let Some((_, now)) = self.live_slide().filter(|(_, now)| now.id == was.id) else { return };
+        if now.all_at_once != was.all_at_once {
+            let clicks = now.clicks_as_in(was, self.build_step);
+            self.at_click(clicks, true);
+        }
     }
 
     /// The nearest slide played before the one at `gone` that `new`, the next version of its
@@ -853,12 +867,15 @@ impl Show {
         let held = self.held_live.take();
         if self.live == Some(target) {
             self.cursor = Some(target);
-            let edited = held.is_some_and(|(song, at)| {
+            let edited = held.as_ref().is_some_and(|(song, at)| {
                 let current = &self.presentations[target.presentation];
                 song.theme != current.theme
-                    || song.slide(at).map(|(_, slide)| slide) != current.slide(target.slide).map(|(_, slide)| slide)
+                    || song.slide(*at).map(|(_, slide)| slide) != current.slide(target.slide).map(|(_, slide)| slide)
             });
             if edited {
+                if let Some((_, was)) = held.as_ref().and_then(|(song, at)| song.slide(*at)) {
+                    self.keep_what_is_up(was);
+                }
                 self.build_step = self.build_step.min(self.build_steps());
             }
             return Changes { slides: unhidden || edited || next_edited, reselected: true, ..Changes::default() };

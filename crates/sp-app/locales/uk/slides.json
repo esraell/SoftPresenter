@@ -160,6 +160,8 @@
   "slides.tag.check": "Перевірити",
   "slides.tag.check.hint": "Перевірте цей слайд: {why}. «Позначити як перевірений» у його меню знімає цю мітку.",
   "slides.tag.off": "Вимк.",
+  "slides.tag.steps": ["{n} крок", "{n} кроки", "{n} кроків"],
+  "slides.tag.step_of": "{step} з {of}",
   "slides.times": "Скільки разів",
   "slides.times.more": "Більше…",
   "slides.times.more_now": "×{n} · Більше",

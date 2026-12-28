@@ -9,7 +9,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Direction, Object, SLIDE_HEIGHT, SLIDE_WIDTH, Slide, SlideRect, Theme};
+use crate::{Direction, Object, Presentation, SLIDE_HEIGHT, SLIDE_WIDTH, Slide, SlideRect, Theme};
 
 /// How an object comes on or goes off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -218,6 +218,27 @@ impl Object {
     }
 }
 
+impl Presentation {
+    /// Whether its slides with clicks come whole (Everything at Once): `None` when it has none, or
+    /// when they differ.
+    pub fn all_at_once(&self) -> Option<bool> {
+        let mut set = self.slides().filter(|(_, slide)| slide.has_clicks()).map(|(_, slide)| slide.all_at_once);
+        let first = set.next()?;
+        set.all(|other| other == first).then_some(first)
+    }
+
+    /// The presentation with all its slides that have clicks set to come whole, or as its file has them.
+    pub fn with_all_at_once(&self, at_once: bool) -> Presentation {
+        let mut changed = self.clone();
+        for slide in changed.groups.iter_mut().flat_map(|group| &mut group.slides) {
+            if slide.has_clicks() {
+                slide.all_at_once = at_once;
+            }
+        }
+        changed
+    }
+}
+
 impl Slide {
     /// Each object's moments in the order they go, with the clicks numbered from 1 without a gap; and
     /// how many clicks there are.
@@ -294,6 +315,42 @@ impl Slide {
     pub fn click_steps(&self) -> Vec<Vec<(usize, bool)>> {
         let step = |step: Vec<(usize, Moment)>| step.into_iter().map(|(at, moment)| (at, !moment.leaves)).collect();
         self.clicks().into_iter().map(step).collect()
+    }
+
+    /// Whether Next has clicks to go through on it, as its file has it (Everything at Once or not).
+    pub fn has_clicks(&self) -> bool {
+        self.objects.iter().any(|object| {
+            object.moments.iter().any(|moment| moment.click > 0)
+                || object.goes_by_its_builds()
+                    && (object.build_in.is_some_and(|build| build.on_click) || object.build_out.is_some())
+        })
+    }
+
+    /// Where this slide stands when `clicks` of `was` were done and the two differ in Everything at
+    /// Once: at the click with the same things gone. Nothing on the screens goes away by the change.
+    pub fn clicks_as_in(&self, was: &Slide, clicks: usize) -> usize {
+        if self.all_at_once == was.all_at_once {
+            return clicks;
+        }
+        // The clicks of the file, each with whether it is still one with everything at once.
+        let (all, count) = Slide { all_at_once: false, ..self.clone() }.moments();
+        let mut stays = vec![false; count];
+        for moments in all {
+            let gone = moments.iter().filter(|moment| moment.leaves).map(|moment| moment.click).min();
+            for moment in moments.iter().filter(|moment| moment.click > 0) {
+                if gone.is_some_and(|first| moment.leaves || moment.click > first)
+                    && let Some(stays) = stays.get_mut(usize::from(moment.click) - 1)
+                {
+                    *stays = true;
+                }
+            }
+        }
+        if self.all_at_once {
+            stays.iter().take(clicks).filter(|stays| **stays).count()
+        } else {
+            let next = stays.iter().enumerate().filter(|(_, stays)| **stays).nth(clicks);
+            next.map_or(count, |(at, _)| at)
+        }
     }
 
     /// Whether anything comes, or leaves, with the slide and no click.
@@ -704,6 +761,44 @@ mod tests {
         assert_eq!(all_seen(&slide), all);
         assert!(!slide.starts_by_itself());
         assert!(slide.built(&Theme::builtin(), BuildClock { step: 0, since_on: None, since_step: 0.0 }).0 == slide);
+    }
+
+    #[test]
+    fn everything_at_once_set_while_the_slide_is_up_takes_nothing_off_it() {
+        use MomentPart::Whole;
+        // One comes and leaves again, one comes, one leaves by its build, one is always there.
+        let mut by_build = words("four", &[]);
+        by_build.build_out = Some(Build::of(BuildEffect::Dissolve));
+        let file = Slide::new(vec![
+            words("one", &[comes(1, Whole), leaves(3)]),
+            words("two", &[comes(2, Whole)]),
+            words("three", &[]),
+            by_build,
+        ]);
+        let whole = Slide { all_at_once: true, ..file.clone() };
+        assert_eq!((file.clicks().len(), whole.clicks().len()), (4, 2));
+        for (now, was) in [(&whole, &file), (&file, &whole)] {
+            for clicks in 0..=was.clicks().len() {
+                let to = now.clicks_as_in(was, clicks);
+                assert!(to <= now.clicks().len());
+                let gone = now.away_at(to).into_iter().find(|at| !was.away_at(clicks).contains(at));
+                assert_eq!(gone, None, "after {clicks} clicks, at {to}");
+            }
+        }
+        assert_eq!([0, 1, 2].map(|clicks| file.clicks_as_in(&whole, clicks)), [2, 3, 4]);
+        assert_eq!([0, 2, 3, 4].map(|clicks| whole.clicks_as_in(&file, clicks)), [0, 0, 1, 2]);
+        assert_eq!(file.clicks_as_in(&file, 3), 3);
+        // For a whole presentation: set on the slides with clicks, said only when they are alike.
+        let mut song = crate::parse_song_text("Song", "A\n\nB\n\nC\n");
+        assert_eq!(song.all_at_once(), None, "no slide has clicks");
+        song.groups[0].slides[0] = file;
+        song.groups[0].slides[1] = whole;
+        assert_eq!(song.all_at_once(), None, "they differ");
+        for at_once in [true, false] {
+            let set = song.with_all_at_once(at_once);
+            assert_eq!(set.all_at_once(), Some(at_once));
+            assert!(!set.groups[0].slides[2].all_at_once);
+        }
     }
 
     #[test]

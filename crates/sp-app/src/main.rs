@@ -10250,6 +10250,12 @@ impl App {
     pub(crate) fn next_up(&self) -> running::NextUp {
         let Some((decided, stops, titles)) = self.next_decided(None) else { return running::NextUp::Nothing };
         running::next_up(&decided, &stops, &titles, |aimed| {
+            // A step left on the slide on screen. (One that still waits for its time comes first.)
+            if aimed.is_none() && self.show.builds_left() {
+                let of = self.show.live_slide().map_or(0, |(_, slide)| slide.click_steps().len());
+                let step = (self.show.build_step() + 1).min(of);
+                return if step == 0 { running::NextUp::Nothing } else { running::NextUp::Step { step, of } };
+            }
             // The slide Next goes to: the one it was aimed at (a Bible passage's verse looked up),
             // else the one the show would step to.
             let Some(at) = aimed.or_else(|| self.show.next_on_screen()) else { return running::NextUp::Nothing };
@@ -12929,6 +12935,18 @@ impl App {
         let same_kind = matches!((song.transition, transition), (Some(was), Some(now)) if was.kind == now.kind);
         let changed = sp_model::Presentation { transition, ..(*song).clone() };
         self.put_own_song(&Change::new(index, changed, Kind::Detail { runs_on: same_kind }));
+    }
+
+    /// Has a presentation's slides come whole, or click by click as its file has them.
+    fn handle_song_at_once(&mut self) {
+        let Some((index, at_once)) = self.running.as_mut().and_then(|r| r.home_state.song_at_once_request.take())
+        else {
+            return;
+        };
+        let Some(song) = self.show.presentations().get(index).cloned() else { return };
+        if song.all_at_once() != Some(at_once) {
+            self.put_own_song(&Change::new(index, song.with_all_at_once(at_once), Kind::Slides));
+        }
     }
 
     fn handle_song_loop(&mut self) {
@@ -21103,6 +21121,7 @@ impl App {
         self.handle_song_theme();
         self.handle_song_loop();
         self.handle_song_transition();
+        self.handle_song_at_once();
         self.handle_announcement();
         self.handle_arrangement();
         self.handle_copyright();

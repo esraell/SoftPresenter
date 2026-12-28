@@ -292,12 +292,13 @@ pub enum NextUp {
     /// An item started, or a song with nothing shown yet: a song or passage at its first slide
     /// (`slides`), or a picture, a video or a media playlist shown; by its title.
     Item { title: String, slides: bool },
+    /// The next step of the slide on screen, which stays: the `step`th of `of`.
+    Step { step: usize, of: usize },
     /// Nothing: the playlist's last slide is on screen.
     PlaylistEnd,
     /// Nothing: an item's last slide is on screen, and Continuous is off.
     ContinuousOff,
-    /// Nothing worth saying: Next would change nothing, set a click build going, or only say
-    /// why it doesn't.
+    /// Nothing worth saying: Next would change nothing, or only say why it doesn't.
     Nothing,
 }
 
@@ -311,6 +312,10 @@ impl NextUp {
             }
             NextUp::Item { title, slides: true } => tf("right.next.start", "Next: {item}, slide 1", &[("item", title)]),
             NextUp::Item { title, slides: false } => tf("right.next.what", "Next: {what}", &[("what", title)]),
+            NextUp::Step { step, of } => {
+                let numbers = [("step", &*step.to_string()), ("of", &*of.to_string())];
+                tf("right.next.step", "Next: step {step} of {of}", &numbers)
+            }
             NextUp::PlaylistEnd => {
                 t("right.next.playlist_end", "Next: nothing \u{2014} end of the playlist").to_owned()
             }
@@ -1180,7 +1185,7 @@ mod tests {
 
     #[test]
     fn the_next_line_takes_the_show_s_slide_only_when_next_only_steps_it() {
-        // A click build left, the end of what is on screen with the slide still there: the show
+        // The end of what is on screen with the slide still there: the show
         // has no slide to put on, and the line says nothing.
         let playlist = service();
         let s = situation(&playlist, Here::Item(2), Some(2), false, false);
@@ -1217,6 +1222,7 @@ mod tests {
             Some("Next: Verse 2")
         );
         assert_eq!(said(NextUp::Slide { name: None, number: 4 }).as_deref(), Some("Next: slide 4"));
+        assert_eq!(said(NextUp::Step { step: 3, of: 7 }).as_deref(), Some("Next: step 3 of 7"));
         assert_eq!(said(item("Amazing Grace", true)).as_deref(), Some("Next: Amazing Grace, slide 1"));
         assert_eq!(said(item("Walk-in.mp4", false)).as_deref(), Some("Next: Walk-in.mp4"));
         assert_eq!(said(NextUp::PlaylistEnd).as_deref(), Some("Next: nothing \u{2014} end of the playlist"));
