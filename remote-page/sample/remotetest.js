@@ -1298,6 +1298,16 @@
       const f = q('#find, .find').getBoundingClientRect(), l = $('left').getBoundingClientRect(); ok(`the list ends short of the field (${Math.round(l.top - f.bottom)})`, l.top - f.bottom >= 6); });
     await UI.set('ru'); await wait(60); ok('Playing and its like are no capitals in Russian', UI.t ? UI.t('Playing') === 'Играет' : !/ИГРАЕТ/.test(document.body.textContent)); await UI.set('en'); await wait(60);
   });
+  await run('The phone’s Bible: held upright, the field stays above the verses', () => phoneBible(async p => { if (!phNew()) return;
+    const list = $('phBible'), find = q('#phBible .ph-b-find'), field = q('#phBRef'), side = matchMedia('(orientation: landscape) and (max-height: 500px)').matches, over = e => { const b = box(e), t = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); return !!t && e.contains(t); };
+    p.answer = p.chapter; await p.look('John 3'); const first = box(find).top; ok('the list is long enough to scroll', list.scrollHeight > list.clientHeight + 200);
+    ok(`at its start nothing lies under the field (${Math.round(box(q('#phBHead')).top - box(find).bottom)})`, box(q('#phBHead')).top >= box(find).bottom - 1 && box(find).top >= box(list).top - 1);
+    list.scrollTop = list.scrollHeight; await wait(60);
+    if (side) return ok('sideways it scrolls away with the list', box(find).bottom <= box(list).top) || (list.scrollTop = 0);
+    ok(`at the list’s end the field and Look Up are where they were (${Math.round(first)}, ${Math.round(box(find).top)})`, Math.abs(box(find).top - first) < 1 && over(field) && over(q('#phBible [data-a="phBLook"]')));
+    ok('and the last verse is in sight under them', box(p.key(20)).bottom <= box(list).bottom + 1 && over(p.key(20)));
+    const hidden = []; for (let v = 20; v > 0; v--) { p.key(v).scrollIntoView({ block: 'nearest' }); if (box(p.key(v)).top < box(find).bottom - 1) hidden.push(v); } ok(`each verse brought into sight lies under the field, not behind it (${hidden.join()})`, !hidden.length);
+    list.scrollTop = list.scrollHeight; await wait(60); await p.look('John 3'); ok('another look-up from down there starts at the top of what it found', list.scrollTop === 0); }));
   await run('The phone’s Bible: with Show a slide with set to A Double-Click', () => phoneBible(async p => {
     p.answer = p.chapter; p.shown = () => ({ ok: true, text: '' }); await p.clicks('double'); await p.look('John 3'); await p.live(null); const fresh = () => wait(560);
     ok('the page says that it takes two taps', /Tap a verse, then tap it again to show it\./.test(q('#phBNext').textContent));

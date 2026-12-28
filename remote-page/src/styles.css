@@ -4390,6 +4390,9 @@ body.role-room [data-a="mode:settings"] { display: none !important; }
   body.ph2.pn .pn-tn { display: flex; justify-content: space-between; gap: 10px; padding: 9px 2px 6px; font: 600 16px/20px var(--font); }
   /* Bible */
   body.ph2.pn #phBible .pn-ph { position: static; padding: 6px 0; }
+  /* the field stays above the list, so another passage can be typed from anywhere in it; a verse brought into sight comes to lie under it */
+  body.ph2.pn #phBible { padding-top: 0; scroll-padding-top: 72px; }
+  body.ph2.pn .ph-b-rm > .ph-b-find { position: sticky; top: 0; z-index: 2; padding: 10px 0 8px; margin-bottom: -8px; background: var(--chassis); }
   body.ph2.pn .ph-b-rm > :is(#phBHead, #phBMid) { grid-template-columns: minmax(0, 1fr); } body.ph2.pn .ph-b-books { grid-template-columns: repeat(2, minmax(0, 1fr)); } body.ph2.pn .ph-b-books button { overflow-wrap: anywhere; }
   body.ph2.pn #phBible .pn-key { height: 44px; }
   body.ph2.pn .ph-b-v-read .ph-b-line.ref { display: none; }
@@ -4439,6 +4442,7 @@ body.role-room [data-a="mode:settings"] { display: none !important; }
   body.ph2.pn .pn-nw { white-space: normal; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow-wrap: anywhere; } body.ph2.pn .pn-nw:empty { display: none; }
   body.ph2.pn .pn-im { max-height: none; width: min(100%, 300px); }
   /* the Bible: the field, Look Up and Books in one row; the passage's name is in the field already */
+  body.ph2.pn #phBible { padding-top: 10px; scroll-padding-top: 0; } body.ph2.pn .ph-b-rm > .ph-b-find { position: static; padding: 0; margin: 0; }      /* it scrolls with the list: every row counts here */
   body.ph2.pn[data-ph="bible"] .ph-bible.ph-b-rm { grid-template-columns: minmax(0, 1fr) auto; } body.ph2.pn #phBHead .pn-ph > b { display: none; } body.ph2.pn #phBHead .pn-back { max-width: 132px; }
   body.ph2.pn #menu { left: var(--pn-l) !important; right: var(--pn-r); }
   body.ph2.pn .found { left: var(--pn-l); right: var(--pn-r); }
