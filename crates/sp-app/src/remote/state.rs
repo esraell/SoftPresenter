@@ -557,7 +557,7 @@ impl crate::App {
     ///
     /// Keys: `song`, `song_id`, `song_credits` (who wrote it and who holds it, as one line), `item` (its number in the playlist in front), `item_uid`,
     /// `slide`, `slides`, `group`, `label`, `words` (as the screens show them), `lines` (each text
-    /// box's words, its lines kept), `words_hidden`; `next_kind` (`slide`, `item`,
+    /// box's words, its lines kept), `words_hidden`; `next_kind` (`slide`, `step`, `item`,
     /// `playlist_end`, `continuous_off`), `next_song`, `next_slide`, `next_group`, `next_words`;
     /// `media`, `media_started_at`, `media_duration_ms`; `audio`, `audio_started_at`; `message`,
     /// `message_text` (its words, tokens as written), `props`, `stage_message`; `audience_on`,
@@ -595,6 +595,11 @@ impl crate::App {
             }
             crate::running::NextUp::Item { title, slides } => {
                 (json!("item"), json!(title), json!(slides.then_some(1)), Value::Null, Value::Null)
+            }
+            crate::running::NextUp::Step { .. } => {
+                let on = self.show.live().and_then(|at| Some((self.show.presentations().get(at.presentation)?, at)));
+                let (song, slide) = on.map(|(song, at)| (&song.title, at.slide + 1)).unzip();
+                (json!("step"), json!(song), json!(slide), Value::Null, Value::Null)
             }
             crate::running::NextUp::PlaylistEnd => {
                 (json!("playlist_end"), Value::Null, Value::Null, Value::Null, Value::Null)

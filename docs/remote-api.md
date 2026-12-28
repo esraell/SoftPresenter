@@ -2003,8 +2003,8 @@ other than they do, and like them it never ticks: a time running says when it st
   playlist in front, `item_uid` the item's own id there, while it is the one on screen.
 - `group` and `label`: the slide's group and its label. `words`: the words as the screens show
   them; `lines`: each text box's words, its lines kept; `words_hidden`: the words are hidden.
-- `next_kind` is what Next would do: `slide`, `item`, `playlist_end` or `continuous_off`
-  (`null` for nothing). `next_song`, `next_slide`, `next_group` and `next_words` say what it
+- `next_kind` is what Next would do: `slide`, `step` (more of the slide on screen comes, or
+  something on it leaves), `item`, `playlist_end` or `continuous_off` (`null` for nothing). `next_song`, `next_slide`, `next_group` and `next_words` say what it
   would show, as far as it is known.
 - `media`, `message` and `props` as `live` has them; `message_text`, the message's own words
   with its tokens as written (`{Clock}`, `{Timer: NAME}`); `media_started_at` and `media_duration_ms`

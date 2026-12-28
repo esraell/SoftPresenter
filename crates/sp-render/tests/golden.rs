@@ -1552,6 +1552,20 @@ fn a_paragraph_flies_and_fades_by_itself() {
     assert_eq!(light(&faded, 0..half - 20), light(&settled, 0..half - 20));
     let (was, is) = (light(&settled, half..h), light(&faded, half..h));
     assert!(is > 60 && is < was - 60, "{is} of {was}");
+    // In a box that is turned round it still comes from under the slide.
+    let turned = |amount: Option<f32>| {
+        let mut s = slide("One", None);
+        s.objects[0].frame = Some(SlideRect { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 });
+        s.objects[0].rotation = 180.0;
+        if let Some(amount) = amount {
+            s.objects[0].shown_paragraphs = Some(vec![0.0]);
+            let (effect, direction) = (BuildEffect::Fly, Direction::FromBottom);
+            s.objects[0].moving_paragraphs = vec![MovingParagraph { paragraph: 0, effect, direction, amount }];
+        }
+        lit_rows(&render(Some(&s), w, h), w, h).expect("drawn")
+    };
+    let (there, coming) = (turned(None), turned(Some(0.7)));
+    assert!(coming.0 > there.0 + 20 && coming.1 > there.1 + 20, "{coming:?}, there {there:?}");
 }
 
 /// Two points with dots that wrap, a sign and a point of their own under them, a line that goes on,

@@ -1229,6 +1229,8 @@ impl Added {
                 matches!(list, "gradient" | "background_gradient") && ["kind", "to", "angle"].into_iter().all(same)
             }
             Holder::Slide => list == "slides",
+            // (Moments are for the paragraphs there were.)
+            Holder::Object if self.field == "moments" => list == "objects" && ["kind", "text"].into_iter().all(same),
             Holder::Object => list == "objects" && same("kind"),
             // (The looks of single lines are for the words they were given to, and for the box's look.)
             Holder::ObjectOf("text") if self.field == "paragraphs" => {

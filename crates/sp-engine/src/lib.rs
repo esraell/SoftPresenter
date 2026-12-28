@@ -222,10 +222,47 @@ impl Show {
     /// waits for its time; `None` when nothing does.
     pub fn waits_until(&self) -> Option<Instant> {
         let (_, slide) = self.live_slide().filter(|_| !self.finished)?;
-        let waits = slide.waits(self.build_step);
-        let comes_on = if self.build_step == 0 { self.comes_on } else { 0.0 };
-        let until = std::time::Duration::try_from_secs_f32(waits + comes_on).ok()?;
-        self.clicked.checked_add(until).filter(|until| waits > 0.0 && *until > Instant::now())
+        self.after_click(slide, slide.waits(self.build_step))
+    }
+
+    /// Until when any of that waits or moves; `None` once all of it is done.
+    pub fn moves_until(&self) -> Option<Instant> {
+        let (_, slide) = self.live_slide().filter(|_| !self.finished)?;
+        self.after_click(slide, slide.lasts(self.build_step))
+    }
+
+    /// When any of that next starts, or is done.
+    pub fn next_build_change(&self) -> Option<Instant> {
+        let (_, slide) = self.live_slide().filter(|_| !self.finished)?;
+        let changes = slide.changes_after(self.build_step);
+        // (A little after it, so that by then it has.)
+        changes.into_iter().filter_map(|after| self.after_click(slide, after + 0.01)).min()
+    }
+
+    /// So many seconds after the live slide's last click, or, with none yet, after it is fully on; `None`
+    /// when that is over.
+    fn after_click(&self, slide: &Slide, seconds: f32) -> Option<Instant> {
+        let comes_on = if self.build_step == 0 && slide.starts_by_itself() { self.comes_on } else { 0.0 };
+        let after = std::time::Duration::try_from_secs_f32(seconds + comes_on).ok()?;
+        self.clicked.checked_add(after).filter(|until| *until > Instant::now())
+    }
+
+    /// Where the live slide is in its builds now.
+    pub fn build_clock(&self) -> sp_model::BuildClock {
+        if self.finished {
+            return sp_model::BuildClock::settled(self.build_step);
+        }
+        let since = self.clicked.elapsed().as_secs_f32();
+        // (With a click done, what comes with the slide is there: Next shows it first.)
+        let since_on = if self.build_step > 0 { f32::MAX } else { since - self.comes_on };
+        let since_on = Some(since_on).filter(|since| *since >= 0.0);
+        sp_model::BuildClock { step: self.build_step, since_on, since_step: since }
+    }
+
+    /// Whether something the clicks so far set going isn't seen whole yet, or was put on just now.
+    fn unfinished(&self) -> bool {
+        let Some((_, slide)) = self.live_slide().filter(|_| !self.finished) else { return false };
+        self.moves_until().is_some() || (self.build_step == 0 && slide.starts_by_itself())
     }
 
     fn still_waits(&self) -> bool {
@@ -789,7 +826,7 @@ impl Show {
                 self.at_click(self.build_step + usize::from(!waits), waits);
                 Changes { builds: true, slides: std::mem::take(&mut self.words_hidden), ..Changes::default() }
             }
-            Command::ShowAll if self.builds_left() => {
+            Command::ShowAll if self.builds_left() || self.unfinished() => {
                 self.at_click(self.build_steps(), true);
                 Changes { builds: true, slides: std::mem::take(&mut self.words_hidden), ..Changes::default() }
             }

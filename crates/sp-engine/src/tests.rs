@@ -1282,6 +1282,33 @@ fn next_shows_what_still_waits_before_it_goes_on() {
     assert_eq!(now(&s), (at(0, 0), 0, true, true));
 }
 
+/// What comes with a slide at once still waits for the slide to be fully on; and it is done, for a slide
+/// that goes on by itself, only once it has stopped moving.
+#[test]
+fn what_comes_with_a_slide_waits_for_its_transition() {
+    let mut song = parse_song_text("Song", "A\n\nB\n");
+    let words = &mut song.groups[0].slides[0].objects[0];
+    words.moments = vec![sp_model::Moment { click: 0, seconds: 500.0, ..moment() }, moment()];
+    let mut s = Show::new(vec![Arc::new(song)]);
+    let away = |s: &Show| s.live_slide().map(|(_, slide)| slide.away_in(s.build_clock())).unwrap();
+    s.apply(Command::Next);
+    assert!(s.waits_until().is_none(), "a cut: it comes at once");
+    assert!(away(&s).is_empty() && s.moves_until().is_some() && s.next_build_change().is_some());
+    s.comes_on_over(1000.0);
+    assert!(s.waits_until().is_some() && s.moves_until() > s.waits_until());
+    assert_eq!((away(&s), s.build_clock().since_on), (vec![0], None));
+    s.apply(Command::Next);
+    assert_eq!((s.build_step(), s.build_finished(), away(&s)), (0, true, vec![]), "shown before the first click");
+    assert!(s.moves_until().is_none() && s.next_build_change().is_none());
+    // Gone back to from another item, a slide is as it was left, also with nothing left to come.
+    s.comes_on_over(0.0);
+    s.apply(Command::GoTo(SlideRef { presentation: 0, slide: 1 }));
+    s.apply(Command::GoTo(SlideRef { presentation: 0, slide: 0 }));
+    s.apply(Command::Next);
+    assert!(!s.builds_left() && s.moves_until().is_some());
+    assert!(s.apply(Command::ShowAll).builds && s.build_finished());
+}
+
 /// Everything at Once switched while a slide with clicks is up, and back: what is there stays.
 #[test]
 fn a_slide_set_to_come_whole_while_it_is_up_keeps_what_is_there() {

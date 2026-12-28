@@ -1113,9 +1113,11 @@ impl Object {
     /// Replaces the characters from `start` to `end` of a text object's words with `with`,
     /// moving its spans to follow ([`crate::edit_text`]). Does nothing to other objects.
     pub fn replace_text(&mut self, start: usize, end: usize, with: &str) {
+        let were = self.words_were();
         if let ObjectKind::Text { text, spans, paragraphs, .. } = &mut self.kind {
             crate::edit_text(text, spans, paragraphs, start, end, with);
         }
+        self.moments_follow(were);
     }
 
     /// Makes the line the character `at` is on go on with the paragraph above it, in a box whose
@@ -1134,6 +1136,12 @@ impl Object {
     /// stay stay with them. Every writer of a text object's words that has
     /// the whole new text, not an edit, comes here. Does nothing to other objects.
     pub fn set_text(&mut self, new: &str) {
+        let were = self.words_were();
+        self.change_text(new);
+        self.moments_follow(were);
+    }
+
+    fn change_text(&mut self, new: &str) {
         let ObjectKind::Text { text, spans, paragraphs, .. } = &mut self.kind else { return };
         // Lines keep their looks where there are as many as before, and are found again otherwise.
         let same_lines = paragraphs.is_empty() || text.matches('\n').count() == new.matches('\n').count();
