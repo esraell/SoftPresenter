@@ -13,10 +13,16 @@ use vello::{Glyph, Scene};
 
 use crate::{Fonts, LoneMedia, Picture, gradients};
 
-/// The colour a span gives its words, carried through the text layout as its brush; none where
-/// the words are the box's own colour (or gradient).
+mod word_looks;
+
+/// The colours a span gives its words, carried through the text layout as their brush.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct Ink(Option<Rgba>);
+pub(crate) struct Ink {
+    /// None where the words are the box's own colour (or gradient).
+    fill: Option<Rgba>,
+    /// Behind the words.
+    highlight: Option<Rgba>,
+}
 
 /// A scene ready to paint, and whether any text did not fit its box.
 pub struct Built {
@@ -2630,11 +2636,12 @@ impl<'a> Lines<'a> {
                 let first = starts + line.chars().take_while(|c| c.is_whitespace()).count();
                 starts += line.chars().count() + 1;
                 let mark = mark?;
-                // It looks as the first word after it does, but for lines drawn along that.
+                // It looks as the first word after it does, but for lines drawn along that and
+                // what only words have.
                 let look = sp_model::style_at(spans, first).map(|look| SpanStyle {
                     underline: Some(false),
                     strike: Some(false),
-                    ..look.clone()
+                    ..look.without_word_looks()
                 });
                 // (A sign is taken from the slides' own typeface: few others have it.)
                 let sign = mark.chars().any(|c| matches!(c, '\u{2023}' | '\u{2190}'..='\u{27bf}'));
@@ -2839,9 +2846,7 @@ fn shape(
         if let Some(family) = &own.font_family {
             builder.push(StyleProperty::FontFamily(family.as_str().into()), range.clone());
         }
-        if let Some(own_size) = own.size {
-            builder.push(StyleProperty::FontSize(own_size * scale), range.clone());
-        }
+        word_looks::push_size(&mut builder, range.clone(), own, size, scale);
         if let Some(weight) = own.weight {
             builder.push(StyleProperty::FontWeight(FontWeight::new(f32::from(weight))), range.clone());
         }
@@ -2855,8 +2860,8 @@ fn shape(
         if let Some(strike) = own.strike {
             builder.push(StyleProperty::Strikethrough(strike), range.clone());
         }
-        if own.fill.is_some() {
-            builder.push(StyleProperty::Brush(Ink(own.fill)), range);
+        if own.fill.is_some() || own.highlight.is_some() {
+            builder.push(StyleProperty::Brush(Ink { fill: own.fill, highlight: own.highlight }), range);
         }
     }
     builder.build(text)
@@ -3448,6 +3453,11 @@ fn text_box(
             drawn.push((line, (f64::from(mark.x), f64::from(down))));
         }
     }
+    if word_looks::any_highlight(layout) {
+        for (line, place) in &drawn {
+            word_looks::draw_highlights(scene, origin * Affine::translate(*place), line);
+        }
+    }
 
     for pass in [Pass::Shadow, Pass::Outline, Pass::Fill] {
         if (pass == Pass::Shadow && layers.is_empty()) || (pass == Pass::Outline && outline_width <= 0.0) {
@@ -3464,7 +3474,7 @@ fn text_box(
                 let font = run.run().font();
                 let size = run.run().font_size();
                 // A span's own colour is a flat one, over any gradient the box has.
-                let own_ink: Option<vello::peniko::Brush> = run.style().brush.0.map(|ink| color(ink).into());
+                let own_ink: Option<vello::peniko::Brush> = run.style().brush.fill.map(|ink| color(ink).into());
                 let run_fill = own_ink.as_ref().unwrap_or(&fill);
                 let coords: Vec<i16> = run.run().normalized_coords().iter().map(|c| c.to_bits()).collect();
                 let glyphs: Vec<Glyph> = run.positioned_glyphs().map(|g| Glyph { id: g.id, x: g.x, y: g.y }).collect();
@@ -4554,7 +4564,7 @@ mod tests {
                         synthesis.embolden(),
                         synthesis.skew().is_some(),
                         run.style().underline.is_some(),
-                        run.style().brush.0,
+                        run.style().brush.fill,
                     ));
                 }
             }

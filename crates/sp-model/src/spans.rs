@@ -46,6 +46,16 @@ pub struct SpanStyle {
     pub strike: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fill: Option<Rgba>,
+    /// How far the letters are raised (or, below 0, lowered) from where the line stands, as a share of
+    /// their size; they are drawn smaller ([`crate::RAISED_SIZE`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raised: Option<f32>,
+    /// Drawn in capitals, over what the box's own caps make of the words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capitals: Option<crate::Capitals>,
+    /// The colour behind the words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub highlight: Option<Rgba>,
 }
 
 impl SpanStyle {
@@ -61,6 +71,7 @@ impl SpanStyle {
             && self.font_family.as_ref().is_none_or(|name| {
                 !name.is_empty() && name.chars().count() <= LONGEST_FAMILY && !name.chars().any(char::is_control)
             })
+            && self.has_sound_word_looks()
     }
 
     /// This style with what `other` sets put over it.
@@ -73,10 +84,13 @@ impl SpanStyle {
             underline: other.underline.or(self.underline),
             strike: other.strike.or(self.strike),
             fill: other.fill.or(self.fill),
+            raised: other.raised.or(self.raised),
+            capitals: other.capitals.or(self.capitals),
+            highlight: other.highlight.or(self.highlight),
         }
     }
 
-    /// A box's look with this put over it.
+    /// A box's look with this put over it, but for the looks only words have ([`crate::word_looks`]).
     pub fn over_box(&self, base: &BoxStyle) -> BoxStyle {
         BoxStyle {
             font_family: self.font_family.clone().unwrap_or_else(|| base.font_family.clone()),
@@ -349,10 +363,12 @@ impl BoxStyle {
         chars = crate::text_map::line_transform(self.line_transform, chars);
         chars = crate::text_map::list(self.list, chars);
         chars = crate::text_map::caps(self.caps, chars);
+        chars = crate::word_looks::capitals(chars, spans);
         if joined {
             chars = crate::text_map::join_tagged(chars);
         }
-        let (text, spans) = crate::text_map::finish(chars, spans);
+        let spans = crate::word_looks::small_capitals(text, spans, self.size);
+        let (text, spans) = crate::text_map::finish(chars, &spans);
         Drawn { text: Cow::Owned(text), spans: Cow::Owned(spans) }
     }
 }
@@ -370,11 +386,12 @@ pub struct DrawnMap {
 
 impl BoxStyle {
     /// The text as [`BoxStyle::drawn`] makes it, with each drawn character's place in `text`.
-    pub fn drawn_map(&self, text: &str, joined: bool) -> DrawnMap {
+    pub fn drawn_map(&self, text: &str, spans: &[TextSpan], joined: bool) -> DrawnMap {
         let mut chars = crate::text_map::tag(text);
         chars = crate::text_map::line_transform(self.line_transform, chars);
         chars = crate::text_map::list(self.list, chars);
         chars = crate::text_map::caps(self.caps, chars);
+        chars = crate::word_looks::capitals(chars, spans);
         if joined {
             chars = crate::text_map::join_tagged(chars);
         }
@@ -393,6 +410,7 @@ impl SpanStyle {
             underline: (look.underline != base.underline).then_some(look.underline),
             strike: (look.strike != base.strike).then_some(look.strike),
             fill: (look.fill != base.fill).then_some(look.fill),
+            ..SpanStyle::default()
         }
     }
 }
@@ -457,7 +475,7 @@ pub fn restyle_range(
     restyle(spans, start, end, length, |own| {
         let mut look = own.over_box(base);
         change(&mut look);
-        *own = SpanStyle::between(base, &look);
+        *own = SpanStyle::between(base, &look).with_word_looks_of(own);
     });
 }
 

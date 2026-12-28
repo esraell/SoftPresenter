@@ -39,6 +39,7 @@ mod transition;
 mod types;
 pub mod values;
 mod verse_database;
+mod word_looks;
 
 pub use action::{Announced, ClearWhat, ShowAction, TimerDo};
 pub use build::{Build, BuildClock, BuildEffect};
@@ -131,6 +132,7 @@ pub use uuid::Uuid;
 #[doc(hidden)]
 pub use verse_database::example as verse_database_example;
 pub use verse_database::{is_verse_database, read_verse_database, rows_left_behind};
+pub use word_looks::{Capitals, RAISED_SIZE};
 
 /// Slides are authored at this size and scaled to the screen.
 pub const SLIDE_WIDTH: f32 = 1920.0;

@@ -21,6 +21,16 @@ impl Level {
             (self.colour, self.gradient) = (Some(colour), None);
         }
     }
+
+    /// The looks only words can have, for a run of them. `all_caps`: the whole box is in capitals.
+    pub(super) fn word_looks(&self, all_caps: bool) -> sp_model::SpanStyle {
+        sp_model::SpanStyle {
+            raised: self.raised.filter(|share| *share != 0.0),
+            capitals: self.caps.flatten().filter(|_| !all_caps),
+            highlight: self.highlight,
+            ..Default::default()
+        }
+    }
 }
 
 #[cfg(test)]

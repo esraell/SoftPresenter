@@ -918,7 +918,12 @@ struct Level {
     strike: Option<bool>,
     colour: Option<Rgba>,
     font: Option<String>,
-    caps: Option<Caps>,
+    /// (`Some(None)`: as they are typed.)
+    caps: Option<Option<sp_model::Capitals>>,
+    /// How far the letters are raised, or lowered, as a share of their size.
+    raised: Option<f32>,
+    /// The colour behind the words.
+    highlight: Option<Rgba>,
     /// Room between letters, in points.
     apart: Option<f64>,
     /// The line around the letters, if any: its width in EMU and its colour.
@@ -1051,11 +1056,12 @@ impl Level {
         }
         if let Some(c) = node.attribute("cap") {
             self.caps = Some(match c {
-                // (Small capitals are capitals too, a little smaller.)
-                "all" | "small" => Caps::AllCaps,
-                _ => Caps::None,
+                "all" => Some(sp_model::Capitals::All),
+                "small" => Some(sp_model::Capitals::Small),
+                _ => None,
             });
         }
+        self.raised = num(node, "baseline").map(|share| (share / 100_000.0).clamp(-1.0, 1.0) as f32).or(self.raised);
         self.apart = num(node, "spc").map(|hundredths| hundredths / 100.0).or(self.apart);
         self.shadow = cast_of(node, colours).or(self.shadow);
         for element in node.children().filter(Node::is_element) {
@@ -1076,6 +1082,7 @@ impl Level {
                         _ => None,
                     });
                 }
+                "highlight" => self.highlight = colours.inside(element).or(self.highlight),
                 "latin" => {
                     self.font = match font_in(element) {
                         Some("+mj-lt") => Some(theme.major.clone()),
@@ -3123,6 +3130,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         let g = self.geometry;
         let align = first.align.unwrap_or(Align::Left);
         let (list, paragraph_spacing, paragraphs) = looks_of_lines(&laid, &line_of, (align, line_height), scale, g);
+        let all_caps = runs.iter().all(|(_, _, run)| run.caps.flatten() == Some(sp_model::Capitals::All));
         let style = TextStyle {
             font_family: font,
             size: Some(g.points(size).max(1.0)),
@@ -3143,7 +3151,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                 Some("b") => VAlign::Bottom,
                 _ => VAlign::Top,
             }),
-            caps: Some(dominant.caps.unwrap_or(Caps::None)),
+            caps: Some(if all_caps { Caps::AllCaps } else { Caps::None }),
             underline: Some(dominant.underline == Some(true)),
             strike: Some(dominant.strike == Some(true)),
             scaling: Some(if fit == Some("normAutofit") { Scaling::TextDown } else { Scaling::None }),
@@ -3180,6 +3188,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                     fill: (run.colour.unwrap_or(Rgba::BLACK) != dominant.colour.unwrap_or(Rgba::BLACK)
                         || (run.gradient != dominant.gradient))
                         .then(|| run.colour.unwrap_or(Rgba::BLACK)),
+                    ..run.word_looks(all_caps)
                 };
                 sp_model::TextSpan::new(*from, from + long, own)
             })
@@ -3215,7 +3224,7 @@ impl Level {
             [self.bold, self.italic, self.underline, self.strike],
             self.colour.map(|c| [c.r, c.g, c.b, c.a]),
             self.font.clone(),
-            self.caps.map(|caps| caps == Caps::AllCaps),
+            self.caps.map(|caps| caps.is_some()),
             {
                 let rare = (self.apart.filter(|room| *room != 0.0), self.outline.flatten(), self.shadow.flatten());
                 (rare != (None, None, None) || self.gradient.is_some()).then(|| format!("{rare:?} {:?}", self.gradient))
@@ -4759,7 +4768,7 @@ pub(crate) mod tests {
         let near = |a: Option<f32>, points: f32| (a.unwrap() - points * point as f32).abs() < 0.01;
         let style = text_of(rich).1;
         assert!(near(style.letter_spacing, 3.0) && near(style.outline_width, 0.5), "{style:?}");
-        assert_eq!((style.outline_color, style.caps), (Some(Rgba::rgb(0, 255, 0)), Some(Caps::AllCaps)));
+        assert_eq!((style.outline_color, style.caps), (Some(Rgba::rgb(0, 255, 0)), Some(Caps::None)));
         assert_eq!(
             (style.fill, style.gradient.as_ref().unwrap().to),
             (Some(Rgba::rgb(255, 0, 0)), Rgba::rgb(0, 0, 255))

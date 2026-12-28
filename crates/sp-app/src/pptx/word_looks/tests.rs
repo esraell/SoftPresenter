@@ -13,11 +13,11 @@ pub(super) fn boxed(body: &str) -> String {
 /// The words of a slide's one text box, its own look, and those of its words that have another.
 pub(super) fn came(body: &str) -> (String, TextStyle, Vec<sp_model::TextSpan>) {
     let read = read(&one_slide(&boxed(body)), "Looks.pptx", 300, &mut numbered_saver(), &on).unwrap();
-    let texts = read.slides[0].objects.iter().filter_map(|o| match &o.kind {
+    let mut texts = read.slides[0].objects.iter().filter_map(|o| match &o.kind {
         ObjectKind::Text { text, style, spans, .. } => Some((text.clone(), style.clone(), spans.clone())),
         _ => None,
     });
-    texts.last().unwrap()
+    texts.next_back().unwrap()
 }
 
 /// A run of words with these run properties.
@@ -45,4 +45,37 @@ fn a_link_is_underlined_in_the_themes_colour_whatever_colour_its_words_have() {
     assert_eq!(look(&format!("{GREEN}{kept}")), Some((19, 25, Some(Rgba::rgb(0, 255, 0)), Some(true))));
     assert_eq!(look(jump), Some((19, 25, Some(BLUE), Some(true))));
     assert_eq!(look(nowhere), None, "a link taken away is none");
+}
+
+#[test]
+fn raised_letters_capitals_and_the_colour_behind_words_are_each_runs_own() {
+    let marked = "<a:highlight><a:schemeClr val=\"accent1\"/></a:highlight>";
+    let body = [
+        run("", "", "Plain words and more "),
+        run("baseline=\"30000\"", "", "up"),
+        run("baseline=\"-25000\"", "", "down"),
+        run("baseline=\"0\"", "", "level"),
+        run("cap=\"small\"", "", "Small"),
+        run("cap=\"all\"", "", "all"),
+        run("", marked, "marked"),
+    ];
+    let (words, style, spans) = came(&format!("<a:p>{}</a:p>", body.concat()));
+    assert_eq!((words.as_str(), style.caps), ("Plain words and more updownlevelSmallallmarked", Some(Caps::None)));
+    let none = sp_model::SpanStyle::default;
+    let accent = Rgba::rgb(0x4F, 0x81, 0xBD);
+    assert_eq!(
+        spans.iter().map(|span| (span.start, span.end, span.style.clone())).collect::<Vec<_>>(),
+        [
+            (21, 23, sp_model::SpanStyle { raised: Some(0.3), ..none() }),
+            (23, 27, sp_model::SpanStyle { raised: Some(-0.25), ..none() }),
+            (32, 37, sp_model::SpanStyle { capitals: Some(sp_model::Capitals::Small), ..none() }),
+            (37, 40, sp_model::SpanStyle { capitals: Some(sp_model::Capitals::All), ..none() }),
+            (40, 46, sp_model::SpanStyle { highlight: Some(accent), ..none() }),
+        ]
+    );
+    // A whole box in capitals is set for the box, as it can be by hand; past all reason is not kept.
+    let (_, style, spans) = came(&format!("<a:p>{}</a:p>", run("cap=\"all\" baseline=\"0\"", "", "Loud")));
+    assert_eq!((style.caps, spans.len()), (Some(Caps::AllCaps), 0));
+    let (_, _, spans) = came(&format!("<a:p>{}</a:p>", run("baseline=\"99000000\"", "", "Far")));
+    assert_eq!(spans[0].style.raised, Some(1.0));
 }

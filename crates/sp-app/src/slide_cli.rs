@@ -696,6 +696,7 @@ fn styled_words(
             underline: scratch.underline,
             strike: scratch.strike,
             fill: scratch.fill,
+            ..Default::default()
         });
     });
     Ok(said)

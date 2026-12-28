@@ -1091,6 +1091,7 @@ fn every_field_added_since_1_0_2_is_on_the_list() {
                 Holder::Gradient => "Gradient".to_owned(),
                 Holder::Timer => "Timer".to_owned(),
                 Holder::ObjectOf(kind) => kind_named(kind),
+                Holder::Words => "SpanStyle".to_owned(),
                 Holder::MediaPlaylist => "Playlist".to_owned(),
                 Holder::MediaItem => "Entry".to_owned(),
                 Holder::Passage => "SavedPassage".to_owned(),
@@ -1132,6 +1133,9 @@ fn all_filled() -> Vec<(&'static str, Value)> {
                 "angle": 90.0, "stops": [{"at": 0.3, "color": {"r": 0, "g": 200, "b": 0, "a": 255}}]}},
             "paragraphs": [{"list": "bullets", "indent": 40.0, "hang": 40.0}, {"continued": true},
                 {"align": "right", "before": 12.0}]},
+        {"id": id(11), "name": "Verse", "kind": "text", "text": "Holy1 is the LORD", "spans": [
+            {"start": 0, "end": 4, "weight": 700}, {"start": 4, "end": 5, "weight": 700, "raised": 0.3},
+            {"start": 6, "end": 8, "highlight": sp_model::Rgba::WHITE}, {"start": 13, "end": 17, "capitals": "small"}]},
     ]))
     .unwrap();
     let mut slide = sp_model::Slide::new(objects.clone());
@@ -1216,6 +1220,7 @@ fn saved_by_1_0_2(file: &str, list: &str, value: &mut Value, lost: &mut BTreeSet
                 }
                 (BIBLE_HISTORY, "") => Some(known("HistoryEntry")),
                 (_, "gradient") => Some(known("Gradient")),
+                (_, "spans") => Some(known("SpanStyle").into_iter().chain(["start", "end"]).collect()),
                 (_, "objects") => {
                     let kind = known(&kind_named(fields["kind"].as_str().unwrap()));
                     Some(known("Object").into_iter().chain(kind).collect())
@@ -1230,6 +1235,11 @@ fn saved_by_1_0_2(file: &str, list: &str, value: &mut Value, lost: &mut BTreeSet
                 }
             }
             fields.iter_mut().for_each(|(name, inside)| saved_by_1_0_2(file, name, inside, lost));
+            // (Spans are put right as they are read: one that sets nothing goes, two alike are one.)
+            if list == "objects" && fields.contains_key("spans") {
+                let object: sp_model::Object = serde_json::from_value(Value::Object(fields.clone())).unwrap();
+                fields["spans"] = json!(object.spans());
+            }
         }
         Value::Array(items) => items.iter_mut().for_each(|item| saved_by_1_0_2(file, list, item, lost)),
         _ => {}
@@ -1285,6 +1295,7 @@ fn what_1_0_2_drops_comes_back_with_the_newer_version() {
                 Holder::Screen => "screens",
                 Holder::Object | Holder::ObjectOf(_) => "objects",
                 Holder::Gradient => "gradient",
+                Holder::Words => "spans",
                 Holder::MediaPlaylist => "playlists",
                 Holder::MediaItem => "entries",
                 Holder::Passage => "items",
@@ -1368,6 +1379,29 @@ fn looks_of_lines_never_come_back_to_other_lines() {
         assert_eq!(came_back(&|object| object["text"] = json!(words)), 0, "{words}");
     }
     assert_eq!(came_back(&|object| object["style"] = json!({"align": "center"})), 0);
+}
+
+/// The looks of single words come back to the words that had them: not where the older version
+/// changed the words or how any of them look.
+#[test]
+fn looks_of_words_come_back_only_to_a_box_left_as_it_was() {
+    let library = library("words");
+    let song = all_filled().swap_remove(0).1;
+    let verse = format!("{SLIDE}/objects/5");
+    let came_back = |change: &dyn Fn(&mut Value)| {
+        put(&library, SONG, &song.to_string());
+        went(&library, "1.2.0", "1.1.0", NOW);
+        let mut older = song.clone();
+        saved_by_1_0_2(SONG, "", &mut older, &mut BTreeSet::new());
+        change(older.pointer_mut(&verse).unwrap());
+        put(&library, SONG, &older.to_string());
+        at_start(&library, "1.2.0", Some("1.1.0"), NOW + DAY, &free);
+        value(&library, SONG).pointer(&verse).unwrap()["spans"] == song.pointer(&verse).unwrap()["spans"]
+    };
+    assert!(came_back(&|_| {}) && came_back(&|object| object["name"] = json!("Psalm")));
+    assert!(!came_back(&|object| object["text"] = json!("Holy2 is the LORD")));
+    assert!(!came_back(&|object| object["spans"][0]["weight"] = json!(400)));
+    assert!(!came_back(&|object| object["spans"] = json!([])));
 }
 
 /// An outline comes back with the colour written beside it, but not over a colour or another shape

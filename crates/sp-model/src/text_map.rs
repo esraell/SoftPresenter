@@ -19,7 +19,7 @@ pub(crate) fn tag(text: &str) -> Tagged {
 }
 
 /// The words, and the spans moved to the characters they sat on. A character put in takes the
-/// look of the character after it.
+/// look of the character after it, but for those only words have.
 pub(crate) fn finish(chars: Tagged, spans: &[TextSpan]) -> (String, Vec<TextSpan>) {
     let owner = |source: u32| {
         let at = spans.partition_point(|s| s.end <= source as usize);
@@ -35,7 +35,11 @@ pub(crate) fn finish(chars: Tagged, spans: &[TextSpan]) -> (String, Vec<TextSpan
     let mut out: Vec<TextSpan> = Vec::new();
     for (at, owner) in owners.iter().enumerate() {
         let Some(owner) = owner else { continue };
-        let style = &spans[*owner].style;
+        let put_in = chars[at].1.is_none().then(|| spans[*owner].style.without_word_looks());
+        let style = put_in.as_ref().unwrap_or(&spans[*owner].style);
+        if put_in.is_some() && style.is_empty() {
+            continue;
+        }
         match out.last_mut() {
             Some(last) if last.end == at && last.style == *style => last.end = at + 1,
             _ => out.push(TextSpan::new(at, at + 1, style.clone())),

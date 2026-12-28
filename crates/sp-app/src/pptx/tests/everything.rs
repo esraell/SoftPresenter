@@ -74,6 +74,12 @@ impl Seen<'_> {
         self.line(word)?.2
     }
 
+    /// What is set for the first letter of a word and not for its whole box.
+    fn looks_of(&self, word: &str) -> Option<&sp_model::SpanStyle> {
+        let ObjectKind::Text { text, spans, .. } = &self.with(word)?.kind else { return None };
+        sp_model::style_at(spans, text[..text.find(word)?].chars().count())
+    }
+
     /// The pictures on the slide, but for a background: each with the colour in its middle.
     fn pictures(&self) -> Vec<(&Object, [u8; 3])> {
         self.slide.objects.iter().filter_map(|o| Some((o, self.colour_of(o)?))).collect()
@@ -989,14 +995,12 @@ fn looks() -> Vec<Case> {
             "raised and lowered letters",
             &["BaseLetters", "RaisedLetters", "LoweredLetters"],
             words("<a:p><a:r><a:t>BaseLetters</a:t></a:r><a:r><a:rPr baseline=\"30000\"/><a:t>RaisedLetters</a:t></a:r><a:r><a:rPr baseline=\"-25000\"/><a:t>LoweredLetters</a:t></a:r></a:p>"),
-            Came::Wrong,
+            Came::In,
         )
         .look(|seen| {
-            let spans = seen.with("RaisedLetters").map_or(0, |o| match &o.kind {
-                ObjectKind::Text { spans, .. } => spans.len(),
-                _ => 0,
-            });
-            wrong_unless(spans > 0, "they are as large and as high as the rest")
+            let raised = |word| seen.looks_of(word).and_then(|look| look.raised);
+            let right = raised("RaisedLetters") == Some(0.3) && raised("LoweredLetters") == Some(-0.25);
+            wrong_unless(right && raised("BaseLetters").is_none(), "they are as large and as high as the rest")
         }),
         Case::new("C4", "words turned by their box (vert)", &["UpwardWords"], text_box(10, 1_500_000, "<a:bodyPr vert=\"vert270\"/>", &plain("UpwardWords")), Came::In)
             .look(|seen| wrong_unless(seen.with("UpwardWords").is_some_and(|o| near(o.rotation, 270.0)), "the words don't run up")),
@@ -1017,8 +1021,8 @@ fn looks() -> Vec<Case> {
             }),
         Case::new("C7", "space between letters", &["SpacedLetters"], run("spc=\"600\"", "", "SpacedLetters"), Came::In)
             .look(|seen| wrong_unless(seen.style("SpacedLetters").and_then(|s| s.letter_spacing).is_some_and(|s| s > 0.0), "no space between the letters")),
-        Case::new("C8", "highlighted words", &["MarkedWords"], run("", "<a:highlight><a:srgbClr val=\"FFFF00\"/></a:highlight>", "MarkedWords"), Came::Wrong)
-            .look(|seen| wrong_unless(seen.style("MarkedWords").is_some_and(|s| s.line_fill.is_some()), "no colour behind the words")),
+        Case::new("C8", "highlighted words", &["MarkedWords"], run("", "<a:highlight><a:srgbClr val=\"FFFF00\"/></a:highlight>", "MarkedWords"), Came::In)
+            .look(|seen| wrong_unless(seen.looks_of("MarkedWords").and_then(|s| s.highlight) == Some(Rgba::rgb(255, 255, 0)), "no colour behind the words")),
         Case::new("C9a", "words with a shadow", &["ShadowWords"], run("", shadow, "ShadowWords"), Came::In)
             .look(|seen| wrong_unless(seen.style("ShadowWords").and_then(|s| s.shadow) == Some(true), "no shadow")),
         Case::new("C9b", "words with an outline", &["OutlineWords"], run("", &format!("<a:ln w=\"12700\">{RED}</a:ln>"), "OutlineWords"), Came::In)
@@ -1029,8 +1033,8 @@ fn looks() -> Vec<Case> {
             .look(|_| wrong_unless(false, "the colour in the middle is gone")),
         Case::new("C9d", "words in a gradient", &["GradientWords"], run("", &two_colours, "GradientWords"), Came::In)
             .look(|seen| wrong_unless(seen.style("GradientWords").is_some_and(|s| s.gradient.is_some()), "the words are black")),
-        Case::new("C9e", "small capitals", &["SmallCapitals"], run("cap=\"small\"", "", "SmallCapitals"), Came::Wrong)
-            .look(|_| wrong_unless(false, "capitals of the full size")),
+        Case::new("C9e", "small capitals", &["SmallCapitals"], run("cap=\"small\"", "", "SmallCapitals"), Came::In)
+            .look(|seen| wrong_unless(seen.looks_of("SmallCapitals").and_then(|s| s.capitals) == Some(sp_model::Capitals::Small), "capitals of the full size")),
         Case::new("C10a", "half see-through picture", &[], picture(24, "rId2", "<a:alphaModFix amt=\"50000\"/>", &form("rect")), Came::In)
             .links(green)
             .look(|seen| wrong_unless(seen.pictures().iter().any(|(o, _)| (o.opacity - 0.5).abs() < 0.01), "the picture isn't half see-through")),

@@ -59,7 +59,7 @@ pub fn text_place(fonts: &mut Fonts, slide: &Slide, theme: &Theme, id: Uuid) -> 
     let (placed, look, frame, object) = place_object_words(fonts, slide, theme, id, 0.0)?;
     let kept = object.as_text().unwrap_or_default();
     let own = sp_model::paragraphs::drawn(object.paragraphs(), kept, &look);
-    let map = sp_model::paragraphs::look_of_words(own, &look).drawn_map(kept, look.scroll.sideways());
+    let map = sp_model::paragraphs::look_of_words(own, &look).drawn_map(kept, object.spans(), look.scroll.sideways());
     let length = kept.chars().count();
     // The map is made by the same changes as the words drawn; should the two ever differ, a
     // caret is placed character for character rather than by a map of other words.
