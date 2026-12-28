@@ -124,15 +124,17 @@ impl Program {
         }
     }
 
-    /// Whether the program is running now. An exporting app is asked about by its id, since a
-    /// process name can't say which of the two it is; when that can't be told, it counts as
-    /// running, so an app the person may have open is never quit.
+    /// Whether the program is running now: whether there is a process of it. What scripts are told isn't
+    /// enough: an app with no window left is ended by macOS after a while and still listed as running,
+    /// and answers nothing. An exporting app is told from the other of its name by its id; when that
+    /// can't be told, it counts as running, so an app the person may have open is never quit.
     #[cfg(not(windows))]
     fn running(self) -> bool {
+        #[cfg(target_os = "macos")]
         if let Some(id) = self.exporter_id() {
-            let script = format!("if application id \"{id}\" is not running then error \"{NOT_RUNNING}\"");
-            let said = run_for(osascript(&script, &[]), Duration::from_secs(15));
-            return !said.is_err_and(|said| said.contains(NOT_RUNNING));
+            let listed = Command::new("/bin/ps").args(["-axww", "-o", "comm="]).stdin(Stdio::null()).output();
+            let Some(listed) = listed.ok().filter(|listed| listed.status.success()) else { return true };
+            return runs_among(&String::from_utf8_lossy(&listed.stdout), id, bundle_id);
         }
         Command::new("/usr/bin/pgrep")
             .args(["-x", self.process()])
@@ -153,25 +155,25 @@ impl Program {
 
     /// After an attempt: closes the document named `ours` if the app still has it (its script was
     /// stopped, or failed part way), and with `quit` quits the app, if nothing else is open in it.
-    /// An app that can't be asked is left as it is. Returns whether it was told to quit.
-    fn tidy(self, ours: &str, quit: bool) -> bool {
+    /// An app that can't be asked is left as it is.
+    fn tidy(self, ours: &str, quit: bool) -> Left {
         // The headless app quits by itself.
         #[cfg(target_os = "macos")]
         if let Some(script) = tidying_script(self) {
             let then = if quit { "quit" } else { "stay" };
             let left = run_for(osascript(&script, &[Path::new(ours), Path::new(then)]), Duration::from_secs(15));
-            return quit && left.is_ok();
+            return left_as(left, quit);
         }
         #[cfg(windows)]
         if self == Program::ScriptSaves
             && let Ok(mut command) = sp_video::powershell(TIDYING_ON_WINDOWS)
         {
             command.env("SP_PPT_OURS", ours).env("SP_PPT_THEN", if quit { "quit" } else { "stay" });
-            return run_for(command, Duration::from_secs(30)).is_ok() && quit;
+            return left_as(run_for(command, Duration::from_secs(30)), quit);
         }
         #[cfg(not(any(target_os = "macos", windows)))]
         let _ = (ours, quit);
-        false
+        Left::Stays
     }
 
     /// Installed, on a system whose PDFs SoftPresenter can draw (not Linux yet).
@@ -182,8 +184,29 @@ impl Program {
     }
 }
 
+/// What came of leaving an app ([`Program::tidy`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+enum Left {
+    /// It was told to quit, and does.
+    Quits,
+    /// It stays: it wasn't to quit, something is open in it, or it can't be asked.
+    Stays,
+    /// It wouldn't quit yet, as one does that was started seconds ago, or it went away meanwhile.
+    NotYet,
+}
+
+#[cfg(any(target_os = "macos", windows, test))]
+fn left_as(said: Result<(), String>, quit: bool) -> Left {
+    match said {
+        Ok(()) if quit => Left::Quits,
+        Err(said) if said.contains("(-128)") || wasnt_there(&said) => Left::NotYet,
+        _ => Left::Stays,
+    }
+}
+
 /// What [`to_pdf`] asks of an app. The tests have a stand-in for one.
-trait Draws: Copy {
+trait Draws: Copy + std::fmt::Debug {
     fn is_installed(self) -> bool;
     fn is_running(self) -> bool;
     /// Whether it is given a copy of the file under a name of its own ([`Ours`]).
@@ -191,7 +214,67 @@ trait Draws: Copy {
     /// Makes a PDF of `file`, in `folder` where it can.
     fn draw(self, file: &Path, folder: &Path) -> Result<PathBuf, String>;
     /// See [`Program::tidy`].
-    fn leave(self, ours: &str, quit: bool) -> bool;
+    fn leave(self, ours: &str, quit: bool) -> Left;
+}
+
+/// How the scripted apps on a Mac are asked. (Not on Windows, whose running app is asked otherwise.)
+impl Program {
+    /// Asks a scripted app to draw `file`, our copy, and once more if it wasn't there. macOS ends one
+    /// that has no window left, whatever it tells scripts, and only opening it by its path brings it back:
+    /// so one that doesn't run is opened with the file, hidden and behind the person's windows. With a
+    /// document it isn't ended again before it is asked.
+    fn ask_to_draw(self, script: &str, file: &Path, pdf: &Path, name: &Path) -> Result<(), String> {
+        let ask = || {
+            let open = if self.running() {
+                "open"
+            } else {
+                let mut open = Command::new("/usr/bin/open");
+                open.args(["-g", "-j", "-a"]).arg(self.app().unwrap_or_default()).arg(file);
+                run_for(open, Duration::from_secs(60))?;
+                "is open"
+            };
+            run(osascript(script, &[file, pdf, name, Path::new(open)]))
+        };
+        match ask() {
+            Err(said) if wasnt_there(&said) => {
+                crate::applog::event("slides", &format!("{self:?} wasn't there ({said}): asked once more"));
+                ask()
+            }
+            asked => asked,
+        }
+    }
+
+    /// The exporting app with this bundle id, asked by [`exporting_script`].
+    fn by_exporting(self, id: &'static str, path: &Path, folder: &Path) -> Result<PathBuf, String> {
+        let pdf = folder.join("slides.pdf");
+        // What another app left half made is never taken for this one's.
+        if pdf.exists() {
+            std::fs::remove_file(&pdf).map_err(|e| e.to_string())?;
+        }
+        // Our copy's name without its ending: what its document is called.
+        let stem = Path::new(path.file_stem().unwrap_or_default());
+        self.ask_to_draw(&exporting_script(id), path, &pdf, stem)?;
+        Ok(pdf)
+    }
+
+    /// The saving app: open, save as a PDF, close. It may only write inside its own folder
+    /// without asking the person, so the PDF is made there, and moved into the work folder at once.
+    fn by_saving(self, path: &Path, work: &Path) -> Result<PathBuf, String> {
+        let home = std::env::var_os("HOME").ok_or(t("notices.convert.no_home", "no home folder"))?;
+        let folder =
+            PathBuf::from(home).join("Library/Containers/com.microsoft.Powerpoint/Data/Library/Caches/SoftPresenter");
+        std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+        let pdf = folder.join(format!("{}.pdf", sp_model::Uuid::new_v4()));
+        let stem = Path::new(path.file_stem().unwrap_or_default());
+        let to = work.join("slides.pdf");
+        let made = self.ask_to_draw(SAVING_SCRIPT, path, &pdf, stem).and_then(|()| {
+            let moved = std::fs::rename(&pdf, &to).or_else(|_| copy_bytes(&pdf, &to));
+            moved.map_err(|e| e.to_string())
+        });
+        // Moved, this is gone; else nothing of it stays there.
+        let _ = std::fs::remove_file(&pdf);
+        made.map(|()| to)
+    }
 }
 
 impl Draws for Program {
@@ -209,14 +292,14 @@ impl Draws for Program {
 
     fn draw(self, file: &Path, folder: &Path) -> Result<PathBuf, String> {
         match (self, self.exporter_id()) {
-            (_, Some(id)) => by_exporting(id, file, folder),
+            (_, Some(id)) => self.by_exporting(id, file, folder),
             (Program::Headless, None) => by_headless(file, folder),
             _ if cfg!(windows) => by_saving_on_windows(file, folder),
-            _ => by_saving(file, folder),
+            _ => self.by_saving(file, folder),
         }
     }
 
-    fn leave(self, ours: &str, quit: bool) -> bool {
+    fn leave(self, ours: &str, quit: bool) -> Left {
         self.tidy(ours, quit)
     }
 }
@@ -224,9 +307,23 @@ impl Draws for Program {
 /// What both exporting apps are called: their files' names start with it, whatever follows.
 const EXPORTERS_NAME: &str = "Keynote";
 
-/// What the script says when the app it asks about isn't running.
-#[cfg(not(windows))]
-const NOT_RUNNING: &str = "softpresenter-not-running";
+/// Whether a program of the exporting app with this id is among `processes`, the paths of all that run.
+/// `id_of` reads an app's id; one it can't read counts as the one asked about.
+#[cfg(any(target_os = "macos", test))]
+fn runs_among(processes: &str, id: &str, id_of: impl Fn(&Path) -> Option<String>) -> bool {
+    processes.lines().any(|process| {
+        let Some((app, program)) = process.trim().rsplit_once("/Contents/MacOS/") else { return false };
+        let app = Path::new(app);
+        let named = app.file_name().is_some_and(|name| name.to_string_lossy().starts_with(EXPORTERS_NAME));
+        (named || program == EXPORTERS_NAME) && id_of(app).is_none_or(|found| found == id)
+    })
+}
+
+/// Whether a script failed because the app it spoke to wasn't there, or went away (macOS' errors
+/// -600 and -609): it is worth asking once more, which starts it again.
+fn wasnt_there(said: &str) -> bool {
+    said.contains("(-600)") || said.contains("(-609)")
+}
 
 /// The app in `folders` whose bundle id is `id`, among those named like the exporting apps.
 /// `id_of` reads an app's id.
@@ -292,8 +389,26 @@ fn path_from_reg(printed: &str) -> Option<PathBuf> {
 /// deck gets longer there.
 const TIME_ALLOWED: Duration = Duration::from_secs(if cfg!(windows) { 300 } else { 120 });
 
-/// How long an app that was told to quit gets to be gone.
+/// How long an app is asked to quit, how long between, and how long it then gets to be gone.
+const TIME_TO_QUIT: Duration = Duration::from_secs(20);
+const BEFORE_ASKING_AGAIN: Duration = Duration::from_secs(2);
 const TIME_TO_GO: Duration = Duration::from_secs(10);
+
+/// Leaves an app after an attempt ([`Draws::leave`]), and where it is told to quit, returns only once it
+/// is gone. One that isn't running is never spoken to: that would start it.
+fn leave<D: Draws>(program: D, ours: &str, quit: bool, again: Duration) {
+    let began = Instant::now();
+    while program.is_running() {
+        match program.leave(ours, quit) {
+            Left::Quits => return wait_until_gone(|| program.is_running(), TIME_TO_GO),
+            Left::Stays => return,
+            Left::NotYet if began.elapsed() >= TIME_TO_QUIT => {
+                return crate::applog::event("slides", &format!("{program:?} would not quit: left running"));
+            }
+            Left::NotYet => std::thread::sleep(again),
+        }
+    }
+}
 
 /// Waits until an app that was told to quit runs no more, for at most `allowed`. One still there then,
 /// or opened again by the person meanwhile, counts as theirs.
@@ -591,14 +706,16 @@ fn to_pdf_by<D: Draws>(programs: &[D], path: &Path, folder: &Path) -> Result<(Pa
         let was_running = program.is_running();
         let made = program.draw(&given, folder);
         // An app this started doesn't stay open, unless the person has begun to use it.
-        if (made.is_err() || !was_running) && program.leave(&ours.0, !was_running) {
-            wait_until_gone(|| program.is_running(), TIME_TO_GO);
+        if made.is_err() || !was_running {
+            leave(program, &ours.0, !was_running, BEFORE_ASKING_AGAIN);
         }
-        match made {
+        let problem = match made {
             Ok(pdf) if pdf.is_file() => return Ok((pdf, program)),
-            Ok(_) => problems.push(t("notices.convert.no_pdf", "it made no PDF").to_owned()),
-            Err(problem) => problems.push(problem),
-        }
+            Ok(_) => t("notices.convert.no_pdf", "it made no PDF").to_owned(),
+            Err(problem) => problem,
+        };
+        crate::applog::event("slides", &format!("{program:?} drew no pictures of {name}: {problem}"));
+        problems.push(problem);
     }
     if let (true, Some(problem)) = (problems.is_empty(), not_copied) {
         return Err(tf(
@@ -625,16 +742,19 @@ fn to_pdf_by<D: Draws>(programs: &[D], path: &Path, folder: &Path) -> Result<(Pa
 /// document it made, and exporting it made the app quit with an error. Instead the document is
 /// waited for by the name of our copy ([`Ours`]), and none but that one is exported or closed.
 /// Quitting the app is [`tidying_script`]'s.
+///
+/// One that doesn't run is opened with the file before ([`ask_to_draw`]); in one that does, the script
+/// opens it.
 fn exporting_script(id: &'static str) -> String {
     const SCRIPT: &str = r#"on run argv
     set inFile to POSIX file (item 1 of argv)
     set outFile to POSIX file (item 2 of argv)
     set ourName to item 3 of argv
-    if application id "EXPORTER" is not running then launch application id "EXPORTER"
     tell application id "EXPORTER"
-        open inFile
+        if (item 4 of argv) is "open" then open inFile
         set ourId to missing value
         repeat 500 times
+            if application id "EXPORTER" is not running then error "It went away. (-600)"
             set openNow to id of every document
             repeat with place from 1 to count of openNow
                 set docId to item place of openNow
@@ -703,30 +823,17 @@ end run"#;
     }
 }
 
-/// The exporting app with this bundle id, asked by [`exporting_script`].
-fn by_exporting(id: &'static str, path: &Path, folder: &Path) -> Result<PathBuf, String> {
-    let pdf = folder.join("slides.pdf");
-    // What another app left half made is never taken for this one's.
-    if pdf.exists() {
-        std::fs::remove_file(&pdf).map_err(|e| e.to_string())?;
-    }
-    // Our copy's name without its ending: what its document is called.
-    let stem = Path::new(path.file_stem().unwrap_or_default());
-    run_script(&exporting_script(id), &[path, &pdf, stem])?;
-    Ok(pdf)
-}
-
 /// The script the saving app gets. As in [`exporting_script`], only the presentation with our
 /// copy's name is saved or closed: whichever is in front may be the person's own.
 const SAVING_SCRIPT: &str = r#"on run argv
     set inFile to POSIX file (item 1 of argv)
     set outFile to (item 2 of argv)
     set ourName to item 3 of argv
-    if application "Microsoft PowerPoint" is not running then launch application "Microsoft PowerPoint"
     tell application "Microsoft PowerPoint"
-        open inFile
+        if (item 4 of argv) is "open" then open inFile
         set theName to ""
         repeat 500 times
+            if application "Microsoft PowerPoint" is not running then error "It went away. (-600)"
             repeat with place from 1 to count of presentations
                 try
                     set oneName to name of presentation place
@@ -741,25 +848,6 @@ const SAVING_SCRIPT: &str = r#"on run argv
         close presentation theName saving no
     end tell
 end run"#;
-
-/// The saving app: open, save as a PDF, close. It may only write inside its own folder
-/// without asking the person, so the PDF is made there, and moved into the work folder at once.
-fn by_saving(path: &Path, work: &Path) -> Result<PathBuf, String> {
-    let home = std::env::var_os("HOME").ok_or(t("notices.convert.no_home", "no home folder"))?;
-    let folder =
-        PathBuf::from(home).join("Library/Containers/com.microsoft.Powerpoint/Data/Library/Caches/SoftPresenter");
-    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
-    let pdf = folder.join(format!("{}.pdf", sp_model::Uuid::new_v4()));
-    let stem = Path::new(path.file_stem().unwrap_or_default());
-    let to = work.join("slides.pdf");
-    let made = run_script(SAVING_SCRIPT, &[path, &pdf, stem]).and_then(|()| {
-        let moved = std::fs::rename(&pdf, &to).or_else(|_| copy_bytes(&pdf, &to));
-        moved.map_err(|e| e.to_string())
-    });
-    // Moved, this is gone; else nothing of it stays there.
-    let _ = std::fs::remove_file(&pdf);
-    made.map(|()| to)
-}
 
 /// [`tidying_script`] for Windows: it speaks only to the app that is running and never starts one.
 /// A file looked at in Protected View counts as open too.
@@ -859,10 +947,6 @@ fn by_headless(path: &Path, folder: &Path) -> Result<PathBuf, String> {
     Ok(folder.join(format!("{stem}.pdf")))
 }
 
-fn run_script(script: &str, paths: &[&Path]) -> Result<(), String> {
-    run(osascript(script, paths))
-}
-
 fn osascript(script: &str, paths: &[&Path]) -> Command {
     let mut command = Command::new("/usr/bin/osascript");
     command.arg("-e").arg(script);
@@ -925,7 +1009,7 @@ fn run_for(mut command: Command, allowed: Duration) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 
     use super::*;
 
@@ -984,6 +1068,34 @@ mod tests {
         assert_eq!((found(older), found(newer)), (Some(plain), Some(second)), "both");
     }
 
+    /// Two apps of one name again: what counts is a process, and whose it is.
+    #[test]
+    fn an_exporting_app_runs_when_there_is_a_process_of_it() {
+        let id_of = |app: &Path| match app.to_str().unwrap() {
+            "/Applications/Keynote.app" => Some("older".to_owned()),
+            "/Applications/Keynote Another Name.app" | "/Users/a/Slides.app" => Some("newer".to_owned()),
+            _ => None,
+        };
+        let runs = |processes: &str, id: &str| runs_among(processes, id, id_of);
+        let others = "/sbin/launchd\n/Applications/Notes.app/Contents/MacOS/Notes\n(Keynote)\n";
+        assert!(!runs(others, "older"), "none of it, though macOS may still list it");
+        let older = format!("{others}/Applications/Keynote.app/Contents/MacOS/Keynote\n");
+        assert!(runs(&older, "older") && !runs(&older, "newer"));
+        let newer = format!("{others}/Applications/Keynote Another Name.app/Contents/MacOS/Keynote\n");
+        assert!(runs(&newer, "newer") && !runs(&newer, "older"));
+        assert!(runs("/Users/a/Slides.app/Contents/MacOS/Keynote", "newer"), "under another file name");
+        let unknown = "/Volumes/Old/Keynote.app/Contents/MacOS/Keynote";
+        assert!(runs(unknown, "older") && runs(unknown, "newer"), "one that can't be told is never quit");
+    }
+
+    #[test]
+    fn an_app_that_wasnt_there_is_asked_once_more_and_no_other_failure_is() {
+        assert!(wasnt_there("execution error: Keynote got an error: Application isn\u{2019}t running. (-600)"));
+        assert!(wasnt_there("execution error: Connection is invalid. (-609)"));
+        assert!(!wasnt_there("execution error: The file didn\u{2019}t open. (-2700)"));
+        assert!(!wasnt_there("it took too long"));
+    }
+
     /// The script names the app by its id alone, never by the name two apps share, and holds
     /// nothing of the file: a file's name can't become part of it.
     #[test]
@@ -993,7 +1105,9 @@ mod tests {
             let script = exporting_script(id);
             let named = script.matches("application ").count();
             assert_eq!(script.matches(&format!("application id \"{id}\"")).count(), named, "{script}");
-            assert!(named >= 3 && !script.contains("EXPORTER"));
+            assert!(named >= 2 && !script.contains("EXPORTER"));
+            // Started by its path, with the file: a script can't bring back one that macOS has ended.
+            assert!(!script.contains("launch") && script.contains("is \"open\" then open inFile"), "{script}");
         }
         let hostile = Path::new("/x/\" & (do shell script \"true\") & \".pptx");
         let command = osascript(&exporting_script("com.example"), &[hostile]);
@@ -1004,10 +1118,12 @@ mod tests {
     }
 
     /// An app that is none: it writes a PDF after a moment, and notes what is asked of it.
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy, Debug)]
     struct StandIn<'a> {
         running: bool,
         works: bool,
+        /// Whether it was started to draw, and not quit since.
+        started: &'a AtomicBool,
         at_once: &'a AtomicUsize,
         most: &'a AtomicUsize,
         given: &'a Mutex<Vec<PathBuf>>,
@@ -1019,12 +1135,13 @@ mod tests {
             true
         }
         fn is_running(self) -> bool {
-            self.running
+            self.running || self.started.load(SeqCst)
         }
         fn takes_a_copy(self) -> bool {
             true
         }
         fn draw(self, file: &Path, folder: &Path) -> Result<PathBuf, String> {
+            self.started.store(true, SeqCst);
             self.most.fetch_max(self.at_once.fetch_add(1, SeqCst) + 1, SeqCst);
             std::thread::sleep(Duration::from_millis(60));
             self.at_once.fetch_sub(1, SeqCst);
@@ -1033,21 +1150,36 @@ mod tests {
             std::fs::copy(file, &pdf).unwrap();
             if self.works { Ok(pdf) } else { Err("no".to_owned()) }
         }
-        fn leave(self, ours: &str, quit: bool) -> bool {
+        fn leave(self, ours: &str, quit: bool) -> Left {
             self.left.lock().unwrap().push((ours.to_owned(), quit));
-            quit
+            if !quit {
+                return Left::Stays;
+            }
+            self.started.store(false, SeqCst);
+            Left::Quits
         }
     }
 
-    /// An app that takes a while to go once it is told to quit, as the real ones do.
-    #[derive(Clone, Copy)]
+    /// An app that takes its time, as the real ones do.
+    #[derive(Clone, Copy, Debug)]
     struct SlowToGo<'a> {
         /// Until when it runs, once it was started.
         until: &'a Mutex<Option<Instant>>,
         /// Whether the person opened something in it while it drew.
         used: bool,
-        /// Whether it was to quit, for each file.
+        /// How many times it still says that it can't quit yet, and goes away by itself then.
+        refuses: &'a AtomicUsize,
+        goes_by_itself: bool,
+        /// Whether it was to quit, each time it was left.
         left: &'a Mutex<Vec<bool>>,
+        /// Whether it was spoken to when it wasn't running, which starts it anew.
+        woken: &'a AtomicBool,
+    }
+
+    impl SlowToGo<'_> {
+        fn runs_for(self, time: Duration) {
+            *self.until.lock().unwrap() = Some(Instant::now() + time);
+        }
     }
 
     impl Draws for SlowToGo<'_> {
@@ -1061,18 +1193,29 @@ mod tests {
             true
         }
         fn draw(self, file: &Path, folder: &Path) -> Result<PathBuf, String> {
-            *self.until.lock().unwrap() = Some(Instant::now() + Duration::from_secs(3600));
+            self.runs_for(Duration::from_secs(3600));
             let pdf = folder.join("slides.pdf");
             std::fs::copy(file, &pdf).unwrap();
             Ok(pdf)
         }
-        fn leave(self, _ours: &str, quit: bool) -> bool {
+        fn leave(self, _ours: &str, quit: bool) -> Left {
             self.left.lock().unwrap().push(quit);
-            let goes = quit && !self.used;
-            if goes {
-                *self.until.lock().unwrap() = Some(Instant::now() + Duration::from_millis(400));
+            if !self.is_running() {
+                self.woken.store(true, SeqCst);
+                self.runs_for(Duration::from_secs(3600));
             }
-            goes
+            if !quit || self.used {
+                return Left::Stays;
+            }
+            if self.refuses.load(SeqCst) > 0 {
+                self.refuses.fetch_sub(1, SeqCst);
+                if self.goes_by_itself {
+                    self.runs_for(Duration::ZERO);
+                }
+                return Left::NotYet;
+            }
+            self.runs_for(Duration::from_millis(400));
+            Left::Quits
         }
     }
 
@@ -1084,7 +1227,15 @@ mod tests {
         let file = folder.join("Talk.key");
         std::fs::write(&file, "a").unwrap();
         let (until, left) = (Mutex::new(None), Mutex::new(Vec::new()));
-        let app = SlowToGo { until: &until, used: false, left: &left };
+        let (refuses, woken) = (AtomicUsize::new(0), AtomicBool::new(false));
+        let app = SlowToGo {
+            until: &until,
+            used: false,
+            refuses: &refuses,
+            goes_by_itself: false,
+            left: &left,
+            woken: &woken,
+        };
         for _ in 0..3 {
             to_pdf_by(&[app], &file, &folder.join("work")).unwrap();
         }
@@ -1100,6 +1251,46 @@ mod tests {
         }
         assert!(app.is_running() && began.elapsed() < TIME_TO_GO / 2);
         assert_eq!(*left.lock().unwrap(), [true], "asked once, while it was ours");
+        assert!(!woken.load(SeqCst));
+    }
+
+    /// One started seconds ago can refuse to quit: it is asked again. One that went away by itself
+    /// meanwhile isn't, which would start it anew, and leave it open.
+    #[test]
+    fn an_app_that_wont_quit_yet_is_asked_again_and_one_that_is_gone_is_left_alone() {
+        let (until, left) = (Mutex::new(None), Mutex::new(Vec::new()));
+        let (refuses, woken) = (AtomicUsize::new(2), AtomicBool::new(false));
+        let app = SlowToGo {
+            until: &until,
+            used: false,
+            refuses: &refuses,
+            goes_by_itself: false,
+            left: &left,
+            woken: &woken,
+        };
+        let again = Duration::from_millis(5);
+        app.runs_for(Duration::from_secs(3600));
+        leave(app, "ours", true, again);
+        assert_eq!((left.lock().unwrap().len(), app.is_running()), (3, false), "refused twice, then it went");
+
+        left.lock().unwrap().clear();
+        refuses.store(1, SeqCst);
+        app.runs_for(Duration::from_secs(3600));
+        leave(SlowToGo { goes_by_itself: true, ..app }, "ours", true, again);
+        assert_eq!(left.lock().unwrap().len(), 1, "gone by itself");
+        leave(app, "ours", true, again);
+        assert_eq!(left.lock().unwrap().len(), 1, "it wasn't there");
+        assert!(!woken.load(SeqCst) && !app.is_running());
+    }
+
+    #[test]
+    fn what_an_app_says_as_it_is_left_tells_whether_it_goes() {
+        let said = |said: &str| Err(said.to_owned());
+        assert_eq!(left_as(Ok(()), true), Left::Quits);
+        assert_eq!(left_as(Ok(()), false), Left::Stays);
+        assert_eq!(left_as(said("execution error: User canceled. (-128)"), true), Left::NotYet);
+        assert_eq!(left_as(said("execution error: Application isn\u{2019}t running. (-600)"), true), Left::NotYet);
+        assert_eq!(left_as(said("execution error: something is open in it (-2700)"), true), Left::Stays);
     }
 
     #[test]
@@ -1115,8 +1306,17 @@ mod tests {
     fn files_brought_in_together_are_drawn_one_at_a_time_from_copies_of_their_own() {
         let folder = crate::test_folder::folder();
         let (at_once, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let started = AtomicBool::new(false);
         let (given, left) = (Mutex::new(Vec::new()), Mutex::new(Vec::new()));
-        let app = StandIn { running: false, works: true, at_once: &at_once, most: &most, given: &given, left: &left };
+        let app = StandIn {
+            running: false,
+            works: true,
+            started: &started,
+            at_once: &at_once,
+            most: &most,
+            given: &given,
+            left: &left,
+        };
         std::thread::scope(|threads| {
             for name in ["One", "Two", "Three"] {
                 let folder = &folder;
@@ -1147,8 +1347,17 @@ mod tests {
         let file = folder.join("Talk.pptx");
         std::fs::write(&file, "a").unwrap();
         let (at_once, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let started = AtomicBool::new(false);
         let (given, left) = (Mutex::new(Vec::new()), Mutex::new(Vec::new()));
-        let app = StandIn { running: true, works: true, at_once: &at_once, most: &most, given: &given, left: &left };
+        let app = StandIn {
+            running: true,
+            works: true,
+            started: &started,
+            at_once: &at_once,
+            most: &most,
+            given: &given,
+            left: &left,
+        };
         to_pdf_by(&[app], &file, &folder.join("work")).unwrap();
         assert!(left.lock().unwrap().is_empty(), "nothing to do: its script closed our document");
         assert!(to_pdf_by(&[StandIn { works: false, ..app }], &file, &folder.join("work")).is_err());
