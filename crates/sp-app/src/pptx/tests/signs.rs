@@ -13,6 +13,7 @@ fn flat(colour: [u8; 4]) -> Vec<u8> {
     png(12, |_| colour)
 }
 
+const UNREAD: &str = "a picture couldn't be read";
 const RED: [u8; 4] = [255, 0, 0, 255];
 const BLUE: [u8; 4] = [0, 0, 255, 255];
 
@@ -33,8 +34,13 @@ fn deck(words: &str, picture: Vec<u8>) -> Vec<u8> {
 
 /// The first dot of the picture before each line of the slide's boxes, and how large it is.
 fn before(deck: &[u8]) -> Vec<Option<([u8; 4], u32)>> {
+    before_with(deck, &[])
+}
+
+/// The same of a deck whose slide is named for this.
+fn before_with(deck: &[u8], check: &[&str]) -> Vec<Option<([u8; 4], u32)>> {
     let read = read(deck, "D.pptx", 300, &mut numbered_saver(), &on).unwrap();
-    assert!(read.check.is_empty(), "{:?}", read.check);
+    assert_eq!(read.check.iter().flat_map(|(_, why)| why).collect::<Vec<_>>(), check);
     let lines = read.slides[0].objects.iter().flat_map(|object| object.paragraphs());
     let pictures = lines.map(|own| own.marker_picture.as_ref());
     pictures.map(|own| own.map(|own| (own.pixels()[..4].try_into().unwrap(), own.width()))).collect()
@@ -44,15 +50,18 @@ fn before(deck: &[u8]) -> Vec<Option<([u8; 4], u32)>> {
 fn a_picture_stands_before_its_line_and_no_other() {
     let words = [line(BLIP, "One"), line("<a:buNone/>", "Two"), line(BLIP, "Three")].concat();
     assert_eq!(before(&deck(&words, flat(RED))), [Some((RED, 12)), None, Some((RED, 12))]);
-    // A sign over it, a number, one with no link, and one that can't be read: none of them has a picture.
-    let none = |inside: &str, picture: Vec<u8>| {
-        let came = before(&deck(&(line(inside, "One") + &line("<a:buNone/>", "Two")), picture));
+    // One with no link, one that can't be read: a dot, and the slide is named. A number has none to lose.
+    let none = |inside: &str, picture: Vec<u8>, check: &[&str]| {
+        let came = before_with(&deck(&(line(inside, "One") + &line("<a:buNone/>", "Two")), picture), check);
         assert!(came.iter().all(Option::is_none), "{inside}: {came:?}");
     };
-    none("<a:buBlip><a:blip r:embed=\"rId9\"/></a:buBlip>", flat(RED));
-    none("<a:buBlip/>", flat(RED));
-    none("<a:buAutoNum type=\"arabicPeriod\"/>", flat(RED));
-    none(BLIP, b"no picture".to_vec());
+    none("<a:buBlip><a:blip r:embed=\"rId9\"/></a:buBlip>", flat(RED), &[UNREAD]);
+    none("<a:buBlip/>", flat(RED), &[UNREAD]);
+    none(BLIP, b"no picture".to_vec(), &[UNREAD]);
+    none("<a:buAutoNum type=\"arabicPeriod\"/>", flat(RED), &[]);
+    // (A line without words has no dot to see.)
+    let empty = deck(&(line("<a:buNone/>", "One") + "<a:p><a:pPr><a:buBlip/></a:pPr></a:p>"), flat(RED));
+    before_with(&empty, &[]);
 }
 
 /// A master's list names its picture by an id of the master's own, which on the slide is another one's.
@@ -103,6 +112,7 @@ fn a_slide_with_too_many_has_dots_in_the_box_past_them() {
         vec![("ppt/media/image1.png".to_owned(), png(40, noise))],
     );
     let read = read(&deck, "D.pptx", 300, &mut numbered_saver(), &on).unwrap();
+    assert_eq!(read.check, [(1, vec![UNREAD.to_owned()])]);
     let pictures = |own: &&ParagraphStyle| own.marker_picture.is_some();
     let of_boxes: Vec<usize> =
         read.slides[0].objects[1..].iter().map(|object| object.paragraphs().iter().filter(pictures).count()).collect();

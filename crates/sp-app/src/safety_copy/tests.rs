@@ -1083,6 +1083,8 @@ fn every_field_added_since_1_0_2_is_on_the_list() {
     }
     let listed: BTreeSet<String> = ADDED
         .iter()
+        // (1.0.2 knows no looks of lines, and drops them whole.)
+        .filter(|added| added.of != Holder::Line)
         .map(|added| {
             let name = match added.of {
                 Holder::Preferences => "Prefs".to_owned(),
@@ -1093,6 +1095,7 @@ fn every_field_added_since_1_0_2_is_on_the_list() {
                 Holder::ObjectOf(kind) => kind_named(kind),
                 Holder::Style => "TextStyle".to_owned(),
                 Holder::Words => "SpanStyle".to_owned(),
+                Holder::Line => unreachable!(),
                 Holder::MediaPlaylist => "Playlist".to_owned(),
                 Holder::MediaItem => "Entry".to_owned(),
                 Holder::Passage => "SavedPassage".to_owned(),
@@ -1294,6 +1297,8 @@ fn what_1_0_2_drops_comes_back_with_the_newer_version() {
     }
     let listed: BTreeSet<(String, String)> = ADDED
         .iter()
+        // (1.0.2 knows no looks of lines, and drops them whole.)
+        .filter(|added| added.of != Holder::Line)
         .map(|added| {
             let list = match added.of {
                 Holder::Preferences | Holder::Timer | Holder::HistoryEntry => "",
@@ -1302,6 +1307,7 @@ fn what_1_0_2_drops_comes_back_with_the_newer_version() {
                 Holder::Gradient => "gradient",
                 Holder::Style => "style",
                 Holder::Words => "spans",
+                Holder::Line => unreachable!(),
                 Holder::MediaPlaylist => "playlists",
                 Holder::MediaItem => "entries",
                 Holder::Passage => "items",
@@ -1356,6 +1362,42 @@ fn what_was_cleared_in_the_older_version_stays_cleared() {
     let (said, log) = at_start(&library, "1.1.0", Some("1.0.2"), NOW + 2 * DAY, &free);
     assert_eq!(said, [Said::BroughtBack], "{log:?}");
     assert_eq!(value(&library, SONG), expected, "the links and the round picture only");
+}
+
+/// The pictures before lines, which 1.2.0 drops while it keeps the rest of the lines' looks, come back
+/// to a box whose text and looks were left as they were, and to no other.
+#[test]
+fn the_pictures_before_lines_come_back_after_a_time_in_1_2() {
+    let library = library("line-pictures");
+    let picture = sp_model::MarkPicture::new(2, 1, &[255, 0, 0, 255, 0, 0, 0, 0]).unwrap();
+    let points = format!("{SLIDE}/objects/4");
+    let mut song = all_filled().swap_remove(0).1;
+    let lines = song.pointer_mut(&points).unwrap()["paragraphs"].as_array_mut().unwrap();
+    for line in lines.iter_mut() {
+        line["marker_picture"] = json!(picture.saved());
+    }
+    let came_back = |change: &dyn Fn(&mut Value)| {
+        put(&library, SONG, &song.to_string());
+        went(&library, "1.3.0", "1.2.0", NOW);
+        let mut older = song.clone();
+        let object = older.pointer_mut(&points).unwrap();
+        for line in object["paragraphs"].as_array_mut().unwrap() {
+            assert!(line.as_object_mut().unwrap().remove("marker_picture").is_some());
+        }
+        change(object);
+        let left = object["paragraphs"].clone();
+        put(&library, SONG, &older.to_string());
+        at_start(&library, "1.3.0", Some("1.2.0"), NOW + DAY, &free);
+        let object = value(&library, SONG).pointer(&points).unwrap().clone();
+        let all = object["paragraphs"] == song.pointer(&points).unwrap()["paragraphs"];
+        assert!(all || object["paragraphs"] == left, "all of them, or nothing changed: {object}");
+        all
+    };
+    assert!(came_back(&|_| {}));
+    assert!(came_back(&|object| object["name"] = json!("Three points")));
+    assert!(!came_back(&|object| object["text"] = json!("Hope\nin her\nПесня")));
+    assert!(!came_back(&|object| object["paragraphs"][0]["indent"] = json!(41.0)));
+    assert!(!came_back(&|object| object["style"] = json!({"align": "center"})));
 }
 
 /// The looks of single lines come back to the words they were given to, and to no others: not where

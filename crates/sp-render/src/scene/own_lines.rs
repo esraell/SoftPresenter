@@ -492,7 +492,7 @@ fn a_picture_stands_on_the_line_in_place_of_the_dot() {
     let theme = themed(|_| {});
     let picture = |wide: u32, high: u32| {
         let dots = [255, 0, 0, 255].repeat((wide * high) as usize);
-        Some(sp_model::MarkPicture::new(wide, high, dots).unwrap())
+        Some(sp_model::MarkPicture::new(wide, high, &dots).unwrap())
     };
     let placed = |own: &ParagraphStyle| {
         let slide = slide_of("Rock\nHill", &[own.clone(), plain()]);

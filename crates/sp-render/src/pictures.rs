@@ -563,7 +563,7 @@ pub(crate) fn mark_picture(own: &sp_model::MarkPicture) -> Option<Picture> {
     {
         return found;
     }
-    let made = Picture::from_rgba(own.width(), own.height(), own.pixels().to_vec());
+    let made = Picture::from_rgba(own.width(), own.height(), own.pixels());
     if let Ok(mut kept) = timed_lock(kept) {
         kept.insert(&name, made.clone());
     }

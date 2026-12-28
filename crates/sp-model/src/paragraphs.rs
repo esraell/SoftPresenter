@@ -134,7 +134,8 @@ pub fn normalize(mut paragraphs: Vec<ParagraphStyle>, text: &str) -> Vec<Paragra
             *own = ParagraphStyle::default();
         }
     }
-    // (Too many pictures are none: the lines have their dots.)
+    // (Too many pictures are none: the lines have their dots. This counts one box. A slide with several
+    // full ones, made by copying them, may be too large for a room's message, which the room then says.)
     let letters = |own: &ParagraphStyle| own.marker_picture.as_ref().map_or(0, |picture| picture.saved().len());
     if paragraphs.iter().map(letters).sum::<usize>() > crate::mark_picture::MOST_LETTERS_TOGETHER {
         paragraphs.iter_mut().for_each(|own| own.marker_picture = None);
@@ -455,7 +456,8 @@ mod tests {
 
     #[test]
     fn a_box_with_too_many_pictures_before_its_lines_has_dots() {
-        let picture = MarkPicture::new(30, 30, (0..3600_u32).map(|at| ((at * at * 7) >> 3) as u8).collect()).unwrap();
+        let picture =
+            MarkPicture::new(30, 30, &(0..3600_u32).map(|at| ((at * at * 7) >> 3) as u8).collect::<Vec<_>>()).unwrap();
         let most = crate::mark_picture::MOST_LETTERS_TOGETHER / picture.saved().len();
         assert!(most + 1 < MOST_PARAGRAPHS, "{most}");
         let own = ParagraphStyle { marker_picture: Some(picture), indent: Some(5.0), ..Default::default() };
