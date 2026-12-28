@@ -563,11 +563,17 @@ mod tests {
         assert!(set(|look| look.paragraph_spacing = 1.0).spacing && set(|look| look.paragraph_spacing = 3.0).spacing);
         assert!(set(|look| look.fill = Rgba::rgb(1, 2, 3)).color && set(|look| look.fill = Rgba::WHITE).color);
         // A colour for the box is its marks' too, and a new list has none of the old one's.
-        let red = ParagraphStyle { marker_color: Some(Rgba::rgb(255, 0, 0)), indent: Some(40.0), ..Default::default() };
+        let red = ParagraphStyle {
+            marker_color: Some(Rgba::rgb(255, 0, 0)),
+            marker_size: Some(0.5),
+            indent: Some(40.0),
+            ..Default::default()
+        };
         for (color, list) in [(true, false), (false, true), (false, false)] {
             let mut own = vec![red.clone(); 2];
             follow_box(&mut own, WholeBox { color, list, align: true, ..WholeBox::default() }, ListStyle::Bullets);
             assert_eq!(own[1].marker_color.is_none(), color || list);
+            assert_eq!(own[1].marker_size.is_none(), list);
         }
     }
 

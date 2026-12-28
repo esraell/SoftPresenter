@@ -477,4 +477,10 @@ fn a_mark_has_its_own_colour_and_size() {
     assert_eq!(look, Some((None, Some(25.0))));
     near(half, wide / 2.0, "half as wide");
     assert_eq!(format!("{there:?}"), format!("{rows:?}"));
+    // An arrow is taken from the slides' own typeface.
+    let arrow = [ParagraphStyle { marker: Some("\u{2192}".to_owned()), ..own }];
+    let style = theme.templates[0].style_for(&Role::primary()).expect("the main box");
+    let lines = Lines::new(&mut Fonts::bundled_only(), ("One", &[], &arrow), style);
+    let family = lines.marks[0].as_ref().and_then(|sign| sign.look[0].style.font_family.clone());
+    assert_eq!(family.as_deref(), Some(sp_model::DEFAULT_FONT_FAMILY));
 }
