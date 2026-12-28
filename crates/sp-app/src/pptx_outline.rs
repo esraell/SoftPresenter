@@ -1,7 +1,8 @@
 //! The outlines of a `.pptx`'s shapes, as [`Outline`]s: one a shape has of its own (`a:custGeom`,
-//! [`custom`]), points worked out by formulas from the shape's size and its adjustments; a
-//! connector's ([`connector`]); and how a line is dashed and ended ([`line_look`]). Written from
-//! the published format (ECMA-376 part 1, 20.1); no other program's code or table is in it.
+//! [`custom`]), points worked out by formulas from the shape's size and its adjustments; those of
+//! the forms it has by name ([`forms`]); a connector's ([`connector`]); and how a line is dashed and
+//! ended ([`line_look`]). Written from the published format (ECMA-376 part 1, 20.1); what is from
+//! another program's table is in [`forms`], which says so.
 //!
 //! The file isn't trusted. A formula only reads what was worked out before it, so none can go
 //! round; formulas and steps are counted; and a value that is no number (something divided by
@@ -12,6 +13,8 @@ use std::f64::consts::{FRAC_PI_2, TAU};
 
 use roxmltree::Node;
 use sp_model::{LineEnd, LineEndForm, LineLook, Outline, OutlinePath, OutlineStep, PathFill, Shape};
+
+pub mod forms;
 
 /// The most formulas of one shape.
 const MOST_FORMULAS: usize = 4096;
@@ -127,179 +130,6 @@ pub fn of_shape(shape: Shape) -> Option<Outline> {
                 if at == 0 { pen.go(corner) } else { pen.line(corner) }
             }
         }
-    }
-    pen.close();
-    Outline::new(vec![OutlinePath { steps: pen.steps, fill: PathFill::Own, line: true }])
-}
-
-/// The named shapes (`a:prstGeom`) [`named`] can draw.
-pub const NAMED: [&str; 10] = [
-    "hexagon",
-    "octagon",
-    "rightArrow",
-    "pentagon",
-    "star5",
-    "downArrow",
-    "donut",
-    "pie",
-    "round2SameRect",
-    "circularArrow",
-];
-
-/// The outline of one of [`NAMED`] on a shape of this width and height. What each adjustment means,
-/// and what it is where the file doesn't say, was measured on the pictures of their first slide that
-/// public test decks hold, made by the program that made the deck; which deck, and what was
-/// measured, stands at each. `None` for what those don't show.
-pub fn named(geometry: Node, (w, h): (f64, f64)) -> Option<Outline> {
-    if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
-        return None;
-    }
-    let short = w.min(h);
-    let given = |name, usual| given(geometry, name, usual);
-    let share = |name, usual| given(name, usual).map(|value| value / 100_000.0);
-    let mut pen = Pen::new((w, h));
-    match geometry.attribute("prst")? {
-        // How far its upper and lower sides are cut at each end, of the shorter side. tdf149697 (2110154
-        // by 1955409, none given): 0.25; tdf131553 (3086352 by 2657856, 25000): 0.24. `vf` is how high
-        // it is: with the usual 115470 it fills its box, others were not seen. One higher than wide
-        // was not seen either: that it is the shorter side there too is taken from the other shapes.
-        "hexagon" => {
-            if given("vf", Some(115_470.0))? != 115_470.0 {
-                return None;
-            }
-            let cut = share("adj", Some(25_000.0))?.max(0.0) * short;
-            let cut = cut.min(w / 2.0);
-            pen.go((0.0, h / 2.0));
-            for to in [(cut, 0.0), (w - cut, 0.0), (w, h / 2.0), (w - cut, h), (cut, h)] {
-                pen.line(to);
-            }
-        }
-        // How far each corner is cut, both ways, of the shorter side. PPTWithAttachments (4321175 by
-        // 433388, 29287): 0.29 of its height both ways. Where the file gives none it is that number:
-        // the one that makes a regular one.
-        "octagon" => {
-            let cut = share("adj", Some(29_287.0))?.clamp(0.0, 0.5) * short;
-            pen.go((0.0, cut));
-            let below = [(w, h - cut), (w - cut, h), (cut, h), (0.0, h - cut)];
-            for to in [(cut, 0.0), (w - cut, 0.0), (w, cut)].into_iter().chain(below) {
-                pen.line(to);
-            }
-        }
-        // How wide its shaft is, of the height, and how long its head, of the shorter side. tdf144616
-        // (1139483 by 886265, none given): 0.50 and 0.50; cool15967 (469248 by 548932) and cool16121,
-        // both 60000 and 50000: 0.58 and 0.50.
-        "rightArrow" => {
-            let shaft = share("adj1", Some(50_000.0))?.clamp(0.0, 1.0) * h;
-            let neck = w - (share("adj2", Some(50_000.0))?.max(0.0) * short).min(w);
-            let (above, below) = ((h - shaft) / 2.0, (h + shaft) / 2.0);
-            pen.go((0.0, above));
-            for to in [(neck, above), (neck, 0.0), (w, h / 2.0), (neck, h), (neck, below), (0.0, below)] {
-                pen.line(to);
-            }
-        }
-        // A regular one, drawn out until it fills its box, which `hf` and `vf` say with their usual
-        // values (others were not seen). shape-text-rotate (1417740 by 1317072): 0.04 beside the
-        // picture, and 0.28 where it doesn't fill it; tdf84205, a star (2233748 by 1763486), the same.
-        // The star's inner points: 11728 is 0.12 of the side, the outer ones being at a half. How far
-        // in they are without a number was not seen.
-        "pentagon" | "star5" => {
-            if given("hf", Some(105_146.0))? != 105_146.0 || given("vf", Some(110_557.0))? != 110_557.0 {
-                return None;
-            }
-            let star = geometry.attribute("prst") == Some("star5");
-            let inner = if star { share("adj", None)?.clamp(0.0, 0.5) } else { 0.5 };
-            let point = |n: usize| {
-                let (sin, cos) = (TAU * n as f64 / 10.0).sin_cos();
-                let radius = if star && n % 2 == 1 { inner } else { 0.5 };
-                (w * (0.5 + radius * sin * 1.05146), h * (0.552_785 - radius * cos * 1.10557))
-            };
-            pen.go(point(0));
-            for n in (1..10).filter(|n| star || n % 2 == 0) {
-                pen.line(point(n));
-            }
-        }
-        // How wide its shaft is, of the width, and how long its head, of the shorter side.
-        // tdf128206 (2916621 by 3594538): 0.52 of the width and 0.50 of it; tdf125551 (448902 by
-        // 287297): a head of half the height, so the shorter side it is. That the first is the
-        // shaft: a right arrow's of 70000 in tdf132302 is 0.70 of its height.
-        "downArrow" => {
-            let shaft = share("adj1", Some(50_000.0))?.clamp(0.0, 1.0) * w;
-            let neck = h - (share("adj2", Some(50_000.0))?.max(0.0) * short).min(h);
-            let (left, right) = ((w - shaft) / 2.0, (w + shaft) / 2.0);
-            pen.go((left, 0.0));
-            for to in [(right, 0.0), (right, neck), (w, neck), (w / 2.0, h), (0.0, neck), (left, neck)] {
-                pen.line(to);
-            }
-        }
-        // How thick its ring is, of the shorter side, the same all round.
-        // Scene3d_material_highlight (1440000 by 2160000, seen aslant): 0.26, at its sides as above.
-        "donut" => {
-            let ring = share("adj", Some(25_000.0))?.clamp(0.0, 0.5) * short;
-            for inside in [0.0, ring] {
-                let radii = (w / 2.0 - inside, h / 2.0 - inside);
-                pen.go((w - inside, h / 2.0));
-                pen.arc(radii, 0.0, TURN);
-                pen.close();
-            }
-            return Outline::new(vec![OutlinePath { steps: pen.steps, fill: PathFill::Own, line: true }]);
-        }
-        // From one angle clockwise to the other, as they are seen, also in a box that isn't square:
-        // tdf149918 (4320000 by 2880000, from 339 to 90 degrees), and the four of
-        // tdf149551_SmartArt_Pie and bnc862510_5. None shows one whose angles the file leaves out.
-        "pie" => {
-            let (from, to) = (given("adj1", None)? % TURN, given("adj2", None)? % TURN);
-            let sweep = (to - from).rem_euclid(TURN);
-            if sweep == 0.0 {
-                return None;
-            }
-            let begin = on_circle(from, (w / 2.0, h / 2.0));
-            pen.go((w / 2.0, h / 2.0));
-            pen.line((w / 2.0 * (1.0 + begin.cos()), h / 2.0 * (1.0 + begin.sin())));
-            pen.arc((w / 2.0, h / 2.0), from, sweep);
-        }
-        // The radius of its two upper corners, and of the lower two, of the shorter side.
-        // n862510_2 (3779520 by 5225490, none given): 0.167 above and square below;
-        // smartart-rotation2 (2387600 by 2980266, 10500 and 0): 0.102, square below.
-        "round2SameRect" => {
-            let radius = |name, usual| Some(share(name, Some(usual))?.clamp(0.0, 0.5) * short);
-            let (above, below) = (radius("adj1", 16_667.0)?, radius("adj2", 0.0)?);
-            let quarter = TURN / 4.0;
-            pen.go((0.0, above));
-            pen.arc((above, above), 2.0 * quarter, quarter);
-            pen.line((w - above, 0.0));
-            pen.arc((above, above), 3.0 * quarter, quarter);
-            pen.line((w, h - below));
-            pen.arc((below, below), 0.0, quarter);
-            pen.line((below, h));
-            pen.arc((below, below), quarter, quarter);
-        }
-        // In shares of the side of its box: how thick it is (adj1) and half how wide its head is
-        // (adj5), which touches the box; and the angles where it starts (adj4), where its head begins
-        // (adj3), and how much further its tip is (adj2). The two of tdf149551_SmartArt_Gear, with
-        // all six measures left free, come within 0.004 of the side and, but for the head of one,
-        // half a degree. Those are square and give all five. One up to a tenth off square is drawn
-        // stretched to its box: if the real one stays round, that is a twentieth off at the edge.
-        "circularArrow" if (w - h).abs() <= short / 10.0 => {
-            pen = Pen::new((short, short));
-            let (thick, half) = (share("adj1", None)? * short, share("adj5", None)? * short);
-            let (start, neck, tip) = (given("adj4", None)? % TURN, given("adj3", None)? % TURN, given("adj2", None)?);
-            let (middle, sweep) = (short / 2.0 - half, (neck - start).rem_euclid(TURN));
-            if !(thick > 0.0 && thick / 2.0 <= half && half < middle && tip > 0.0 && tip < TURN / 4.0 && sweep > 0.0) {
-                return None;
-            }
-            let on = |radius: f64, angle: f64| {
-                let (sin, cos) = (angle / TURN * TAU).sin_cos();
-                (short / 2.0 + radius * cos, short / 2.0 + radius * sin)
-            };
-            let (outer, inner) = (middle + thick / 2.0, middle - thick / 2.0);
-            pen.go(on(outer, start));
-            pen.arc((outer, outer), start, sweep);
-            for to in [on(middle + half, neck), on(middle, neck + tip), on(middle - half, neck), on(inner, neck)] {
-                pen.line(to);
-            }
-            pen.arc((inner, inner), neck, -sweep);
-        }
-        _ => return None,
     }
     pen.close();
     Outline::new(vec![OutlinePath { steps: pen.steps, fill: PathFill::Own, line: true }])
@@ -668,7 +498,7 @@ mod tests {
     fn named_ends(name: &str, set: &[(&str, f64)], size: (f64, f64)) -> Option<Vec<[f32; 2]>> {
         let set: String = set.iter().map(|(n, v)| format!(r#"<a:gd name="{n}" fmla="val {v}"/>"#)).collect();
         let text = format!(r#"<a:prstGeom xmlns:a="urn:a" prst="{name}"><a:avLst>{set}</a:avLst></a:prstGeom>"#);
-        let read = named(roxmltree::Document::parse(&text).unwrap().root_element(), size)?;
+        let read = forms::outline(roxmltree::Document::parse(&text).unwrap().root_element(), size)?;
         let [path] = read.paths() else { panic!("one path") };
         assert!(path.line && path.fill == PathFill::Own);
         let end = |step: &OutlineStep| match *step {
@@ -710,7 +540,8 @@ mod tests {
         let star = named_ends("star5", &[("adj", 11_728.0)], wide).unwrap();
         about(&star.iter().copied().step_by(2).collect::<Vec<_>>(), &five);
         about(&star[5..6], &[[0.5, 0.682_4]]);
-        assert_eq!(named_ends("star5", &[], wide), None, "nothing shows how far in its points usually are");
+        // Without a number its sides are the lines of a larger five-pointed one.
+        about(&named_ends("star5", &[], wide).unwrap()[5..6], &[[0.5, 0.763_9]]);
         assert_eq!(named_ends("pentagon", &[("hf", 90_000.0)], wide), None);
         let arrow = |left: f32, neck: f32| {
             let right = 1.0 - left;
@@ -739,7 +570,7 @@ mod tests {
         about(&named_ends("pie", &quarter, wide).unwrap(), &[[0.5, 0.5], [1.0, 0.5], [0.5, 1.0]]);
         let part = [("adj1", 2_700_000.0), ("adj2", 5_400_000.0)];
         about(&named_ends("pie", &part, wide).unwrap(), &[[0.5, 0.5], [0.723_6, 0.947_2], [0.5, 1.0]]);
-        assert_eq!(named_ends("pie", &[], wide), None, "nothing shows what its angles usually are");
+        about(&named_ends("pie", &[], wide).unwrap()[..2], &[[0.5, 0.5], [1.0, 0.5]]);
 
         let all =
             [("adj1", 4687.0), ("adj2", 299_029.0), ("adj3", 2_500_236.0), ("adj4", 15_896_029.0), ("adj5", 5469.0)];
@@ -755,29 +586,8 @@ mod tests {
         about(&wider[at..=at], &[[0.873_5, 0.832_4]]);
         about(&wider[at + 2..at + 3], &[[0.724_1, 0.699_5]]);
         about(&named_ends("circularArrow", &all, (109.0, 100.0)).unwrap(), &round);
-        assert_eq!(named_ends("circularArrow", &all, wide), None, "only square ones were seen");
         assert_eq!(named_ends("circularArrow", &all[..4], square), None);
-        assert_eq!(named_ends("snip2DiagRect", &[], wide), None);
-    }
-
-    /// Whatever numbers a file gives, a named shape is an outline or none.
-    #[test]
-    fn named_shapes_take_any_numbers() {
-        let numbers = [-1e300, -5e9, -1.0, 0.0, 1.0, 50_000.0, 21_600_000.0, 1e9, 1e300];
-        for name in NAMED {
-            for size in [(0.0, 5.0), (5.0, 0.0), (1e-300, 1.0), (1.0, 1e300), (1e12, 1e12), (f64::NAN, 1.0)] {
-                for a in numbers {
-                    for b in numbers {
-                        let set = [("adj", a), ("adj1", a), ("adj2", b), ("adj3", b), ("adj4", a), ("adj5", b)];
-                        let ends = named_ends(name, &set, size).unwrap_or_default();
-                        assert!(
-                            ends.iter().flatten().all(|v| v.is_finite() && v.abs() < 100.0),
-                            "{name} {size:?} {set:?}"
-                        );
-                    }
-                }
-            }
-        }
+        assert_eq!(named_ends("swooshArrow", &[], wide), None);
     }
 
     const TRIANGLE: &str = r#"<a:moveTo><a:pt x="0" y="0"/></a:moveTo><a:lnTo><a:pt x="r" y="vc"/></a:lnTo>

@@ -589,7 +589,7 @@ fn left_out() -> Vec<Case> {
     ] {
         let shape = sp(31, what, &xfrm(1_000_000, 1_500_000, 3_000_000, 1_500_000), &form(preset), RED, &plain(word));
         all.push(
-            Case::new(id, what, &[word], shape, if id == "A4c" { Came::In } else { Came::Marked })
+            Case::new(id, what, &[word], shape, if id == "A4e" { Came::Marked } else { Came::In })
                 .look(|seen| lost_unless(seen.filled(red()), "the shape")),
         );
     }
@@ -1660,12 +1660,7 @@ fn files_table() -> Vec<Line> {
 const SAID: &[(&str, &str)] = &[
     ("A1b", "a diagram came in as its words only"),
     ("A3c", "a chart couldn't come in"),
-    ("A4b", "a shape couldn't be drawn"),
-    ("A4d", "a shape couldn't be drawn"),
     ("A4e", "a shape couldn't be drawn"),
-    ("A4f", "a shape couldn't be drawn"),
-    ("A4g", "a shape couldn't be drawn"),
-    ("A4h", "a shape couldn't be drawn"),
     ("A5a", "a picture couldn't be read"),
     ("A5b", "a picture couldn't be read"),
     ("A5c", "a picture couldn't be read"),

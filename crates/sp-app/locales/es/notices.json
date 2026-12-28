@@ -270,6 +270,7 @@
   "notices.pptx.picture_not_cut": "una imagen no está recortada a su forma",
   "notices.pptx.picture_stretched": "una imagen repetida entró estirada",
   "notices.pptx.picture_unread": "no se pudo leer una imagen",
+  "notices.pptx.shape_nearly": "una forma puede verse un poco distinta",
   "notices.pptx.shape_not_drawn": "no se pudo dibujar una forma",
   "notices.pptx.unreadable": "{name} no es un .pptx que SoftPresenter pueda leer.",
   "notices.pptx.slide_unread": "no se pudo leer la diapositiva",

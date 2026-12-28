@@ -32,6 +32,7 @@ use std::rc::Rc;
 
 use crate::i18n::{t, tf};
 use crate::picture_reading::{Bounds, stored_size};
+use crate::pptx_outline::forms;
 use roxmltree::{Document, Node, NodeId};
 use sp_model::bounded_zip::{ZipLimits, ZipRefusal};
 use sp_model::{
@@ -1279,6 +1280,17 @@ impl Place {
     fn apply(&self, [x, y, w, h]: [f64; 4]) -> [f64; 4] {
         [x * self.sx + self.tx, y * self.sy + self.ty, w * self.sx, h * self.sy]
     }
+
+    /// The same for a shape turned this far (degrees). A group stretched more one way than the other
+    /// stretches a shape that lies on its side the other way round.
+    fn apply_turned(&self, boxed: [f64; 4], turn: f32) -> [f64; 4] {
+        let [x, y, w, h] = self.apply(boxed);
+        if !(45.0..135.0).contains(&turn.rem_euclid(180.0)) || self.sx == self.sy {
+            return [x, y, w, h];
+        }
+        let (across, down) = (boxed[2] * self.sy, boxed[3] * self.sx);
+        [x + (w - across) / 2.0, y + (h - down) / 2.0, across, down]
+    }
 }
 
 /// Whether a shape's own form is a line or a connector.
@@ -1481,6 +1493,24 @@ fn form_of<'a, 'i>(chain: &[Node<'a, 'i>]) -> Option<Node<'a, 'i>> {
         .find_map(|n| child(*n, "spPr")?.children().find(|c| matches!(c.tag_name().name(), "prstGeom" | "custGeom")))
 }
 
+/// How far in from each side of its frame (left, top, right, bottom) a shape's form has its words, in
+/// slide units. In a diagram's drawing the words have a box of their own.
+fn words_in_form(chain: &[Node], frame: SlideRect) -> [f32; 4] {
+    let own = child(chain[0], "txXfrm").is_none();
+    let boxed = chain.iter().find_map(|n| xfrm_of(*n).and_then(box_of));
+    let form = form_of(chain).filter(|_| own).zip(boxed);
+    let Some((sides, w, h)) = form.and_then(|(form, [_, _, w, h])| Some((forms::words(form, (w, h))?, w, h))) else {
+        return [0.0; 4];
+    };
+    let (across, down) = (frame.w / w as f32, frame.h / h as f32);
+    let [left, top, right, bottom] = sides.map(|side| side as f32);
+    let (left, top, right, bottom) = (left * across, top * down, right * across, bottom * down);
+    // One mirrored has its left at the right. (Words turn with one mirrored up and down, and then its
+    // top is still above them, and its left at their right.)
+    let mirrored = |name| xfrm_of(chain[0]).and_then(|xfrm| flag(xfrm, name)) == Some(true);
+    if mirrored("flipH") != mirrored("flipV") { [right, top, left, bottom] } else { [left, top, right, bottom] }
+}
+
 /// Whether an effect lays colours over all of the shape's picture, which we don't draw.
 fn is_coloured_over(chain: &[Node]) -> bool {
     let effects = chain.iter().find_map(|n| child(child(*n, "spPr")?, "effectLst"));
@@ -1491,25 +1521,21 @@ fn is_coloured_over(chain: &[Node]) -> bool {
 /// the editor's shapes. Neither is a form we don't draw.
 fn drawn_as<'a, 'i>(form: Option<Node<'a, 'i>>) -> (Option<Node<'a, 'i>>, Option<Shape>) {
     let preset = form.and_then(|form| form.attribute("prst")).unwrap_or("rect");
-    // (A star without a number is ours: how the usual one looks was not seen.)
-    let adjusted = |name: &str| form.is_some_and(|form| crate::pptx_outline::is_adjusted(form, name, 50_000.0));
-    let custom = form.filter(|form| match preset {
-        _ if is(*form, "custGeom") => !is_whole_box(*form),
-        "star5" => crate::pptx_outline::is_adjusted(*form, "adj", -1.0),
-        _ => crate::pptx_outline::NAMED.contains(&preset),
-    });
     let shape = match preset {
         "rect" | "flowChartProcess" => Some(Shape::Rectangle),
         "roundRect" => Some(Shape::RoundedRect),
         "ellipse" | "flowChartConnector" => Some(Shape::Ellipse),
-        // (One with its tip to a side is marked.)
-        "triangle" if !adjusted("adj") => Some(Shape::Triangle),
+        // (One with its tip to a side is an outline.)
+        "triangle" if form.is_some_and(|form| crate::pptx_outline::is_adjusted(form, "adj", 50_000.0)) => None,
+        "triangle" | "flowChartExtract" => Some(Shape::Triangle),
         "rtTriangle" => Some(Shape::RightTriangle),
-        "diamond" => Some(Shape::Rhombus),
-        "star5" => Some(Shape::Star),
-        "leftRightArrow" if !adjusted("adj1") && !adjusted("adj2") => Some(Shape::DoubleArrow),
+        "diamond" | "flowChartDecision" => Some(Shape::Rhombus),
         _ => None,
     };
+    let custom = form.filter(|form| match is(*form, "custGeom") {
+        true => !is_whole_box(*form),
+        false => shape.is_none() && forms::has(preset),
+    });
     (custom, shape.filter(|_| custom.is_none()))
 }
 
@@ -2514,7 +2540,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             self.flag(t("notices.pptx.picture_no_place", "a picture has no place on its slide"));
             return;
         };
-        let rect = self.geometry.rect(place.apply(boxed));
+        let rect = self.geometry.rect(place.apply_turned(boxed, xfrm_of(shape).map_or(0.0, turn_of)));
         let fill = child(shape, "blipFill");
         let path = fill
             .and_then(|f| child(f, "blip"))
@@ -2560,7 +2586,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
 
     /// Cuts a picture to a form, for a box of this size in the file's own units: to one of the masks
     /// a picture has, else to an outline. False where it can't be, and the picture stays whole.
-    fn cut_picture(&self, object: &mut Object, form: Option<Node>, frame: SlideRect, size: (f64, f64)) -> bool {
+    fn cut_picture(&mut self, object: &mut Object, form: Option<Node>, frame: SlideRect, size: (f64, f64)) -> bool {
         let (custom, drawn) = drawn_as(form);
         let preset = form.and_then(|form| form.attribute("prst")).unwrap_or("rect");
         let corner = (preset == "roundRect").then(|| corner_of(form));
@@ -2576,7 +2602,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             outline.paths().iter().filter(|path| path.fill != sp_model::PathFill::None).count()
         };
         object.outline = custom
-            .and_then(|form| self.own_outline(form, size))
+            .and_then(|form| self.outline_or_guess(form, size))
             .or_else(|| crate::pptx_outline::of_shape(drawn?))
             .filter(|outline| parts(outline) == 1);
         object.outline.is_some()
@@ -2587,11 +2613,11 @@ impl<'a, 'p> SlideCx<'a, 'p> {
     fn own_outline(&self, form: Node, size: (f64, f64)) -> Option<sp_model::Outline> {
         let counts = self.reader.counts;
         // (A placeholder's is the layout's, read again for each slide's.)
-        let formulas = form.descendants().filter(|n| is(*n, "gd")).count();
+        let formulas = form.descendants().filter(|n| is(*n, "gd")).count() + forms::formulas(form) / FORMULA_NODES;
         if !counts.add(|now| &mut now.again, form.descendants().len() + FORMULA_NODES * formulas) {
             return None;
         }
-        let read = if is(form, "custGeom") { crate::pptx_outline::custom } else { crate::pptx_outline::named };
+        let read = if is(form, "custGeom") { crate::pptx_outline::custom } else { forms::outline };
         let outline = read(form, size)?;
         let steps: usize = outline.paths().iter().map(|path| path.steps.len() + PATH_STEPS).sum();
         self.steps_fit(steps).then_some(outline)
@@ -2606,6 +2632,15 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         }
         self.steps.set(on_slide);
         counts.add(|now| &mut now.steps, steps)
+    }
+
+    /// The same, and a form that may look a little different from the real one is marked.
+    fn outline_or_guess(&mut self, form: Node, size: (f64, f64)) -> Option<sp_model::Outline> {
+        let outline = self.own_outline(form, size)?;
+        if forms::is_a_guess(form, size) || forms::has_depth(form) {
+            self.flag(t("notices.pptx.shape_nearly", "a shape may look a little different"));
+        }
+        Some(outline)
     }
 
     /// How the line of a shape is dashed and ended: as its own says, or its placeholder's.
@@ -2698,7 +2733,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             chain.extend(self.inherited(parts, key, true));
         }
         let Some(boxed) = chain.iter().find_map(|n| xfrm_of(*n).and_then(box_of)) else { return };
-        let frame = self.geometry.rect(place.apply(boxed));
+        let frame = self.geometry.rect(place.apply_turned(boxed, xfrm_of(shape).map_or(0.0, turn_of)));
         let own_xfrm = xfrm_of(shape);
         let rotation = own_xfrm.map_or(0.0, turn_of);
         let flip_h = own_xfrm.and_then(|x| flag(x, "flipH")) == Some(true);
@@ -2797,7 +2832,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             }
         }
         let outline =
-            custom.filter(|_| visible && !filled).and_then(|form| self.own_outline(form, (boxed[2], boxed[3])));
+            custom.filter(|_| visible && !filled).and_then(|form| self.outline_or_guess(form, (boxed[2], boxed[3])));
         let outline = outline.map(|outline| outline.with_look(self.line_look(&chain, look.stroke.as_ref())));
         // (An older version, which knows no outlines, draws the box it stands in.)
         let drawn = drawn.or(outline.as_ref().map(|_| Shape::Rectangle));
@@ -2858,7 +2893,9 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         if let Some(words) = self.text(&chain, key.as_ref(), parts, words_in) {
             let Words { object: mut text, still: words_still, unbroken } = words;
             if let ObjectKind::Text { style, .. } = &mut text.kind {
-                style.margins = style.margins.map(|margins| margins_on_side(margins, side));
+                let form = words_in_form(&chain, frame);
+                let more = |margins: [f32; 4]| std::array::from_fn(|at| margins[at] + form[at]);
+                style.margins = style.margins.map(|margins| margins_on_side(more(margins), side));
             }
             self.reader.leave_out_lines_that_only_shrink(&mut text);
             self.reader.keep_the_size_of_words_that_fit(&mut text);
@@ -3433,6 +3470,7 @@ pub(crate) mod tests {
 
     mod charts;
     mod everything;
+    mod forms;
     mod lines;
 
     pub(super) const NS: &str = "xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" \
@@ -5815,7 +5853,7 @@ pub(crate) mod tests {
             assert_eq!((steps(&object), check), (Some(long), vec![]), "{name}");
         }
         // A box is not cut, and what we don't draw is said.
-        for (name, said) in [("rect", vec![]), ("cloud", vec!["a picture isn't cut to its shape".to_owned()])] {
+        for (name, said) in [("rect", vec![]), ("swooshArrow", vec!["a picture isn't cut to its shape".to_owned()])] {
             let (object, check) = named(name);
             assert_eq!((steps(&object), check), (None, said), "{name}");
         }
@@ -6028,13 +6066,8 @@ pub(crate) mod tests {
             assert_eq!(come("roundRect", "", size), Some((Shape::RoundedRect, Some(0.166_67))));
         }
         let square = (2_000_000, 2_000_000);
-        assert_eq!(come("star5", "", square), Some((Shape::Star, None)));
-        for (form, name, kind) in [("triangle", "adj", Shape::Triangle), ("leftRightArrow", "adj2", Shape::DoubleArrow)]
-        {
-            assert_eq!(come(form, "", square), Some((kind, None)));
-            assert_eq!(come(form, &adj(name, "50000"), square), Some((kind, None)));
-            assert_eq!(come(form, &adj(name, "20000"), square), None);
-        }
+        assert_eq!(come("triangle", "", square), Some((Shape::Triangle, None)));
+        assert_eq!(come("triangle", &adj("adj", "50000"), square), Some((Shape::Triangle, None)));
     }
 
     /// The named shapes we have an outline for, as they stand, turned and mirrored.
@@ -6049,6 +6082,9 @@ pub(crate) mod tests {
             ("octagon", set(&[("adj", 40_000)])),
             ("rightArrow", set(&[("adj1", 60_000)])),
             ("pentagon", String::new()),
+            ("triangle", set(&[("adj", 100_000)])),
+            ("leftRightArrow", String::new()),
+            ("star5", String::new()),
             ("star5", set(&[("adj", 11_728), ("hf", 105_146), ("vf", 110_557)])),
             ("downArrow", String::new()),
             ("donut", set(&[("adj", 1853)])),
@@ -6125,7 +6161,7 @@ pub(crate) mod tests {
         // A placeholder of a form that isn't drawn: seen by its fill, or not at all.
         let named = ["a shape couldn't be drawn"];
         let broken = "<a:custGeom><a:pathLst><a:path><a:moveTo><a:pt x=\"nobody\" y=\"0\"/></a:moveTo></a:path></a:pathLst></a:custGeom>";
-        for form in ["<a:prstGeom prst=\"cloud\"/>", broken] {
+        for form in ["<a:prstGeom prst=\"swooshArrow\"/>", broken] {
             assert_eq!(check_of(&one_slide(&shape(ph, form, RED_FILL))), named, "{form}");
             let read = read_counted(&one_slide(&shape(ph, form, "<a:noFill/>")), MOST, &on).0.unwrap();
             assert!(read.check.is_empty(), "{form}: {:?}", read.check);

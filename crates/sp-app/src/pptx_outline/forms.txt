@@ -1,0 +1,1192 @@
+# The named forms of a .pptx (a:prstGeom), read by forms.rs.
+#
+# Part of this is taken from another program's code: which points most of the forms have, in which
+# order, and where their words stand, and all of the lightning bolt, the two explosions and the cloud. It is from
+# LibreOffice, svx/source/customshapes/EnhancedCustomShapeGeometry.cxx at commit 24b34dde1. This Source
+# Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not
+# distributed with this file, You can obtain one at http://mozilla.org/MPL/2.0/. That file incorporates
+# work covered by the following licence notice: Licensed to the Apache Software Foundation (ASF) under
+# one or more contributor license agreements; the ASF licenses it under the Apache License, Version 2.0
+# (http://www.apache.org/licenses/LICENSE-2.0).
+#
+# That table is of an older kind of file. What the numbers of a .pptx count from is from the same
+# program's oox/source/export/DMLPresetShapeExport.cxx (MPL 2.0), which writes them, or was measured.
+# What a number is where a file gives none is LibreOffice's, or what files that do give it say, or
+# plain geometry (a star's points on the lines of its larger one), or was measured: each form was laid
+# over PowerPoint's own picture of it, square and 11 dots high, in LibreOffice's test deck
+# cshapes.pptx. (That deck's own outlines were not read: they hold the standard's table, which
+# nothing here is from.) Only measured there, so good to about 2 hundredths of the side: the usual
+# numbers of quadArrow, quadArrowCallout, noSmoking, the math signs, the ribbons and the bent and
+# curved arrows, the box of the callouts with two arrows, and the signs on the action buttons.
+# What was measured on larger pictures, those of their first slide that public test decks hold:
+#   hexagon: cut at each end by a share of the shorter side. tdf149697 (2110154 by 1955409, none given):
+#     0.25; tdf131553 (3086352 by 2657856, 25000): 0.24.
+#   octagon: PPTWithAttachments (4321175 by 433388, 29287): cut by 0.29 of its height both ways.
+#   rightArrow: tdf144616 (1139483 by 886265, none given): shaft 0.50 of the height, head 0.50 of the
+#     shorter side; cool15967 and cool16121, both 60000 and 50000: 0.58 and 0.50.
+#   downArrow: tdf128206 (2916621 by 3594538): 0.52 of the width, 0.50 of it; tdf125551 (448902 by
+#     287297): a head of half the height.
+#   pentagon, star5: drawn out until they fill their box. shape-text-rotate, tdf84205 (11728: 0.12).
+#   donut: Scene3d_material_highlight (1440000 by 2160000, seen aslant): 0.26 of the shorter side.
+#   pie: from one angle clockwise to the other as they are seen. tdf149918, tdf149551_SmartArt_Pie.
+#   round2SameRect: n862510_2 (3779520 by 5225490, none given): 0.167; smartart-rotation2 (10500): 0.102.
+#   round1Rect, round2DiagRect: tdf145528_SmartArt_Matrix, tdf99030.
+#   circularArrow: tdf149551_SmartArt_Gear, within 0.004 of the side and, but for one head, half a degree.
+#   heart: tdf44223 (105 by 97 dots), its curve fitted. trapezoid: tdf149551_SmartArt_Pyramid.
+#   funnel: tdf144742_funnel (107 dots square) and tdf125551 (70 by 56). gear6, gear9:
+#     tdf149551_SmartArt_Gear (43 and 59 dots); no picture shows what their numbers do.
+#   leftBrace: smartart-shared-shape-paragraphs (9 by 61 dots): round by a share of its width.
+#
+# How it is written. `form NAME number=usual…`: its numbers, and what each is where the file gives none
+# (nothing: the file has to). `square`: its picture was only seen square and with its usual numbers, and
+# what its numbers count from in another box is taken from the other forms. `set NAME FORMULA ; …`:
+# points worked out in that order, by the formulas an outline in a file uses, from the same names of a
+# shape's sides and measures. `path`: M x y, L x y…, C and Q x y…, A width-radius height-radius from
+# sweep, Z; before them `size w h` for a path with a measure of its own, `nofill`, `noline`, or how much
+# lighter or darker than the shape it is filled. A line that begins with a space goes on with the one
+# before it. `words`: the left, top, right and bottom of where its words stand.
+form rightArrow adj1=50000 adj2=50000
+set m */ 100000 w ss ; p pin 0 adj1 100000 ; q pin 0 adj2 m ; e */ h p 200000 ; y1 +- vc 0 e ; y2 +- vc e 0 ;
+set n */ ss q 100000 ; x +- r 0 n ; d */ y1 n hd2 ; z +- x d 0
+path M l y1 L x y1 x t r vc x b x y2 l y2 Z
+words l y1 z y2
+form leftArrow adj1=50000 adj2=50000
+set m */ 100000 w ss ; p pin 0 adj1 100000 ; q pin 0 adj2 m ; e */ h p 200000 ; y1 +- vc 0 e ; y2 +- vc e 0 ;
+set n */ ss q 100000 ; d */ y1 n hd2 ; z +- n 0 d
+path M r y1 L n y1 n t l vc n b n y2 r y2 Z
+words z y1 r y2
+form downArrow adj1=50000 adj2=50000
+set m */ 100000 h ss ; p pin 0 adj1 100000 ; q pin 0 adj2 m ; e */ w p 200000 ; x1 +- hc 0 e ; x2 +- hc e 0 ;
+set n */ ss q 100000 ; y +- b 0 n ; d */ x1 n wd2 ; z +- y d 0
+path M x1 t L x2 t x2 y r y hc b l y x1 y Z
+words x1 t x2 z
+form upArrow adj1=50000 adj2=50000
+set m */ 100000 h ss ; p pin 0 adj1 100000 ; q pin 0 adj2 m ; e */ w p 200000 ; x1 +- hc 0 e ; x2 +- hc e 0 ;
+set n */ ss q 100000 ; d */ x1 n wd2 ; z +- n 0 d
+path M x1 b L x1 n l n hc t r n x2 n x2 b Z
+words x1 z x2 b
+form leftRightArrow adj1=50000 adj2=50000
+set m */ 50000 w ss ; p pin 0 adj1 100000 ; q pin 0 adj2 m ; e */ h p 200000 ; y1 +- vc 0 e ; y2 +- vc e 0 ;
+set n */ ss q 100000 ; x +- r 0 n ; d */ y1 n hd2 ; z1 +- n 0 d ; z2 +- x d 0
+path M l vc L n t n y1 x y1 x t r vc x b x y2 n y2 n b Z
+words z1 y1 z2 y2
+form upDownArrow adj1=50000 adj2=50000
+set m */ 50000 h ss ; p pin 0 adj1 100000 ; q pin 0 adj2 m ; e */ w p 200000 ; x1 +- hc 0 e ; x2 +- hc e 0 ;
+set n */ ss q 100000 ; y +- b 0 n ; d */ x1 n wd2 ; z1 +- n 0 d ; z2 +- y d 0
+path M hc t L r n x2 n x2 y r y hc b l y x1 y x1 n l n Z
+words x1 z1 x2 z2
+form notchedRightArrow adj1=50000 adj2=50000
+set m */ 100000 w ss ; p pin 0 adj1 100000 ; q pin 0 adj2 m ; e */ h p 200000 ; y1 +- vc 0 e ; y2 +- vc e 0 ;
+set n */ ss q 100000 ; x +- r 0 n ; d */ y1 n hd2 ; z +- x d 0 ; c */ e n hd2
+path M l y1 L x y1 x t r vc x b x y2 l y2 c vc Z
+words c y1 z y2
+form stripedRightArrow adj1=50000 adj2=50000
+set m */ 84375 w ss ; p pin 0 adj1 100000 ; q pin 0 adj2 m ; e */ h p 200000 ; y1 +- vc 0 e ; y2 +- vc e 0 ;
+set n */ ss q 100000 ; x +- r 0 n ; d */ y1 n hd2 ; z +- x d 0 ; s5 */ ss 5 32
+path M l y1 L ssd32 y1 ssd32 y2 l y2 Z M ssd16 y1 L ssd8 y1 ssd8 y2 ssd16 y2 Z M s5 y1 L x y1 x t r vc x b x y2 s5
+ y2 Z
+words s5 y1 z y2
+form bentUpArrow adj1=25000 adj2=25000 adj3=25000 square
+set q pin 0 adj2 50000 ; m */ q 2 1 ; p pin 0 adj1 m ; o pin 0 adj3 50000 ; th */ ss p 100000 ; hw */ ss q 100000 ;
+set hl */ ss o 100000 ; tw */ th 1 2 ; cx +- r 0 hw ; x1 +- cx 0 hw ; x2 +- cx 0 tw ; x3 +- cx tw 0 ; y1 +- b 0 th
+path M l y1 L x2 y1 x2 hl x1 hl cx t r hl x3 hl x3 b l b Z
+words l y1 x3 b
+form leftUpArrow adj1=25000 adj2=25000 adj3=25000 square
+set q pin 0 adj2 50000 ; m */ q 2 1 ; p pin 0 adj1 m ; o pin 0 adj3 50000 ; th */ ss p 100000 ; hw */ ss q 100000 ;
+set hl */ ss o 100000 ; tw */ th 1 2 ; cx +- r 0 hw ; cy +- b 0 hw ; x1 +- cx 0 hw ; x2 +- cx 0 tw ; x3 +- cx tw 0 ;
+set y1 +- cy 0 hw ; y2 +- cy 0 tw ; y3 +- cy tw 0
+path M l cy L hl y1 hl y2 x2 y2 x2 hl x1 hl cx t r hl x3 hl x3 y3 hl y3 hl b Z
+words hl y2 x3 y3
+form quadArrow adj1=22000 adj2=22000 adj3=22000 square
+set q pin 0 adj2 50000 ; m */ q 2 1 ; p pin 0 adj1 m ; k +- 50000 0 q ; o pin 0 adj3 k ; th */ ss p 100000 ;
+set hw */ ss q 100000 ; hl */ ss o 100000 ; tw */ th 1 2 ; a1 +- hc 0 hw ; a2 +- hc 0 tw ; a3 +- hc tw 0 ;
+set a4 +- hc hw 0 ; b1 +- vc 0 hw ; b2 +- vc 0 tw ; b3 +- vc tw 0 ; b4 +- vc hw 0 ; x +- r 0 hl ; y +- b 0 hl
+path M l vc L hl b1 hl b2 a2 b2 a2 hl a1 hl hc t a4 hl a3 hl a3 b2 x b2 x b1 r vc x b4 x b3 a3 b3 a3 y a4 y hc b a1
+ y a2 y a2 b3 hl b3 hl b4 Z
+words hl b2 x b3
+form leftRightUpArrow adj1=25000 adj2=25000 adj3=25000 square
+set q pin 0 adj2 50000 ; m */ q 2 1 ; p pin 0 adj1 m ; k +- 50000 0 q ; o pin 0 adj3 k ; th */ ss p 100000 ;
+set hw */ ss q 100000 ; hl */ ss o 100000 ; tw */ th 1 2 ; cy +- b 0 hw ; a1 +- hc 0 hw ; a2 +- hc 0 tw ;
+set a3 +- hc tw 0 ; a4 +- hc hw 0 ; b1 +- cy 0 hw ; b2 +- cy 0 tw ; b3 +- cy tw 0 ; x +- r 0 hl
+path M l cy L hl b1 hl b2 a2 b2 a2 hl a1 hl hc t a4 hl a3 hl a3 b2 x b2 x b1 r cy x b x b3 hl b3 hl b Z
+words hl b2 x b3
+form bentArrow adj1=25000 adj2=25000 adj3=25000 adj4=43000 square
+set q pin 0 adj2 50000 ; m */ q 2 1 ; p pin 0 adj1 m ; o pin 0 adj3 50000 ; th */ ss p 100000 ; hw */ ss q 100000 ;
+set hl */ ss o 100000 ; tw */ th 1 2 ; x +- r 0 hl ; y1 +- hw 0 tw ; y2 +- hw tw 0 ; y3 */ hw 2 1 ; rm +- b 0 y1 ;
+set rn min x rm ; r4 */ ss adj4 100000 ; ro pin 0 r4 rn ; rd +- ro 0 th ; ri max rd 0 ; y4 +- y1 ro 0 ;
+set x4 +- th ri 0
+path M l b L l y4 A ro ro cd2 cd4 L x y1 x t r hw x y3 x y2 x4 y2 A ri ri 3cd4 -5400000 L th b Z
+words l t r b
+form uturnArrow adj1=25000 adj2=25000 adj3=25000 adj4=43000 adj5=75000 square
+set q pin 0 adj2 50000 ; m */ q 2 1 ; p pin 0 adj1 m ; o pin 0 adj3 50000 ; th */ ss p 100000 ; hw */ ss q 100000 ;
+set hl */ ss o 100000 ; tw */ th 1 2 ; s5 pin 0 adj5 100000 ; y5 */ h s5 100000 ; yh +- y5 0 hl ; cx +- r 0 hw ;
+set xo +- cx tw 0 ; xi +- cx 0 tw ; xl +- cx 0 hw ; rm */ xo 1 2 ; rn min rm yh ; r4 */ ss adj4 100000 ;
+set ro pin 0 r4 rn ; rd +- ro 0 th ; ri max rd 0 ; x1 +- xo 0 ro ; y1 +- th ri 0 ; x2 +- th ri 0
+path M l b L l ro A ro ro cd2 cd4 L x1 t A ro ro 3cd4 cd4 L xo yh r yh cx y5 xl yh xi yh xi y1 A ri ri 0 -5400000 L
+ x2 th A ri ri 3cd4 -5400000 L th b Z
+words l t r b
+form rightArrowCallout adj1=25000 adj2=25000 adj3=25000 adj4=64977
+set mq */ 50000 h ss ; mo */ 100000 w ss ; q pin 0 adj2 mq ; m */ q 2 1 ; p pin 0 adj1 m ; o pin 0 adj3 mo ;
+set th */ ss p 100000 ; hw */ ss q 100000 ; hl */ ss o 100000 ; tw */ th 1 2 ; y1 +- vc 0 hw ; y2 +- vc 0 tw ;
+set y3 +- vc tw 0 ; y4 +- vc hw 0 ; x +- r 0 hl ; bw */ w adj4 100000 ; z pin 0 bw x
+path M l t L z t z y2 x y2 x y1 r vc x y4 x y3 z y3 z b l b Z
+words l t z b
+form leftArrowCallout adj1=25000 adj2=25000 adj3=25000 adj4=64977
+set mq */ 50000 h ss ; mo */ 100000 w ss ; q pin 0 adj2 mq ; m */ q 2 1 ; p pin 0 adj1 m ; o pin 0 adj3 mo ;
+set th */ ss p 100000 ; hw */ ss q 100000 ; hl */ ss o 100000 ; tw */ th 1 2 ; y1 +- vc 0 hw ; y2 +- vc 0 tw ;
+set y3 +- vc tw 0 ; y4 +- vc hw 0 ; bw */ w adj4 100000 ; zw +- r 0 bw ; z pin hl zw r
+path M z t L r t r b z b z y3 hl y3 hl y4 l vc hl y1 hl y2 z y2 Z
+words z t r b
+form downArrowCallout adj1=25000 adj2=25000 adj3=25000 adj4=64977
+set mq */ 50000 w ss ; mo */ 100000 h ss ; q pin 0 adj2 mq ; m */ q 2 1 ; p pin 0 adj1 m ; o pin 0 adj3 mo ;
+set th */ ss p 100000 ; hw */ ss q 100000 ; hl */ ss o 100000 ; tw */ th 1 2 ; x1 +- hc 0 hw ; x2 +- hc 0 tw ;
+set x3 +- hc tw 0 ; x4 +- hc hw 0 ; y +- b 0 hl ; bh */ h adj4 100000 ; z pin 0 bh y
+path M l t L r t r z x3 z x3 y x4 y hc b x1 y x2 y x2 z l z Z
+words l t r z
+form upArrowCallout adj1=25000 adj2=25000 adj3=25000 adj4=64977
+set mq */ 50000 w ss ; mo */ 100000 h ss ; q pin 0 adj2 mq ; m */ q 2 1 ; p pin 0 adj1 m ; o pin 0 adj3 mo ;
+set th */ ss p 100000 ; hw */ ss q 100000 ; hl */ ss o 100000 ; tw */ th 1 2 ; x1 +- hc 0 hw ; x2 +- hc 0 tw ;
+set x3 +- hc tw 0 ; x4 +- hc hw 0 ; bh */ h adj4 100000 ; zh +- b 0 bh ; z pin hl zh b
+path M l z L x2 z x2 hl x1 hl hc t x4 hl x3 hl x3 z r z r b l b Z
+words l z r b
+form leftRightArrowCallout adj1=25000 adj2=25000 adj3=25000 adj4=48500
+set mq */ 50000 h ss ; mo */ 50000 w ss ; q pin 0 adj2 mq ; m */ q 2 1 ; p pin 0 adj1 m ; o pin 0 adj3 mo ;
+set th */ ss p 100000 ; hw */ ss q 100000 ; hl */ ss o 100000 ; tw */ th 1 2 ; y1 +- vc 0 hw ; y2 +- vc 0 tw ;
+set y3 +- vc tw 0 ; y4 +- vc hw 0 ; x +- r 0 hl ; bw */ w adj4 200000 ; zm +- hc 0 hl ; zz pin 0 bw zm ;
+set z1 +- hc 0 zz ; z2 +- hc zz 0
+path M l vc L hl y1 hl y2 z1 y2 z1 t z2 t z2 y2 x y2 x y1 r vc x y4 x y3 z2 y3 z2 b z1 b z1 y3 hl y3 hl y4 Z
+words z1 t z2 b
+form upDownArrowCallout adj1=25000 adj2=25000 adj3=25000 adj4=48500
+set mq */ 50000 w ss ; mo */ 50000 h ss ; q pin 0 adj2 mq ; m */ q 2 1 ; p pin 0 adj1 m ; o pin 0 adj3 mo ;
+set th */ ss p 100000 ; hw */ ss q 100000 ; hl */ ss o 100000 ; tw */ th 1 2 ; x1 +- hc 0 hw ; x2 +- hc 0 tw ;
+set x3 +- hc tw 0 ; x4 +- hc hw 0 ; y +- b 0 hl ; bh */ h adj4 200000 ; zm +- vc 0 hl ; zz pin 0 bh zm ;
+set z1 +- vc 0 zz ; z2 +- vc zz 0
+path M hc t L x4 hl x3 hl x3 z1 r z1 r z2 x3 z2 x3 y x4 y hc b x1 y x2 y x2 z2 l z2 l z1 x2 z1 x2 hl x1 hl Z
+words l z1 r z2
+form quadArrowCallout adj1=19500 adj2=19500 adj3=19500 adj4=47000 square
+set q pin 0 adj2 50000 ; m */ q 2 1 ; p pin 0 adj1 m ; k +- 50000 0 q ; o pin 0 adj3 k ; th */ ss p 100000 ;
+set hw */ ss q 100000 ; hl */ ss o 100000 ; tw */ th 1 2 ; x1 +- hc 0 hw ; x2 +- hc 0 tw ; x3 +- hc tw 0 ;
+set x4 +- hc hw 0 ; y1 +- vc 0 hw ; y2 +- vc 0 tw ; y3 +- vc tw 0 ; y4 +- vc hw 0 ; x +- r 0 hl ; y +- b 0 hl ;
+set bw */ w adj4 200000 ; bh */ h adj4 200000 ; mx +- hc 0 hl ; my +- vc 0 hl ; ex pin tw bw mx ; ey pin tw bh my ;
+set u1 +- hc 0 ex ; u2 +- hc ex 0 ; v1 +- vc 0 ey ; v2 +- vc ey 0
+path M l vc L hl y1 hl y2 u1 y2 u1 v1 x2 v1 x2 hl x1 hl hc t x4 hl x3 hl x3 v1 u2 v1 u2 y2 x y2 x y1 r vc x y4 x y3
+ u2 y3 u2 v2 x3 v2 x3 y x4 y hc b x1 y x2 y x2 v2 u1 v2 u1 y3 hl y3 hl y4 Z
+words u1 v1 u2 v2
+form homePlate adj=50000
+set m */ 100000 w ss ; p pin 0 adj m ; n */ ss p 100000 ; x +- r 0 n ; z +/ x r 2
+path M l t L x t r vc x b l b Z
+words l t z b
+form chevron adj=50000
+set m */ 100000 w ss ; p pin 0 adj m ; n */ ss p 100000 ; x +- r 0 n ; k +- x 0 n ; z1 ?: k n l ; z2 ?: k x r
+path M l t L x t r vc x b l b n vc Z
+words z1 t z2 b
+form triangle adj=50000
+set p pin 0 adj 100000 ; x */ w p 100000 ; z1 */ x 1 2 ; z2 +- z1 wd2 0
+path M l b L x t r b Z
+words z1 vc z2 b
+form rtTriangle
+set z1 */ w 19 216 ; z2 */ w 127 216 ; z3 */ h 127 216 ; z4 */ h 197 216
+path M l b L l t r b Z
+words z1 z3 z2 z4
+form diamond
+set x +- r 0 wd4 ; y +- b 0 hd4
+path M l vc L hc t r vc hc b Z
+words wd4 hd4 x y
+form ellipse
+set z1 */ w 3163 21600 ; z2 +- r 0 z1 ; z3 */ h 3163 21600 ; z4 +- b 0 z3
+path M l vc A wd2 hd2 cd2 21600000 Z
+words z1 z3 z2 z4
+form parallelogram adj=25000
+set m */ 100000 w ss ; p pin 0 adj m ; n */ ss p 100000 ; x +- r 0 n ; s */ n 100000 w ; f */ s 10 24 ;
+set g +- f 8102 0 ; z1 */ w g 100000 ; z2 +- r 0 z1 ; z3 */ h g 100000 ; z4 +- b 0 z3
+path M l b L n t r t x b Z
+words z1 z3 z2 z4
+form trapezoid adj=25000
+set m */ 50000 w ss ; p pin 0 adj m ; n */ ss p 100000 ; x +- r 0 n ; s */ n 100000 w ; f */ s 10 18 ;
+set g +- f 8102 0 ; z1 */ w g 100000 ; z2 +- r 0 z1 ; z3 */ h g 100000
+path M l b L n t x t r b Z
+words z1 z3 z2 b
+form nonIsoscelesTrapezoid adj1=25000 adj2=25000 square
+set m */ 50000 w ss ; p pin 0 adj1 m ; q pin 0 adj2 m ; n */ ss p 100000 ; x2 */ ss q 100000 ; x +- r 0 x2
+path M l b L n t x t r b Z
+words l t r b
+form hexagon adj=25000 vf=115470
+set m */ 50000 w ss ; p pin 0 adj m ; n */ ss p 100000 ; x +- r 0 n ; s */ n 100000 w ; f */ s 100 234 ;
+set g +- f 7870 0 ; z1 */ w g 100000 ; z2 +- r 0 z1 ; z3 */ h g 100000 ; z4 +- b 0 z3
+path M l vc L n t x t r vc x b n b Z
+words z1 z3 z2 z4
+form octagon adj=29289
+set p pin 0 adj 50000 ; n */ ss p 100000 ; x +- r 0 n ; y +- b 0 n ; z1 */ n 1 2 ; z2 +- r 0 z1 ; z3 +- b 0 z1
+path M l n L n t x t r n r y x b n b l y Z
+words z1 z1 z2 z3
+form plus adj=25000
+set p pin 0 adj 50000 ; n */ ss p 100000 ; x +- r 0 n ; y +- b 0 n
+path M l n L n n n t x t x n r n r y x y x b n b n y l y Z
+words l n r y
+form heptagon hf=102572 vf=105210
+set x0 */ w 500000 1000000 ; y0 */ h 0 1000000 ; x1 */ w 900969 1000000 ; y1 */ h 198062 1000000 ;
+set x2 */ w 1000000 1000000 ; y2 */ h 643104 1000000 ; x3 */ w 722521 1000000 ; y3 */ h 1000000 1000000 ;
+set x4 */ w 277479 1000000 ; y4 */ h 1000000 1000000 ; x5 */ w 0 1000000 ; y5 */ h 643104 1000000 ;
+set x6 */ w 99031 1000000 ; y6 */ h 198062 1000000
+path M x0 y0 L x1 y1 x2 y2 x3 y3 x4 y4 x5 y5 x6 y6 Z
+words l t r b
+form decagon vf=105146
+set x0 */ w 345492 1000000 ; y0 */ h 0 1000000 ; x1 */ w 654508 1000000 ; y1 */ h 0 1000000 ;
+set x2 */ w 904508 1000000 ; y2 */ h 190983 1000000 ; x3 */ w 1000000 1000000 ; y3 */ h 500000 1000000 ;
+set x4 */ w 904508 1000000 ; y4 */ h 809017 1000000 ; x5 */ w 654508 1000000 ; y5 */ h 1000000 1000000 ;
+set x6 */ w 345492 1000000 ; y6 */ h 1000000 1000000 ; x7 */ w 95492 1000000 ; y7 */ h 809017 1000000 ;
+set x8 */ w 0 1000000 ; y8 */ h 500000 1000000 ; x9 */ w 95492 1000000 ; y9 */ h 190983 1000000
+path M x0 y0 L x1 y1 x2 y2 x3 y3 x4 y4 x5 y5 x6 y6 x7 y7 x8 y8 x9 y9 Z
+words l t r b
+form dodecagon
+set x0 */ w 633975 1000000 ; y0 */ h 0 1000000 ; x1 */ w 866025 1000000 ; y1 */ h 133975 1000000 ;
+set x2 */ w 1000000 1000000 ; y2 */ h 366025 1000000 ; x3 */ w 1000000 1000000 ; y3 */ h 633975 1000000 ;
+set x4 */ w 866025 1000000 ; y4 */ h 866025 1000000 ; x5 */ w 633975 1000000 ; y5 */ h 1000000 1000000 ;
+set x6 */ w 366025 1000000 ; y6 */ h 1000000 1000000 ; x7 */ w 133975 1000000 ; y7 */ h 866025 1000000 ;
+set x8 */ w 0 1000000 ; y8 */ h 633975 1000000 ; x9 */ w 0 1000000 ; y9 */ h 366025 1000000 ;
+set x10 */ w 133975 1000000 ; y10 */ h 133975 1000000 ; x11 */ w 366025 1000000 ; y11 */ h 0 1000000
+path M x0 y0 L x1 y1 x2 y2 x3 y3 x4 y4 x5 y5 x6 y6 x7 y7 x8 y8 x9 y9 x10 y10 x11 y11 Z
+words l t r b
+form pentagon hf=105146 vf=110557
+set x0 */ w 500000 1000000 ; y0 */ h 0 1000000 ; x1 */ w 1000000 1000000 ; y1 */ h 381966 1000000 ;
+set x2 */ w 809017 1000000 ; y2 */ h 1000000 1000000 ; x3 */ w 190983 1000000 ; y3 */ h 1000000 1000000 ;
+set x4 */ w 0 1000000 ; y4 */ h 381966 1000000
+path M x0 y0 L x1 y1 x2 y2 x3 y3 x4 y4 Z
+words l t r b
+form star4 adj=12500
+set p pin 0 adj 50000 ; rx */ w p 100000 ; ry */ h p 100000 ; cy */ h 500000 1000000 ; x0 */ w 500000 1000000 ;
+set y0 */ h 0 1000000 ; u1 */ rx 707107 1000000 ; v1 */ ry -707107 1000000 ; x1 +- hc u1 0 ; y1 +- cy v1 0 ;
+set x2 */ w 1000000 1000000 ; y2 */ h 500000 1000000 ; u3 */ rx 707107 1000000 ; v3 */ ry 707107 1000000 ;
+set x3 +- hc u3 0 ; y3 +- cy v3 0 ; x4 */ w 500000 1000000 ; y4 */ h 1000000 1000000 ; u5 */ rx -707107 1000000 ;
+set v5 */ ry 707107 1000000 ; x5 +- hc u5 0 ; y5 +- cy v5 0 ; x6 */ w 0 1000000 ; y6 */ h 500000 1000000 ;
+set u7 */ rx -707107 1000000 ; v7 */ ry -707107 1000000 ; x7 +- hc u7 0 ; y7 +- cy v7 0 ; wx */ rx 707107 1000000 ;
+set wy */ ry 707107 1000000 ; z1 +- hc 0 wx ; z2 +- hc wx 0 ; z3 +- cy 0 wy ; z4 +- cy wy 0
+path M x0 y0 L x1 y1 x2 y2 x3 y3 x4 y4 x5 y5 x6 y6 x7 y7 Z
+words z1 z3 z2 z4
+form star5 adj=19098 hf=105146 vf=110557
+set p pin 0 adj 50000 ; rx */ w p 95106 ; ry */ h p 90451 ; cy */ h 552786 1000000 ; x0 */ w 500000 1000000 ;
+set y0 */ h 0 1000000 ; u1 */ rx 587785 1000000 ; v1 */ ry -809017 1000000 ; x1 +- hc u1 0 ; y1 +- cy v1 0 ;
+set x2 */ w 1000000 1000000 ; y2 */ h 381966 1000000 ; u3 */ rx 951057 1000000 ; v3 */ ry 309017 1000000 ;
+set x3 +- hc u3 0 ; y3 +- cy v3 0 ; x4 */ w 809017 1000000 ; y4 */ h 1000000 1000000 ; u5 */ rx 0 1000000 ;
+set v5 */ ry 1000000 1000000 ; x5 +- hc u5 0 ; y5 +- cy v5 0 ; x6 */ w 190983 1000000 ; y6 */ h 1000000 1000000 ;
+set u7 */ rx -951057 1000000 ; v7 */ ry 309017 1000000 ; x7 +- hc u7 0 ; y7 +- cy v7 0 ; x8 */ w 0 1000000 ;
+set y8 */ h 381966 1000000 ; u9 */ rx -587785 1000000 ; v9 */ ry -809017 1000000 ; x9 +- hc u9 0 ; y9 +- cy v9 0 ;
+set wx */ rx 707107 1000000 ; wy */ ry 707107 1000000 ; z1 +- hc 0 wx ; z2 +- hc wx 0 ; z3 +- cy 0 wy ;
+set z4 +- cy wy 0
+path M x0 y0 L x1 y1 x2 y2 x3 y3 x4 y4 x5 y5 x6 y6 x7 y7 x8 y8 x9 y9 Z
+words z1 z3 z2 z4
+form star6 adj=28868 hf=115470
+set p pin 0 adj 50000 ; rx */ w p 86603 ; ry */ h p 100000 ; cy */ h 500000 1000000 ; x0 */ w 500000 1000000 ;
+set y0 */ h 0 1000000 ; u1 */ rx 500000 1000000 ; v1 */ ry -866025 1000000 ; x1 +- hc u1 0 ; y1 +- cy v1 0 ;
+set x2 */ w 1000000 1000000 ; y2 */ h 250000 1000000 ; u3 */ rx 1000000 1000000 ; v3 */ ry 0 1000000 ;
+set x3 +- hc u3 0 ; y3 +- cy v3 0 ; x4 */ w 1000000 1000000 ; y4 */ h 750000 1000000 ; u5 */ rx 500000 1000000 ;
+set v5 */ ry 866025 1000000 ; x5 +- hc u5 0 ; y5 +- cy v5 0 ; x6 */ w 500000 1000000 ; y6 */ h 1000000 1000000 ;
+set u7 */ rx -500000 1000000 ; v7 */ ry 866025 1000000 ; x7 +- hc u7 0 ; y7 +- cy v7 0 ; x8 */ w 0 1000000 ;
+set y8 */ h 750000 1000000 ; u9 */ rx -1000000 1000000 ; v9 */ ry 0 1000000 ; x9 +- hc u9 0 ; y9 +- cy v9 0 ;
+set x10 */ w 0 1000000 ; y10 */ h 250000 1000000 ; u11 */ rx -500000 1000000 ; v11 */ ry -866025 1000000 ;
+set x11 +- hc u11 0 ; y11 +- cy v11 0 ; wx */ rx 707107 1000000 ; wy */ ry 707107 1000000 ; z1 +- hc 0 wx ;
+set z2 +- hc wx 0 ; z3 +- cy 0 wy ; z4 +- cy wy 0
+path M x0 y0 L x1 y1 x2 y2 x3 y3 x4 y4 x5 y5 x6 y6 x7 y7 x8 y8 x9 y9 x10 y10 x11 y11 Z
+words z1 z3 z2 z4
+form star7 adj=34601 hf=102572 vf=105210
+set p pin 0 adj 50000 ; rx */ w p 97493 ; ry */ h p 95048 ; cy */ h 526048 1000000 ; x0 */ w 500000 1000000 ;
+set y0 */ h 0 1000000 ; u1 */ rx 433884 1000000 ; v1 */ ry -900969 1000000 ; x1 +- hc u1 0 ; y1 +- cy v1 0 ;
+set x2 */ w 900969 1000000 ; y2 */ h 198062 1000000 ; u3 */ rx 974928 1000000 ; v3 */ ry -222521 1000000 ;
+set x3 +- hc u3 0 ; y3 +- cy v3 0 ; x4 */ w 1000000 1000000 ; y4 */ h 643104 1000000 ; u5 */ rx 781831 1000000 ;
+set v5 */ ry 623490 1000000 ; x5 +- hc u5 0 ; y5 +- cy v5 0 ; x6 */ w 722521 1000000 ; y6 */ h 1000000 1000000 ;
+set u7 */ rx 0 1000000 ; v7 */ ry 1000000 1000000 ; x7 +- hc u7 0 ; y7 +- cy v7 0 ; x8 */ w 277479 1000000 ;
+set y8 */ h 1000000 1000000 ; u9 */ rx -781831 1000000 ; v9 */ ry 623490 1000000 ; x9 +- hc u9 0 ; y9 +- cy v9 0 ;
+set x10 */ w 0 1000000 ; y10 */ h 643104 1000000 ; u11 */ rx -974928 1000000 ; v11 */ ry -222521 1000000 ;
+set x11 +- hc u11 0 ; y11 +- cy v11 0 ; x12 */ w 99031 1000000 ; y12 */ h 198062 1000000 ;
+set u13 */ rx -433884 1000000 ; v13 */ ry -900969 1000000 ; x13 +- hc u13 0 ; y13 +- cy v13 0 ;
+set wx */ rx 707107 1000000 ; wy */ ry 707107 1000000 ; z1 +- hc 0 wx ; z2 +- hc wx 0 ; z3 +- cy 0 wy ;
+set z4 +- cy wy 0
+path M x0 y0 L x1 y1 x2 y2 x3 y3 x4 y4 x5 y5 x6 y6 x7 y7 x8 y8 x9 y9 x10 y10 x11 y11 x12 y12 x13 y13 Z
+words z1 z3 z2 z4
+form star8 adj=37500
+set p pin 0 adj 50000 ; rx */ w p 100000 ; ry */ h p 100000 ; cy */ h 500000 1000000 ; x0 */ w 500000 1000000 ;
+set y0 */ h 0 1000000 ; u1 */ rx 382683 1000000 ; v1 */ ry -923880 1000000 ; x1 +- hc u1 0 ; y1 +- cy v1 0 ;
+set x2 */ w 853553 1000000 ; y2 */ h 146447 1000000 ; u3 */ rx 923880 1000000 ; v3 */ ry -382683 1000000 ;
+set x3 +- hc u3 0 ; y3 +- cy v3 0 ; x4 */ w 1000000 1000000 ; y4 */ h 500000 1000000 ; u5 */ rx 923880 1000000 ;
+set v5 */ ry 382683 1000000 ; x5 +- hc u5 0 ; y5 +- cy v5 0 ; x6 */ w 853553 1000000 ; y6 */ h 853553 1000000 ;
+set u7 */ rx 382683 1000000 ; v7 */ ry 923880 1000000 ; x7 +- hc u7 0 ; y7 +- cy v7 0 ; x8 */ w 500000 1000000 ;
+set y8 */ h 1000000 1000000 ; u9 */ rx -382683 1000000 ; v9 */ ry 923880 1000000 ; x9 +- hc u9 0 ; y9 +- cy v9 0 ;
+set x10 */ w 146447 1000000 ; y10 */ h 853553 1000000 ; u11 */ rx -923880 1000000 ; v11 */ ry 382683 1000000 ;
+set x11 +- hc u11 0 ; y11 +- cy v11 0 ; x12 */ w 0 1000000 ; y12 */ h 500000 1000000 ; u13 */ rx -923880 1000000 ;
+set v13 */ ry -382683 1000000 ; x13 +- hc u13 0 ; y13 +- cy v13 0 ; x14 */ w 146447 1000000 ;
+set y14 */ h 146447 1000000 ; u15 */ rx -382683 1000000 ; v15 */ ry -923880 1000000 ; x15 +- hc u15 0 ;
+set y15 +- cy v15 0 ; wx */ rx 707107 1000000 ; wy */ ry 707107 1000000 ; z1 +- hc 0 wx ; z2 +- hc wx 0 ;
+set z3 +- cy 0 wy ; z4 +- cy wy 0
+path M x0 y0 L x1 y1 x2 y2 x3 y3 x4 y4 x5 y5 x6 y6 x7 y7 x8 y8 x9 y9 x10 y10 x11 y11 x12 y12 x13 y13 x14 y14 x15 y15
+ Z
+words z1 z3 z2 z4
+form star10 adj=42533 hf=105146
+set p pin 0 adj 50000 ; rx */ w p 95106 ; ry */ h p 100000 ; cy */ h 500000 1000000 ; x0 */ w 500000 1000000 ;
+set y0 */ h 0 1000000 ; u1 */ rx 309017 1000000 ; v1 */ ry -951057 1000000 ; x1 +- hc u1 0 ; y1 +- cy v1 0 ;
+set x2 */ w 809017 1000000 ; y2 */ h 95492 1000000 ; u3 */ rx 809017 1000000 ; v3 */ ry -587785 1000000 ;
+set x3 +- hc u3 0 ; y3 +- cy v3 0 ; x4 */ w 1000000 1000000 ; y4 */ h 345492 1000000 ; u5 */ rx 1000000 1000000 ;
+set v5 */ ry 0 1000000 ; x5 +- hc u5 0 ; y5 +- cy v5 0 ; x6 */ w 1000000 1000000 ; y6 */ h 654508 1000000 ;
+set u7 */ rx 809017 1000000 ; v7 */ ry 587785 1000000 ; x7 +- hc u7 0 ; y7 +- cy v7 0 ; x8 */ w 809017 1000000 ;
+set y8 */ h 904508 1000000 ; u9 */ rx 309017 1000000 ; v9 */ ry 951057 1000000 ; x9 +- hc u9 0 ; y9 +- cy v9 0 ;
+set x10 */ w 500000 1000000 ; y10 */ h 1000000 1000000 ; u11 */ rx -309017 1000000 ; v11 */ ry 951057 1000000 ;
+set x11 +- hc u11 0 ; y11 +- cy v11 0 ; x12 */ w 190983 1000000 ; y12 */ h 904508 1000000 ;
+set u13 */ rx -809017 1000000 ; v13 */ ry 587785 1000000 ; x13 +- hc u13 0 ; y13 +- cy v13 0 ; x14 */ w 0 1000000 ;
+set y14 */ h 654508 1000000 ; u15 */ rx -1000000 1000000 ; v15 */ ry 0 1000000 ; x15 +- hc u15 0 ; y15 +- cy v15 0 ;
+set x16 */ w 0 1000000 ; y16 */ h 345492 1000000 ; u17 */ rx -809017 1000000 ; v17 */ ry -587785 1000000 ;
+set x17 +- hc u17 0 ; y17 +- cy v17 0 ; x18 */ w 190983 1000000 ; y18 */ h 95492 1000000 ;
+set u19 */ rx -309017 1000000 ; v19 */ ry -951057 1000000 ; x19 +- hc u19 0 ; y19 +- cy v19 0 ;
+set wx */ rx 707107 1000000 ; wy */ ry 707107 1000000 ; z1 +- hc 0 wx ; z2 +- hc wx 0 ; z3 +- cy 0 wy ;
+set z4 +- cy wy 0
+path M x0 y0 L x1 y1 x2 y2 x3 y3 x4 y4 x5 y5 x6 y6 x7 y7 x8 y8 x9 y9 x10 y10 x11 y11 x12 y12 x13 y13 x14 y14 x15 y15
+ x16 y16 x17 y17 x18 y18 x19 y19 Z
+words z1 z3 z2 z4
+form star12 adj=37500
+set p pin 0 adj 50000 ; rx */ w p 100000 ; ry */ h p 100000 ; cy */ h 500000 1000000 ; x0 */ w 500000 1000000 ;
+set y0 */ h 0 1000000 ; u1 */ rx 258819 1000000 ; v1 */ ry -965926 1000000 ; x1 +- hc u1 0 ; y1 +- cy v1 0 ;
+set x2 */ w 750000 1000000 ; y2 */ h 66987 1000000 ; u3 */ rx 707107 1000000 ; v3 */ ry -707107 1000000 ;
+set x3 +- hc u3 0 ; y3 +- cy v3 0 ; x4 */ w 933013 1000000 ; y4 */ h 250000 1000000 ; u5 */ rx 965926 1000000 ;
+set v5 */ ry -258819 1000000 ; x5 +- hc u5 0 ; y5 +- cy v5 0 ; x6 */ w 1000000 1000000 ; y6 */ h 500000 1000000 ;
+set u7 */ rx 965926 1000000 ; v7 */ ry 258819 1000000 ; x7 +- hc u7 0 ; y7 +- cy v7 0 ; x8 */ w 933013 1000000 ;
+set y8 */ h 750000 1000000 ; u9 */ rx 707107 1000000 ; v9 */ ry 707107 1000000 ; x9 +- hc u9 0 ; y9 +- cy v9 0 ;
+set x10 */ w 750000 1000000 ; y10 */ h 933013 1000000 ; u11 */ rx 258819 1000000 ; v11 */ ry 965926 1000000 ;
+set x11 +- hc u11 0 ; y11 +- cy v11 0 ; x12 */ w 500000 1000000 ; y12 */ h 1000000 1000000 ;
+set u13 */ rx -258819 1000000 ; v13 */ ry 965926 1000000 ; x13 +- hc u13 0 ; y13 +- cy v13 0 ;
+set x14 */ w 250000 1000000 ; y14 */ h 933013 1000000 ; u15 */ rx -707107 1000000 ; v15 */ ry 707107 1000000 ;
+set x15 +- hc u15 0 ; y15 +- cy v15 0 ; x16 */ w 66987 1000000 ; y16 */ h 750000 1000000 ;
+set u17 */ rx -965926 1000000 ; v17 */ ry 258819 1000000 ; x17 +- hc u17 0 ; y17 +- cy v17 0 ; x18 */ w 0 1000000 ;
+set y18 */ h 500000 1000000 ; u19 */ rx -965926 1000000 ; v19 */ ry -258819 1000000 ; x19 +- hc u19 0 ;
+set y19 +- cy v19 0 ; x20 */ w 66987 1000000 ; y20 */ h 250000 1000000 ; u21 */ rx -707107 1000000 ;
+set v21 */ ry -707107 1000000 ; x21 +- hc u21 0 ; y21 +- cy v21 0 ; x22 */ w 250000 1000000 ;
+set y22 */ h 66987 1000000 ; u23 */ rx -258819 1000000 ; v23 */ ry -965926 1000000 ; x23 +- hc u23 0 ;
+set y23 +- cy v23 0 ; wx */ rx 707107 1000000 ; wy */ ry 707107 1000000 ; z1 +- hc 0 wx ; z2 +- hc wx 0 ;
+set z3 +- cy 0 wy ; z4 +- cy wy 0
+path M x0 y0 L x1 y1 x2 y2 x3 y3 x4 y4 x5 y5 x6 y6 x7 y7 x8 y8 x9 y9 x10 y10 x11 y11 x12 y12 x13 y13 x14 y14 x15 y15
+ x16 y16 x17 y17 x18 y18 x19 y19 x20 y20 x21 y21 x22 y22 x23 y23 Z
+words z1 z3 z2 z4
+form star16 adj=37500
+set p pin 0 adj 50000 ; rx */ w p 100000 ; ry */ h p 100000 ; cy */ h 500000 1000000 ; x0 */ w 500000 1000000 ;
+set y0 */ h 0 1000000 ; u1 */ rx 195090 1000000 ; v1 */ ry -980785 1000000 ; x1 +- hc u1 0 ; y1 +- cy v1 0 ;
+set x2 */ w 691342 1000000 ; y2 */ h 38060 1000000 ; u3 */ rx 555570 1000000 ; v3 */ ry -831470 1000000 ;
+set x3 +- hc u3 0 ; y3 +- cy v3 0 ; x4 */ w 853553 1000000 ; y4 */ h 146447 1000000 ; u5 */ rx 831470 1000000 ;
+set v5 */ ry -555570 1000000 ; x5 +- hc u5 0 ; y5 +- cy v5 0 ; x6 */ w 961940 1000000 ; y6 */ h 308658 1000000 ;
+set u7 */ rx 980785 1000000 ; v7 */ ry -195090 1000000 ; x7 +- hc u7 0 ; y7 +- cy v7 0 ; x8 */ w 1000000 1000000 ;
+set y8 */ h 500000 1000000 ; u9 */ rx 980785 1000000 ; v9 */ ry 195090 1000000 ; x9 +- hc u9 0 ; y9 +- cy v9 0 ;
+set x10 */ w 961940 1000000 ; y10 */ h 691342 1000000 ; u11 */ rx 831470 1000000 ; v11 */ ry 555570 1000000 ;
+set x11 +- hc u11 0 ; y11 +- cy v11 0 ; x12 */ w 853553 1000000 ; y12 */ h 853553 1000000 ;
+set u13 */ rx 555570 1000000 ; v13 */ ry 831470 1000000 ; x13 +- hc u13 0 ; y13 +- cy v13 0 ;
+set x14 */ w 691342 1000000 ; y14 */ h 961940 1000000 ; u15 */ rx 195090 1000000 ; v15 */ ry 980785 1000000 ;
+set x15 +- hc u15 0 ; y15 +- cy v15 0 ; x16 */ w 500000 1000000 ; y16 */ h 1000000 1000000 ;
+set u17 */ rx -195090 1000000 ; v17 */ ry 980785 1000000 ; x17 +- hc u17 0 ; y17 +- cy v17 0 ;
+set x18 */ w 308658 1000000 ; y18 */ h 961940 1000000 ; u19 */ rx -555570 1000000 ; v19 */ ry 831470 1000000 ;
+set x19 +- hc u19 0 ; y19 +- cy v19 0 ; x20 */ w 146447 1000000 ; y20 */ h 853553 1000000 ;
+set u21 */ rx -831470 1000000 ; v21 */ ry 555570 1000000 ; x21 +- hc u21 0 ; y21 +- cy v21 0 ;
+set x22 */ w 38060 1000000 ; y22 */ h 691342 1000000 ; u23 */ rx -980785 1000000 ; v23 */ ry 195090 1000000 ;
+set x23 +- hc u23 0 ; y23 +- cy v23 0 ; x24 */ w 0 1000000 ; y24 */ h 500000 1000000 ; u25 */ rx -980785 1000000 ;
+set v25 */ ry -195090 1000000 ; x25 +- hc u25 0 ; y25 +- cy v25 0 ; x26 */ w 38060 1000000 ;
+set y26 */ h 308658 1000000 ; u27 */ rx -831470 1000000 ; v27 */ ry -555570 1000000 ; x27 +- hc u27 0 ;
+set y27 +- cy v27 0 ; x28 */ w 146447 1000000 ; y28 */ h 146447 1000000 ; u29 */ rx -555570 1000000 ;
+set v29 */ ry -831470 1000000 ; x29 +- hc u29 0 ; y29 +- cy v29 0 ; x30 */ w 308658 1000000 ;
+set y30 */ h 38060 1000000 ; u31 */ rx -195090 1000000 ; v31 */ ry -980785 1000000 ; x31 +- hc u31 0 ;
+set y31 +- cy v31 0 ; wx */ rx 707107 1000000 ; wy */ ry 707107 1000000 ; z1 +- hc 0 wx ; z2 +- hc wx 0 ;
+set z3 +- cy 0 wy ; z4 +- cy wy 0
+path M x0 y0 L x1 y1 x2 y2 x3 y3 x4 y4 x5 y5 x6 y6 x7 y7 x8 y8 x9 y9 x10 y10 x11 y11 x12 y12 x13 y13 x14 y14 x15 y15
+ x16 y16 x17 y17 x18 y18 x19 y19 x20 y20 x21 y21 x22 y22 x23 y23 x24 y24 x25 y25 x26 y26 x27 y27 x28 y28 x29 y29
+ x30 y30 x31 y31 Z
+words z1 z3 z2 z4
+form star24 adj=37500
+set p pin 0 adj 50000 ; rx */ w p 100000 ; ry */ h p 100000 ; cy */ h 500000 1000000 ; x0 */ w 500000 1000000 ;
+set y0 */ h 0 1000000 ; u1 */ rx 130526 1000000 ; v1 */ ry -991445 1000000 ; x1 +- hc u1 0 ; y1 +- cy v1 0 ;
+set x2 */ w 629410 1000000 ; y2 */ h 17037 1000000 ; u3 */ rx 382683 1000000 ; v3 */ ry -923880 1000000 ;
+set x3 +- hc u3 0 ; y3 +- cy v3 0 ; x4 */ w 750000 1000000 ; y4 */ h 66987 1000000 ; u5 */ rx 608761 1000000 ;
+set v5 */ ry -793353 1000000 ; x5 +- hc u5 0 ; y5 +- cy v5 0 ; x6 */ w 853553 1000000 ; y6 */ h 146447 1000000 ;
+set u7 */ rx 793353 1000000 ; v7 */ ry -608761 1000000 ; x7 +- hc u7 0 ; y7 +- cy v7 0 ; x8 */ w 933013 1000000 ;
+set y8 */ h 250000 1000000 ; u9 */ rx 923880 1000000 ; v9 */ ry -382683 1000000 ; x9 +- hc u9 0 ; y9 +- cy v9 0 ;
+set x10 */ w 982963 1000000 ; y10 */ h 370590 1000000 ; u11 */ rx 991445 1000000 ; v11 */ ry -130526 1000000 ;
+set x11 +- hc u11 0 ; y11 +- cy v11 0 ; x12 */ w 1000000 1000000 ; y12 */ h 500000 1000000 ;
+set u13 */ rx 991445 1000000 ; v13 */ ry 130526 1000000 ; x13 +- hc u13 0 ; y13 +- cy v13 0 ;
+set x14 */ w 982963 1000000 ; y14 */ h 629410 1000000 ; u15 */ rx 923880 1000000 ; v15 */ ry 382683 1000000 ;
+set x15 +- hc u15 0 ; y15 +- cy v15 0 ; x16 */ w 933013 1000000 ; y16 */ h 750000 1000000 ;
+set u17 */ rx 793353 1000000 ; v17 */ ry 608761 1000000 ; x17 +- hc u17 0 ; y17 +- cy v17 0 ;
+set x18 */ w 853553 1000000 ; y18 */ h 853553 1000000 ; u19 */ rx 608761 1000000 ; v19 */ ry 793353 1000000 ;
+set x19 +- hc u19 0 ; y19 +- cy v19 0 ; x20 */ w 750000 1000000 ; y20 */ h 933013 1000000 ;
+set u21 */ rx 382683 1000000 ; v21 */ ry 923880 1000000 ; x21 +- hc u21 0 ; y21 +- cy v21 0 ;
+set x22 */ w 629410 1000000 ; y22 */ h 982963 1000000 ; u23 */ rx 130526 1000000 ; v23 */ ry 991445 1000000 ;
+set x23 +- hc u23 0 ; y23 +- cy v23 0 ; x24 */ w 500000 1000000 ; y24 */ h 1000000 1000000 ;
+set u25 */ rx -130526 1000000 ; v25 */ ry 991445 1000000 ; x25 +- hc u25 0 ; y25 +- cy v25 0 ;
+set x26 */ w 370590 1000000 ; y26 */ h 982963 1000000 ; u27 */ rx -382683 1000000 ; v27 */ ry 923880 1000000 ;
+set x27 +- hc u27 0 ; y27 +- cy v27 0 ; x28 */ w 250000 1000000 ; y28 */ h 933013 1000000 ;
+set u29 */ rx -608761 1000000 ; v29 */ ry 793353 1000000 ; x29 +- hc u29 0 ; y29 +- cy v29 0 ;
+set x30 */ w 146447 1000000 ; y30 */ h 853553 1000000 ; u31 */ rx -793353 1000000 ; v31 */ ry 608761 1000000 ;
+set x31 +- hc u31 0 ; y31 +- cy v31 0 ; x32 */ w 66987 1000000 ; y32 */ h 750000 1000000 ;
+set u33 */ rx -923880 1000000 ; v33 */ ry 382683 1000000 ; x33 +- hc u33 0 ; y33 +- cy v33 0 ;
+set x34 */ w 17037 1000000 ; y34 */ h 629410 1000000 ; u35 */ rx -991445 1000000 ; v35 */ ry 130526 1000000 ;
+set x35 +- hc u35 0 ; y35 +- cy v35 0 ; x36 */ w 0 1000000 ; y36 */ h 500000 1000000 ; u37 */ rx -991445 1000000 ;
+set v37 */ ry -130526 1000000 ; x37 +- hc u37 0 ; y37 +- cy v37 0 ; x38 */ w 17037 1000000 ;
+set y38 */ h 370590 1000000 ; u39 */ rx -923880 1000000 ; v39 */ ry -382683 1000000 ; x39 +- hc u39 0 ;
+set y39 +- cy v39 0 ; x40 */ w 66987 1000000 ; y40 */ h 250000 1000000 ; u41 */ rx -793353 1000000 ;
+set v41 */ ry -608761 1000000 ; x41 +- hc u41 0 ; y41 +- cy v41 0 ; x42 */ w 146447 1000000 ;
+set y42 */ h 146447 1000000 ; u43 */ rx -608761 1000000 ; v43 */ ry -793353 1000000 ; x43 +- hc u43 0 ;
+set y43 +- cy v43 0 ; x44 */ w 250000 1000000 ; y44 */ h 66987 1000000 ; u45 */ rx -382683 1000000 ;
+set v45 */ ry -923880 1000000 ; x45 +- hc u45 0 ; y45 +- cy v45 0 ; x46 */ w 370590 1000000 ;
+set y46 */ h 17037 1000000 ; u47 */ rx -130526 1000000 ; v47 */ ry -991445 1000000 ; x47 +- hc u47 0 ;
+set y47 +- cy v47 0 ; wx */ rx 707107 1000000 ; wy */ ry 707107 1000000 ; z1 +- hc 0 wx ; z2 +- hc wx 0 ;
+set z3 +- cy 0 wy ; z4 +- cy wy 0
+path M x0 y0 L x1 y1 x2 y2 x3 y3 x4 y4 x5 y5 x6 y6 x7 y7 x8 y8 x9 y9 x10 y10 x11 y11 x12 y12 x13 y13 x14 y14 x15 y15
+ x16 y16 x17 y17 x18 y18 x19 y19 x20 y20 x21 y21 x22 y22 x23 y23 x24 y24 x25 y25 x26 y26 x27 y27 x28 y28 x29 y29
+ x30 y30 x31 y31 x32 y32 x33 y33 x34 y34 x35 y35 x36 y36 x37 y37 x38 y38 x39 y39 x40 y40 x41 y41 x42 y42 x43 y43
+ x44 y44 x45 y45 x46 y46 x47 y47 Z
+words z1 z3 z2 z4
+form star32 adj=37500
+set p pin 0 adj 50000 ; rx */ w p 100000 ; ry */ h p 100000 ; cy */ h 500000 1000000 ; x0 */ w 500000 1000000 ;
+set y0 */ h 0 1000000 ; u1 */ rx 98017 1000000 ; v1 */ ry -995185 1000000 ; x1 +- hc u1 0 ; y1 +- cy v1 0 ;
+set x2 */ w 597545 1000000 ; y2 */ h 9607 1000000 ; u3 */ rx 290285 1000000 ; v3 */ ry -956940 1000000 ;
+set x3 +- hc u3 0 ; y3 +- cy v3 0 ; x4 */ w 691342 1000000 ; y4 */ h 38060 1000000 ; u5 */ rx 471397 1000000 ;
+set v5 */ ry -881921 1000000 ; x5 +- hc u5 0 ; y5 +- cy v5 0 ; x6 */ w 777785 1000000 ; y6 */ h 84265 1000000 ;
+set u7 */ rx 634393 1000000 ; v7 */ ry -773010 1000000 ; x7 +- hc u7 0 ; y7 +- cy v7 0 ; x8 */ w 853553 1000000 ;
+set y8 */ h 146447 1000000 ; u9 */ rx 773010 1000000 ; v9 */ ry -634393 1000000 ; x9 +- hc u9 0 ; y9 +- cy v9 0 ;
+set x10 */ w 915735 1000000 ; y10 */ h 222215 1000000 ; u11 */ rx 881921 1000000 ; v11 */ ry -471397 1000000 ;
+set x11 +- hc u11 0 ; y11 +- cy v11 0 ; x12 */ w 961940 1000000 ; y12 */ h 308658 1000000 ;
+set u13 */ rx 956940 1000000 ; v13 */ ry -290285 1000000 ; x13 +- hc u13 0 ; y13 +- cy v13 0 ;
+set x14 */ w 990393 1000000 ; y14 */ h 402455 1000000 ; u15 */ rx 995185 1000000 ; v15 */ ry -98017 1000000 ;
+set x15 +- hc u15 0 ; y15 +- cy v15 0 ; x16 */ w 1000000 1000000 ; y16 */ h 500000 1000000 ;
+set u17 */ rx 995185 1000000 ; v17 */ ry 98017 1000000 ; x17 +- hc u17 0 ; y17 +- cy v17 0 ;
+set x18 */ w 990393 1000000 ; y18 */ h 597545 1000000 ; u19 */ rx 956940 1000000 ; v19 */ ry 290285 1000000 ;
+set x19 +- hc u19 0 ; y19 +- cy v19 0 ; x20 */ w 961940 1000000 ; y20 */ h 691342 1000000 ;
+set u21 */ rx 881921 1000000 ; v21 */ ry 471397 1000000 ; x21 +- hc u21 0 ; y21 +- cy v21 0 ;
+set x22 */ w 915735 1000000 ; y22 */ h 777785 1000000 ; u23 */ rx 773010 1000000 ; v23 */ ry 634393 1000000 ;
+set x23 +- hc u23 0 ; y23 +- cy v23 0 ; x24 */ w 853553 1000000 ; y24 */ h 853553 1000000 ;
+set u25 */ rx 634393 1000000 ; v25 */ ry 773010 1000000 ; x25 +- hc u25 0 ; y25 +- cy v25 0 ;
+set x26 */ w 777785 1000000 ; y26 */ h 915735 1000000 ; u27 */ rx 471397 1000000 ; v27 */ ry 881921 1000000 ;
+set x27 +- hc u27 0 ; y27 +- cy v27 0 ; x28 */ w 691342 1000000 ; y28 */ h 961940 1000000 ;
+set u29 */ rx 290285 1000000 ; v29 */ ry 956940 1000000 ; x29 +- hc u29 0 ; y29 +- cy v29 0 ;
+set x30 */ w 597545 1000000 ; y30 */ h 990393 1000000 ; u31 */ rx 98017 1000000 ; v31 */ ry 995185 1000000 ;
+set x31 +- hc u31 0 ; y31 +- cy v31 0 ; x32 */ w 500000 1000000 ; y32 */ h 1000000 1000000 ;
+set u33 */ rx -98017 1000000 ; v33 */ ry 995185 1000000 ; x33 +- hc u33 0 ; y33 +- cy v33 0 ;
+set x34 */ w 402455 1000000 ; y34 */ h 990393 1000000 ; u35 */ rx -290285 1000000 ; v35 */ ry 956940 1000000 ;
+set x35 +- hc u35 0 ; y35 +- cy v35 0 ; x36 */ w 308658 1000000 ; y36 */ h 961940 1000000 ;
+set u37 */ rx -471397 1000000 ; v37 */ ry 881921 1000000 ; x37 +- hc u37 0 ; y37 +- cy v37 0 ;
+set x38 */ w 222215 1000000 ; y38 */ h 915735 1000000 ; u39 */ rx -634393 1000000 ; v39 */ ry 773010 1000000 ;
+set x39 +- hc u39 0 ; y39 +- cy v39 0 ; x40 */ w 146447 1000000 ; y40 */ h 853553 1000000 ;
+set u41 */ rx -773010 1000000 ; v41 */ ry 634393 1000000 ; x41 +- hc u41 0 ; y41 +- cy v41 0 ;
+set x42 */ w 84265 1000000 ; y42 */ h 777785 1000000 ; u43 */ rx -881921 1000000 ; v43 */ ry 471397 1000000 ;
+set x43 +- hc u43 0 ; y43 +- cy v43 0 ; x44 */ w 38060 1000000 ; y44 */ h 691342 1000000 ;
+set u45 */ rx -956940 1000000 ; v45 */ ry 290285 1000000 ; x45 +- hc u45 0 ; y45 +- cy v45 0 ;
+set x46 */ w 9607 1000000 ; y46 */ h 597545 1000000 ; u47 */ rx -995185 1000000 ; v47 */ ry 98017 1000000 ;
+set x47 +- hc u47 0 ; y47 +- cy v47 0 ; x48 */ w 0 1000000 ; y48 */ h 500000 1000000 ; u49 */ rx -995185 1000000 ;
+set v49 */ ry -98017 1000000 ; x49 +- hc u49 0 ; y49 +- cy v49 0 ; x50 */ w 9607 1000000 ; y50 */ h 402455 1000000 ;
+set u51 */ rx -956940 1000000 ; v51 */ ry -290285 1000000 ; x51 +- hc u51 0 ; y51 +- cy v51 0 ;
+set x52 */ w 38060 1000000 ; y52 */ h 308658 1000000 ; u53 */ rx -881921 1000000 ; v53 */ ry -471397 1000000 ;
+set x53 +- hc u53 0 ; y53 +- cy v53 0 ; x54 */ w 84265 1000000 ; y54 */ h 222215 1000000 ;
+set u55 */ rx -773010 1000000 ; v55 */ ry -634393 1000000 ; x55 +- hc u55 0 ; y55 +- cy v55 0 ;
+set x56 */ w 146447 1000000 ; y56 */ h 146447 1000000 ; u57 */ rx -634393 1000000 ; v57 */ ry -773010 1000000 ;
+set x57 +- hc u57 0 ; y57 +- cy v57 0 ; x58 */ w 222215 1000000 ; y58 */ h 84265 1000000 ;
+set u59 */ rx -471397 1000000 ; v59 */ ry -881921 1000000 ; x59 +- hc u59 0 ; y59 +- cy v59 0 ;
+set x60 */ w 308658 1000000 ; y60 */ h 38060 1000000 ; u61 */ rx -290285 1000000 ; v61 */ ry -956940 1000000 ;
+set x61 +- hc u61 0 ; y61 +- cy v61 0 ; x62 */ w 402455 1000000 ; y62 */ h 9607 1000000 ; u63 */ rx -98017 1000000 ;
+set v63 */ ry -995185 1000000 ; x63 +- hc u63 0 ; y63 +- cy v63 0 ; wx */ rx 707107 1000000 ;
+set wy */ ry 707107 1000000 ; z1 +- hc 0 wx ; z2 +- hc wx 0 ; z3 +- cy 0 wy ; z4 +- cy wy 0
+path M x0 y0 L x1 y1 x2 y2 x3 y3 x4 y4 x5 y5 x6 y6 x7 y7 x8 y8 x9 y9 x10 y10 x11 y11 x12 y12 x13 y13 x14 y14 x15 y15
+ x16 y16 x17 y17 x18 y18 x19 y19 x20 y20 x21 y21 x22 y22 x23 y23 x24 y24 x25 y25 x26 y26 x27 y27 x28 y28 x29 y29
+ x30 y30 x31 y31 x32 y32 x33 y33 x34 y34 x35 y35 x36 y36 x37 y37 x38 y38 x39 y39 x40 y40 x41 y41 x42 y42 x43 y43
+ x44 y44 x45 y45 x46 y46 x47 y47 x48 y48 x49 y49 x50 y50 x51 y51 x52 y52 x53 y53 x54 y54 x55 y55 x56 y56 x57 y57
+ x58 y58 x59 y59 x60 y60 x61 y61 x62 y62 x63 y63 Z
+words z1 z3 z2 z4
+form round1Rect adj=16667
+set pc0 pin 0 adj 50000 ; c0 */ ss pc0 100000 ; c0x +- r 0 c0 ; c0y +- b 0 c0
+path M l t L c0x t A c0 c0 3cd4 cd4 L r b L l b Z
+words l t r b
+form round2SameRect adj1=16667 adj2=0
+set pc1 pin 0 adj1 50000 ; c1 */ ss pc1 100000 ; c1x +- r 0 c1 ; c1y +- b 0 c1 ; pc2 pin 0 adj2 50000 ;
+set c2 */ ss pc2 100000 ; c2x +- r 0 c2 ; c2y +- b 0 c2
+path M l c1 A c1 c1 cd2 cd4 L c1x t A c1 c1 3cd4 cd4 L r c2y A c2 c2 0 cd4 L c2 b A c2 c2 cd4 cd4 Z
+words l t r b
+form round2DiagRect adj1=16667 adj2=0
+set pc1 pin 0 adj1 50000 ; c1 */ ss pc1 100000 ; c1x +- r 0 c1 ; c1y +- b 0 c1 ; pc2 pin 0 adj2 50000 ;
+set c2 */ ss pc2 100000 ; c2x +- r 0 c2 ; c2y +- b 0 c2
+path M l c1 A c1 c1 cd2 cd4 L c2x t A c2 c2 3cd4 cd4 L r c1y A c1 c1 0 cd4 L c2 b A c2 c2 cd4 cd4 Z
+words l t r b
+form snip1Rect adj=16667
+set pc0 pin 0 adj 50000 ; c0 */ ss pc0 100000 ; c0x +- r 0 c0 ; c0y +- b 0 c0
+path M l t L c0x t L r c0 L r b L l b Z
+words l t r b
+form snip2SameRect adj1=16667 adj2=0
+set pc1 pin 0 adj1 50000 ; c1 */ ss pc1 100000 ; c1x +- r 0 c1 ; c1y +- b 0 c1 ; pc2 pin 0 adj2 50000 ;
+set c2 */ ss pc2 100000 ; c2x +- r 0 c2 ; c2y +- b 0 c2
+path M l c1 L c1 t L c1x t L r c1 L r c2y L c2x b L c2 b L l c2y Z
+words l t r b
+form snip2DiagRect adj1=0 adj2=16667
+set pc1 pin 0 adj1 50000 ; c1 */ ss pc1 100000 ; c1x +- r 0 c1 ; c1y +- b 0 c1 ; pc2 pin 0 adj2 50000 ;
+set c2 */ ss pc2 100000 ; c2x +- r 0 c2 ; c2y +- b 0 c2
+path M l c1 L c1 t L c2x t L r c2 L r c1y L c1x b L c2 b L l c2y Z
+words l t r b
+form snipRoundRect adj1=16667 adj2=16667 square
+set pc1 pin 0 adj1 50000 ; c1 */ ss pc1 100000 ; c1x +- r 0 c1 ; c1y +- b 0 c1 ; pc2 pin 0 adj2 50000 ;
+set c2 */ ss pc2 100000 ; c2x +- r 0 c2 ; c2y +- b 0 c2
+path M l c1 A c1 c1 cd2 cd4 L c2x t L r c2 L r b L l b Z
+words l t r b
+form plaque adj=16667
+set p pin 0 adj 50000 ; n */ ss p 100000 ; x +- r 0 n ; y +- b 0 n ; z1 */ n 707107 1000000 ; z2 +- r 0 z1 ;
+set z3 +- b 0 z1
+path M l n A n n cd4 -5400000 L x t A n n cd2 -5400000 L r y A n n 3cd4 -5400000 L n b A n n 0 -5400000 Z
+words z1 z1 z2 z3
+form frame adj1=12500
+set p pin 0 adj1 50000 ; n */ ss p 100000 ; x +- r 0 n ; y +- b 0 n
+path M l t L r t r b l b Z M n n L n y x y x n Z
+words n n x y
+form halfFrame adj1=33333 adj2=33333 square
+set m */ 100000 w ss ; q pin 0 adj2 m ; x */ ss q 100000 ; g */ h x w ; k +- h 0 g ; mp */ 100000 k ss ;
+set p pin 0 adj1 mp ; y */ ss p 100000 ; d1 */ y w h ; x2 +- r 0 d1 ; d2 */ x h w ; y2 +- b 0 d2
+path M l t L r t x2 y x y x y2 l b Z
+words l t r b
+form corner adj1=50000 adj2=50000 square
+set mp */ 100000 h ss ; mq */ 100000 w ss ; p pin 0 adj1 mp ; q pin 0 adj2 mq ; d */ ss p 100000 ; y +- b 0 d ;
+set x */ ss q 100000 ; k +- w 0 h ; z1 ?: k y t ; z2 ?: k r x
+path M l t L x t x y r y r b l b Z
+words l z1 z2 b
+form diagStripe adj=50000 square
+set p pin 0 adj 100000 ; x */ w p 100000 ; y */ h p 100000 ; z1 */ x 1 2 ; z2 +/ x r 2 ; z3 */ y 1 2 ; z4 +/ y b 2
+path M l y L x t r t l b Z
+words l t z2 z4
+form foldedCorner adj=16667
+set p pin 0 adj 50000 ; n */ ss p 100000 ; f */ n 1 5 ; x1 +- r 0 n ; x2 +- x1 f 0 ; y1 +- b 0 n ; y2 +- y1 f 0
+path noline M l t L r t r y1 x1 b l b Z
+path noline darkenLess M x1 b L x2 y2 r y1 Z
+path nofill M x1 b L x2 y2 r y1 x1 b l b l t r t r y1
+words l t r y1
+form cube adj=25000
+set p pin 0 adj 100000 ; n */ ss p 100000 ; x +- r 0 n ; y +- b 0 n
+path noline M l n L x n x b l b Z
+path noline darkenLess M x n L r t r y x b Z
+path noline lightenLess M l n L n t r t x n Z
+path nofill M l n L n t r t r y x b l b Z M l n L x n r t M x n L x b
+words l n x b
+form bevel adj=12500
+set p pin 0 adj 50000 ; n */ ss p 100000 ; x +- r 0 n ; y +- b 0 n
+path noline M n n L x n x y n y Z
+path noline lightenLess M l t L r t x n n n Z
+path noline darkenLess M l b L n y x y r b Z
+path noline lighten M l t L n n n y l b Z
+path noline darken M r t L r b x y x n Z
+path nofill M l t L r t r b l b Z M n n L x n x y n y Z M l t L n n M l b L n y M r t L x n M r b L x y
+words n n x y
+form can adj=25000 square
+set m */ 50000 h ss ; p pin 0 adj m ; e */ ss p 200000 ; e2 +- e e 0 ; y +- b 0 e
+path noline M l e A wd2 e cd2 -10800000 L r y A wd2 e 0 cd2 Z
+path noline lighten M l e A wd2 e cd2 21600000 Z
+path nofill M r e A wd2 e 0 cd2 A wd2 e cd2 cd2 L r y A wd2 e 0 cd2 L l e
+words l e2 r y
+form donut adj=25000
+set p pin 0 adj 50000 ; n */ ss p 100000 ; rx +- wd2 0 n ; ry +- hd2 0 n ; x +- r 0 n ; z1 */ w 3163 21600 ;
+set z2 +- r 0 z1 ; z3 */ h 3163 21600 ; z4 +- b 0 z3
+path M r vc A wd2 hd2 0 21600000 Z M x vc A rx ry 0 21600000 Z
+words z1 z3 z2 z4
+form pie adj1=0 adj2=16200000
+set st pin 0 adj1 21599999 ; en pin 0 adj2 21599999 ; s1 +- en 0 st ; s2 +- s1 21600000 0 ; sw ?: s1 s1 s2 ;
+set c1 cos hd2 st ; s1 sin wd2 st ; g1 mod c1 s1 0 ; i1 */ wd2 c1 g1 ; j1 */ hd2 s1 g1 ; X1 +- hc i1 0 ;
+set Y1 +- vc j1 0 ; z1 */ w 3163 21600 ; z2 +- r 0 z1 ; z3 */ h 3163 21600 ; z4 +- b 0 z3
+path M hc vc L X1 Y1 A wd2 hd2 st sw Z
+words z1 z3 z2 z4
+form chord adj1=2700000 adj2=16200000
+set st pin 0 adj1 21599999 ; en pin 0 adj2 21599999 ; s1 +- en 0 st ; s2 +- s1 21600000 0 ; sw ?: s1 s1 s2 ;
+set c1 cos hd2 st ; s1 sin wd2 st ; g1 mod c1 s1 0 ; i1 */ wd2 c1 g1 ; j1 */ hd2 s1 g1 ; X1 +- hc i1 0 ;
+set Y1 +- vc j1 0 ; z1 */ w 3163 21600 ; z2 +- r 0 z1 ; z3 */ h 3163 21600 ; z4 +- b 0 z3
+path M X1 Y1 A wd2 hd2 st sw Z
+words z1 z3 z2 z4
+form arc adj1=16200000 adj2=0
+set st pin 0 adj1 21599999 ; en pin 0 adj2 21599999 ; s1 +- en 0 st ; s2 +- s1 21600000 0 ; sw ?: s1 s1 s2 ;
+set c1 cos hd2 st ; s1 sin wd2 st ; g1 mod c1 s1 0 ; i1 */ wd2 c1 g1 ; j1 */ hd2 s1 g1 ; X1 +- hc i1 0 ;
+set Y1 +- vc j1 0
+path noline M hc vc L X1 Y1 A wd2 hd2 st sw Z
+path nofill M X1 Y1 A wd2 hd2 st sw
+words l t r b
+form circularArrow adj1= adj2= adj3= adj4= adj5= square
+set hp pin 0 adj5 25000 ; hw */ ss hp 100000 ; tm */ hp 2 1 ; tk pin 0 adj1 tm ; t2 */ ss tk 200000 ;
+set q pin 0 adj2 5400000 ; nk pin 0 adj3 21599999 ; st pin 0 adj4 21599999 ; rm +- ssd2 0 hw ; ro +- rm t2 0 ;
+set ri +- rm 0 t2 ; rh +- rm hw 0 ; rk +- rm 0 hw ; tp +- nk q 0 ; s1 +- nk 0 st ; s2 +- s1 21600000 0 ;
+set sw ?: s1 s1 s2 ; bk +- 0 0 sw ; c1 cos ro st ; s1 sin ro st ; X1 +- ssd2 c1 0 ; Y1 +- ssd2 s1 0 ; c2 cos rh nk ;
+set s2 sin rh nk ; X2 +- ssd2 c2 0 ; Y2 +- ssd2 s2 0 ; c3 cos rm tp ; s3 sin rm tp ; X3 +- ssd2 c3 0 ;
+set Y3 +- ssd2 s3 0 ; c4 cos rk nk ; s4 sin rk nk ; X4 +- ssd2 c4 0 ; Y4 +- ssd2 s4 0 ; c5 cos ri nk ; s5 sin ri nk ;
+set X5 +- ssd2 c5 0 ; Y5 +- ssd2 s5 0
+path size ss ss M X1 Y1 A ro ro st sw L X2 Y2 X3 Y3 X4 Y4 X5 Y5 A ri ri nk bk Z
+words l t r b
+form leftCircularArrow adj1= adj2= adj3= adj4= adj5= square
+set hp pin 0 adj5 25000 ; hw */ ss hp 100000 ; tm */ hp 2 1 ; tk pin 0 adj1 tm ; t2 */ ss tk 200000 ;
+set q pin 0 adj2 5400000 ; nk pin 0 adj3 21599999 ; st pin 0 adj4 21599999 ; rm +- ssd2 0 hw ; ro +- rm t2 0 ;
+set ri +- rm 0 t2 ; rh +- rm hw 0 ; rk +- rm 0 hw ; q0 abs adj2 ; q pin 0 q0 5400000 ; tp +- nk 0 q ; s1 +- nk 0 st ;
+set s2 +- s1 0 21600000 ; sw ?: s1 s2 s1 ; bk +- 0 0 sw ; c1 cos ro st ; s1 sin ro st ; X1 +- ssd2 c1 0 ;
+set Y1 +- ssd2 s1 0 ; c2 cos rh nk ; s2 sin rh nk ; X2 +- ssd2 c2 0 ; Y2 +- ssd2 s2 0 ; c3 cos rm tp ; s3 sin rm tp ;
+set X3 +- ssd2 c3 0 ; Y3 +- ssd2 s3 0 ; c4 cos rk nk ; s4 sin rk nk ; X4 +- ssd2 c4 0 ; Y4 +- ssd2 s4 0 ;
+set c5 cos ri nk ; s5 sin ri nk ; X5 +- ssd2 c5 0 ; Y5 +- ssd2 s5 0
+path size ss ss M X1 Y1 A ro ro st sw L X2 Y2 X3 Y3 X4 Y4 X5 Y5 A ri ri nk bk Z
+words l t r b
+form blockArc adj1=10800000 adj2=0 adj3=25000 square
+set p pin 0 adj3 50000 ; n */ ss p 100000 ; rx +- wd2 0 n ; ry +- hd2 0 n ; st pin 0 adj1 21599999 ;
+set en pin 0 adj2 21599999 ; s1 +- en 0 st ; s2 +- s1 21600000 0 ; sw ?: s1 s1 s2 ; sb +- 0 0 sw ; c1 cos hd2 st ;
+set s1 sin wd2 st ; g1 mod c1 s1 0 ; i1 */ wd2 c1 g1 ; j1 */ hd2 s1 g1 ; X1 +- hc i1 0 ; Y1 +- vc j1 0 ;
+set c2 cos ry en ; s2n sin rx en ; g2 mod c2 s2n 0 ; i2 */ rx c2 g2 ; j2 */ ry s2n g2 ; X2 +- hc i2 0 ;
+set Y2 +- vc j2 0
+path M X1 Y1 A wd2 hd2 st sw L X2 Y2 A rx ry en sb Z
+words l t r b
+form noSmoking adj=19000 square
+set p pin 0 adj 50000 ; n */ ss p 100000 ; rx +- wd2 0 n ; ry +- hd2 0 n ; at at2 w h ; hn */ n 1 2 ; c cos ry at ;
+set s sin rx at ; g mod c s 0 ; pr */ rx ry g ; q1 */ hn hn pr ; q2 */ pr pr pr ; k1 */ pr pr 1 ; k2 */ hn hn 1 ;
+set k3 +- k1 0 k2 ; k4 max k3 0 ; hf sqrt k4 ; da at2 hf hn ; a1 +- at 0 da ; a2 +- at da 0 ; sw +- da da cd2 ;
+set a3 +- a1 cd2 0 ; c1 cos ry a2 ; s1 sin rx a2 ; g1 mod c1 s1 0 ; i1 */ rx c1 g1 ; j1 */ ry s1 g1 ; X1 +- hc i1 0 ;
+set Y1 +- vc j1 0 ; X2 +- hc 0 i1 ; Y2 +- vc 0 j1 ; back +- 0 0 sw ; sx +- cd2 0 da ; sy +- sx 0 da ;
+set a4 +- a2 cd2 0 ; z1 */ w 3163 21600 ; z2 +- r 0 z1 ; z3 */ h 3163 21600 ; z4 +- b 0 z3
+path M l vc A wd2 hd2 cd2 21600000 Z M X1 Y1 A rx ry a2 sy Z M X2 Y2 A rx ry a4 sy Z
+words z1 z3 z2 z4
+form teardrop adj=100000
+set p pin 0 adj 200000 ; dx */ wd2 p 100000 ; dy */ hd2 p 100000 ; x +- hc dx 0 ; y +- vc 0 dy ; mx +/ hc x 2 ;
+set my +/ vc y 2 ; z1 */ w 3163 21600 ; z2 +- r 0 z1 ; z3 */ h 3163 21600 ; z4 +- b 0 z3
+path M l vc A wd2 hd2 cd2 cd4 Q mx t x y Q r my r vc A wd2 hd2 0 cd4 A wd2 hd2 cd4 cd4 Z
+words z1 z3 z2 z4
+form smileyFace adj=4653
+set p pin -4653 adj 4653 ; d */ h p 50000 ; m */ h 16515 21600 ; y1 +- m 0 d ; y2 +- m d 0 ; x1 */ w 4870 21600 ;
+set x2 */ w 8680 21600 ; x3 */ w 12920 21600 ; x4 */ w 16730 21600 ; ex */ w 1000 21600 ; ey */ h 1000 21600 ;
+set e1 */ w 6305 21600 ; e2 */ w 13295 21600 ; e3 */ h 7515 21600 ; z1 */ w 3163 21600 ; z2 +- r 0 z1 ;
+set z3 */ h 3163 21600 ; z4 +- b 0 z3
+path noline M l vc A wd2 hd2 cd2 21600000 Z
+path darkenLess M e1 e3 A ex ey cd2 21600000 Z M e2 e3 A ex ey cd2 21600000 Z
+path nofill M x1 y1 C x2 y2 x3 y2 x4 y1
+path nofill M l vc A wd2 hd2 cd2 21600000 Z
+words z1 z3 z2 z4
+form moon adj=50000 square
+set p pin 0 adj 87500 ; n */ ss p 100000 ; c1 +/ n w 2 ; f */ n 1794 w ; y1 */ h f 10000 ; y2 */ h 5080 21600 ;
+set y3 +- b 0 y2 ; y4 +- b 0 y1 ; z1 */ n 1 2 ; z3 */ h 1 5 ; z4 +- b 0 z3
+path M r b A w hd2 cd4 cd2 C c1 y1 n y2 n vc C n y3 c1 y4 r b Z
+words z1 z3 n z4
+form sun adj=25000 square
+set p pin 12500 adj 46875 ; rr +- 50000 0 p ; rx */ w rr 100000 ; ry */ h rr 100000 ; ix */ rx 707107 1000000 ;
+set iy */ ry 707107 1000000 ; z1 +- hc 0 ix ; z2 +- hc ix 0 ; z3 +- vc 0 iy ; z4 +- vc iy 0 ; z0 +- hc 0 rx ;
+set e2 +- p 0 12500 ; e3 */ e2 5080 7425 ; e4 +- e3 11759 0 ; o +- 50000 0 e4 ; e5 +- 46875 0 p ;
+set e6 */ e5 2120 7425 ; e7 +- e6 972 0 ; A0 */ o 1000000 100000000000 ; B0 */ o 0 100000000000 ;
+set C0 */ e7 1000000 100000000000 ; D0 */ e7 0 100000000000 ; F0 +- A0 0 D0 ; G0 +- B0 C0 0 ; H0 +- A0 D0 0 ;
+set I0 +- B0 0 C0 ; f0 */ w F0 1 ; g0 */ h G0 1 ; h0 */ w H0 1 ; i0 */ h I0 1 ; fx0 +- hc f0 0 ; fy0 +- vc g0 0 ;
+set gx0 +- hc h0 0 ; gy0 +- vc i0 0 ; tx0 */ w 1000000 1000000 ; ty0 */ h 500000 1000000 ;
+set A1 */ o 707107 100000000000 ; B1 */ o 707107 100000000000 ; C1 */ e7 707107 100000000000 ;
+set D1 */ e7 707107 100000000000 ; F1 +- A1 0 D1 ; G1 +- B1 C1 0 ; H1 +- A1 D1 0 ; I1 +- B1 0 C1 ; f1 */ w F1 1 ;
+set g1 */ h G1 1 ; h1 */ w H1 1 ; i1 */ h I1 1 ; fx1 +- hc f1 0 ; fy1 +- vc g1 0 ; gx1 +- hc h1 0 ; gy1 +- vc i1 0 ;
+set tx1 */ w 853553 1000000 ; ty1 */ h 853553 1000000 ; A2 */ o 0 100000000000 ; B2 */ o 1000000 100000000000 ;
+set C2 */ e7 0 100000000000 ; D2 */ e7 1000000 100000000000 ; F2 +- A2 0 D2 ; G2 +- B2 C2 0 ; H2 +- A2 D2 0 ;
+set I2 +- B2 0 C2 ; f2 */ w F2 1 ; g2 */ h G2 1 ; h2 */ w H2 1 ; i2 */ h I2 1 ; fx2 +- hc f2 0 ; fy2 +- vc g2 0 ;
+set gx2 +- hc h2 0 ; gy2 +- vc i2 0 ; tx2 */ w 500000 1000000 ; ty2 */ h 1000000 1000000 ;
+set A3 */ o -707107 100000000000 ; B3 */ o 707107 100000000000 ; C3 */ e7 -707107 100000000000 ;
+set D3 */ e7 707107 100000000000 ; F3 +- A3 0 D3 ; G3 +- B3 C3 0 ; H3 +- A3 D3 0 ; I3 +- B3 0 C3 ; f3 */ w F3 1 ;
+set g3 */ h G3 1 ; h3 */ w H3 1 ; i3 */ h I3 1 ; fx3 +- hc f3 0 ; fy3 +- vc g3 0 ; gx3 +- hc h3 0 ; gy3 +- vc i3 0 ;
+set tx3 */ w 146447 1000000 ; ty3 */ h 853553 1000000 ; A4 */ o -1000000 100000000000 ; B4 */ o 0 100000000000 ;
+set C4 */ e7 -1000000 100000000000 ; D4 */ e7 0 100000000000 ; F4 +- A4 0 D4 ; G4 +- B4 C4 0 ; H4 +- A4 D4 0 ;
+set I4 +- B4 0 C4 ; f4 */ w F4 1 ; g4 */ h G4 1 ; h4 */ w H4 1 ; i4 */ h I4 1 ; fx4 +- hc f4 0 ; fy4 +- vc g4 0 ;
+set gx4 +- hc h4 0 ; gy4 +- vc i4 0 ; tx4 */ w 0 1000000 ; ty4 */ h 500000 1000000 ; A5 */ o -707107 100000000000 ;
+set B5 */ o -707107 100000000000 ; C5 */ e7 -707107 100000000000 ; D5 */ e7 -707107 100000000000 ; F5 +- A5 0 D5 ;
+set G5 +- B5 C5 0 ; H5 +- A5 D5 0 ; I5 +- B5 0 C5 ; f5 */ w F5 1 ; g5 */ h G5 1 ; h5 */ w H5 1 ; i5 */ h I5 1 ;
+set fx5 +- hc f5 0 ; fy5 +- vc g5 0 ; gx5 +- hc h5 0 ; gy5 +- vc i5 0 ; tx5 */ w 146447 1000000 ;
+set ty5 */ h 146447 1000000 ; A6 */ o 0 100000000000 ; B6 */ o -1000000 100000000000 ; C6 */ e7 0 100000000000 ;
+set D6 */ e7 -1000000 100000000000 ; F6 +- A6 0 D6 ; G6 +- B6 C6 0 ; H6 +- A6 D6 0 ; I6 +- B6 0 C6 ; f6 */ w F6 1 ;
+set g6 */ h G6 1 ; h6 */ w H6 1 ; i6 */ h I6 1 ; fx6 +- hc f6 0 ; fy6 +- vc g6 0 ; gx6 +- hc h6 0 ; gy6 +- vc i6 0 ;
+set tx6 */ w 500000 1000000 ; ty6 */ h 0 1000000 ; A7 */ o 707107 100000000000 ; B7 */ o -707107 100000000000 ;
+set C7 */ e7 707107 100000000000 ; D7 */ e7 -707107 100000000000 ; F7 +- A7 0 D7 ; G7 +- B7 C7 0 ; H7 +- A7 D7 0 ;
+set I7 +- B7 0 C7 ; f7 */ w F7 1 ; g7 */ h G7 1 ; h7 */ w H7 1 ; i7 */ h I7 1 ; fx7 +- hc f7 0 ; fy7 +- vc g7 0 ;
+set gx7 +- hc h7 0 ; gy7 +- vc i7 0 ; tx7 */ w 853553 1000000 ; ty7 */ h 146447 1000000
+path M tx0 ty0 L fx0 fy0 gx0 gy0 Z M tx1 ty1 L fx1 fy1 gx1 gy1 Z M tx2 ty2 L fx2 fy2 gx2 gy2 Z M tx3 ty3 L fx3 fy3
+ gx3 gy3 Z M tx4 ty4 L fx4 fy4 gx4 gy4 Z M tx5 ty5 L fx5 fy5 gx5 gy5 Z M tx6 ty6 L fx6 fy6 gx6 gy6 Z M tx7 ty7 L
+ fx7 fy7 gx7 gy7 Z M z0 vc A rx ry cd2 21600000 Z
+words z1 z3 z2 z4
+form leftBracket adj=8333
+set m */ 50000 h ss ; p pin 0 adj m ; y1 */ ss p 100000 ; y2 +- b 0 y1 ; z1 */ w 292893 1000000 ;
+set z3 */ y1 292893 1000000 ; z4 +- b 0 z3
+path noline M r b A w y1 cd4 cd4 L l y1 A w y1 cd2 cd4 Z
+path nofill M r b A w y1 cd4 cd4 L l y1 A w y1 cd2 cd4
+words z1 z3 r z4
+form rightBracket adj=8333
+set m */ 50000 h ss ; p pin 0 adj m ; y1 */ ss p 100000 ; y2 +- b 0 y1 ; z2 */ w 707107 1000000 ;
+set z3 */ y1 292893 1000000 ; z4 +- b 0 z3
+path noline M l t A w y1 3cd4 cd4 L r y2 A w y1 0 cd4 Z
+path nofill M l t A w y1 3cd4 cd4 L r y2 A w y1 0 cd4
+words l z3 z2 z4
+form leftBrace adj1=8333 adj2=50000
+set q pin 0 adj2 100000 ; q2 +- 100000 0 q ; q3 min q q2 ; q4 */ q3 1 2 ; m */ q4 h ss ; p pin 0 adj1 m ;
+set y1 */ ss p 100000 ; y3 */ h q 100000 ; y2 +- y3 0 y1 ; y4 +- y3 y1 0 ; y5 +- b 0 y1 ; z3 */ y1 292893 1000000 ;
+set z4 +- b 0 z3 ; z1 */ w 13800 21600
+path noline M r b A wd2 y1 cd4 cd4 L hc y4 A wd2 y1 0 -5400000 A wd2 y1 cd4 -5400000 L hc y1 A wd2 y1 cd2 cd4 Z
+path nofill M r b A wd2 y1 cd4 cd4 L hc y4 A wd2 y1 0 -5400000 A wd2 y1 cd4 -5400000 L hc y1 A wd2 y1 cd2 cd4
+words z1 z3 r z4
+form rightBrace adj1=8333 adj2=50000
+set q pin 0 adj2 100000 ; q2 +- 100000 0 q ; q3 min q q2 ; q4 */ q3 1 2 ; m */ q4 h ss ; p pin 0 adj1 m ;
+set y1 */ ss p 100000 ; y3 */ h q 100000 ; y2 +- y3 0 y1 ; y4 +- y3 y1 0 ; y5 +- b 0 y1 ; z3 */ y1 292893 1000000 ;
+set z4 +- b 0 z3 ; z2 */ w 7800 21600
+path noline M l t A wd2 y1 3cd4 cd4 L hc y2 A wd2 y1 cd2 -5400000 A wd2 y1 3cd4 -5400000 L hc y5 A wd2 y1 0 cd4 Z
+path nofill M l t A wd2 y1 3cd4 cd4 L hc y2 A wd2 y1 cd2 -5400000 A wd2 y1 3cd4 -5400000 L hc y5 A wd2 y1 0 cd4
+words l z3 z2 z4
+form bracketPair adj=16667
+set p pin 0 adj 50000 ; n */ ss p 100000 ; x +- r 0 n ; y +- b 0 n ; z1 */ n 292893 1000000 ; z2 +- r 0 z1 ;
+set z4 +- b 0 z1
+path noline M l n A n n cd2 cd4 L x t A n n 3cd4 cd4 L r y A n n 0 cd4 L n b A n n cd4 cd4 Z
+path nofill M n b A n n cd4 cd4 L l n A n n cd2 cd4 M x t A n n 3cd4 cd4 L r y A n n 0 cd4
+words z1 z1 z2 z4
+form bracePair adj=8333
+set p pin 0 adj 25000 ; n */ ss p 100000 ; x1 */ n 2 1 ; x3 +- r 0 n ; x2 +- x3 0 n ; y1 +- vc 0 n ; y2 +- vc n 0 ;
+set y3 +- b 0 n ; z3 */ n 1 3 ; z1 +- n z3 0 ; z2 +- r 0 z1 ; z4 +- b 0 z3
+path noline M x1 b A n n cd4 cd4 L n y2 A n n 0 -5400000 A n n cd4 -5400000 L n n A n n cd2 cd4 L x2 t A n n 3cd4
+ cd4 L x3 y1 A n n cd2 -5400000 A n n 3cd4 -5400000 L x3 y3 A n n 0 cd4 Z
+path nofill M x1 b A n n cd4 cd4 L n y2 A n n 0 -5400000 A n n cd4 -5400000 L n n A n n cd2 cd4 M x2 t A n n 3cd4
+ cd4 L x3 y1 A n n cd2 -5400000 A n n 3cd4 -5400000 L x3 y3 A n n 0 cd4
+words z1 z3 z2 z4
+form wedgeRectCallout adj1=-20833 adj2=62500
+set dx */ w adj1 100000 ; dy */ h adj2 100000 ; px +- hc dx 0 ; py +- vc dy 0 ; ax abs adj1 ; ay abs adj2 ;
+set hz +- ax 0 ay ; ol +- 0 0 px ; oR +- px 0 w ; ot +- 0 0 py ; ob +- py 0 h ; lf ?: hz ol -1 ; rt ?: hz oR -1 ;
+set tp ?: hz -1 ot ; bt ?: hz -1 ob ; lu ?: dy -1 lf ; ll ?: dy lf -1 ; ru ?: dy -1 rt ; rl ?: dy rt -1 ;
+set tl ?: dx -1 tp ; tr ?: dx tp -1 ; bl ?: dx -1 bt ; br ?: dx bt -1 ; x1 */ w 2 12 ; x2 */ w 5 12 ; x3 */ w 7 12 ;
+set x4 */ w 10 12 ; y1 */ h 2 12 ; y2 */ h 5 12 ; y3 */ h 7 12 ; y4 */ h 10 12 ; lux ?: lu px l ; luy ?: lu py y1 ;
+set llx ?: ll px l ; lly ?: ll py y3 ; rux ?: ru px r ; ruy ?: ru py y1 ; rlx ?: rl px r ; rly ?: rl py y3 ;
+set tlx ?: tl px x1 ; tly ?: tl py t ; trx ?: tr px x3 ; try ?: tr py t ; blx ?: bl px x1 ; bly ?: bl py b ;
+set brx ?: br px x3 ; bry ?: br py b
+path M l t L x1 t tlx tly x2 t x3 t trx try r t r y1 rux ruy r y2 r y3 rlx rly r y4 r b x4 b x3 b brx bry x4 b x3 b
+ x2 b blx bly x1 b l b l y4 l y3 llx lly l y4 l y3 l y2 lux luy l y1 Z
+words l t r b
+form wedgeRoundRectCallout adj1=-20833 adj2=62500 adj3=16667
+set dx */ w adj1 100000 ; dy */ h adj2 100000 ; px +- hc dx 0 ; py +- vc dy 0 ; ax abs adj1 ; ay abs adj2 ;
+set hz +- ax 0 ay ; ol +- 0 0 px ; oR +- px 0 w ; ot +- 0 0 py ; ob +- py 0 h ; lf ?: hz ol -1 ; rt ?: hz oR -1 ;
+set tp ?: hz -1 ot ; bt ?: hz -1 ob ; lu ?: dy -1 lf ; ll ?: dy lf -1 ; ru ?: dy -1 rt ; rl ?: dy rt -1 ;
+set tl ?: dx -1 tp ; tr ?: dx tp -1 ; bl ?: dx -1 bt ; br ?: dx bt -1 ; x1 */ w 2 12 ; x2 */ w 5 12 ; x3 */ w 7 12 ;
+set x4 */ w 10 12 ; y1 */ h 2 12 ; y2 */ h 5 12 ; y3 */ h 7 12 ; y4 */ h 10 12 ; lux ?: lu px l ; luy ?: lu py y1 ;
+set llx ?: ll px l ; lly ?: ll py y3 ; rux ?: ru px r ; ruy ?: ru py y1 ; rlx ?: rl px r ; rly ?: rl py y3 ;
+set tlx ?: tl px x1 ; tly ?: tl py t ; trx ?: tr px x3 ; try ?: tr py t ; blx ?: bl px x1 ; bly ?: bl py b ;
+set brx ?: br px x3 ; bry ?: br py b ; p pin 0 adj3 50000 ; n */ ss p 100000 ; xn +- r 0 n ; yn +- b 0 n ;
+set z1 */ n 292893 1000000 ; z2 +- r 0 z1 ; z4 +- b 0 z1
+path M l n A n n cd2 cd4 L x1 t tlx tly x2 t x3 t trx try x4 t xn t A n n 3cd4 cd4 L r y1 rux ruy r y2 r y3 rlx rly
+ r y4 r yn A n n 0 cd4 L x4 b brx bry x3 b x2 b blx bly x1 b n b A n n cd4 cd4 L l y4 llx lly l y3 l y2 lux luy
+ l y1 Z
+words z1 z1 z2 z4
+form wedgeEllipseCallout adj1=-20833 adj2=62500
+set dx */ w adj1 100000 ; dy */ h adj2 100000 ; px +- hc dx 0 ; py +- vc dy 0 ; ax abs adj1 ; ay abs adj2 ;
+set hz +- ax 0 ay ; ex */ dx h 1 ; ey */ dy w 1 ; an at2 ex ey ; a1 +- an 600000 0 ; a2 +- an 0 600000 ;
+set c1 cos wd2 a1 ; s1 sin hd2 a1 ; X1 +- hc c1 0 ; Y1 +- vc s1 0 ; c2 cos wd2 a2 ; s2 sin hd2 a2 ; X2 +- hc c2 0 ;
+set Y2 +- vc s2 0 ; v1 at2 c1 s1 ; v2 at2 c2 s2 ; w1 +- v2 0 v1 ; w2 +- w1 21600000 0 ; sw ?: w1 w1 w2 ;
+set z1 */ w 3163 21600 ; z2 +- r 0 z1 ; z3 */ h 3163 21600 ; z4 +- b 0 z3
+path M px py L X1 Y1 A wd2 hd2 v1 sw Z
+words z1 z3 z2 z4
+form heart
+set z1 */ w 5080 21600 ; z3 */ h 2540 21600 ; z2 */ w 16520 21600 ; z4 */ h 13550 21600
+path size 1000 1000 M 500 241 C 713 -335 1520 250 500 1000 C -520 250 287 -335 500 241 Z
+words z1 z3 z2 z4
+form lightningBolt
+set z1 */ w 8680 21600 ; z3 */ h 7410 21600 ; z2 */ w 13970 21600 ; z4 */ h 14190 21600
+path size 21600 21600 M 8458 0 L 0 3923 7564 8416 4993 9720 12197 13904 9987 14934 21600 21600 14768 12911 16558
+ 12016 11030 6840 12831 6120 Z
+words z1 z3 z2 z4
+form irregularSeal1
+set z1 */ w 4680 21600 ; z3 */ h 6570 21600 ; z2 */ w 16140 21600 ; z4 */ h 13280 21600
+path size 21600 21600 M 10901 5905 L 8458 2399 7417 6425 476 2399 4732 7722 106 8718 3828 11880 243 14689 5772 14041
+ 4868 17719 7819 15730 8590 21600 10637 15038 13349 19840 14125 14561 18248 18195 16938 13044 21600 13393 17710
+ 10579 21198 8242 16806 7417 18482 4560 14257 5429 14623 106 Z
+words z1 z3 z2 z4
+form irregularSeal2
+set z1 */ w 5400 21600 ; z3 */ h 6570 21600 ; z2 */ w 14160 21600 ; z4 */ h 15290 21600
+path size 21600 21600 M 11464 4340 L 9722 1887 8548 6383 4503 3626 5373 7816 1174 8270 3934 11592 0 12875 3329 15372
+ 1283 17824 4804 18239 4918 21600 7525 18125 8698 19712 9871 17371 11614 18844 12178 15937 14943 17371 14640
+ 14348 18878 15632 16382 12311 18270 11292 16986 9404 21600 6646 16382 6533 18005 3172 14524 5778 14789 0 Z
+words z1 z3 z2 z4
+form flowChartAlternateProcess
+set n */ ss 1 6 ; x +- r 0 n ; y +- b 0 n ; z1 */ n 292893 1000000 ; z2 +- r 0 z1 ; z4 +- b 0 z1
+path M l n A n n cd2 cd4 L x t A n n 3cd4 cd4 L r y A n n 0 cd4 L n b A n n cd4 cd4 Z
+words z1 z1 z2 z4
+form flowChartDecision
+set x +- r 0 wd4 ; y +- b 0 hd4
+path M l vc L hc t r vc hc b Z
+words wd4 hd4 x y
+form flowChartInputOutput
+set z1 */ w 4320 21600 ; z3 */ h 0 21600 ; z2 */ w 17280 21600 ; z4 */ h 21600 21600
+path size 5 5 M 0 5 L 1 0 5 0 4 5 Z
+words z1 z3 z2 z4
+form flowChartPredefinedProcess
+set x +- r 0 wd8
+path noline M l t L r t r b l b Z
+path nofill M wd8 t L wd8 b M x t L x b M l t L r t r b l b Z
+words wd8 t x b
+form flowChartInternalStorage
+path noline M l t L r t r b l b Z
+path nofill M wd8 t L wd8 b M l hd8 L r hd8 M l t L r t r b l b Z
+words wd8 hd8 r b
+form flowChartDocument
+set z1 */ w 0 21600 ; z3 */ h 0 21600 ; z2 */ w 21600 21600 ; z4 */ h 17360 21600
+path size 21600 21600 M 0 0 L 21600 0 21600 17360 C 13050 17220 13340 20770 5620 21600 2860 21100 1850 20700 0 20120
+ Z
+words z1 z3 z2 z4
+form flowChartMultidocument
+set z1 */ w 0 21600 ; z3 */ h 3600 21600 ; z2 */ w 18600 21600 ; z4 */ h 18009 21600
+path size 21600 21600 noline M 0 3600 L 18600 3600 18600 18009 C 11610 17893 11472 20839 4833 21528 2450 21113 1591
+ 20781 0 20300 Z
+path size 21600 21600 noline M 1500 3600 L 1500 1800 20100 1800 20100 16209 18600 16209 18600 3600 Z
+path size 21600 21600 noline M 3000 1800 L 3000 0 21600 0 21600 14409 20100 14409 20100 1800 Z
+path size 21600 21600 nofill M 0 3600 L 18600 3600 18600 18009 C 11610 17893 11472 20839 4833 21528 2450 21113 1591
+ 20781 0 20300 Z
+path size 21600 21600 nofill M 1500 3600 L 1500 1800 20100 1800 20100 16209 18600 16209 M 3000 1800 L 3000 0 21600 0
+ 21600 14409 20100 14409
+words z1 z3 z2 z4
+form flowChartTerminator
+set z1 */ w 1060 21600 ; z3 */ h 3180 21600 ; z2 */ w 20540 21600 ; z4 */ h 18420 21600
+path size 21600 21600 M 3470 0 L 18130 0 A 3470 10800 3cd4 cd2 L 3470 21600 A 3470 10800 cd4 cd2 Z
+words z1 z3 z2 z4
+form flowChartPreparation
+set x1 */ w 1 5 ; x2 */ w 4 5
+path M l vc L x1 t x2 t r vc x2 b x1 b Z
+words x1 t x2 b
+form flowChartManualInput
+set y */ h 1 5
+path M l y L r t r b l b Z
+words l y r b
+form flowChartManualOperation
+set x1 */ w 1 5 ; x2 */ w 4 5
+path M l t L r t x2 b x1 b Z
+words x1 t x2 b
+form flowChartOffpageConnector
+set y */ h 4 5
+path M l t L r t r y hc b l y Z
+words l t r y
+form flowChartPunchedCard
+set y */ h 1 5 ; x */ w 1 5
+path M l y L x t r t r b l b Z
+words l y r b
+form flowChartPunchedTape
+set y1 */ h 1 10 ; y2 */ h 9 10 ; z3 */ h 1 5 ; z4 */ h 4 5
+path M l y1 A wd4 hd10 cd2 -10800000 A wd4 hd10 cd2 cd2 L r y2 A wd4 hd10 0 -10800000 A wd4 hd10 0 cd2 Z
+words l z3 r z4
+form flowChartSummingJunction
+set d1 */ w 146447 1000000 ; d2 +- r 0 d1 ; d3 */ h 146447 1000000 ; d4 +- b 0 d3
+path noline M l vc A wd2 hd2 cd2 21600000 Z
+path nofill M d1 d3 L d2 d4 M d2 d3 L d1 d4 M l vc A wd2 hd2 cd2 21600000 Z
+words d1 d3 d2 d4
+form flowChartOr
+set d1 */ w 146447 1000000 ; d2 +- r 0 d1 ; d3 */ h 146447 1000000 ; d4 +- b 0 d3
+path noline M l vc A wd2 hd2 cd2 21600000 Z
+path nofill M hc t L hc b M l vc L r vc M l vc A wd2 hd2 cd2 21600000 Z
+words d1 d3 d2 d4
+form flowChartCollate
+set x +- r 0 wd4 ; y +- b 0 hd4
+path M l t L r t hc vc r b l b hc vc Z
+words wd4 hd4 x y
+form flowChartSort
+set x +- r 0 wd4 ; y +- b 0 hd4
+path noline M l vc L hc t r vc hc b Z
+path nofill M l vc L r vc M l vc L hc t r vc hc b Z
+words wd4 hd4 x y
+form flowChartExtract
+set x +- r 0 wd4
+path M l b L hc t r b Z
+words wd4 vc x b
+form flowChartMerge
+set x +- r 0 wd4
+path M l t L r t hc b Z
+words wd4 t x vc
+form flowChartOnlineStorage
+set x */ w 5 6
+path M wd6 t L r t A wd6 hd2 3cd4 -10800000 L wd6 b A wd6 hd2 cd4 cd2 Z
+words wd6 t x b
+form flowChartOfflineStorage
+set x1 */ w 2 5 ; x2 */ w 3 5 ; y */ h 4 5 ; x +- r 0 wd4
+path noline M l t L r t hc b Z
+path nofill M x1 y L x2 y
+path nofill M l t L r t hc b Z
+words wd4 t x vc
+form flowChartDelay
+set z1 */ w 3163 21600 ; z2 +- r 0 z1 ; z3 */ h 3163 21600 ; z4 +- b 0 z3
+path M l t L hc t A wd2 hd2 3cd4 cd2 L l b Z
+words l z3 z2 z4
+form flowChartMagneticTape
+set z1 */ w 3163 21600 ; z2 +- r 0 z1 ; z3 */ h 3163 21600 ; z4 +- b 0 z3 ; at at2 w h ; x +- hc wd2 0 ;
+set ky sin hd2 2700000 ; y */ h 853553 1000000 ; x5 */ w 853553 1000000
+path M hc b A wd2 hd2 cd4 cd4 A wd2 hd2 cd2 cd4 A wd2 hd2 3cd4 cd4 A wd2 hd2 0 at L r y r b Z
+words z1 z3 z2 z4
+form flowChartMagneticDisk
+set y */ h 5 6 ; y3 */ h 1 3
+path noline M l hd6 A wd2 hd6 cd2 cd2 L r y A wd2 hd6 0 cd2 Z
+path nofill M r hd6 A wd2 hd6 0 cd2
+path nofill M l hd6 A wd2 hd6 cd2 cd2 L r y A wd2 hd6 0 cd2 Z
+words l y3 r y
+form flowChartMagneticDrum
+set x */ w 5 6 ; x3 */ w 2 3
+path noline M wd6 t L x t A wd6 hd2 3cd4 cd2 L wd6 b A wd6 hd2 cd4 cd2 Z
+path nofill M x b A wd6 hd2 cd4 cd2
+path nofill M wd6 t L x t A wd6 hd2 3cd4 cd2 L wd6 b A wd6 hd2 cd4 cd2 Z
+words wd6 t x3 b
+form flowChartDisplay
+set x */ w 5 6
+path M l vc L wd6 t x t A wd6 hd2 3cd4 cd2 L wd6 b Z
+words wd6 t x b
+form mathPlus adj1=24000 square
+set p pin 0 adj1 73000 ; t2 */ ss p 200000 ; ex */ w 73000 200000 ; ey */ h 73000 200000 ; x1 +- hc 0 ex ;
+set x2 +- hc 0 t2 ; x3 +- hc t2 0 ; x4 +- hc ex 0 ; y1 +- vc 0 ey ; y2 +- vc 0 t2 ; y3 +- vc t2 0 ; y4 +- vc ey 0
+path M x1 y2 L x2 y2 x2 y1 x3 y1 x3 y2 x4 y2 x4 y3 x3 y3 x3 y4 x2 y4 x2 y3 x1 y3 Z
+words x1 y2 x4 y3
+form mathMinus adj1=24000 square
+set p pin 0 adj1 100000 ; t2 */ h p 200000 ; ex */ w 73000 200000 ; x1 +- hc 0 ex ; x2 +- hc ex 0 ; y1 +- vc 0 t2 ;
+set y2 +- vc t2 0
+path M x1 y1 L x2 y1 x2 y2 x1 y2 Z
+words x1 y1 x2 y2
+form mathEqual adj1=24000 adj2=11000 square
+set q pin 0 adj2 100000 ; mm +- 100000 0 q ; m */ mm 1 2 ; p pin 0 adj1 m ; th */ h p 100000 ; g */ h q 200000 ;
+set ex */ w 73000 200000 ; x1 +- hc 0 ex ; x2 +- hc ex 0 ; y2 +- vc 0 g ; y3 +- vc g 0 ; y1 +- y2 0 th ;
+set y4 +- y3 th 0
+path M x1 y1 L x2 y1 x2 y2 x1 y2 Z M x1 y3 L x2 y3 x2 y4 x1 y4 Z
+words x1 y1 x2 y4
+form mathMultiply adj1=23000 square
+set p pin 0 adj1 51500 ; th */ ss p 100000 ; an at2 w h ; sa sin 1 an ; ca cos 1 an ; ta tan 1 an ; dl mod w h 0 ;
+set rw */ dl 51500 100000 ; ln +- dl 0 rw ; hr */ rw 1 2 ; k */ th 1 2 ; ux */ hr ca 1 ; uy */ hr sa 1 ;
+set vx */ k sa 1 ; vy */ k ca 1 ; ax +- hc vx ux ; ay +- vc 0 vy ; ay2 +- ay 0 uy ; bx +- hc 0 vx ; bx2 +- bx 0 ux ;
+set by +- vc vy uy ; ix */ k 1 sa ; iy */ k 1 ca ; cx +- r 0 ax ; dx2 +- r 0 bx2 ; ey +- b 0 ay2 ; fy +- b 0 by ;
+set n1 +- vc 0 iy ; n2 +- vc iy 0 ; m1 +- hc 0 ix ; m2 +- hc ix 0
+path M bx2 by L ax ay2 hc n1 cx ay2 dx2 by m2 vc dx2 fy cx ey hc n2 ax ey bx2 fy m1 vc Z
+words ax by cx fy
+form mathNotEqual adj1=24000 adj2=6540000 adj3=11000 square
+set q pin 0 adj3 100000 ; mm +- 100000 0 q ; m */ mm 1 2 ; p pin 0 adj1 m ; an pin 2700000 adj2 8100000 ;
+set th */ h p 100000 ; g */ h q 200000 ; ex */ w 73000 200000 ; x1 +- hc 0 ex ; x8 +- hc ex 0 ; y2 +- vc 0 g ;
+set y3 +- vc g 0 ; y1 +- y2 0 th ; y4 +- y3 th 0 ; tl +- an 0 cd4 ; tc cos th tl ; ts sin th tl ; tn tan 1 tl ;
+set hx */ th th tc ; hh */ hx 1 2 ; v1 +- vc 0 y1 ; v2 +- vc 0 y2 ; s1 */ v1 tn 1 ; s2 */ v2 tn 1 ; s0 */ hd2 tn 1 ;
+set c0 +- hc 0 hh ; lt1 +- c0 s1 0 ; lt2 +- c0 s2 0 ; rt1 +- lt1 hx 0 ; rt2 +- lt2 hx 0 ; lb2 +- r 0 rt1 ;
+set lb1 +- r 0 rt2 ; rb2 +- r 0 lt1 ; rb1 +- r 0 lt2 ; a1 +- c0 s0 0 ; a2 +- a1 hx 0 ; a3 +- a1 tc 0 ;
+set a4 +- a2 0 tc ; tm +- 0 0 ts ; ulx ?: tl a1 a4 ; uly ?: tl t tm ; urx ?: tl a3 a2 ; ury ?: tl ts t ;
+set dlx +- r 0 urx ; dly +- b 0 ury ; drx +- r 0 ulx ; dry +- b 0 uly
+path M x1 y1 L lt1 y1 ulx uly urx ury rt1 y1 x8 y1 x8 y2 rt2 y2 rb1 y3 x8 y3 x8 y4 rb2 y4 drx dry dlx dly lb2 y4 x1
+ y4 x1 y3 lb1 y3 lt2 y2 x1 y2 Z
+words x1 y1 x8 y4
+form cloud
+set z1 */ w 3000 21600 ; z3 */ h 3320 21600 ; z2 */ w 17110 21600 ; z4 */ h 17330 21600
+path size 21600 21600 noline M 1930 7160 C 1530 4490 3400 1970 5270 1970 5860 1950 6470 2210 6970 2600 7450 1390
+ 8340 650 9340 650 10004 690 10710 1050 11210 1700 11570 630 12330 0 13150 0 13840 0 14470 460 14870 1160 15330
+ 440 16020 0 16740 0 17910 0 18900 1130 19110 2710 20240 3150 21060 4580 21060 6220 21060 6720 21000 7200 20830
+ 7660 21310 8460 21600 9450 21600 10460 21600 12750 20310 14680 18650 15010 18650 17200 17370 18920 15770 18920
+ 15220 18920 14700 18710 14240 18310 13820 20240 12490 21600 11000 21600 9890 21600 8840 20790 8210 19510 7620
+ 20000 7930 20290 6240 20290 4850 20290 3570 19280 2900 17640 1300 17600 480 16300 480 14660 480 13900 690 13210
+ 1070 12640 380 12160 0 11210 0 10120 0 8590 840 7330 1930 7160 Z
+path size 21600 21600 nofill M 1930 7160 C 1530 4490 3400 1970 5270 1970 5860 1950 6470 2210 6970 2600 7450 1390
+ 8340 650 9340 650 10004 690 10710 1050 11210 1700 11570 630 12330 0 13150 0 13840 0 14470 460 14870 1160 15330
+ 440 16020 0 16740 0 17910 0 18900 1130 19110 2710 20240 3150 21060 4580 21060 6220 21060 6720 21000 7200 20830
+ 7660 21310 8460 21600 9450 21600 10460 21600 12750 20310 14680 18650 15010 18650 17200 17370 18920 15770 18920
+ 15220 18920 14700 18710 14240 18310 13820 20240 12490 21600 11000 21600 9890 21600 8840 20790 8210 19510 7620
+ 20000 7930 20290 6240 20290 4850 20290 3570 19280 2900 17640 1300 17600 480 16300 480 14660 480 13900 690 13210
+ 1070 12640 380 12160 0 11210 0 10120 0 8590 840 7330 1930 7160 Z M 1930 7160 C 1950 7410 2040 7690 2090 7920 M
+ 6970 2600 C 7200 2790 7480 3050 7670 3310 M 11210 1700 C 11130 1910 11080 2160 11030 2400 M 14870 1160 C 14720
+ 1400 14640 1720 14540 2010 M 19110 2710 C 19130 2890 19230 3290 19190 3380 M 20830 7660 C 20660 8170 20430 8620
+ 20110 8990 M 18660 15010 C 18740 14200 18280 12200 17000 11450 M 14240 18310 C 14320 17980 14350 17680 14370
+ 17360 M 8220 19510 C 8060 19250 7960 18950 7860 18640 M 2900 17640 C 3090 17600 3280 17540 3460 17450 M 1070
+ 12640 C 1400 12900 1780 13130 2330 13040
+words z1 z3 z2 z4
+form cloudCallout adj1=-20833 adj2=62500 square
+set dx */ w adj1 100000 ; dy */ h adj2 100000 ; px +- hc dx 0 ; py +- vc dy 0 ; ax abs adj1 ; ay abs adj2 ;
+set hz +- ax 0 ay ; ex */ dx h 1 ; ey */ dy w 1 ; an at2 ex ey ; ca cos 1 an ; sa sin 1 an ; ox */ wd2 ca 1 ;
+set oy */ hd2 sa 1 ; gx +- dx 0 ox ; gy +- dy 0 oy ; r1 */ ss 1800 21600 ; r2 */ ss 1200 21600 ; r3 */ ss 700 21600 ;
+set e1 */ r1 ca 2 ; e2 */ r1 sa 2 ; x1 +/ gx 0 3 ; y1 +/ gy 0 3 ; ax +- ox x1 0 ; ay +- oy y1 0 ; bx +- ax e1 0 ;
+set by +- ay e2 0 ; px1 +- hc bx r1 ; py1 +- vc by 0 ; x2 */ gx 2 3 ; y2 */ gy 2 3 ; cx +- ox x2 0 ; cy +- oy y2 0 ;
+set px2 +- hc cx r2 ; py2 +- vc cy 0 ; px3 +- px 0 r3 ; z1 */ w 3000 21600 ; z3 */ h 3320 21600 ;
+set z2 */ w 17110 21600 ; z4 */ h 17330 21600
+path size 21600 21600 noline M 1930 7160 C 1530 4490 3400 1970 5270 1970 5860 1950 6470 2210 6970 2600 7450 1390
+ 8340 650 9340 650 10004 690 10710 1050 11210 1700 11570 630 12330 0 13150 0 13840 0 14470 460 14870 1160 15330
+ 440 16020 0 16740 0 17910 0 18900 1130 19110 2710 20240 3150 21060 4580 21060 6220 21060 6720 21000 7200 20830
+ 7660 21310 8460 21600 9450 21600 10460 21600 12750 20310 14680 18650 15010 18650 17200 17370 18920 15770 18920
+ 15220 18920 14700 18710 14240 18310 13820 20240 12490 21600 11000 21600 9890 21600 8840 20790 8210 19510 7620
+ 20000 7930 20290 6240 20290 4850 20290 3570 19280 2900 17640 1300 17600 480 16300 480 14660 480 13900 690 13210
+ 1070 12640 380 12160 0 11210 0 10120 0 8590 840 7330 1930 7160 Z
+path size 21600 21600 nofill M 1930 7160 C 1530 4490 3400 1970 5270 1970 5860 1950 6470 2210 6970 2600 7450 1390
+ 8340 650 9340 650 10004 690 10710 1050 11210 1700 11570 630 12330 0 13150 0 13840 0 14470 460 14870 1160 15330
+ 440 16020 0 16740 0 17910 0 18900 1130 19110 2710 20240 3150 21060 4580 21060 6220 21060 6720 21000 7200 20830
+ 7660 21310 8460 21600 9450 21600 10460 21600 12750 20310 14680 18650 15010 18650 17200 17370 18920 15770 18920
+ 15220 18920 14700 18710 14240 18310 13820 20240 12490 21600 11000 21600 9890 21600 8840 20790 8210 19510 7620
+ 20000 7930 20290 6240 20290 4850 20290 3570 19280 2900 17640 1300 17600 480 16300 480 14660 480 13900 690 13210
+ 1070 12640 380 12160 0 11210 0 10120 0 8590 840 7330 1930 7160 Z M 1930 7160 C 1950 7410 2040 7690 2090 7920 M
+ 6970 2600 C 7200 2790 7480 3050 7670 3310 M 11210 1700 C 11130 1910 11080 2160 11030 2400 M 14870 1160 C 14720
+ 1400 14640 1720 14540 2010 M 19110 2710 C 19130 2890 19230 3290 19190 3380 M 20830 7660 C 20660 8170 20430 8620
+ 20110 8990 M 18660 15010 C 18740 14200 18280 12200 17000 11450 M 14240 18310 C 14320 17980 14350 17680 14370
+ 17360 M 8220 19510 C 8060 19250 7960 18950 7860 18640 M 2900 17640 C 3090 17600 3280 17540 3460 17450 M 1070
+ 12640 C 1400 12900 1780 13130 2330 13040
+path M px1 py1 A r1 r1 cd2 21600000 Z
+path M px2 py2 A r2 r2 cd2 21600000 Z
+path M px3 py A r3 r3 cd2 21600000 Z
+words z1 z3 z2 z4
+form wave adj1=12500 adj2=0
+set p pin 0 adj1 20000 ; y1 */ h p 100000 ; ym +- y1 y1 0 ; f */ y1 15800 4460 ; u1 +- y1 0 f ; u2 +- y1 f 0 ;
+set y2 +- b 0 y1 ; v1 +- y2 f 0 ; v2 +- y2 0 f ; q pin -10000 adj2 10000 ; d */ w q 50000 ; ad abs d ; rd +- r 0 ad ;
+set xl ?: d l ad ; xr ?: d rd r ; bl +- r 0 xr ; br +- r 0 xl ; s +- xr 0 xl ; z4 +- b 0 ym ; t1 */ s 1 3 ;
+set a1 +- xl t1 0 ; a2 +- xr 0 t1 ; b1 +- br 0 t1 ; b2 +- bl t1 0
+path M xl y1 C a1 u1 a2 u2 xr y1 L br y2 C b1 v1 b2 v2 bl y2 Z
+words ad ym rd z4
+form doubleWave adj1=6250 adj2=0
+set p pin 0 adj1 12500 ; y1 */ h p 100000 ; ym +- y1 y1 0 ; f */ y1 7900 2230 ; u1 +- y1 0 f ; u2 +- y1 f 0 ;
+set y2 +- b 0 y1 ; v1 +- y2 f 0 ; v2 +- y2 0 f ; q pin -10000 adj2 10000 ; d */ w q 50000 ; ad abs d ; rd +- r 0 ad ;
+set xl ?: d l ad ; xr ?: d rd r ; bl +- r 0 xr ; br +- r 0 xl ; s +- xr 0 xl ; z4 +- b 0 ym ; t1 */ s 1 6 ;
+set a1 +- xl t1 0 ; a2 +- a1 t1 0 ; a3 +- a2 t1 0 ; a4 +- a3 t1 0 ; a5 +- a4 t1 0 ; b1 +- br 0 t1 ; b2 +- b1 0 t1 ;
+set b3 +- b2 0 t1 ; b4 +- b3 0 t1 ; b5 +- b4 0 t1
+path M xl y1 C a1 u1 a2 u2 a3 y1 a4 u1 a5 u2 xr y1 L br y2 C b1 v1 b2 v2 b3 y2 b4 v1 b5 v2 bl y2 Z
+words ad ym rd z4
+form ribbon adj1=16667 adj2=50000 square
+set p pin 0 adj1 33333 ; q pin 25000 adj2 75000 ; y1 */ h p 100000 ; q1 */ y1 1 4 ; q2 */ y1 1 2 ; q3 */ y1 3 4 ;
+set hb */ w q 200000 ; x0 +- hc 0 hb ; x9 +- hc hb 0 ; wd16 */ w 1 16 ; x1 +- x0 wd32 0 ; x3 +- x1 wd16 0 ;
+set x4 +- x3 wd32 0 ; x8 +- r 0 x1 ; x6 +- r 0 x3 ; x5 +- r 0 x4 ; n1 +- r 0 wd8 ; yb +- b 0 y1 ; m +/ yb 0 2 ;
+set yq +- b 0 q1
+path noline M l t L x3 t A wd32 q1 3cd4 cd4 L x4 y1 x5 y1 x5 q1 A wd32 q1 cd2 cd4 L r t n1 m r yb x9 yb x9 yq A wd32
+ q1 0 cd4 L x1 b A wd32 q1 cd4 cd4 L x0 yb l yb wd8 m Z
+path noline darkenLess M x4 q1 A wd32 q1 0 cd4 L x1 q2 A wd32 q1 3cd4 -5400000 A wd32 q1 cd2 -5400000 L x4 y1 Z M x5
+ q1 A wd32 q1 cd2 -5400000 L x8 q2 A wd32 q1 3cd4 cd4 A wd32 q1 0 cd4 L x5 y1 Z
+path nofill M l t L x3 t A wd32 q1 3cd4 cd4 L x4 y1 x5 y1 x5 q1 A wd32 q1 cd2 cd4 L r t n1 m r yb x9 yb x9 yq A wd32
+ q1 0 cd4 L x1 b A wd32 q1 cd4 cd4 L x0 yb l yb wd8 m Z M x4 q1 A wd32 q1 0 cd4 L x1 q2 A wd32 q1 3cd4 -5400000
+ A wd32 q1 cd2 -5400000 L x4 y1 M x5 q1 A wd32 q1 cd2 -5400000 L x8 q2 A wd32 q1 3cd4 cd4 A wd32 q1 0 cd4 L x5
+ y1 M x0 yb L x0 q3 M x9 yb L x9 q3
+words x0 y1 x9 b
+form ribbon2 adj1=16667 adj2=50000 square
+set p pin 0 adj1 33333 ; q pin 25000 adj2 75000 ; y1 */ h p 100000 ; q1 */ y1 1 4 ; q2 */ y1 1 2 ; q3 */ y1 3 4 ;
+set hb */ w q 200000 ; x0 +- hc 0 hb ; x9 +- hc hb 0 ; wd16 */ w 1 16 ; x1 +- x0 wd32 0 ; x3 +- x1 wd16 0 ;
+set x4 +- x3 wd32 0 ; x8 +- r 0 x1 ; x6 +- r 0 x3 ; x5 +- r 0 x4 ; n1 +- r 0 wd8 ; yb +- b 0 y1 ; m +/ yb 0 2 ;
+set yq +- b 0 q1 ; yh +- b 0 q2 ; yt +- b 0 q3 ; o +/ y1 b 2
+path noline M l b L x3 b A wd32 q1 cd4 -5400000 L x4 yb x5 yb x5 yq A wd32 q1 cd2 -5400000 L r b n1 o r y1 x9 y1 x9
+ q1 A wd32 q1 0 -5400000 L x1 t A wd32 q1 3cd4 -5400000 L x0 y1 l y1 wd8 o Z
+path noline darkenLess M x4 yq A wd32 q1 0 -5400000 L x1 yh A wd32 q1 cd4 cd4 A wd32 q1 cd2 cd4 L x4 yb Z M x5 yq A
+ wd32 q1 cd2 cd4 L x8 yh A wd32 q1 cd4 -5400000 A wd32 q1 0 -5400000 L x5 yb Z
+path nofill M l b L x3 b A wd32 q1 cd4 -5400000 L x4 yb x5 yb x5 yq A wd32 q1 cd2 -5400000 L r b n1 o r y1 x9 y1 x9
+ q1 A wd32 q1 0 -5400000 L x1 t A wd32 q1 3cd4 -5400000 L x0 y1 l y1 wd8 o Z M x4 yq A wd32 q1 0 -5400000 L x1
+ yh A wd32 q1 cd4 cd4 A wd32 q1 cd2 cd4 L x4 yb M x5 yq A wd32 q1 cd2 cd4 L x8 yh A wd32 q1 cd4 -5400000 A wd32
+ q1 0 -5400000 L x5 yb M x0 y1 L x0 yt M x9 y1 L x9 yt
+words x0 t x9 yb
+form verticalScroll adj=12500 square
+set p pin 0 adj 25000 ; s */ ss p 100000 ; e */ s 1 2 ; k */ s 1 4 ; s15 */ s 3 2 ; s2 */ s 2 1 ; X1 +- r 0 e ;
+set X2 +- r 0 s ; X3 +- r 0 s15 ; Y1 +- b 0 e ; Y2 +- b 0 s ; Y3 +- b 0 s15 ; g3 */ s 3 4 ; YG +- b 0 g3 ;
+set g5 */ s 5 4
+path noline M e b A e e cd4 cd4 A e e cd2 cd4 L s Y2 s e A e e cd2 cd4 L X1 t A e e 3cd4 cd4 A e e 0 cd4 L X2 s X2
+ Y1 A e e 0 cd4 Z
+path noline darkenLess M s2 e A e e 0 cd4 A k k cd4 cd4 A k k cd2 cd4 Z M s Y1 A e e 0 cd4 A e e cd4 cd4 A e e cd2
+ cd4 A k k 3cd4 cd4 A k k 0 cd4 Z
+path nofill M e b A e e cd4 cd4 A e e cd2 cd4 L s Y2 s e A e e cd2 cd4 L X1 t A e e 3cd4 cd4 A e e 0 cd4 L X2 s X2
+ Y1 A e e 0 cd4 Z M s15 t A e e 3cd4 cd4 A e e 0 cd4 A k k cd4 cd4 A k k cd2 cd4 L s2 e M s Y2 L s Y1 A e e 0
+ cd4 M e Y2 A k k 3cd4 cd4 A k k 0 cd4 L s Y1 M s15 s L X1 s
+words s s X2 Y2
+form horizontalScroll adj=12500 square
+set p pin 0 adj 25000 ; s */ ss p 100000 ; e */ s 1 2 ; k */ s 1 4 ; s15 */ s 3 2 ; s2 */ s 2 1 ; X1 +- r 0 e ;
+set X2 +- r 0 s ; X3 +- r 0 s15 ; Y1 +- b 0 e ; Y2 +- b 0 s ; Y3 +- b 0 s15 ; g3 */ s 3 4 ; YG +- b 0 g3 ;
+set g5 */ s 5 4
+path noline M r e A e e 0 -5400000 A e e 3cd4 -5400000 L X2 s e s A e e 3cd4 -5400000 L l Y1 A e e cd2 -5400000 A e
+ e cd4 -5400000 L s Y2 X1 Y2 A e e cd4 -5400000 Z
+path noline darkenLess M e s2 A e e cd4 -5400000 A k k 0 -5400000 A k k 3cd4 -5400000 Z M X1 s A e e cd4 -5400000 A
+ e e 0 -5400000 A e e 3cd4 -5400000 A k k cd2 -5400000 A k k cd4 -5400000 Z
+path nofill M r e A e e 0 -5400000 A e e 3cd4 -5400000 L X2 s e s A e e 3cd4 -5400000 L l Y1 A e e cd2 -5400000 A e
+ e cd4 -5400000 L s Y2 X1 Y2 A e e cd4 -5400000 Z M l s15 A e e cd2 -5400000 A e e cd4 -5400000 A k k 0 -5400000
+ A k k 3cd4 -5400000 L e s2 M X2 s L X1 s A e e cd4 -5400000 M X2 e A k k cd2 -5400000 A k k cd4 -5400000 L X1 s
+ M s s15 L s Y1
+words s s X2 Y2
+form pieWedge
+set z1 */ w 292893 1000000 ; z3 */ h 292893 1000000
+path M l b A w h cd2 cd4 L r b Z
+words z1 z3 r b
+form actionButtonBlank
+path M l t L r t r b l b Z
+words l t r b
+form actionButtonForwardNext
+set k */ ss 3 8 ; x1 +- hc 0 k ; x2 +- hc k 0 ; y1 +- vc 0 k ; y2 +- vc k 0 ; n1 */ k 7 25 ; n2 */ k 1 2 ;
+set x3 +- x1 n1 0 ; x4 +- x1 n2 0 ; x5 +- x2 0 n1 ; x6 +- x2 0 n2
+path noline M l t L r t r b l b Z M x2 vc L x1 y1 x1 y2 Z
+path noline darken M x2 vc L x1 y1 x1 y2 Z
+path nofill M x2 vc L x1 y1 x1 y2 Z
+path nofill M l t L r t r b l b Z
+words l t r b
+form actionButtonBackPrevious
+set k */ ss 3 8 ; x1 +- hc 0 k ; x2 +- hc k 0 ; y1 +- vc 0 k ; y2 +- vc k 0 ; n1 */ k 7 25 ; n2 */ k 1 2 ;
+set x3 +- x1 n1 0 ; x4 +- x1 n2 0 ; x5 +- x2 0 n1 ; x6 +- x2 0 n2
+path noline M l t L r t r b l b Z M x1 vc L x2 y1 x2 y2 Z
+path noline darken M x1 vc L x2 y1 x2 y2 Z
+path nofill M x1 vc L x2 y1 x2 y2 Z
+path nofill M l t L r t r b l b Z
+words l t r b
+form actionButtonBeginning
+set k */ ss 3 8 ; x1 +- hc 0 k ; x2 +- hc k 0 ; y1 +- vc 0 k ; y2 +- vc k 0 ; n1 */ k 7 25 ; n2 */ k 1 2 ;
+set x3 +- x1 n1 0 ; x4 +- x1 n2 0 ; x5 +- x2 0 n1 ; x6 +- x2 0 n2
+path noline M l t L r t r b l b Z M x4 vc L x2 y1 x2 y2 Z M x3 y1 L x1 y1 x1 y2 x3 y2 Z
+path noline darken M x4 vc L x2 y1 x2 y2 Z M x3 y1 L x1 y1 x1 y2 x3 y2 Z
+path nofill M x4 vc L x2 y1 x2 y2 Z M x3 y1 L x1 y1 x1 y2 x3 y2 Z
+path nofill M l t L r t r b l b Z
+words l t r b
+form actionButtonEnd
+set k */ ss 3 8 ; x1 +- hc 0 k ; x2 +- hc k 0 ; y1 +- vc 0 k ; y2 +- vc k 0 ; n1 */ k 7 25 ; n2 */ k 1 2 ;
+set x3 +- x1 n1 0 ; x4 +- x1 n2 0 ; x5 +- x2 0 n1 ; x6 +- x2 0 n2
+path noline M l t L r t r b l b Z M x6 vc L x1 y1 x1 y2 Z M x5 y1 L x2 y1 x2 y2 x5 y2 Z
+path noline darken M x6 vc L x1 y1 x1 y2 Z M x5 y1 L x2 y1 x2 y2 x5 y2 Z
+path nofill M x6 vc L x1 y1 x1 y2 Z M x5 y1 L x2 y1 x2 y2 x5 y2 Z
+path nofill M l t L r t r b l b Z
+words l t r b
+form funnel
+set k */ ss 1 20 ; cx */ wd2 962091 1000000 ; cy */ hd4 272727 1000000 ; a at2 cx cy ; x1 +- hc 0 cx ;
+set y1 +- hd4 cy 0 ; back +- 0 cd2 a ; sw +- cd2 a 0 ; sw2 +- sw a 0 ; ax +- cd2 0 a ; bx */ cx 1 4 ; by */ cy 1 4 ;
+set x3 +- hc bx 0 ; y0 */ h 15 16 ; y3 +- y0 by 0 ; dn +- ax 0 a ; rx +- wd2 0 k ; ry +- hd4 0 k ; r2 */ w 1 8 ;
+set h2 */ h 1 16 ; x4 +- hc rx 0
+path M x1 y1 A wd2 hd4 ax sw2 L x3 y3 A r2 h2 a dn Z M x4 hd4 A rx ry 0 21600000 Z
+words l t r b
+form gear6 square
+set z1 */ w 1 4 ; z2 */ w 3 4 ; z3 */ h 1 4 ; z4 */ h 3 4
+path size 10000 10000 M 4060 1681 L 4420 0 5580 0 5940 1681 7405 2526 9040 1998 9620 3002 8345 4154 8345 5846 9620
+ 6998 9040 8002 7405 7474 5940 8319 5580 10000 4420 10000 4060 8319 2595 7474 960 8002 380 6998 1655 5846 1655
+ 4154 380 3002 960 1998 2595 2526 Z
+words z1 z3 z2 z4
+form gear9 square
+set z1 */ w 1 4 ; z2 */ w 3 4 ; z3 */ h 1 4 ; z4 */ h 3 4
+path size 10000 10000 M 4350 1023 L 4560 0 5440 0 5650 1023 7059 1535 7877 887 8551 1453 8054 2371 8804 3669 9848
+ 3698 10000 4565 9030 4949 8769 6426 9550 7119 9110 7881 8119 7552 6971 8515 7124 9548 6297 9849 5749 8960 4251
+ 8960 3703 9849 2876 9548 3029 8515 1881 7552 890 7881 450 7119 1231 6426 970 4949 0 4565 152 3698 1196 3669
+ 1946 2371 1449 1453 2123 887 2941 1535 Z
+words z1 z3 z2 z4
+form curvedRightArrow adj1=25000 adj2=50000 adj3=25000 square
+set mq */ 50000 h ss ; q pin 0 adj2 mq ; p pin 0 adj1 q ; mo */ 100000 w ss ; o pin 0 adj3 mo ; th */ ss p 100000 ;
+set aw */ ss q 100000 ; hl */ ss o 100000 ; e1 +/ aw th 2 ; eh +- h 0 e1 ; a */ eh 1 2 ; u */ hl 1 w ; uu */ u u 1 ;
+set ur +- 1 0 uu ; uv max ur 0 ; ux sqrt uv ; k */ a ux 1 ; t2 */ th 1 2 ; v +/ t2 0 a ; vv */ v v 1 ; vr +- 1 0 vv ;
+set vw max vr 0 ; vx sqrt vw ; m */ w vx 1 ; aw2 */ aw 1 2 ; ya +- a k 0 ; ad0 +- t2 0 aw2 ; ad +- ya ad0 0 ;
+set n */ hl -1 1 ; nm */ m -1 1 ; A0 at2 n k ; F0 at2 nm t2 ; Sa val w ; Sb val 0 ; L1a val 0 ; L1b +- a th 0 ;
+set h1a +- w 0 hl ; h1b +- ad aw 0 ; h0a +- w 0 hl ; h0b val ad ; Ta val w ; Tb +- h 0 aw2 ; yAa +- w 0 hl ;
+set yAb +- a k 0 ; B0 +- 0 0 F0 ; i1 +- A0 0 cd2 ; i2 +- F0 0 A0 ; i3 +- F0 0 cd4 ; i4 +- F0 0 cd2 ; J1 +- 3cd4 0 0 ;
+set J2 +- cd2 0 0 ; J3 +- A0 0 0 ; J4 +- B0 0 0 ; K1 */ i1 1 1 ; K2 */ i2 1 1 ; K3 */ i3 1 1 ; K4 */ i4 1 1
+path noline M Sa Sb A w a J1 -5400000 L L1a L1b A w a J2 K1 L h1a h1b Ta Tb h0a h0b yAa yAb A w a J3 K2 A w a J4 K3 Z
+path noline darkenLess M Sa Sb A w a J1 -5400000 A w a J2 K4 A w a J4 K3 Z
+path nofill M Sa Sb A w a J1 -5400000 L L1a L1b A w a J2 K1 L h1a h1b Ta Tb h0a h0b yAa yAb A w a J3 K2 A w a J4 K3
+ Z M Sa Sb A w a J1 -5400000 A w a J2 K4 A w a J4 K3 Z
+words l t r b
+form curvedLeftArrow adj1=25000 adj2=50000 adj3=25000 square
+set mq */ 50000 h ss ; q pin 0 adj2 mq ; p pin 0 adj1 q ; mo */ 100000 w ss ; o pin 0 adj3 mo ; th */ ss p 100000 ;
+set aw */ ss q 100000 ; hl */ ss o 100000 ; e1 +/ aw th 2 ; eh +- h 0 e1 ; a */ eh 1 2 ; u */ hl 1 w ; uu */ u u 1 ;
+set ur +- 1 0 uu ; uv max ur 0 ; ux sqrt uv ; k */ a ux 1 ; t2 */ th 1 2 ; v +/ t2 0 a ; vv */ v v 1 ; vr +- 1 0 vv ;
+set vw max vr 0 ; vx sqrt vw ; m */ w vx 1 ; aw2 */ aw 1 2 ; ya +- a k 0 ; ad0 +- t2 0 aw2 ; ad +- ya ad0 0 ;
+set n */ hl -1 1 ; nm */ m -1 1 ; A0 at2 n k ; F0 at2 nm t2 ; Sa val w ; Sb val 0 ; Sc +- w 0 Sa ; L1a val 0 ;
+set L1b +- a th 0 ; L1c +- w 0 L1a ; h1a +- w 0 hl ; h1b +- ad aw 0 ; h1c +- w 0 h1a ; h0a +- w 0 hl ; h0b val ad ;
+set h0c +- w 0 h0a ; Ta val w ; Tb +- h 0 aw2 ; Tc +- w 0 Ta ; yAa +- w 0 hl ; yAb +- a k 0 ; yAc +- w 0 yAa ;
+set B0 +- 0 0 F0 ; i1 +- A0 0 cd2 ; i2 +- F0 0 A0 ; i3 +- F0 0 cd4 ; i4 +- F0 0 cd2 ; J1 +- cd2 0 3cd4 ;
+set J2 +- cd2 0 cd2 ; J3 +- cd2 0 A0 ; J4 +- cd2 0 B0 ; K1 */ i1 -1 1 ; K2 */ i2 -1 1 ; K3 */ i3 -1 1 ;
+set K4 */ i4 -1 1
+path noline M Sc Sb A w a J1 5400000 L L1c L1b A w a J2 K1 L h1c h1b Tc Tb h0c h0b yAc yAb A w a J3 K2 A w a J4 K3 Z
+path noline darkenLess M Sc Sb A w a J1 5400000 A w a J2 K4 A w a J4 K3 Z
+path nofill M Sc Sb A w a J1 5400000 L L1c L1b A w a J2 K1 L h1c h1b Tc Tb h0c h0b yAc yAb A w a J3 K2 A w a J4 K3 Z
+ M Sc Sb A w a J1 5400000 A w a J2 K4 A w a J4 K3 Z
+words l t r b
+form curvedDownArrow adj1=25000 adj2=50000 adj3=25000 square
+set mq */ 50000 w ss ; q pin 0 adj2 mq ; p pin 0 adj1 q ; mo */ 100000 h ss ; o pin 0 adj3 mo ; th */ ss p 100000 ;
+set aw */ ss q 100000 ; hl */ ss o 100000 ; e1 +/ aw th 2 ; eh +- w 0 e1 ; a */ eh 1 2 ; u */ hl 1 h ; uu */ u u 1 ;
+set ur +- 1 0 uu ; uv max ur 0 ; ux sqrt uv ; k */ a ux 1 ; t2 */ th 1 2 ; v +/ t2 0 a ; vv */ v v 1 ; vr +- 1 0 vv ;
+set vw max vr 0 ; vx sqrt vw ; m */ h vx 1 ; aw2 */ aw 1 2 ; ya +- a k 0 ; ad0 +- t2 0 aw2 ; ad +- ya ad0 0 ;
+set n */ hl -1 1 ; nm */ m -1 1 ; A0 at2 n k ; F0 at2 nm t2 ; Sa val h ; Sb val 0 ; L1a val 0 ; L1b +- a th 0 ;
+set h1a +- h 0 hl ; h1b +- ad aw 0 ; h0a +- h 0 hl ; h0b val ad ; Ta val h ; Tb +- w 0 aw2 ; yAa +- h 0 hl ;
+set yAb +- a k 0 ; B0 +- 0 0 F0 ; i1 +- A0 0 cd2 ; i2 +- F0 0 A0 ; i3 +- F0 0 cd4 ; i4 +- F0 0 cd2 ;
+set J1 +- cd4 0 3cd4 ; J2 +- cd4 0 cd2 ; J3 +- cd4 0 A0 ; J4 +- cd4 0 B0 ; K1 */ i1 -1 1 ; K2 */ i2 -1 1 ;
+set K3 */ i3 -1 1 ; K4 */ i4 -1 1
+path noline M Sb Sa A a h J1 5400000 L L1b L1a A a h J2 K1 L h1b h1a Tb Ta h0b h0a yAb yAa A a h J3 K2 A a h J4 K3 Z
+path noline darkenLess M Sb Sa A a h J1 5400000 A a h J2 K4 A a h J4 K3 Z
+path nofill M Sb Sa A a h J1 5400000 L L1b L1a A a h J2 K1 L h1b h1a Tb Ta h0b h0a yAb yAa A a h J3 K2 A a h J4 K3 Z
+ M Sb Sa A a h J1 5400000 A a h J2 K4 A a h J4 K3 Z
+words l t r b
+form curvedUpArrow adj1=25000 adj2=50000 adj3=25000 square
+set mq */ 50000 w ss ; q pin 0 adj2 mq ; p pin 0 adj1 q ; mo */ 100000 h ss ; o pin 0 adj3 mo ; th */ ss p 100000 ;
+set aw */ ss q 100000 ; hl */ ss o 100000 ; e1 +/ aw th 2 ; eh +- w 0 e1 ; a */ eh 1 2 ; u */ hl 1 h ; uu */ u u 1 ;
+set ur +- 1 0 uu ; uv max ur 0 ; ux sqrt uv ; k */ a ux 1 ; t2 */ th 1 2 ; v +/ t2 0 a ; vv */ v v 1 ; vr +- 1 0 vv ;
+set vw max vr 0 ; vx sqrt vw ; m */ h vx 1 ; aw2 */ aw 1 2 ; ya +- a k 0 ; ad0 +- t2 0 aw2 ; ad +- ya ad0 0 ;
+set n */ hl -1 1 ; nm */ m -1 1 ; A0 at2 n k ; F0 at2 nm t2 ; Sa val h ; Sb val 0 ; Sc +- h 0 Sa ; L1a val 0 ;
+set L1b +- a th 0 ; L1c +- h 0 L1a ; h1a +- h 0 hl ; h1b +- ad aw 0 ; h1c +- h 0 h1a ; h0a +- h 0 hl ; h0b val ad ;
+set h0c +- h 0 h0a ; Ta val h ; Tb +- w 0 aw2 ; Tc +- h 0 Ta ; yAa +- h 0 hl ; yAb +- a k 0 ; yAc +- h 0 yAa ;
+set B0 +- 0 0 F0 ; i1 +- A0 0 cd2 ; i2 +- F0 0 A0 ; i3 +- F0 0 cd4 ; i4 +- F0 0 cd2 ; J1 +- 3cd4 0 cd4 ;
+set J2 +- cd2 0 cd4 ; J3 +- A0 0 cd4 ; J4 +- B0 0 cd4 ; K1 */ i1 1 1 ; K2 */ i2 1 1 ; K3 */ i3 1 1 ; K4 */ i4 1 1
+path noline M Sb Sc A a h J1 -5400000 L L1b L1c A a h J2 K1 L h1b h1c Tb Tc h0b h0c yAb yAc A a h J3 K2 A a h J4 K3 Z
+path noline darkenLess M Sb Sc A a h J1 -5400000 A a h J2 K4 A a h J4 K3 Z
+path nofill M Sb Sc A a h J1 -5400000 L L1b L1c A a h J2 K1 L h1b h1c Tb Tc h0b h0c yAb yAc A a h J3 K2 A a h J4 K3
+ Z M Sb Sc A a h J1 -5400000 A a h J2 K4 A a h J4 K3 Z
+words l t r b

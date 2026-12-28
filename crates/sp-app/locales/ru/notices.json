@@ -270,6 +270,7 @@
   "notices.pptx.picture_not_cut": "картинка не обрезана по форме",
   "notices.pptx.picture_stretched": "повторяющаяся картинка добавлена растянутой",
   "notices.pptx.picture_unread": "не удалось прочитать картинку",
+  "notices.pptx.shape_nearly": "фигура может выглядеть немного иначе",
   "notices.pptx.shape_not_drawn": "не удалось нарисовать фигуру",
   "notices.pptx.unreadable": "{name}: это не файл .pptx, который SoftPresenter может прочитать.",
   "notices.pptx.slide_unread": "не удалось прочитать слайд",
