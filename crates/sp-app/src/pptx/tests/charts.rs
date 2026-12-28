@@ -1130,6 +1130,68 @@ fn a_number_that_can_not_be_read_leaves_the_chart_out_and_an_error_in_bars_a_gap
 }
 
 #[test]
+fn a_gap_drawn_as_nothing_is_on_the_axis() {
+    let circles = "<c:marker><c:symbol val=\"circle\"/></c:marker>";
+    let one = series(0, "Us", &["a", "b", "c"], &["90", "", "100"], circles);
+    let chart = space("", &line_plot(&one), "").replace("</c:chart>", "<c:dispBlanksAs val=\"zero\"/></c:chart>");
+    let (slide, check) = drawn(&chart);
+    assert!(check.is_empty() && has(&slide, "0"), "{check:?} {:?}", words_on(&slide));
+    let at = |name: &str| {
+        let at = named(&slide, name)[0].1;
+        at.y + at.h / 2.0
+    };
+    let nothing = slide.objects.iter().find(|o| words_of(o) == Some("0")).unwrap().frame.unwrap();
+    assert!((at("Chart, Us, b") - nothing.y - nothing.h / 2.0).abs() < 2.0);
+    let (high, low) = (at("Chart, Us, b") - at("Chart, Us, c"), at("Chart, Us, b") - at("Chart, Us, a"));
+    assert!((low / high - 0.9).abs() < 0.01, "{low} {high}");
+}
+
+#[test]
+fn an_axis_starts_where_the_file_says_even_above_all_the_numbers() {
+    let one = series(0, "Us", &["a", "b"], &["60", "90"], "");
+    let axis = |ends: &str| VALUE_AXIS.replace("<c:delete", &format!("<c:scaling>{ends}</c:scaling><c:delete"));
+    let (slide, check) = columns(&one, CATEGORY_AXIS, &axis("<c:max val=\"200\"/><c:min val=\"100\"/>"));
+    assert!(check.is_empty(), "{check:?}");
+    assert!(has(&slide, "100") && has(&slide, "200") && !has(&slide, "0"), "{:?}", words_on(&slide));
+    assert!(named(&slide, "Chart, Us, ").is_empty(), "both are under it");
+    // Where it would end isn't said.
+    left_out(&space("", &(bars("clustered", &one) + CATEGORY_AXIS + &axis("<c:min val=\"100\"/>")), ""));
+    // Nothing has no place among powers of ten.
+    let none = series(0, "Us", &["a", "b"], &["0", "90"], "");
+    left_out(&space("", &(bars("clustered", &none) + CATEGORY_AXIS + &axis("<c:logBase val=\"10\"/>")), ""));
+}
+
+#[test]
+fn an_axis_crosses_through_a_name_where_they_run_from_end_to_end() {
+    let one = series(0, "Us", &["a", "b", "c"], &["1", "2", "3"], "");
+    let axis = VALUE_AXIS
+        .replace("\"between\"", "\"midCat\"")
+        .replace("<c:crossBetween", "<c:crossesAt val=\"2\"/><c:crossBetween");
+    let (slide, check) = drawn(&space("", &line_plot(&one).replace(VALUE_AXIS, &axis), ""));
+    assert!(check.is_empty(), "{check:?}");
+    let upright = named(&slide, "Chart axis")
+        .into_iter()
+        .find(|(name, at, o)| *name == "Chart axis" && (at.h > at.w || o.rotation.abs() > 45.0));
+    let (_, axis, _) = upright.unwrap();
+    let b = slide.objects.iter().find(|o| words_of(o) == Some("b")).unwrap().frame.unwrap();
+    assert!((axis.x + axis.w / 2.0 - b.x - b.w / 2.0).abs() < 2.0, "{axis:?} {b:?}");
+}
+
+#[test]
+fn a_label_outside_a_bar_is_outside_where_the_axis_crosses_too() {
+    let one = series(0, "Us", &["a", "b"], &["30", "80"], VALUES);
+    let axis = CATEGORY_AXIS.replace("</c:catAx>", "<c:crossesAt val=\"50\"/></c:catAx>");
+    let (slide, check) = columns(&one, &axis, VALUE_AXIS);
+    assert!(check.is_empty(), "{check:?}");
+    let label = |name: &str| {
+        slide.objects.iter().find(|o| o.name == format!("Chart, label, Us, {name}")).unwrap().frame.unwrap()
+    };
+    let (low, high) = (named(&slide, "Chart, Us, a")[0].1, named(&slide, "Chart, Us, b")[0].1);
+    assert!(label("a").y >= low.y + low.h - 0.5, "{:?} {low:?}", label("a"));
+    assert!(label("b").y + label("b").h <= high.y + 0.5);
+}
+
+#[test]
 fn a_chart_linked_to_a_spreadsheet_elsewhere_is_drawn_from_what_the_file_keeps() {
     let one = bars("clustered", &series(0, "Us", &["a"], &["7"], "")) + CATEGORY_AXIS + VALUE_AXIS;
     let chart = space("", &one, "").replace("</c:chartSpace>", "<c:externalData r:id=\"rId1\"/></c:chartSpace>");
@@ -1228,13 +1290,18 @@ fn an_axis_asked_for_a_billion_steps_has_a_few() {
         "<c:majorUnit val=\"-1\"/>",
         "<c:majorUnit val=\"NaN\"/>",
         "<c:scaling><c:min val=\"1e90\"/><c:max val=\"-1e90\"/></c:scaling>",
-        "<c:scaling><c:logBase val=\"1.0000001\"/></c:scaling>",
         "<c:scaling><c:logBase val=\"2\"/><c:max val=\"1e90\"/></c:scaling>",
     ] {
         let axis = VALUE_AXIS.replace("<c:crossAx", &format!("{asked}<c:crossAx"));
         let one = series(0, "Us", &["a", "b"], &["1", "50"], "");
         let (slide, _) = drawn(&space("", &(bars("clustered", &one) + CATEGORY_AXIS + &axis), ""));
         assert!((8..60).contains(&slide.objects.len()), "{asked}: {}", slide.objects.len());
+    }
+    // An axis that can't be made as asked is none.
+    for asked in ["<c:min val=\"40\"/><c:max val=\"20\"/>", "<c:logBase val=\"1.0000001\"/>"] {
+        let axis = VALUE_AXIS.replace("<c:crossAx", &format!("<c:scaling>{asked}</c:scaling><c:crossAx"));
+        let one = series(0, "Us", &["a", "b"], &["1", "50"], "");
+        left_out(&space("", &(bars("clustered", &one) + CATEGORY_AXIS + &axis), ""));
     }
 }
 

@@ -338,9 +338,10 @@ impl Axis<'_, '_> {
         let end = |last: bool| if last != self.turned { 1.0 } else { 0.0 };
         match (value, other.and_then(|node| says(node, "crosses")), &self.along) {
             (Some(value), _, Along::Numbers(_)) => self.within(value),
-            (Some(value), _, Along::Names { count, .. }) => {
-                // It goes before the name of that place.
-                let share = ((value - 1.0) / (*count).max(1) as f64).clamp(0.0, 1.0);
+            (Some(value), _, Along::Names { count, ends }) => {
+                // It goes before the name of that place, or through it where they run from end to end.
+                let pieces = if *ends { count.saturating_sub(1) } else { *count };
+                let share = ((value - 1.0) / pieces.max(1) as f64).clamp(0.0, 1.0);
                 if self.turned { 1.0 - share } else { share }
             }
             (None, Some("max"), _) => end(true),
@@ -686,6 +687,8 @@ struct Plot<'x, 'b, 'p> {
     made: Letters,
     /// The file has a picture of the chart, to be taken where this can't draw all of it.
     pictured: bool,
+    /// What the file says of a number that isn't there: it leaves a gap, is nothing, or is passed over.
+    blanks: String,
     /// Where the labels' words are, and whether some of them run into each other.
     labelled: Vec<Area>,
     crowded: bool,
@@ -1082,7 +1085,7 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
             }
             self.pies(area, &groups, room);
         } else {
-            self.plot(area, chart, &groups, &mut axes, room)?;
+            self.plot(area, &groups, &mut axes, room)?;
         }
         if self.crowded {
             // All of it is there, but not all of it can be read: the file's own picture is better.
@@ -1909,7 +1912,7 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
                 if along {
                     group.series.iter().flat_map(|series| &series.across).flatten().for_each(|x| take(*x));
                 } else {
-                    for (_, to) in spans(group, false).into_iter().flatten().flatten() {
+                    for (_, to) in spans(group, self.zero(group)).into_iter().flatten().flatten() {
                         take(to);
                     }
                 }
@@ -1951,6 +1954,13 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
             } else {
                 Scale::new(low, high, zero && !along, most, asked)
             };
+            // The ends the file asks for, or no chart; and so for powers, which nothing below zero has.
+            let ends = [(asked.min, scale.min), (asked.max, scale.max)];
+            if ends.iter().any(|(asked, end)| asked.is_some_and(|asked| asked != *end))
+                || asked.log.is_some() && (scale.log.is_none() || low <= 0.0)
+            {
+                return None;
+            }
             axes[at].along = Along::Numbers(scale);
             axes[at].labels = scale
                 .steps()
@@ -1969,6 +1979,11 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
             }
         }
         Some(())
+    }
+
+    /// Whether a number that isn't there is drawn as nothing.
+    fn zero(&self, group: &Group) -> bool {
+        self.blanks == "zero" && group.kind == Kind::Lines
     }
 
     /// Where the numbers are on an axis of dates, how many places it has, and the dates along it.
@@ -2054,7 +2069,6 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
     fn plot(
         &mut self,
         area: Node<'n, 'p>,
-        chart: Node<'n, 'p>,
         groups: &[Group<'n, 'p>],
         axes: &mut [Axis<'n, 'p>],
         room: Area,
@@ -2128,7 +2142,6 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         for &at in &used {
             self.grid(&axes[at], plot);
         }
-        let blanks = says(chart, "dispBlanksAs").unwrap_or("gap");
         for wanted in [Kind::Area, Kind::Bars] {
             for group in groups.iter().filter(|group| group.kind == wanted) {
                 if wanted == Kind::Area { self.bands(group, axes, plot) } else { self.bars(group, axes, plot) }
@@ -2138,7 +2151,7 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
             self.axis_line(&axes[at], plot);
         }
         for group in groups.iter().filter(|group| matches!(group.kind, Kind::Lines | Kind::Scatter)) {
-            self.lines(group, axes, plot, blanks);
+            self.lines(group, axes, plot);
         }
         for &at in &used {
             self.axis_words(&axes[at], plot);
@@ -2444,16 +2457,15 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
     }
 
     /// A series' line and its marks.
-    fn lines(&mut self, group: &Group<'n, 'p>, axes: &[Axis<'n, 'p>], plot: Area, blanks: &str) {
+    fn lines(&mut self, group: &Group<'n, 'p>, axes: &[Axis<'n, 'p>], plot: Area) {
         let names = self.names(&[group], None);
-        let zero = blanks == "zero" && group.kind == Kind::Lines;
         // On an axis of dates a line runs from date to date, in whatever order they are.
         let along = &axes[group.along];
         let mut order: Vec<usize> = (0..group.series.iter().map(|s| s.values.len()).max().unwrap_or(0)).collect();
         if along.dates.is_some() {
             order.sort_by(|a, b| along.place(*a).total_cmp(&along.place(*b)));
         }
-        for (nth, (series, spans)) in group.series.iter().zip(spans(group, zero)).enumerate() {
+        for (nth, (series, spans)) in group.series.iter().zip(spans(group, self.zero(group))).enumerate() {
             let spots = Self::spots(group, axes, plot, nth, &spans);
             let own = self.own_colour(group, series, 0);
             let smooth = on(series.node, "smooth") == Some(true);
@@ -2469,7 +2481,7 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
             for at in &order {
                 match spots.get(*at).copied().flatten() {
                     Some(spot) => runs.last_mut().into_iter().for_each(|run| run.push((*at, spot))),
-                    None if blanks == "span" => {}
+                    None if self.blanks == "span" => {}
                     None => runs.push(Vec::new()),
                 }
             }
@@ -2531,9 +2543,14 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
                         continue;
                     }
                     let [a, b, foot, head] = Self::bar(group, axes, at, nth, span);
+                    // Outside a bar is away from where it stands, which needn't be at nothing.
+                    let below = if group.stack == Stack::None && head != foot {
+                        head < foot
+                    } else {
+                        (span.1 < span.0) != up.turned
+                    };
                     let (foot, head) =
                         (Self::point(along, plot, (a + b) / 2.0, foot), Self::point(along, plot, (a + b) / 2.0, head));
-                    let below = (span.1 < span.0) != up.turned;
                     let way = match (along.flat, below) {
                         (true, false) => (0.0, -1.0),
                         (true, true) => (0.0, 1.0),
@@ -2795,6 +2812,7 @@ impl SlideCx<'_, '_> {
             items: Vec::new(),
             made: Letters::new(),
             pictured,
+            blanks: child(root, "chart").and_then(|chart| says(chart, "dispBlanksAs")).unwrap_or("gap").to_owned(),
             labelled: Vec::new(),
             crowded: false,
             less: 1.0,

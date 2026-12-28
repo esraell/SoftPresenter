@@ -487,7 +487,9 @@ impl Scale {
         if low == high {
             high = low + 1.0;
         }
-        let low = asked.min.filter(|min| *min < high).unwrap_or(low);
+        // (Asked for both, an axis may start above all the numbers there are.)
+        let end = asked.max.filter(|max| asked.min.is_some_and(|min| min < *max)).unwrap_or(high);
+        let low = asked.min.filter(|min| *min < end).unwrap_or(low);
         let high = asked.max.filter(|max| *max > low).unwrap_or(high);
         let fits = |step: f64| {
             let min = if asked.min == Some(low) { low } else { (low / step + 1e-9).floor() * step };
