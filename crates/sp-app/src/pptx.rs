@@ -1647,6 +1647,9 @@ struct SlideCx<'a, 'p> {
     table_looks: tables::Looks,
     /// The letters of what was read, less those seen in a picture drawn in its stead.
     letters: Letters,
+    /// Whether the clicks of the slide, or of its layout or master, are its videos' alone, by where that
+    /// part lies in memory: all three are kept as long as this is.
+    video_clicks: HashMap<*const (), bool>,
 }
 
 /// How far words written down or up the side of their box are turned.
@@ -2738,7 +2741,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         }
         fills::give_line_look(&mut object, &line);
         if starts == Some(videos::Starts::AtClick) {
-            let clicks = videos::clicks_are_the_videos(shape.document());
+            let clicks = self.clicks_are_videos(shape);
             object = self.start_at_a_click(object, still, look.still, clicks);
         }
         self.put_shadowed(object, look.still);
@@ -3651,6 +3654,7 @@ fn read_slides(reader: &Reader, most: usize, save: &mut Save<'_>) -> Option<Read
             cell_look: None,
             table_looks: tables::Looks::new(),
             letters: Letters::default(),
+            video_clicks: HashMap::new(),
         };
 
         let mut backgrounds = vec![(slide_doc.descendants().find(|n| is(*n, "bg")), &slide_rels)];

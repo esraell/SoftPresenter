@@ -233,7 +233,7 @@ pub(super) fn plays(shape: Node) -> Plays {
         .filter(|n| is(*n, "trim") || is(*n, "fade"))
         .any(|n| n.attributes().any(|a| a.value().trim_start_matches(['0', '.']).chars().next().is_some()));
     Plays {
-        starts: within("cmd").find_map(start_of).unwrap_or(Starts::AtClick),
+        starts: within("cmd").find_map(|step| start_of(step, waits_of)).unwrap_or(Starts::AtClick),
         ends: if halted { Ends::Otherwise } else { ends },
         as_it_is: loud && !quiet && !over_all && !cut,
     }
@@ -243,9 +243,26 @@ fn starts_a_video(step: Node) -> bool {
     is(step, "cmd") && step.attribute("cmd").is_some_and(|cmd| cmd.starts_with("playFrom"))
 }
 
+/// What a part of the timing waits for before it begins.
+#[derive(Clone, Copy)]
+struct Waits {
+    /// The slide's beginning.
+    slide: bool,
+    /// Some time.
+    time: bool,
+}
+
+fn waits_of(time: Node) -> Waits {
+    let conditions = || child(time, "stCondLst").into_iter().flat_map(|list| children(list, "cond"));
+    let slide = conditions().any(|cond| cond.attribute("evt") == Some("onBegin"));
+    // (The click a step waits for is written as a wait without an end.)
+    let some_time = |cond: Node| !matches!(cond.attribute("delay"), None | Some("0" | "indefinite"));
+    Waits { slide, time: !slide && conditions().any(some_time) }
+}
+
 /// When a step of the timing starts a video; `None` for a step that does something else. The first
 /// of the slide's steps can begin with the slide; every other waits for a click.
-fn start_of(step: Node) -> Option<Starts> {
+fn start_of(step: Node, mut waits: impl FnMut(Node) -> Waits) -> Option<Starts> {
     if !starts_a_video(step) {
         return None;
     }
@@ -256,13 +273,9 @@ fn start_of(step: Node) -> Option<Starts> {
             Some("mainSeq") => break,
             _ => {}
         }
-        let waits: Vec<Node> =
-            child(time, "stCondLst").map(|list| children(list, "cond").collect()).unwrap_or_default();
-        let begins = waits.iter().any(|cond| cond.attribute("evt") == Some("onBegin"));
-        with_slide |= begins;
-        // (The click a step waits for is written as a wait without an end.)
-        later |=
-            !begins && waits.iter().any(|cond| !matches!(cond.attribute("delay"), None | Some("0" | "indefinite")));
+        let waits = waits(time);
+        with_slide |= waits.slide;
+        later |= waits.time;
     }
     Some(match (with_slide, later) {
         (false, _) => Starts::AtClick,
@@ -278,7 +291,10 @@ fn by_the_video(step: Node) -> bool {
 
 /// Whether the clicks this slide waits for are its videos' alone, one for each, and come in the order
 /// the videos lie on it, which is the order ours come in.
-pub(super) fn clicks_are_the_videos(slide: &Document) -> bool {
+///
+/// Every step is held against the shapes and against what the steps around it wait for: both are looked
+/// up, as a file may have as many of each as fit in a slide.
+fn clicks_are_the_videos(slide: &Document) -> bool {
     let effects = slide.descendants().filter(|n| is(*n, "cTn") && n.attribute("nodeType") == Some("clickEffect"));
     let mut started = Vec::new();
     for effect in effects {
@@ -292,11 +308,15 @@ pub(super) fn clicks_are_the_videos(slide: &Document) -> bool {
         };
         started.push(step.descendants().find(|n| is(*n, "spTgt")).and_then(|target| target.attribute("spid")));
     }
-    let on_slide: Vec<Option<&str>> =
-        slide.descendants().filter(|n| is(*n, "cNvPr")).map(|n| n.attribute("id")).collect();
-    let places: Option<Vec<usize>> = started.iter().map(|id| on_slide.iter().position(|at| at == id)).collect();
+    let mut on_slide: HashMap<Option<&str>, usize> = HashMap::new();
+    for (place, shape) in slide.descendants().filter(|n| is(*n, "cNvPr")).enumerate() {
+        on_slide.entry(shape.attribute("id")).or_insert(place);
+    }
+    let places: Option<Vec<usize>> = started.iter().map(|id| on_slide.get(id).copied()).collect();
     // (Every start that waits for a click has one of its own, and no video has two.)
-    let waiting = slide.descendants().filter(|n| start_of(*n) == Some(Starts::AtClick)).count();
+    let mut known: HashMap<NodeId, Waits> = HashMap::new();
+    let mut waits = |time: Node| *known.entry(time.id()).or_insert_with(|| waits_of(time));
+    let waiting = slide.descendants().filter(|n| start_of(*n, &mut waits) == Some(Starts::AtClick)).count();
     waiting == started.len() && places.is_some_and(|places| places.is_sorted_by(|a, b| a < b))
 }
 
@@ -339,6 +359,23 @@ impl SlideCx<'_, '_> {
 }
 
 impl SlideCx<'_, '_> {
+    /// Whether the clicks of the slide this shape is on are its videos' alone ([`clicks_are_the_videos`]),
+    /// worked out once for all of its videos.
+    pub(super) fn clicks_are_videos(&mut self, shape: Node) -> bool {
+        let slide = shape.document();
+        let part = std::ptr::from_ref(slide).cast::<()>();
+        if let Some(known) = self.video_clicks.get(&part) {
+            return *known;
+        }
+        let alone =
+            self.reader.counts.add(|now| &mut now.again, slide.descendants().len()) && clicks_are_the_videos(slide);
+        // (A diagram's drawing is let go before the slide is, and another part may then lie in its place.)
+        if !self.in_diagram {
+            self.video_clicks.insert(part, alone);
+        }
+        alone
+    }
+
     /// Lets a video wait for its click: its still picture lies in its place until then, and the
     /// video comes in over it. Without one it starts with the slide, which is marked.
     pub(super) fn start_at_a_click(

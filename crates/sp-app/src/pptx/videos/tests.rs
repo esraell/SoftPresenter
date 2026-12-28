@@ -256,6 +256,45 @@ fn clicks_that_start_two_videos_or_one_again_are_marked() {
     }
 }
 
+/// A file may have as many steps, shapes and conditions as fit in a slide. Held each against each, these
+/// would take minutes; looked up, a second or two.
+#[test]
+fn a_slide_with_very_many_steps_is_read_soon() {
+    let play =
+        |kind: &str| format!("<p:cTn{kind}><p:cmd cmd=\"playFrom(0.0)\"><p:spTgt spid=\"last\"/></p:cmd></p:cTn>");
+    let slide = |inside: String| format!("<p:sld xmlns:p=\"p\">{inside}<p:cNvPr id=\"last\"/></p:sld>");
+    let clicks = slide("<p:cNvPr id=\"1\"/>".repeat(300_000) + &play(" nodeType=\"clickEffect\"").repeat(60_000));
+    let conditions = "<p:cond/>".repeat(300_000);
+    let steps = play("").repeat(60_000);
+    let waits = slide(format!("<p:cTn><p:stCondLst>{conditions}</p:stCondLst>{steps}</p:cTn>"));
+    for slide in [clicks, waits] {
+        let options = roxmltree::ParsingOptions { nodes_limit: 1_000_000, ..Default::default() };
+        let slide = Document::parse_with_options(&slide, options).unwrap();
+        let began = std::time::Instant::now();
+        assert!(!clicks_are_the_videos(&slide));
+        assert!(began.elapsed() < std::time::Duration::from_secs(20), "{:?}", began.elapsed());
+    }
+}
+
+#[test]
+fn the_clicks_of_a_slide_are_looked_through_once_for_all_its_videos() {
+    let folder = Folder::new();
+    let click = timing("<p:cond delay=\"indefinite\"/>", "clickEffect", "0", "", ROUND);
+    // How much is looked through again, with so many videos and so many more nodes on the slide.
+    let again = |videos: usize, more: usize, most: usize| {
+        let shapes = film(STILL, "").repeat(videos) + &"<p:x/>".repeat(more);
+        let deck = deck(&shapes, &click, FILM);
+        let kept = Videos::new(&deck, &folder.0, &|_| true, &on);
+        let counts = Counts::new(Amounts { again: most, ..MOST }, &on);
+        let read = read_within(&deck, "Deck.pptx", 300, &mut numbered_saver(), Some(&kept), &counts);
+        (read.is_ok(), counts.now.get().again)
+    };
+    let of_more = |videos| again(videos, 1_000, MOST.again).1 - again(videos, 0, MOST.again).1;
+    // Once for how each video plays, and once for the clicks.
+    assert_eq!([1, 2, 5].map(of_more), [2_000, 3_000, 6_000]);
+    assert!(!again(5, 1_000, 5_500).0, "a deck with more to look through than any is refused");
+}
+
 #[test]
 fn a_video_that_cant_come_in_leaves_its_still_picture_a_mark_and_no_file() {
     let marked = "embedded sound or video didn't come in";

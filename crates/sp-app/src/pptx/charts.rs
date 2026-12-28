@@ -3287,6 +3287,7 @@ impl SlideCx<'_, '_> {
                 cell_look: None,
                 table_looks: tables::Looks::new(),
                 letters: Letters::new(),
+                video_clicks: HashMap::new(),
             },
             rels: &rels,
             space,
