@@ -31,7 +31,6 @@ impl SlideCx<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::super::tests::*;
-    use super::*;
 
     #[test]
     fn a_slide_with_bent_words_is_marked_and_one_with_straight_ones_is_not() {
