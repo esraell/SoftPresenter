@@ -5,7 +5,36 @@
 //! Newer files keep it as a picture inside the object's own element. Older ones name it only in a
 //! drawing of an older kind (VML) beside the slide, by the id of a shape there.
 
+use sp_model::bounded_zip::read_entry;
+
 use super::*;
+
+/// How much of older drawings is read in one deck.
+const MOST_DRAWINGS: usize = 64 * 1024 * 1024;
+
+/// Adds a deck's older drawings to its parts, once those are read. They only name pictures: one that is
+/// damaged or too large is passed over, and the deck comes in without it.
+pub(super) fn add_drawings(package: &mut Package, deck: &[u8], stop: &dyn Fn() -> bool) {
+    let Ok(mut zip) = zip::ZipArchive::new(std::io::Cursor::new(deck)) else { return };
+    let mut left = MOST_DRAWINGS;
+    for at in 0..zip.len() {
+        let Ok(name) = zip.by_index_raw(at).map(|entry| sp_model::zip_entry_name(entry.name_raw())) else { continue };
+        let name = name.to_ascii_lowercase();
+        if !name.starts_with("ppt/drawings/") || !name.ends_with(".vml") {
+            continue;
+        }
+        if stop() || left == 0 {
+            return;
+        }
+        let most = LARGEST_PART.min(left);
+        let read = read_entry(&mut zip, at, most as u64);
+        // (One that can't be read may have been unpacked to its end.)
+        left -= read.as_ref().map_or(most, Vec::len);
+        if let Ok(read) = read {
+            package.xml.insert(name, letters_of(&read));
+        }
+    }
+}
 
 /// The picture a shape of an older drawing shows.
 struct Drawn {
@@ -107,10 +136,18 @@ impl SlideCx<'_, '_> {
 
     /// The picture an older drawing beside the slide has for the object.
     fn picture_beside(&mut self, frame: Node, object: Node, boxed: [f64; 4], parts: &Parts, place: Place) -> bool {
-        let Some(drawing) = related(parts.rels, "vmlDrawing").map(|part| self.reader.drawing(&part)) else {
+        let Some(id) = object.attribute("spid") else { return false };
+        // (One slide has one of them; with more, always in the same order.)
+        let mut named: Vec<&String> =
+            parts.rels.values().filter(|(kind, _)| kind == "vmlDrawing").map(|(_, part)| part).collect();
+        named.sort_unstable();
+        named.dedup();
+        let Some(drawing) =
+            named.into_iter().map(|part| self.reader.drawing(part)).find(|drawing| drawing.0.contains_key(id))
+        else {
             return false;
         };
-        let Some(drawn) = object.attribute("spid").and_then(|id| drawing.0.get(id)) else { return false };
+        let Some(drawn) = drawing.0.get(id) else { return false };
         let rect = self.geometry.rect(place.apply(boxed));
         let Some(picture) = self.picture_object(&name_of(frame), rect, &drawn.path, WHOLE) else { return false };
         self.put(picture);

@@ -263,9 +263,6 @@ fn wanted(name: &str) -> bool {
         return false;
     }
     let ending = name.rsplit('.').next().unwrap_or("");
-    if ending == "vml" {
-        return rest.starts_with("drawings/");
-    }
     matches!(ending, "xml" | "rels" | "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "tif" | "tiff")
 }
 
@@ -337,13 +334,8 @@ fn open_package(bytes: &[u8], name: &str, stop: &dyn Fn() -> bool) -> Result<Pac
             return Err(ZipRefusal::Damaged);
         }
         let lower = entry.to_ascii_lowercase();
-        let drawing = lower.ends_with(".vml");
-        if drawing || lower.ends_with(".xml") || lower.ends_with(".rels") {
+        if lower.ends_with(".xml") || lower.ends_with(".rels") {
             if read.len() > LARGEST_PART {
-                // (An older drawing only names pictures: the deck comes in without it.)
-                if drawing {
-                    return Ok(());
-                }
                 too_big = true;
                 return Ok(());
             }
@@ -378,6 +370,7 @@ fn open_package(bytes: &[u8], name: &str, stop: &dyn Fn() -> bool) -> Result<Pac
             &[("name", name)],
         ));
     }
+    objects::add_drawings(&mut package, bytes, stop);
     Ok(package)
 }
 
