@@ -468,6 +468,82 @@ fn a_chart_whose_turned_names_have_no_room_at_its_side_is_not_drawn_wrong() {
     assert!(slide.objects.iter().filter(|o| o.name.starts_with("Chart, axis, Kind")).all(|o| o.rotation == -90.0));
 }
 
+/// Shadows that stay, words down a side, words that don't break and a fill from behind are known
+/// by their object's place, and a chart's objects come after those already on the slide.
+#[test]
+fn shapes_drawn_on_a_chart_in_a_mirrored_group_look_as_they_do_beside_one() {
+    const RED: &str = "<a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill>";
+    let cast = "<a:effectLst><a:outerShdw dist=\"25400\" dir=\"2700000\" rotWithShape=\"0\"><a:srgbClr val=\"000000\"/></a:outerShdw></a:effectLst>";
+    let place = xfrm(4_500_000, 2_500_000, 2_000_000, 1_000_000);
+    let look = |more: &str| format!("{place}<a:prstGeom prst=\"rect\"/>{more}");
+    let said = |words: &str| format!("<a:p><a:r><a:t>{words}</a:t></a:r></a:p>");
+    let long = "Everybody who gave something for the new hall this year, with thanks";
+    let shapes = [
+        text_shape("Turning", "", &look(&format!("{RED}{}", cast.replace(" rotWithShape=\"0\"", ""))), "<a:p/>"),
+        text_shape("Staying", "", &look(&format!("{RED}{cast}")), "<a:p/>"),
+        text_shape("Down", "", &look(&format!("{RED}{cast}")), &said("Down"))
+            .replace("<a:bodyPr/>", "<a:bodyPr vert=\"vert\"/>"),
+        text_shape("Long", "", &look(""), &said(long)).replace("<a:bodyPr/>", "<a:bodyPr wrap=\"none\"/>"),
+        text_shape("Behind", "", &look(""), "<a:p/>").replace("<p:sp>", "<p:sp useBgFill=\"1\">"),
+    ];
+    let whole = "x=\"0\" y=\"0\"/><a:ext cx=\"9144000\" cy=\"5143500\"/>";
+    let in_group = |inside: &str| {
+        let before = text_shape("Before", "", &format!("{}{RED}", xfrm(0, 0, 100_000, 100_000)), "<a:p/>");
+        format!(
+            "{before}<p:grpSp><p:nvGrpSpPr/><p:grpSpPr><a:xfrm flipH=\"1\"><a:off {whole}<a:chOff x=\"0\" y=\"0\"/>\
+             <a:chExt cx=\"9144000\" cy=\"5143500\"/></a:xfrm></p:grpSpPr>{inside}</p:grpSp>"
+        )
+    };
+    let behind = "<p:bg><p:bgPr><a:gradFill><a:gsLst><a:gs pos=\"0\"><a:srgbClr val=\"000000\"/></a:gs><a:gs pos=\"100000\"><a:srgbClr val=\"C80000\"/></a:gs></a:gsLst><a:lin ang=\"5400000\"/></a:gradFill><a:effectLst/></p:bgPr></p:bg>";
+    let of = |inside: &str, parts: Vec<(String, Vec<u8>)>| {
+        let shapes = slide("", behind, &in_group(inside));
+        let deck = frame(&[(String::new(), shapes, vec![("rId9", "chart", "../charts/chart1.xml")])], parts);
+        read(&deck, "Deck.pptx", 9, &mut numbered_saver(), &on).unwrap().slides.remove(0)
+    };
+    let chart = space("", &(bars("clustered", &series(0, "Us", &["a"], &["1"], "")) + CATEGORY_AXIS + VALUE_AXIS), "")
+        .replace("</c:chartSpace>", "<c:userShapes r:id=\"rId1\"/></c:chartSpace>");
+    let anchors: String = shapes
+        .iter()
+        .map(|shape| format!("<d:relSizeAnchor><d:from><d:x>0.5</d:x><d:y>0.5</d:y></d:from><d:to><d:x>0.75</d:x><d:y>0.75</d:y></d:to>{shape}</d:relSizeAnchor>"))
+        .collect();
+    let upon = format!(
+        "<c:userShapes xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" {NS} xmlns:d=\"d\">{anchors}</c:userShapes>"
+    );
+    let on_chart = of(
+        &graphic("rId9"),
+        vec![
+            part("ppt/charts/chart1.xml", &chart),
+            rels("ppt/charts/chart1.xml", &[("rId1", "chartUserShapes", "../drawings/drawing1.xml")]),
+            part("ppt/drawings/drawing1.xml", &upon),
+        ],
+    );
+    let beside = of(&shapes.concat(), Vec::new());
+    assert!(named(&on_chart, "Chart, Us, a").len() == 1);
+    let get = |slide: &Slide, name: &str| slide.objects.iter().rfind(|o| o.name == name).cloned().expect(name);
+    let all = |slide: &Slide| -> Vec<Object> {
+        let of_shape = |o: &&Object| ["Turning", "Staying", "Down", "Long", "Behind"].contains(&o.name.as_str());
+        slide.objects.iter().filter(of_shape).cloned().collect()
+    };
+    // (Words down a side in a box are two objects.)
+    let (all_on, all_by) = (all(&on_chart), all(&beside));
+    assert_eq!((all_on.len(), all_by.len()), (6, 6));
+    for (on, by) in all_on.into_iter().zip(all_by) {
+        let name = on.name.clone();
+        assert_eq!(name, by.name);
+        assert_eq!((on.rotation, on.flip_h, on.flip_v), (by.rotation, by.flip_h, by.flip_v), "{name}");
+        assert_eq!(on.shadow.map(|s| s.angle.round()), by.shadow.map(|s| s.angle.round()), "{name}");
+        assert_eq!((on.fill, on.gradient.map(|g| g.to)), (by.fill, by.gradient.map(|g| g.to)), "{name}");
+        let (on, by) = (on.frame.unwrap(), by.frame.unwrap());
+        assert!(close(on.x, by.x) && close(on.y, by.y) && close(on.w, by.w), "{name}: {on:?} {by:?}");
+    }
+    // And that is no accident: each of them needs what is known of it.
+    let angle = |name| get(&on_chart, name).shadow.unwrap().angle.round();
+    assert_ne!(angle("Turning"), angle("Staying"));
+    assert_eq!(get(&on_chart, "Down").rotation, 90.0);
+    assert!(get(&on_chart, "Long").frame.unwrap().w > 500.0);
+    assert!(get(&on_chart, "Behind").gradient.is_some());
+}
+
 // ---- files made to do harm ---------------------------------------------------------------
 
 #[test]
