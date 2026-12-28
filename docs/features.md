@@ -643,8 +643,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     has a look of its own, one with more than 600 numbers or 64 series, one
     with a trend line, error bars, high-low, drop or series lines, up and down bars or a data table,
     and one of whose numbers or names something is missing or can't be read, comes in as the picture
-    the file keeps for it if it keeps one (often beside the object), otherwise it is left out, and
-    so is an embedded object. Only a shape drawn on top of a chart that the import doesn't know is
+    the file keeps for it if it keeps one (often beside the object), otherwise it is left out. An
+    embedded object comes in as the picture the file keeps of it, which is what the presentation shows
+    too, and is left out, with the slide named, if that picture can't be read. Only a shape drawn on top of a chart that the import doesn't know is
     missing from one that is drawn, and the slide is named for it. It is named too when something
     lies on the plot of a chart whose file leaves the plot's place to the program: what it points at
     may be a little beside it here. A slide is named as well, to be compared with the original, when its
@@ -665,7 +666,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     its picture, or as plain letters in a row), and one where things are found to take each
     other's place by animation, as here they show all at once. A picture repeated over the slide
     or a box is drawn repeated, as one picture: "“Sermon” came in as 24 slides. Check slides 3 and 7: a chart came in as its picture;
-    an embedded object came in as its picture." Each slide named wears an amber **Check**
+    an embedded object couldn't come in." Each slide named wears an amber **Check**
     tag in its strip, with its reason as the hover; its menu has **Mark as Checked**, which takes
     the tag off (Undo puts it back; `sp slide checked SONG N` does the same). The reason is kept
     in the slide's saved data, so the tag survives a restart until the slide is marked. The
