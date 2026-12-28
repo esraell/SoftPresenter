@@ -1080,9 +1080,10 @@ impl Level {
                 }
                 "buBlip" => {
                     (self.bullet, self.sign) = (Some(Bullet::Dots), None);
+                    // (One that names none is one that can't be read.)
                     let id = child(element, "blip").and_then(|blip| r_attr(blip, "embed"));
-                    self.sign_blip =
-                        id.filter(|id| id.len() <= LONGEST_ID).map(|id| (id.to_owned(), part_id(node.document())));
+                    let id = id.filter(|id| id.len() <= LONGEST_ID).unwrap_or_default();
+                    self.sign_blip = Some((id.to_owned(), part_id(node.document())));
                 }
                 "buFont" => {
                     let named = element.attribute("typeface").filter(|name| name.len() <= LONGEST_FONT);
@@ -3304,6 +3305,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         let mut laid: Vec<Laid> = Vec::new();
         let mut line_of: Vec<usize> = Vec::new();
         let mut equations = false;
+        let mut signs_lost = false;
         for paragraph in children(body, "p") {
             let properties = child(paragraph, "pPr");
             let at = properties.and_then(|p| num(p, "lvl")).unwrap_or(0.0).clamp(0.0, 8.0) as usize;
@@ -3403,6 +3405,8 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             // (Past so many, lines have no looks of their own.)
             if laid.len() < MOST_PARAGRAPHS {
                 level.sign_picture = self.sign_picture(&level, parts);
+                let has_one = level.sign_blip.is_some() && level.bullet == Some(Bullet::Dots);
+                signs_lost |= worded && has_one && level.sign_picture.is_none();
                 level.unlinked = runs.iter().find(|(from, ..)| *from >= start).and_then(|(.., run)| run.unlinked);
                 laid.push(Laid { level, depth: at, size, least, ahead, worded, begins_empty });
             }
@@ -3462,7 +3466,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         let align = first.align.unwrap_or(Align::Left);
         let (list, paragraph_spacing, mut paragraphs) =
             looks_of_lines(&laid, &line_of, (align, line_height, size), scale, g);
-        self.count_sign_pictures(&mut paragraphs);
+        signs_lost |= !self.count_sign_pictures(&mut paragraphs);
         let all_caps = runs.iter().all(|(_, _, run)| run.caps.flatten() == Some(sp_model::Capitals::All));
         let style = TextStyle {
             font_family: font,
@@ -3537,6 +3541,9 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         let spans = sp_model::TextSpan::normalize(spans, words.chars().count());
         let mut object = base_object("Text", frame);
         object.kind = ObjectKind::Text { text: words, style, spans, paragraphs };
+        if signs_lost {
+            self.flag(t("notices.pptx.picture_unread", "a picture couldn't be read"));
+        }
         if equations {
             self.flag(t("notices.pptx.equation_plain", "an equation came in as plain letters"));
         }

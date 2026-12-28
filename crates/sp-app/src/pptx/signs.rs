@@ -1,5 +1,5 @@
 //! Small pictures that stand before lines in place of a dot (`buBlip`). They come in with the line's own
-//! look ([`sp_model::MarkPicture`]). One that can't be read leaves the line its dot.
+//! look ([`sp_model::MarkPicture`]). One that can't be read leaves the line its dot, and the slide is named.
 
 use sp_model::MarkPicture;
 use sp_model::mark_picture::{MOST_LETTERS_TOGETHER, MOST_SIDE};
@@ -35,7 +35,7 @@ impl Reader<'_> {
             } else {
                 whole.to_rgba8()
             };
-            MarkPicture::new(small.width(), small.height(), small.into_raw())
+            MarkPicture::new(small.width(), small.height(), &small)
         })
     }
 }
@@ -57,18 +57,20 @@ impl SlideCx<'_, '_> {
         self.reader.sign(path)
     }
 
-    /// Counts the pictures before a box's lines. Where a slide would have too many, the box has dots.
-    pub(super) fn count_sign_pictures(&self, paragraphs: &mut [ParagraphStyle]) {
+    /// Counts the pictures before a box's lines. Where a slide would have too many, the box has dots, and
+    /// this is false.
+    pub(super) fn count_sign_pictures(&self, paragraphs: &mut [ParagraphStyle]) -> bool {
         let pictures = paragraphs.iter().filter_map(|own| own.marker_picture.as_ref());
         let letters: usize = pictures.map(|picture| picture.saved().len()).sum();
         let on_slide = self.sign_letters.get() + letters;
         if letters == 0 {
-            return;
+            return true;
         }
         if on_slide <= MOST_LETTERS_TOGETHER && self.reader.counts.add(|now| &mut now.text, letters) {
             self.sign_letters.set(on_slide);
-        } else {
-            paragraphs.iter_mut().for_each(|own| own.marker_picture = None);
+            return true;
         }
+        paragraphs.iter_mut().for_each(|own| own.marker_picture = None);
+        false
     }
 }
