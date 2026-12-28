@@ -865,6 +865,9 @@ fn a_date_axis_has_its_numbers_in_the_order_of_the_dates_and_as_far_apart() {
     assert!(!has(&slide, "1/2/2025") && !has(&slide, "1/9/2025"));
     let markers = |slide: &Slide| named(slide, "Chart, Us, ").len();
     assert_eq!(markers(&slide), 2, "the third is past the end");
+    for end in ["\"4e13\"", "\"3000000\""] {
+        left_out(&space("", &line.replace("\"45664\"", end), ""));
+    }
     // What is no date has no place.
     for days in [["-5", "45658"], ["", "45658"], ["soon", "45658"]] {
         left_out(&space("", &line_plot(&dated(&days, &["1", "2"])).replace(CATEGORY_AXIS, &axis("")), ""));
@@ -1201,6 +1204,10 @@ fn an_axis_starts_where_the_file_says_even_above_all_the_numbers() {
     assert!(named(&slide, "Chart, Us, ").is_empty(), "both are under it");
     // Where it would end isn't said.
     left_out(&space("", &(bars("clustered", &one) + CATEGORY_AXIS + &axis("<c:min val=\"100\"/>")), ""));
+    // Nor are ends and powers that can't be read passed over.
+    for end in ["<c:max val=\"40000000000000\"/>", "<c:min val=\"low\"/>", "<c:logBase val=\"1e13\"/>"] {
+        left_out(&space("", &(bars("clustered", &one) + CATEGORY_AXIS + &axis(end)), ""));
+    }
     // Nothing has no place among powers of ten.
     let none = series(0, "Us", &["a", "b"], &["0", "90"], "");
     left_out(&space("", &(bars("clustered", &none) + CATEGORY_AXIS + &axis("<c:logBase val=\"10\"/>")), ""));
@@ -1345,20 +1352,19 @@ fn thousands_of_series_or_of_things_beside_them_are_not_drawn() {
 
 #[test]
 fn an_axis_asked_for_a_billion_steps_has_a_few() {
-    for asked in [
-        "<c:majorUnit val=\"0.000000001\"/>",
-        "<c:majorUnit val=\"-1\"/>",
-        "<c:majorUnit val=\"NaN\"/>",
-        "<c:scaling><c:min val=\"1e90\"/><c:max val=\"-1e90\"/></c:scaling>",
-        "<c:scaling><c:logBase val=\"2\"/><c:max val=\"1e90\"/></c:scaling>",
-    ] {
+    for asked in ["<c:majorUnit val=\"0.000000001\"/>", "<c:majorUnit val=\"-1\"/>", "<c:majorUnit val=\"NaN\"/>"] {
         let axis = VALUE_AXIS.replace("<c:crossAx", &format!("{asked}<c:crossAx"));
         let one = series(0, "Us", &["a", "b"], &["1", "50"], "");
         let (slide, _) = drawn(&space("", &(bars("clustered", &one) + CATEGORY_AXIS + &axis), ""));
         assert!((8..60).contains(&slide.objects.len()), "{asked}: {}", slide.objects.len());
     }
     // An axis that can't be made as asked is none.
-    for asked in ["<c:min val=\"40\"/><c:max val=\"20\"/>", "<c:logBase val=\"1.0000001\"/>"] {
+    for asked in [
+        "<c:min val=\"40\"/><c:max val=\"20\"/>",
+        "<c:logBase val=\"1.0000001\"/>",
+        "<c:min val=\"1e90\"/><c:max val=\"-1e90\"/>",
+        "<c:logBase val=\"2\"/><c:max val=\"1e90\"/>",
+    ] {
         let axis = VALUE_AXIS.replace("<c:crossAx", &format!("<c:scaling>{asked}</c:scaling><c:crossAx"));
         let one = series(0, "Us", &["a", "b"], &["1", "50"], "");
         left_out(&space("", &(bars("clustered", &one) + CATEGORY_AXIS + &axis), ""));

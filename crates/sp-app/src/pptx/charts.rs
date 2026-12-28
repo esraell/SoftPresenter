@@ -85,6 +85,11 @@ fn number(node: Node, name: &str) -> Option<f64> {
     child(node, name).and_then(|found| num(found, "val")).filter(|v| v.is_finite() && v.abs() < 1e100)
 }
 
+/// Whether a scale has this set to something that can't be read as a number.
+fn unread_end(scaling: Option<Node>, name: &str) -> bool {
+    scaling.is_some_and(|scaling| child(scaling, name).is_some() && number(scaling, name).is_none())
+}
+
 /// A place in a list, or nothing when it is no number.
 fn place_of(node: Node) -> Option<usize> {
     node.attribute("idx")?.trim().parse().ok()
@@ -1942,6 +1947,9 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
                 }
             }
             let scaling = node.and_then(|node| child(node, "scaling"));
+            if ["min", "max", "logBase"].iter().any(|name| unread_end(scaling, name)) {
+                return None;
+            }
             let asked = Asked {
                 min: scaling.and_then(|s| number(s, "min")),
                 max: scaling.and_then(|s| number(s, "max")),
@@ -2052,6 +2060,10 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         });
         let places = days.iter().map(|day| calendar.place(*day as f64, unit)).collect::<Option<Vec<_>>>()?;
         let end = |name| child(node, "scaling").and_then(|s| number(s, name)).and_then(|v| calendar.place(v, unit));
+        let asked = |name| child(node, "scaling").is_some_and(|scaling| child(scaling, name).is_some());
+        if ["min", "max"].iter().any(|name| asked(name) && end(name).is_none()) {
+            return None;
+        }
         let first = end("min").or(places.iter().copied().min())?;
         let last = end("max").or(places.iter().copied().max())?;
         if last < first {
