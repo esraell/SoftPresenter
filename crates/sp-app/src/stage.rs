@@ -981,6 +981,21 @@ pub fn value_changes(
     })
 }
 
+/// What the stage shows as the words now and the next ones, with so many of the live slide's clicks done
+/// (`step`): the words on the screens, and what the next press brings. That is this slide one click on, and
+/// after its last the slide after it (`next`) as it starts, or with the first words it gets if it starts
+/// without any.
+pub fn at_step(now: Option<&Slide>, next: Option<&Slide>, step: usize) -> (Option<Slide>, Option<Slide>) {
+    let one_on = now.filter(|now| step < now.clicks().len()).map(|now| now.words_after(step + 1));
+    let next = one_on.or_else(|| {
+        let next = next?;
+        let has_words = |slide: &Slide| slide.texts().iter().any(|(_, text)| !text.trim().is_empty());
+        let mut steps = (0..=next.clicks().len()).map(|step| next.words_after(step));
+        Some(steps.find(has_words).unwrap_or_else(|| next.clone()))
+    });
+    (now.map(|now| now.words_after(step)), next)
+}
+
 /// The stage screen's picture as a slide: the layout's objects, back first, each item showing
 /// what it shows now (the time, the words on screen now, the next slide's words, a timer, the
 /// slide's notes, the song's title and group, the stage message); an item with nothing to show
@@ -1070,6 +1085,43 @@ mod tests {
             Some(TextLink::NextSlide { songs, bible }) => Some((songs, bible)),
             _ => None,
         }
+    }
+
+    /// Never what is still to come, so the speaker doesn't take it for what the room sees.
+    #[test]
+    fn the_stage_goes_along_with_the_clicks() {
+        use sp_model::{BuildEffect, Moment, MomentPart, Role};
+        let comes = |click, line| Moment {
+            click,
+            leaves: false,
+            part: MomentPart::Paragraphs(line, line),
+            effect: BuildEffect::Dissolve,
+            direction: sp_model::Direction::default(),
+            seconds: 0.5,
+            after: 0.0,
+        };
+        let slide = |words: &str, moments: Vec<Moment>| {
+            let mut object = Object::text(Role::primary(), words);
+            object.moments = moments;
+            Slide::new(vec![object])
+        };
+        let first = slide("One\nTwo", vec![comes(1, 0), comes(2, 1)]);
+        let second = slide("Three\nFour", vec![comes(1, 0), comes(2, 1)]);
+        let plain = slide("Five\nSix", Vec::new());
+        let said = |now: &Slide, next: Option<&Slide>, step| {
+            let words = |slide: Option<Slide>| slide.map(|slide| slide.texts()[0].1.clone());
+            let (now, next) = at_step(Some(now), next, step);
+            (words(now).unwrap_or_default(), words(next))
+        };
+        let is = |now: &str, next: &str| (now.to_owned(), Some(next.to_owned()));
+        assert_eq!(said(&first, Some(&second), 0), is("", "One"));
+        assert_eq!(said(&first, Some(&second), 1), is("One", "One\nTwo"));
+        assert_eq!(said(&first, Some(&second), 2), is("One\nTwo", "Three"), "the first words it gets");
+        assert_eq!(said(&first, None, 1), is("One", "One\nTwo"), "the last slide too");
+        assert_eq!(said(&first, None, 2), ("One\nTwo".to_owned(), None));
+        assert_eq!(said(&plain, Some(&plain), 0), is("Five\nSix", "Five\nSix"));
+        let at_once = Slide { all_at_once: true, ..first.clone() };
+        assert_eq!(said(&at_once, Some(&plain), 0), is("One\nTwo", "Five\nSix"));
     }
 
     /// A stage layout's VoxLive live display never gives its paid address; a free page does.

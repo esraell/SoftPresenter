@@ -2557,6 +2557,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   words of its own, shapes, pictures, videos, web pages and screen pictures, all from the Add
   toolbar over the layout (what it shows live under Linked Text, the same list as every editor's
   with the current slide and the next label beside the next slide; the screens under Screen).
+  With a slide that comes click by click, Current Slide shows the words that are on the screens
+  and Next Slide what the next click brings: this slide one click on, and after its last click
+  the slide after it.
   Linked Text adds in the middle of the stage, 800 by 200: an item with its own look, the one it
   has in the first built-in layout that shows it (the clock 64 points and on the right, a timer
   green, the next slide's words yellow); a box linked to the date, the slide's label or the
