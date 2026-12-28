@@ -4270,6 +4270,67 @@ fn build_says(build: Option<sp_model::Build>, coming_in: bool) -> String {
     format!("{}.", parts.join(", "))
 }
 
+/// Click numbers as they are read: "3", "1\u{2013}5", "1, 3, 5\u{2013}7".
+fn click_numbers(clicks: &[u16]) -> String {
+    let mut runs: Vec<(u16, u16)> = Vec::new();
+    for click in clicks {
+        match runs.last_mut() {
+            Some((_, last)) if *click == *last => {}
+            Some((_, last)) if *click == *last + 1 => *last = *click,
+            _ => runs.push((*click, *click)),
+        }
+    }
+    let said = |(first, last): &(u16, u16)| match last - first {
+        0 => first.to_string(),
+        1 => format!("{first}, {last}"),
+        _ => format!("{first}\u{2013}{last}"),
+    };
+    runs.iter().map(said).collect::<Vec<_>>().join(", ")
+}
+
+/// When the file a slide came from has an object come, or leave (`moments`: that side of it, in
+/// order), and that an effect chosen here takes the place of that.
+fn file_says(moments: &[sp_model::Moment], coming_in: bool) -> String {
+    let clicks: Vec<u16> = moments.iter().map(|moment| moment.click).filter(|click| *click > 0).collect();
+    let n = click_numbers(&clicks);
+    let by_paragraph = moments.iter().any(|moment| matches!(moment.part, sp_model::MomentPart::Paragraphs(..)));
+    let when = match (coming_in, clicks.len()) {
+        (_, 0) => format!("{}.", t("inspector.build.says.slide", "With the slide")),
+        (true, 1) => tf("inspector.build.file.comes", "Comes at click {n}.", &[("n", &n)]),
+        (true, _) if by_paragraph => {
+            tf("inspector.build.file.comes_text", "Comes at clicks {n}, a paragraph at a time.", &[("n", &n)])
+        }
+        (true, _) => tf("inspector.build.file.comes_more", "Comes at clicks {n}.", &[("n", &n)]),
+        (false, 1) => tf("inspector.build.file.leaves", "Leaves at click {n}.", &[("n", &n)]),
+        (false, _) => tf("inspector.build.file.leaves_more", "Leaves at clicks {n}.", &[("n", &n)]),
+    };
+    format!("{when} {}", t("inspector.build.file.replaces", "Choosing an effect here replaces this."))
+}
+
+/// What a click does to an object, for the list of the clicks.
+fn click_says(object: &sp_model::Object, moment: &sp_model::Moment) -> String {
+    use sp_model::MomentPart;
+    let name =
+        object.as_text().map_or_else(|| object.name.clone(), |text| text.lines().next().unwrap_or("").to_owned());
+    let what = match moment.part {
+        MomentPart::Nothing => return t("inspector.build.step.nothing", "Nothing to show").to_owned(),
+        MomentPart::Whole => name,
+        MomentPart::Ground => tf("inspector.build.step.fill", "{name}, fill", &[("name", &name)]),
+        MomentPart::Paragraphs(first, last) => {
+            let n = click_numbers(&(first..=last).map(|at| at.saturating_add(1)).collect::<Vec<_>>());
+            tf("inspector.build.step.paragraph", "{name}, paragraph {n}", &[("name", &name), ("n", &n)])
+        }
+    };
+    let what =
+        if moment.leaves { tf("inspector.build.step.leaves", "{name} leaves", &[("name", &what)]) } else { what };
+    // (What is there, or gone, at once has no effect to name.)
+    if moment.seconds <= 0.0 && object.goes_by_its_file() {
+        return what;
+    }
+    let effect = effect_name(moment.effect, !moment.leaves);
+    tf("inspector.build.step", "{name}: {effect}", &[("name", &what), ("effect", effect)])
+}
+
 /// The Animation tab: two rows that are always the same, Comes on and Goes off, each an effect
 /// and the dots that open the rest of it in a panel over the rows ([`Panel`]), with a line
 /// under it saying what will happen; then the order clicks set the slide's builds going in.
@@ -4278,23 +4339,32 @@ fn build_tab(ui: &mut egui::Ui, state: &mut HomeState) {
     use sp_model::{Build, BuildEffect, Direction};
     let panel = &mut state.inspector.panel;
     let Some(draft) = state.editing.as_mut() else { return };
-    let order: Vec<String> = draft
-        .slide
-        .clicks()
-        .into_iter()
-        .flatten()
-        .filter_map(|(at, moment)| {
-            let object = draft.slide.objects.get(at)?;
-            let name = object
-                .as_text()
-                .map_or_else(|| object.name.clone(), |text| text.lines().next().unwrap_or("").to_owned());
-            Some(tf(
-                "inspector.build.step",
-                "{name}: {effect}",
-                &[("name", &name), ("effect", effect_name(moment.effect, !moment.leaves))],
-            ))
+    let selected = draft.selected;
+    let clicks = draft.slide.clicks();
+    let objects = &draft.slide.objects;
+    let of_this = |at: &usize| objects.get(*at).is_some_and(|object| Some(object.id) == selected);
+    // Each click's number, given once, with what it does and to what.
+    let order: Vec<(Option<usize>, String, Color32)> = clicks
+        .iter()
+        .enumerate()
+        .flat_map(|(click, did)| did.iter().enumerate().map(move |(row, did)| ((row == 0).then_some(click + 1), did)))
+        .filter_map(|(number, (at, moment))| {
+            let ink = match moment.part {
+                sp_model::MomentPart::Nothing => crate::studio::TEXT_FAINT,
+                _ if of_this(at) => crate::studio::TEXT,
+                _ => crate::studio::TEXT_DIM,
+            };
+            Some((number, click_says(objects.get(*at)?, moment), ink))
         })
         .collect();
+    // When the file has the selected object come and leave: with the slide, or at which clicks.
+    let shows = |moment: &&sp_model::Moment| moment.part != sp_model::MomentPart::Nothing;
+    let from_file: [Option<Vec<sp_model::Moment>>; 2] = [false, true].map(|leaves| {
+        let object = objects.iter().find(|object| Some(object.id) == selected && object.goes_by_its_file())?;
+        object.moments.iter().filter(shows).find(|moment| moment.leaves == leaves)?;
+        let own = clicks.iter().flatten().filter(|(at, _)| of_this(at)).map(|(_, moment)| moment);
+        Some(own.filter(shows).filter(|moment| moment.leaves == leaves).copied().collect())
+    });
     let Some(object) = draft.selected_object_mut() else {
         return nothing_selected(ui);
     };
@@ -4303,18 +4373,32 @@ fn build_tab(ui: &mut egui::Ui, state: &mut HomeState) {
     let column = caption_column(ui, &captions);
     let room = control_room(column);
     for coming_in in [true, false] {
-        let slot = if coming_in { &mut object.build_in } else { &mut object.build_out };
+        let file = from_file[usize::from(!coming_in)].as_deref();
         let which = if coming_in { Panel::BuildIn } else { Panel::BuildOut };
         let caption = captions[usize::from(!coming_in)];
-        let mut effect = slot.map(|build| build.effect);
+        // As the file has it, or one of ours, or none.
+        #[derive(Clone, Copy, PartialEq)]
+        enum Chosen {
+            File,
+            Own(Option<BuildEffect>),
+        }
+        let build = if coming_in { object.build_in } else { object.build_out };
+        let own = build.filter(|_| !object.goes_by_its_file());
+        let was = if file.is_some() { Chosen::File } else { Chosen::Own(own.map(|build| build.effect)) };
+        let mut chosen = was;
         let drawn = row(ui, column, caption, |ui| {
-            let mut options: Vec<(Option<BuildEffect>, &str)> = vec![(None, t("inspector.build.none", "None"))];
-            options.extend(BuildEffect::ALL.iter().map(|effect| (Some(*effect), effect_name(*effect, coming_in))));
+            let mut options: Vec<(Chosen, &str)> = Vec::new();
+            if file.is_some() {
+                options.push((Chosen::File, crate::studio::as_in_the_file()));
+            }
+            options.push((Chosen::Own(None), t("inspector.build.none", "None")));
+            let ours = |effect: &BuildEffect| (Chosen::Own(Some(*effect)), effect_name(*effect, coming_in));
+            options.extend(BuildEffect::ALL.iter().map(ours));
             let salt = if coming_in { "build in" } else { "build out" };
             let what = t("quickhelp.inspector.build_effect", "How the box comes onto the slide, or leaves it.");
-            choice(ui, (salt, what), room - KEY - BETWEEN, &mut effect, &options);
+            choice(ui, (salt, what), room - KEY - BETWEEN, &mut chosen, &options);
             // The rest of it is behind the dots, which have nothing to open without an effect.
-            ui.add_enabled_ui(slot.is_some(), |ui| {
+            ui.add_enabled_ui(own.is_some(), |ui| {
                 let hint = if coming_in {
                     t("inspector.build.more.in", "Comes on: where from, when, how long")
                 } else {
@@ -4326,19 +4410,30 @@ fn build_tab(ui: &mut egui::Ui, state: &mut HomeState) {
         });
         // An effect chosen: a build with its usual settings, or the one there with the new
         // effect. A build out always waits for a click; a build in keeps when it starts.
-        if effect != slot.map(|build| build.effect) {
+        // Either takes the place of all the file has for this object.
+        if chosen != was {
+            object.take_from_its_file();
+        }
+        let slot = if coming_in { &mut object.build_in } else { &mut object.build_out };
+        if let Chosen::Own(effect) = chosen
+            && chosen != was
+        {
             *slot = effect.map(|effect| {
                 let was = slot.unwrap_or(Build::of(effect));
                 Build { effect, on_click: !coming_in || (slot.is_some() && was.on_click), ..was }
             });
         }
-        if slot.is_none() && *panel == Some(which) {
+        let own = slot.filter(|_| chosen != Chosen::File);
+        if own.is_none() && *panel == Some(which) {
             *panel = None;
         }
         // What will happen, in a place two lines high whatever it says.
         let (place, _) = ui.allocate_exact_size(vec2(ui.available_width(), SAYS_TALL), Sense::hover());
         let mut job = egui::text::LayoutJob::simple(
-            build_says(*slot, coming_in),
+            match file.filter(|_| chosen == Chosen::File) {
+                Some(moments) => file_says(moments, coming_in),
+                None => build_says(own, coming_in),
+            },
             FontId::proportional(12.0),
             crate::studio::TEXT_FAINT,
             place.width(),
@@ -4348,7 +4443,7 @@ fn build_tab(ui: &mut egui::Ui, state: &mut HomeState) {
         ui.painter().galley(place.min, says, crate::studio::TEXT_FAINT);
 
         panel_over(ui, panel, (which, false), drawn, caption, |ui| {
-            let Some(mut build) = *slot else { return };
+            let Some(mut build) = own else { return };
             let before = build;
             let captions = [
                 if coming_in { t("inspector.build.from", "From") } else { t("inspector.build.to", "To") },
@@ -4434,8 +4529,18 @@ fn build_tab(ui: &mut egui::Ui, state: &mut HomeState) {
         let none = t("inspector.build.order.none", "No builds wait for a click. Next goes straight to the next slide.");
         line_of_words(ui, none, crate::studio::TEXT_FAINT);
     }
-    for (index, step) in order.iter().enumerate() {
-        ui.label(egui::RichText::new(format!("{}.  {step}", index + 1)).size(12.0).color(INK));
+    for (number, step, ink) in order {
+        let font = FontId::proportional(12.0);
+        // As wide for every number, so what shares a click stands under it.
+        let wide = ui.painter().layout_no_wrap("00.  ".to_owned(), font.clone(), ink).size().x;
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let (cell, _) = ui.allocate_exact_size(vec2(wide, 16.0), Sense::hover());
+            if let Some(number) = number {
+                ui.painter().text(cell.min, Align2::LEFT_TOP, format!("{number}."), font.clone(), ink);
+            }
+            ui.add(egui::Label::new(egui::RichText::new(step).font(font).color(ink)).wrap());
+        });
     }
 }
 
@@ -5201,6 +5306,63 @@ mod tests {
         assert_eq!(fields, ["by_paragraph", "delay", "direction", "effect", "on_click", "seconds"]);
         let read: Build = serde_json::from_value(written).expect("read");
         assert_eq!(read, build);
+    }
+
+    #[test]
+    fn a_box_timed_by_its_file_says_so_and_an_effect_chosen_takes_its_place() {
+        use sp_model::{BuildEffect, Moment, MomentPart};
+        let theme = Theme::builtin();
+        let moment = |click, part, leaves| Moment {
+            click,
+            leaves,
+            part,
+            effect: BuildEffect::Dissolve,
+            direction: sp_model::Direction::default(),
+            seconds: 0.5,
+            after: 0.0,
+        };
+        assert_eq!(click_numbers(&[3]), "3");
+        assert_eq!(click_numbers(&[1, 2, 3, 3, 5, 6, 9]), "1\u{2013}3, 5, 6, 9");
+        let timed = |moments: Vec<Moment>| {
+            let mut state = with_builds(false);
+            if let Some(object) = state.editing.as_mut().and_then(|draft| draft.selected_object_mut()) {
+                object.moments = moments;
+            }
+            state
+        };
+        let all = vec![
+            moment(1, MomentPart::Paragraphs(0, 0), false),
+            moment(2, MomentPart::Nothing, false),
+            moment(13, MomentPart::Paragraphs(1, 1), false),
+            moment(14, MomentPart::Whole, true),
+        ];
+        // In every language both lines are said whole, in their two lines.
+        for language in crate::i18n::Language::ALL {
+            crate::i18n::with_language(language, || {
+                let mut state = timed(all.clone());
+                let before = state.editing.as_ref().and_then(|draft| draft.selected_object().cloned());
+                let words = words_drawn(&mut state, &theme);
+                let shown = |said: &str| words.iter().filter(|word| *word == said).count();
+                assert_eq!(shown(crate::studio::as_in_the_file()), 2, "{language:?}: {words:?}");
+                assert!(!words.iter().any(|word| word.ends_with('\u{2026}')), "{language:?}: {words:?}");
+                assert_eq!(state.editing.as_ref().and_then(|draft| draft.selected_object().cloned()), before);
+            });
+        }
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let words = words_drawn(&mut timed(all.clone()), &theme).join("\n");
+            for said in ["Comes at clicks 1, 3, a paragraph at a time.", "Leaves at click 4.", "Nothing to show"] {
+                assert!(words.replace('\n', " ").contains(said), "{said:?} in {words}");
+            }
+            // An effect chosen for how it comes: its file's times go, how it leaves stays as a build.
+            let (ctx, mut time) = (crate::studio::tests::styled(), 0.0);
+            let mut state = timed(vec![moment(1, MomentPart::Whole, false)]);
+            click_in(&ctx, &mut time, &mut state, &theme, "As in the File");
+            click_in(&ctx, &mut time, &mut state, &theme, "Zoom");
+            let object = state.editing.as_ref().and_then(|draft| draft.selected_object().cloned()).expect("a box");
+            assert!(object.moments.is_empty() && object.build_out.is_none());
+            let came = object.build_in.expect("a build");
+            assert_eq!((came.effect, came.on_click, came.seconds), (BuildEffect::Zoom, true, 0.5));
+        });
     }
 
     /// One frame of the inspector for `state` in `ctx` with `events`, and where it drew `words`
