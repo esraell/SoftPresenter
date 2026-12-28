@@ -129,6 +129,9 @@ pub struct FrameWire {
     pub usual: Transition,
     pub about: About,
     pub build_step: usize,
+    /// (New in 1.2.0: a computer before it doesn't say.)
+    #[serde(default)]
+    pub build_finished: bool,
     pub words_hidden: bool,
     pub end_mark: Option<f32>,
     pub voxlive: bool,
@@ -500,6 +503,7 @@ impl FrameWire {
             usual: frame.usual,
             about: frame.about.clone(),
             build_step: frame.build_step,
+            build_finished: frame.build_finished,
             words_hidden: frame.words_hidden,
             end_mark: frame.end_mark,
             voxlive: frame.voxlive,
@@ -532,6 +536,7 @@ impl FrameWire {
             usual: self.usual,
             about: self.about.clone(),
             build_step: self.build_step,
+            build_finished: self.build_finished,
             words_hidden: self.words_hidden,
             end_mark: self.end_mark,
             voxlive: self.voxlive,
@@ -636,6 +641,7 @@ pub(crate) mod tests {
             usual: Transition::of(TransitionKind::Push),
             about: About { title: Some("Evening Song".to_owned()), group: Some("Verse 2".to_owned()) },
             build_step: 2,
+            build_finished: true,
             words_hidden: true,
             end_mark: Some(1000.0),
             voxlive: true,
@@ -721,7 +727,7 @@ pub(crate) mod tests {
         assert_eq!(rebuilt.media_transition, frame.media_transition);
         assert_eq!(rebuilt.usual, frame.usual);
         assert_eq!(rebuilt.about, frame.about);
-        assert_eq!(rebuilt.build_step, frame.build_step);
+        assert_eq!((rebuilt.build_step, rebuilt.build_finished), (frame.build_step, frame.build_finished));
         assert_eq!(rebuilt.words_hidden, frame.words_hidden);
         assert_eq!(rebuilt.end_mark, frame.end_mark);
         assert_eq!(rebuilt.voxlive, frame.voxlive);

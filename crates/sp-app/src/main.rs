@@ -6535,6 +6535,10 @@ impl App {
             }
             self.advanced = cancelled;
         }
+        // What Next does is another thing once nothing waits: the window says so then.
+        if let (Some(until), Some(running)) = (self.show.waits_until(), self.running.as_mut()) {
+            repaints::wake_at(&mut running.next_repaint, until, repaints::Timer::Advance);
+        }
         let Some(due) = self.advance_due() else { return };
         if Instant::now() >= due {
             self.advanced = true;
@@ -6555,7 +6559,9 @@ impl App {
             return None;
         }
         let (_, since) = self.live_since?;
-        Some(since + self.show.live_slide()?.1.goes_on_after()?)
+        let due = since + self.show.live_slide()?.1.goes_on_after()?;
+        // (Not before all of it is there, which Next would only bring sooner.)
+        Some(self.show.waits_until().map_or(due, |until| due.max(until)))
     }
 
     /// Where the show is, for a slide that goes on to the next by itself: any step counts (a new
@@ -11100,6 +11106,7 @@ impl App {
         };
         redraw_video_sound(running);
         running.end_mark_sent = end_mark;
+        self.show.comes_on_over(slide_transition(&self.show, running.home_state.transition).duration());
         let slide = frame_slide(&self.show).map(|slide| left_out(&running.home_state, &slide).map_or(slide, Arc::new));
         // The slide Next would show, in the song's play order, for the stage screens.
         let next = self.show.upcoming_slide().cloned().map(Arc::new);
@@ -11158,6 +11165,7 @@ impl App {
                 next,
                 about,
                 build_step: self.show.build_step(),
+                build_finished: self.show.build_finished(),
                 words_hidden: self.show.words_hidden(),
                 end_mark,
                 voxlive,

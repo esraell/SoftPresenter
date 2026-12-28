@@ -4,6 +4,7 @@
 //! come out. Nothing here knows about windows or drawing.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use sp_model::{MediaItem, Presentation, Slide, Uuid};
 
@@ -92,6 +93,11 @@ pub struct Show {
     step: Option<usize>,
     /// How many of the live slide's click builds have been set going.
     build_step: usize,
+    /// When the last of them was, or the slide went on; and how long the slide then takes to be fully on.
+    clicked: Instant,
+    comes_on: f32,
+    /// See [`Show::build_finished`].
+    finished: bool,
     /// The live slide is up without its words; see [`Show::words_hidden`].
     words_hidden: bool,
     /// The id of the slide the last clear took off, until a slide goes up. The cursor keeps its
@@ -130,6 +136,9 @@ impl Show {
             cursor: None,
             step: None,
             build_step: 0,
+            clicked: Instant::now(),
+            comes_on: 0.0,
+            finished: false,
             words_hidden: false,
             taken_off: None,
             before_deleted: None,
@@ -197,9 +206,40 @@ impl Show {
         self.live_slide().map_or(0, |(_, slide)| slide.click_steps().len())
     }
 
-    /// True when Next would set another of the live slide's builds going, not change slides.
+    /// True when Next would set another of the live slide's builds going (or show what is still to
+    /// come of the last), not change slides.
     pub fn builds_left(&self) -> bool {
-        self.live.is_some() && self.build_step < self.build_steps()
+        self.live.is_some() && (self.build_step < self.build_steps() || self.still_waits())
+    }
+
+    /// Whether what the live slide's clicks so far set going is all there, with nothing to wait for or
+    /// to move: it was gone back to or shown again, or Next came while something still waited.
+    pub fn build_finished(&self) -> bool {
+        self.finished
+    }
+
+    /// Until when something of the live slide's last click, or that comes with the slide by itself,
+    /// waits for its time; `None` when nothing does.
+    pub fn waits_until(&self) -> Option<Instant> {
+        let (_, slide) = self.live_slide().filter(|_| !self.finished)?;
+        let waits = slide.waits(self.build_step);
+        let comes_on = if self.build_step == 0 { self.comes_on } else { 0.0 };
+        let until = std::time::Duration::try_from_secs_f32(waits + comes_on).ok()?;
+        self.clicked.checked_add(until).filter(|until| waits > 0.0 && *until > Instant::now())
+    }
+
+    fn still_waits(&self) -> bool {
+        self.waits_until().is_some()
+    }
+
+    /// How long the slide on screen takes to be fully on: what comes by itself starts only then.
+    pub fn comes_on_over(&mut self, seconds: f32) {
+        self.comes_on = seconds;
+    }
+
+    /// So many of the live slide's click builds set going, the last just now, or (`finished`) all there.
+    fn at_click(&mut self, clicks: usize, finished: bool) {
+        (self.build_step, self.finished, self.clicked) = (clicks, finished, Instant::now());
     }
 
     /// The show as it would be once `command` had been applied: for working out ahead what a step
@@ -214,6 +254,9 @@ impl Show {
             cursor: self.cursor,
             step: self.step,
             build_step: self.build_step,
+            clicked: self.clicked,
+            comes_on: self.comes_on,
+            finished: self.finished,
             words_hidden: self.words_hidden,
             taken_off: self.taken_off,
             before_deleted: self.before_deleted,
@@ -725,19 +768,21 @@ impl Show {
                 self.go_to(slide.map(|slide| (SlideRef { presentation, slide }, Some(step))))
             }
             // A slide with builds waiting for a click sets the next one going first (and shows
-            // its words, if they were hidden).
+            // its words, if they were hidden). Before that, what is still to come of the last one
+            // is shown now: it is never passed over unseen.
             Command::Next if self.builds_left() => {
-                self.build_step += 1;
+                let waits = self.still_waits();
+                self.at_click(self.build_step + usize::from(!waits), waits);
                 Changes { builds: true, slides: std::mem::take(&mut self.words_hidden), ..Changes::default() }
             }
             Command::ShowAll if self.builds_left() => {
-                self.build_step = self.build_steps();
+                self.at_click(self.build_steps(), true);
                 Changes { builds: true, slides: std::mem::take(&mut self.words_hidden), ..Changes::default() }
             }
             Command::ShowAll => Changes::default(),
             Command::Next => self.step_to(self.next_target()),
             Command::Previous if self.live.is_some() && self.build_step > 0 => {
-                self.build_step -= 1;
+                self.at_click(self.build_step - 1, true);
                 Changes { builds: true, slides: std::mem::take(&mut self.words_hidden), ..Changes::default() }
             }
             // The slide before comes back as it was left, with all its clicks done.
@@ -747,7 +792,7 @@ impl Show {
                 let itself = self.cursor.filter(|_| was.is_none() && !self.after_a_deleted_slide());
                 let changes = self.step_to(self.previous_target());
                 if self.live != was && self.live != itself {
-                    self.build_step = self.build_steps();
+                    self.at_click(self.build_steps(), true);
                 }
                 changes
             }
@@ -820,7 +865,7 @@ impl Show {
         }
         self.live = Some(target);
         self.cursor = Some(target);
-        self.build_step = 0;
+        self.at_click(0, false);
         self.taken_off = None;
         self.before_deleted = None;
         Changes { slides: true, ..Changes::default() }
@@ -864,7 +909,7 @@ impl Show {
         let clicks = self.build_step;
         let changes = self.go_to(back.map(|at| (at, None)));
         if changes.slides {
-            self.build_step = clicks.min(self.build_steps());
+            self.at_click(clicks.min(self.build_steps()), true);
         }
         changes
     }

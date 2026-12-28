@@ -48,6 +48,10 @@ impl SongShow {
         self.show.apply(command)
     }
 
+    pub(crate) fn comes_on_over(&mut self, seconds: f32) {
+        self.show.comes_on_over(seconds);
+    }
+
     pub(crate) fn add_presentation(&mut self, song: Arc<Presentation>) -> usize {
         self.show.add_presentation(song)
     }

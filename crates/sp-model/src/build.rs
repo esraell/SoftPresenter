@@ -268,6 +268,13 @@ impl Slide {
         self.moments().0.iter().flatten().any(itself)
     }
 
+    /// How long after this many clicks the last thing they bring or take away starts, by itself; 0 with
+    /// nothing that waits.
+    pub fn waits(&self, clicks: usize) -> f32 {
+        let of_it = |moment: &&Moment| usize::from(moment.click) == clicks && moment.part != MomentPart::Nothing;
+        self.moments().0.iter().flatten().filter(of_it).fold(0.0, |most, moment| most.max(moment.after))
+    }
+
     /// The places among the objects of those not on the slide after this many clicks: they come in at a
     /// later one, or left at one of these.
     pub fn away_at(&self, clicks: usize) -> Vec<usize> {
@@ -655,6 +662,7 @@ mod tests {
         assert_eq!(look(1.9), (true, 1.0, None, true));
         assert_eq!(look(2.5), (false, 0.5, Some(128), true));
         assert_eq!(look(3.0), (false, 1.0, Some(255), false));
+        assert_eq!([0, 1, 2].map(|clicks| slide.waits(clicks)), [0.0, 2.0, 0.0]);
         let with = Slide::new(vec![words("a", &[Moment { click: 0, ..slow }])]);
         assert!(with.starts_by_itself() && with.click_steps().is_empty());
         let on = |since_on| with.built(&Theme::builtin(), BuildClock { step: 0, since_on, since_step: 0.0 }).0;
