@@ -584,6 +584,17 @@ fn an_axis_that_counts_in_thousands_says_its_numbers_in_them() {
     let own = "<c:custUnit val=\"500\"/><c:dispUnitsLbl><c:tx><c:rich><a:p><a:r><a:t>Half thousands</a:t></a:r></a:p></c:rich></c:tx></c:dispUnitsLbl>";
     let (slide, check) = columns(&one, CATEGORY_AXIS, &axis(own));
     assert!(check.is_empty() && has(&slide, "Half thousands") && has(&slide, "24"), "{check:?} {:?}", words_on(&slide));
+    // One with no words of its own says how many, and a chart of points counts so across too.
+    let units = "<c:dispUnits><c:custUnit val=\"500\"/><c:dispUnitsLbl/></c:dispUnits></c:valAx>";
+    let labels = "<c:dLbls><c:showVal val=\"1\"/><c:showCatName val=\"1\"/></c:dLbls>";
+    let ser = format!(
+        "{labels}{}{}",
+        numbered("xVal", &["1000", "2000"], "General"),
+        numbered("yVal", &["3", "7"], "General")
+    );
+    let (slide, check) = drawn(&space("", &scatter(&ser, &ACROSS.replace("</c:valAx>", units)), ""));
+    assert!(check.is_empty(), "{check:?}");
+    assert!(has(&slide, "x 500") && has(&slide, "4, 7") && !has(&slide, "2000"), "{:?}", words_on(&slide));
 }
 
 #[test]
@@ -599,7 +610,8 @@ fn shares_of_a_whole_below_zero_hang_under_it() {
 
 #[test]
 fn a_chart_whose_numbers_were_not_kept_is_not_drawn_empty() {
-    let kept = series(0, "Us", &["a", "b"], &["1", "2"], "");
+    let kept_as = |n: usize| series(n, "Us", &["a", "b"], &["1", "2"], "");
+    let kept = kept_as(0);
     let lost = |n: usize| {
         let one = series(n, "Lost", &["a", "b"], &["1", "2"], "");
         let (before, after) = one.split_once("<c:val>").unwrap();
@@ -616,6 +628,13 @@ fn a_chart_whose_numbers_were_not_kept_is_not_drawn_empty() {
     let empty = series(1, "Next year", &["a", "b"], &[], "");
     let (_, check) = columns(&(kept + &empty), CATEGORY_AXIS, VALUE_AXIS);
     assert!(check.is_empty(), "{check:?}");
+    // One series' names are enough for all.
+    let unnamed = kept_as(1).replace(
+        &format!("<c:strCache>{}</c:strCache></c:strRef></c:cat>", points(&["a", "b"])),
+        "</c:strRef></c:cat>",
+    );
+    let (slide, check) = columns(&(kept_as(0) + &unnamed), CATEGORY_AXIS, VALUE_AXIS);
+    assert!(check.is_empty() && has(&slide, "a"), "{check:?}");
     // Names that weren't kept.
     let nameless =
         series(0, "Us", &["a"], &["1"], "").replace(&format!("<c:strCache>{}</c:strCache>", points(&["a"])), "");
@@ -770,6 +789,42 @@ fn a_date_axis_has_its_numbers_in_the_order_of_the_dates_and_as_far_apart() {
     assert!(check.is_empty(), "{check:?}");
     let along = slide.objects.iter().filter(|o| o.name.starts_with("Chart, axis, ") && o.name.contains('/')).count();
     assert!((2..=12).contains(&along), "{along}");
+    // With nothing said it counts in what the nearest two are apart: months, and years.
+    for days in [["45658", "45689", "45717"], ["45658", "46023", "46388"]] {
+        let (slide, check) = plot(&days, &["1", "2", "3"], "");
+        assert!(check.is_empty(), "{check:?}");
+        let marks = named(&slide, "Chart, Us, ");
+        assert!(close(marks[2].1.x - marks[1].1.x, marks[1].1.x - marks[0].1.x), "{days:?}");
+        assert_eq!(
+            slide
+                .objects
+                .iter()
+                .filter(|o| o.name.starts_with("Chart, axis, 1")
+                    || o.name.starts_with("Chart, axis, 2")
+                    || o.name.starts_with("Chart, axis, 3"))
+                .filter(|o| o.name.contains('/'))
+                .count(),
+            3
+        );
+    }
+    // But not when two would share a month.
+    let (slide, _) = plot(&["45658", "45687"], &["1", "2"], "");
+    let marks = named(&slide, "Chart, Us, ");
+    assert!(marks[1].1.x > marks[0].1.x + 100.0, "1 and 30 January");
+    // From where to where, and in what steps, as the file says; past its end nothing is drawn.
+    let ends = "<c:baseTimeUnit val=\"days\"/><c:majorUnit val=\"2\"/><c:majorTimeUnit val=\"days\"/>";
+    let line = line_plot(&dated(&["45658", "45660", "45670"], &["1", "2", "3"])).replace(
+        CATEGORY_AXIS,
+        &axis(ends)
+            .replace("<c:delete", "<c:scaling><c:max val=\"45664\"/><c:min val=\"45656\"/></c:scaling><c:delete"),
+    );
+    let (slide, _) = drawn(&space("", &line, ""));
+    for word in ["12/30/2024", "1/1/2025", "1/3/2025", "1/5/2025", "1/7/2025"] {
+        assert!(has(&slide, word), "{word}: {:?}", words_on(&slide));
+    }
+    assert!(!has(&slide, "1/2/2025") && !has(&slide, "1/9/2025"));
+    let markers = |slide: &Slide| named(slide, "Chart, Us, ").len();
+    assert_eq!(markers(&slide), 2, "the third is past the end");
     // What is no date is marked.
     let (_, check) = plot(&["-5", "45658"], &["1", "2"], "");
     assert_eq!(check, ["a shape couldn't be drawn"]);
@@ -848,11 +903,27 @@ fn dashed_lines_keep_their_dashes() {
 }
 
 #[test]
+fn dashed_edges_count_towards_the_most_steps_a_slide_may_have() {
+    let edge = "<c:spPr><a:ln w=\"12700\"><a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill><a:prstDash val=\"dash\"/></a:ln></c:spPr>";
+    let few = columns(&series(0, "Us", &["a"], &["1"], edge), CATEGORY_AXIS, VALUE_AXIS).0;
+    let bar = named(&few, "Chart, Us, a")[0].2;
+    assert_eq!(bar.outline.as_ref().unwrap().look().unwrap().dashes, [4.0, 3.0]);
+    let many = bars("clustered", &series(0, "Us", &["a"], &vec!["1"; 500], edge)) + CATEGORY_AXIS + VALUE_AXIS;
+    let many = space("", &many, "");
+    let of = |frames: usize| read_counted(&chart_deck(frames, vec![part("ppt/charts/chart1.xml", &many)]), MOST, &on);
+    let (one, two) = (of(1), of(2));
+    assert!(one.0.unwrap().check.is_empty() && one.1.steps >= 500 * 8, "{:?}", one.1);
+    let read = two.0.unwrap();
+    assert!(read.check[0].1.contains(&"a chart couldn't come in".to_owned()), "{:?}", read.check);
+    assert_eq!(two.1.steps, one.1.steps);
+}
+
+#[test]
 fn labels_that_would_read_as_one_number_are_made_smaller_or_said() {
-    let many = |of: usize| {
+    let of = |value: &str, of: usize| {
         let names: Vec<String> = (0..of).map(|n| format!("n{n}")).collect();
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        let (slide, check) = columns(&series(0, "Us", &names, &vec!["12345"; of], VALUES), CATEGORY_AXIS, VALUE_AXIS);
+        let (slide, check) = columns(&series(0, "Us", &names, &vec![value; of], VALUES), CATEGORY_AXIS, VALUE_AXIS);
         let sizes: Vec<f32> = slide
             .objects
             .iter()
@@ -860,13 +931,29 @@ fn labels_that_would_read_as_one_number_are_made_smaller_or_said() {
             .map(|o| text_of(o).1.size.unwrap())
             .collect();
         assert_eq!(sizes.len(), of);
+        // In one line there is as much room between two numbers as between two words.
+        let places: Vec<SlideRect> =
+            slide.objects.iter().filter(|o| o.name.starts_with("Chart, label")).map(|o| o.frame.unwrap()).collect();
+        assert_eq!(places.len(), of);
+        for (two, size) in places.windows(2).zip(&sizes).filter(|_| check.is_empty()) {
+            let words = ((two[0].w + two[1].w) / 2.0 - size * 0.5) / 1.1;
+            let gap = (two[1].x + two[1].w / 2.0) - (two[0].x + two[0].w / 2.0) - words;
+            assert!(gap > size * 0.25, "{of}: {gap} beside {size}");
+        }
+        assert!(sizes.iter().all(|size| *size == sizes[0]), "all as large");
         (sizes.into_iter().fold(f32::INFINITY, f32::min), check)
     };
+    let many = |count: usize| of("12345", count);
     let (large, check) = many(8);
     assert!(check.is_empty(), "{check:?}");
     let (small, check) = many(22);
     assert!(small < large && check.is_empty(), "{small} {large} {check:?}");
     assert_eq!(many(60).1, ["numbers in a chart run into each other"]);
+    for value in ["123", "1234", "12345", "123456"] {
+        for count in 9..32 {
+            of(value, count);
+        }
+    }
 }
 
 #[test]

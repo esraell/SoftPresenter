@@ -23,6 +23,8 @@ const MOST_GROUPS: usize = 8;
 /// up among its series' own, so a list of anything else would be gone through for every number.
 const MOST_SIDE_BY_SIDE: usize = MOST_POINTS + 100;
 const MOST_NODES: usize = 60_000;
+/// How large the labels are tried, one after the other, until none runs into another.
+const LABELS: [f64; 3] = [1.0, 0.85, 0.7];
 /// The most levels of names under one another.
 const MOST_NAME_LEVELS: usize = 4;
 /// Room between words and what they stand by, and the height of a line, as shares of their size.
@@ -664,6 +666,8 @@ struct Plot<'x, 'b, 'p> {
     /// Where the labels' words are, and whether some of them run into each other.
     labelled: Vec<Area>,
     crowded: bool,
+    /// How much smaller the labels are than the file says, so that they don't.
+    less: f64,
 }
 
 #[cfg(test)]
@@ -747,6 +751,15 @@ fn dashed(name: &str, path: &Path, stroke: StrokeLook, look: &sp_model::LineLook
         Step::Close => OutlineStep::Close,
     });
     with_line(base_object(name, area.rect()), steps.collect(), stroke, look)
+}
+
+/// The outline of a shape, a rectangle's too, for an edge that is dashed.
+fn edged(shape: Shape) -> Option<sp_model::Outline> {
+    use sp_model::OutlineStep::{Close, Line, Move};
+    crate::pptx_outline::of_shape(shape).or_else(|| {
+        let steps = vec![Move([0.0, 0.0]), Line([1.0, 0.0]), Line([1.0, 1.0]), Line([0.0, 1.0]), Close];
+        sp_model::Outline::new(vec![sp_model::OutlinePath { steps, fill: sp_model::PathFill::Own, line: true }])
+    })
 }
 
 fn with_line(
@@ -955,7 +968,7 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         };
         object.stroke = paint.stroke;
         if !paint.look.dashes.is_empty() && object.stroke.is_some() && !matches!(paint.fill, Some(Fill::Picture(..))) {
-            object.outline = crate::pptx_outline::of_shape(shape).map(|form| form.with_look(paint.look.clone()));
+            object.outline = edged(shape).map(|form| form.with_look(paint.look.clone()));
         }
         self.items.push(Item::Object(Box::new(object), false));
     }
@@ -1144,8 +1157,9 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
             for ser in children(node, "ser") {
                 let values = cache(child(ser, if kind == Kind::Scatter { "yVal" } else { "val" }));
                 numbers += values.count.max(1);
-                // (For each number its series is looked through, and its label is held against the others.)
-                let work = values.count.min(MOST_POINTS) * (ser.children().count() + numbers.min(MOST_POINTS));
+                // (For each number its series is looked through, and its label, in each size, is held against the others.)
+                let labels = LABELS.len() * numbers.min(MOST_POINTS);
+                let work = values.count.min(MOST_POINTS) * (ser.children().count() + labels);
                 if !self.cx.reader.counts.may_draw(work) {
                     return None;
                 }
@@ -1570,29 +1584,24 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         let (point, toward) = place(first("dLblPos").and_then(|p| p.attribute("val")).unwrap_or(""));
         let shift = own.and_then(manual);
         let moved = |by: Option<f64>, long: f64| by.unwrap_or(0.0) * long;
-        // Smaller where it would run into the label beside it: "3.3" and "3.2" read as one number.
-        let whole = points(&look);
-        let mut area = Area::default();
-        for less in [1.0, 0.85, 0.7] {
-            look.size = Some(whole * less);
-            let (wide, high) = self.measured(&said, &look, self.space.w * 0.25);
-            let size = self.size(&look);
-            let (box_wide, box_high, gap) = (wide * 1.1 + size * 0.5, high * 1.05, size * 0.2);
-            let middle = (
-                point.0 + toward.0 * (box_wide / 2.0 + gap) + moved(shift.as_ref().and_then(|s| s.x), self.space.w),
-                point.1 + toward.1 * (box_high / 2.0 + gap) + moved(shift.as_ref().and_then(|s| s.y), self.space.h),
-            );
-            area = Area::around(middle, box_wide, box_high);
-            let words = Area::around(middle, wide + size * 0.15, high * 0.7);
-            if !self.labelled.iter().any(|other| other.meets(words)) {
-                self.labelled.push(words);
-                break;
-            }
-            if less == 0.7 {
-                self.labelled.push(words);
-                self.crowded = true;
-            }
-        }
+        look.size = Some(points(&look) * self.less);
+        let (wide, high) = self.measured(&said, &look, self.space.w * 0.25);
+        let size = self.size(&look);
+        let (box_wide, box_high, gap) = (wide * 1.1 + size * 0.5, high * 1.05, size * 0.2);
+        let middle = (
+            point.0 + toward.0 * (box_wide / 2.0 + gap) + moved(shift.as_ref().and_then(|s| s.x), self.space.w),
+            point.1 + toward.1 * (box_high / 2.0 + gap) + moved(shift.as_ref().and_then(|s| s.y), self.space.h),
+        );
+        let area = Area::around(middle, box_wide, box_high);
+        // "3.3" and "3.2" with nothing between them read as one number. Side by side in one line
+        // they need as much room between them as two words have.
+        let words = Area::around(middle, wide + size * 0.15, high * 0.7);
+        let apart = Area::around(middle, wide + size * 0.45, high * 0.7);
+        self.crowded |= self.labelled.iter().any(|other| {
+            let in_line = (other.middle().1 - middle.1).abs() < size * 0.3;
+            other.meets(if in_line { apart } else { words })
+        });
+        self.labelled.push(words);
         let called = Self::named(&["label", &series.name, name]);
         let behind = self.cx.look(&own.into_iter().chain([all]).collect::<Vec<_>>(), false);
         self.rectangle(&called, area, &Paint { fill: behind.fill, stroke: behind.stroke, ..Paint::default() });
@@ -2102,8 +2111,19 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         for &at in &used {
             self.axis_words(&axes[at], plot);
         }
-        for group in groups {
-            self.labels(group, axes, plot);
+        // All of them are made smaller until none runs into another.
+        let (before, made) = (self.items.len(), self.made.clone());
+        for less in LABELS {
+            self.items.truncate(before);
+            self.made.clone_from(&made);
+            self.labelled.clear();
+            (self.less, self.crowded) = (less, false);
+            for group in groups {
+                self.labels(group, axes, plot);
+            }
+            if !self.crowded {
+                break;
+            }
         }
         Some(())
     }
@@ -2465,6 +2485,10 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         for (nth, (series, spans)) in group.series.iter().zip(spans(group, false)).enumerate() {
             let spots = Self::spots(group, axes, plot, nth, &spans);
             for (at, span) in spans.iter().enumerate() {
+                // They are all made again, smaller.
+                if self.crowded && self.less > LABELS[LABELS.len() - 1] {
+                    return;
+                }
                 let (Some(span), Some(Some(value))) = (*span, series.values.get(at)) else { continue };
                 let across = series.across.get(at).copied().flatten().filter(|_| group.kind == Kind::Scatter);
                 // What a chart of points calls the name is the number across.
@@ -2741,6 +2765,7 @@ impl SlideCx<'_, '_> {
             pictured,
             labelled: Vec::new(),
             crowded: false,
+            less: 1.0,
         };
         plot.base = Level { size: Some(10.0), colour: Some(plot.dark()), ..Level::default() };
         plot.base = plot.look(Some(root), &plot.base);
@@ -2752,7 +2777,10 @@ impl SlideCx<'_, '_> {
             Item::Path(_, path, paint) if paint.look != sp_model::LineLook::default() => {
                 Some(path.0.len() + PATH_STEPS)
             }
-            Item::Object(object, _) => object.outline.as_ref().map(|_| 5 + PATH_STEPS),
+            Item::Object(object, _) => {
+                let paths = object.outline.as_ref()?.paths();
+                Some(paths.iter().map(|path| path.steps.len() + PATH_STEPS).sum())
+            }
             Item::Path(..) => None,
         });
         if !cx.steps_fit(outlines.sum()) {
