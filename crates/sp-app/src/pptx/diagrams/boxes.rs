@@ -101,6 +101,10 @@ fn give_sizes(object: &mut Object, rows: &[Row], size: f64, geometry: &Geometry)
         }
         from += long + 1;
     }
+    // (Lines that are alike in the box's words have no looks of their own yet.)
+    if paragraphs.is_empty() && rows.iter().any(|row| row.deep > 1) && text.split('\n').count() == rows.len() {
+        paragraphs.resize(rows.len(), ParagraphStyle::default());
+    }
     // These lengths go by the size of the letters. (No `hang` is the room a dot has.)
     for (own, row) in paragraphs.iter_mut().zip(rows) {
         let further = row.deep.saturating_sub(1).min(4) as f32;

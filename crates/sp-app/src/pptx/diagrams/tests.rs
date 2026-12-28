@@ -338,3 +338,27 @@ fn colours_are_spread_over_the_shapes_as_their_list_says() {
     assert_eq!(of("meth=\"cycle\"", 4), ["FF0000", "FFFF00", "00FF00", "FFFF00"]);
     assert_eq!(of("meth=\"repeat\"", 3), ["FF0000", "00FF00", "FF0000"]);
 }
+
+#[test]
+fn what_is_deeper_under_a_point_is_set_in_further() {
+    let deeper = [("m0", "a", "One"), ("a", "b", "Two"), ("b", "c", "Three")];
+    let points: String = deeper
+        .iter()
+        .map(|(_, id, words)| {
+            format!("<dgm:pt modelId=\"{id}\"><dgm:t><a:p><a:r><a:t>{words}</a:t></a:r></a:p></dgm:t></dgm:pt>")
+        })
+        .collect();
+    let links: String = deeper
+        .iter()
+        .map(|(from, to, _)| format!("<dgm:cxn srcId=\"{from}\" destId=\"{to}\" srcOrd=\"0\"/>"))
+        .collect();
+    // With a main point over them, and without.
+    for (head, skip) in [("Word", 1), ("", 0)] {
+        let (boxes, _) = objects_of(vec![data_of(&[(head, &[])], &points, &links)]);
+        let ObjectKind::Text { text, style, paragraphs, .. } = &boxes[0].kind else { panic!() };
+        assert_eq!(text.lines().skip(skip).collect::<Vec<_>>(), ["One", "Two", "Three"]);
+        let further: Vec<f32> = paragraphs.iter().skip(skip).map(|own| own.indent.unwrap_or(0.0)).collect();
+        let letters = style.size.unwrap();
+        assert_eq!(further, [0.0, letters, 2.0 * letters], "{head:?}");
+    }
+}

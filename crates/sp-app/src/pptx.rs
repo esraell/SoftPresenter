@@ -3228,7 +3228,10 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                             .filter(|n| is(*n, "t") && (equation || n.parent() == Some(element)))
                             .filter_map(|t| t.text())
                             .collect::<String>()
-                            .replace('\t', "    ");
+                            .replace('\t', "    ")
+                            // (Some characters break a line too, and only one of them does so here.)
+                            .replace("\r\n", "\n")
+                            .replace(['\r', '\u{85}', '\u{2028}', '\u{2029}'], "\n");
                         let mut run = level.clone();
                         if let Some(rpr) = child(element, "rPr") {
                             run.overlay_run(rpr, &colours, theme);

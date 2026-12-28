@@ -278,3 +278,50 @@ fn a_dot_keeps_its_own_colour_and_size() {
         assert_eq!(look(&format!("<a:buSzPct val=\"{odd}\"/>")).1, Some(share), "{odd}");
     }
 }
+
+#[test]
+fn a_list_is_numbered_in_the_way_the_file_names() {
+    let ways = [
+        ("arabicPeriod", "2.", "3."),
+        ("arabicPlain", "2", "3"),
+        ("arabicParenR", "2)", "3)"),
+        ("arabicParenBoth", "(2)", "(3)"),
+        ("alphaLcPeriod", "b.", "c."),
+        ("alphaLcParenR", "b)", "c)"),
+        ("alphaLcParenBoth", "(b)", "(c)"),
+        ("alphaUcPeriod", "B.", "C."),
+        ("alphaUcParenR", "B)", "C)"),
+        ("alphaUcParenBoth", "(B)", "(C)"),
+        ("romanLcPeriod", "ii.", "iii."),
+        ("romanLcParenR", "ii)", "iii)"),
+        ("romanLcParenBoth", "(ii)", "(iii)"),
+        ("romanUcPeriod", "II.", "III."),
+        ("romanUcParenR", "II)", "III)"),
+        ("romanUcParenBoth", "(II)", "(III)"),
+        ("thaiAlphaPeriod", "2.", "3."),
+    ];
+    for (way, first, second) in ways {
+        let one = paragraph("", &format!("<a:buAutoNum type=\"{way}\" startAt=\"2\"/>"), "x");
+        assert_eq!(marks_of(&format!("{one}{one}")), [first, second], "{way}");
+    }
+}
+
+/// Where a dot has no room of its own, the words start right after it and further rows under it.
+#[test]
+fn a_dot_without_room_stands_right_before_its_words() {
+    let own = lines_of(&format!("{}{}", paragraph("", "<a:buNone/>", "x"), paragraph("", ROUND_DOT, "y"))).2;
+    assert_eq!((own[0].hang, own[1].hang), (None, Some(0.0)));
+}
+
+/// A line can also be broken by a character in the words: each part is a line, of one paragraph.
+#[test]
+fn a_character_that_breaks_a_line_makes_one() {
+    for broken in ["\u{2028}", "\u{2029}", "\u{85}", "&#13;", "&#13;&#10;", "\n"] {
+        let (faith, hope) =
+            (paragraph("", ROUND_DOT, &format!("Faith{broken}and")), paragraph("", "<a:buNone/>", "hope"));
+        let body = format!("{faith}{hope}");
+        let (text, _, own) = lines_of(&body);
+        assert_eq!((text.as_str(), own.len()), ("Faith\nand\nhope", 3), "{broken:?}");
+        assert_eq!(marks_of(&body), ["\u{2022}", "", ""], "{broken:?}");
+    }
+}

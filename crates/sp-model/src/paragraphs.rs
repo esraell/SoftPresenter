@@ -677,6 +677,8 @@ mod tests {
         assert_eq!(of(&[numbered(0.0), on, numbered(0.0)]), "1.  2.", "a line broken inside a point");
         let from = |start| ParagraphStyle { start: Some(start), ..numbered(0.0) };
         assert_eq!(of(&[from(3), from(3), numbered(0.0), from(7)]), "3. 4. 5. 7.");
+        let letter = ParagraphStyle { marker: Some("a.".to_owned()), ..numbered(0.0) };
+        assert_eq!(of(&[numbered(0.0), letter.clone(), letter]), "1. a. b.", "one written another way is another");
         assert_eq!(of(&[from(u32::MAX), numbered(0.0)]), format!("{0}. {0}.", u32::MAX));
         let dash = ParagraphStyle { marker: Some("\u{2013}".to_owned()), ..Default::default() };
         let bullets =
