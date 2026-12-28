@@ -2002,7 +2002,8 @@ other than they do, and like them it never ticks: a time running says when it st
   who holds it, as one line ("John Newton · © 1779 A Publisher"), `null` when nothing is known. `item` is the item's number in the
   playlist in front, `item_uid` the item's own id there, while it is the one on screen.
 - `group` and `label`: the slide's group and its label. `words`: the words as the screens show
-  them; `lines`: each text box's words, its lines kept; `words_hidden`: the words are hidden.
+  them; `lines`: each text box's words, its lines kept; `words_hidden`: the words are hidden. Of a
+  slide that comes click by click, `words` and `lines` are those that have come so far.
 - `next_kind` is what Next would do: `slide`, `step` (more of the slide on screen comes, or
   something on it leaves), `item`, `playlist_end` or `continuous_off` (`null` for nothing). `next_song`, `next_slide`, `next_group` and `next_words` say what it
   would show, as far as it is known.

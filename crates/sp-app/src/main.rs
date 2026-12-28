@@ -11279,17 +11279,16 @@ impl App {
             copyright: copyright.as_deref(),
         };
         // The audience's picture shows the slide in the version that is on, and without its words
-        // while they are hidden, as the screens do; the stage's shows it as it is, words and all.
+        // while they are hidden, as the screens do; the stage's keeps its words then.
         // The end of a song's mark is the audience's too: the stage's picture never has it.
-        let slide_in = |version: Option<Uuid>, words_hidden: bool, end_mark: Option<f32>| {
-            self.show.live_slide().map(|(_, slide)| {
-                let clock = sp_model::BuildClock::settled(step);
-                let left = left_out(state, slide);
-                let slide = left.as_ref().unwrap_or(slide);
-                output::drawn_slide(slide, &theme, version, clock, &values, words_hidden, end_mark)
-            })
-        };
-        let audience_slide = slide_in(state.version_switch.version(), self.show.words_hidden(), end_mark);
+        let live_slide = self.show.live_slide().map(|(_, slide)| slide);
+        let left = live_slide.and_then(|slide| left_out(state, slide));
+        let live_slide = left.as_ref().or(live_slide);
+        let audience_slide = live_slide.map(|slide| {
+            let (version, hidden) = (state.version_switch.version(), self.show.words_hidden());
+            let clock = sp_model::BuildClock::settled(step);
+            output::drawn_slide(slide, &theme, version, clock, &values, hidden, end_mark)
+        });
         // The operator's preview shows the props and a message over the slide, as the audience
         // sees them.
         let message = state.message_live.as_ref().and_then(|(message, _)| {
@@ -11325,7 +11324,7 @@ impl App {
         running.preview_shows_stage = state.preview_stage;
         if state.preview_stage {
             // The stage screens' picture: the time, this slide, the next, a timer, the stage message.
-            let slide = slide_in(None, false, None);
+            let (now, next) = stage::at_step(live_slide, next_slide, step);
             let overlay = output::Overlay {
                 live_values: state.live_values.shared(),
                 ..running.overlay_sent.clone().unwrap_or_default()
@@ -11338,7 +11337,7 @@ impl App {
                 .or_else(|| stage_screens().next())
                 .and_then(|s| s.stage_layout);
             let template = stage::with_sources(&stage::layout_for(&state.stage_layouts, wanted), &state.screens);
-            let picture = stage::slide(slide.as_deref(), next_slide, &overlay, &about, &template);
+            let picture = stage::slide(now.as_ref(), next.as_ref(), &overlay, &about, &template);
             let layers = Layers {
                 media_fit: sp_model::ImageFit::Fill,
                 media: None,

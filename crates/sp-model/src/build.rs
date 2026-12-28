@@ -471,6 +471,32 @@ impl Slide {
         self.moments().0.iter().enumerate().filter(|(_, moments)| away(moments)).map(|(at, _)| at).collect()
     }
 
+    /// The slide with only the words that are there after this many clicks: what is away is left out, and
+    /// so are the paragraphs still to come. For what tells its words, not for a picture: the lines left close
+    /// up.
+    pub fn words_after(&self, clicks: usize) -> Slide {
+        let clock = BuildClock::settled(clicks);
+        let away = self.away_in(clock);
+        let mut slide = self.clone();
+        for (object, moments) in slide.objects.iter_mut().zip(self.moments().0) {
+            let Some(count) = paragraphs(object) else { continue };
+            let (shown, _, _) = paragraphs_shown(&moments, count, clock);
+            let there = |line| {
+                crate::paragraphs::is_shown(Some(&shown), crate::paragraphs::paragraph_of(object.paragraphs(), line))
+            };
+            let text = object.as_text().unwrap_or_default();
+            let left: Vec<&str> =
+                text.split('\n').enumerate().filter(|(line, _)| there(*line)).map(|(_, text)| text).collect();
+            let left = left.join("\n");
+            if left != text {
+                object.set_text(&left);
+            }
+        }
+        let mut at = 0..;
+        slide.objects.retain(|_| at.next().is_none_or(|at: usize| !away.contains(&at)));
+        slide
+    }
+
     /// The slide as it looks at this point in its builds: objects not yet built in are hidden,
     /// ones built out are gone, and ones on their way are faded, moved or sized part-way.
     /// Also says whether anything is still moving (or waiting to), so it is drawn again.
@@ -958,6 +984,22 @@ mod tests {
             assert_eq!(set.all_at_once(), Some(at_once));
             assert!(!set.groups[0].slides[2].all_at_once);
         }
+    }
+
+    #[test]
+    fn the_words_after_a_click_are_those_that_are_there() {
+        use MomentPart::{Nothing, Paragraphs, Whole};
+        let left = words("one\n\ntwo\nthree", &[comes(1, Paragraphs(0, 1)), comes(3, Paragraphs(2, 2))]);
+        let gone = words("bye", &[Moment { leaves: true, ..comes(3, Whole) }]);
+        let slide = Slide::new(vec![left, words("always", &[comes(2, Nothing)]), gone]);
+        let after = |clicks| slide.words_after(clicks).texts().into_iter().map(|(_, text)| text).collect::<Vec<_>>();
+        // (A paragraph no click brings is there from the start.)
+        assert_eq!(after(0), ["three", "always", "bye"]);
+        assert_eq!(after(1), ["one\n\nthree", "always", "bye"]);
+        assert_eq!(after(2), after(1), "a click that shows nothing");
+        assert_eq!(after(3), ["one\n\ntwo\nthree", "always"]);
+        let plain = Slide::new(vec![words("one\ntwo\n", &[])]);
+        assert_eq!(plain.words_after(0), plain);
     }
 
     #[test]

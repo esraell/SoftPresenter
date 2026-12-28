@@ -22053,6 +22053,13 @@ fn a_page_is_told_what_next_will_do_and_next_does_it() {
     phone.until("Harbour Lights' build", |parts| {
         parts["live"]["live"]["song"] == "Harbour Lights" && parts["live"]["next"]["kind"] == "build"
     });
+    // Its picture is of the slide as it is on the screens: another address once the build has come.
+    let thumb = |parts: &Value| parts["live"]["thumb"].as_str().unwrap_or_default().to_owned();
+    let before = thumb(&phone.parts);
+    copy.ok(&["next"]);
+    phone.until("the picture with the build", |parts| {
+        parts["live"]["next"]["kind"] == "slide" && !thumb(parts).is_empty() && thumb(parts) != before
+    });
     let next_is = |words: &'static str| move |parts: &Value| parts["live"]["next"]["words"] == words;
     copy.ok(&["song", "arrangement", "Alpha", "use", "none"]);
     copy.ok(&["go", "--aim", "1", "2"]);
@@ -28981,6 +28988,27 @@ fn what_is_on_screen_reaches_the_files_and_osc_outputs_and_a_clear_empties_them(
         "only the keys asked for: {:?}",
         heard.borrow()
     );
+    // Of a slide clicks bring step by step, the words that have come, and what the next click brings.
+    let mut stepped = sp_model::parse_song_text("Steps", "[Verse 1]\nFirst of all\nThen this\n\n[Chorus]\nAt last\n");
+    let by_paragraph =
+        sp_model::Build { on_click: true, by_paragraph: true, ..sp_model::Build::of(sp_model::BuildEffect::Dissolve) };
+    stepped.groups[0].slides[0].objects[0].build_in = Some(by_paragraph);
+    let song = run.file("Steps.sppres");
+    std::fs::write(&song, sp_model::to_json(&stepped)).expect("the song");
+    copy.ok(&["song", "import", &song.to_string_lossy()]);
+    copy.ok(&["go", "Steps", "1"]);
+    let steps =
+        [("", "First of all"), ("First of all", "First of all / Then this"), ("First of all\nThen this", "At last")];
+    for (nth, (now, next)) in steps.into_iter().enumerate() {
+        if nth > 0 {
+            copy.ok(&["next"]);
+        }
+        files_say(&format!("after click {nth}"), &|| {
+            read("song.txt").as_deref() == Some("Steps")
+                && read("words.txt").as_deref() == Some(now)
+                && json()["next_words"] == next
+        });
+    }
     copy.ok(&["clear", "all"]);
     files_say("nothing on screen", &|| {
         read("song.txt").as_deref() == Some("")
