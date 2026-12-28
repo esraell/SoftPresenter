@@ -392,6 +392,13 @@ impl Looks {
     }
 }
 
+/// The click a picture's address asks a slide at, of the `clicks` it has: its look, 16 digits, has four more
+/// for it. `None`: the whole slide.
+fn step_asked(look: &str, clicks: usize) -> Option<usize> {
+    let step = look.get(16..).filter(|step| step.len() == 4 && clicks > 0)?;
+    Some(usize::from_str_radix(step, 16).ok()?.min(clicks))
+}
+
 impl crate::App {
     /// What makes a slide's picture what it is (its objects, its theme, the version it is drawn
     /// in, the media behind it and whether that picture has been read yet), as a short word for
@@ -422,6 +429,19 @@ impl crate::App {
         format!("/thumb/{}/{version}/{look}.jpg", slide.id)
     }
 
+    /// The same for the slide on the screens: while clicks bring and take away what is on it, its picture is
+    /// of what shows after those so far, never of what is still to come.
+    fn live_thumb_address(&mut self, at: usize, slide: &Slide, version: Option<Uuid>) -> String {
+        let address = self.thumb_address(at, slide, version);
+        match slide.clicks().len() {
+            0 => address,
+            clicks => {
+                let look = address.trim_end_matches(".jpg");
+                format!("{look}{:04x}.jpg", self.show.build_step().min(clicks))
+            }
+        }
+    }
+
     /// Draws a slide (or a media bin item's picture), by id, as the window's thumbnails are drawn,
     /// with the window's own painter, into a texture of its own; how to read it back goes to the
     /// server, which does so on its own thread. Only when `asked` is the look it has now: any
@@ -431,6 +451,7 @@ impl crate::App {
         let found = self.show.presentations().iter().enumerate().find_map(|(at, song)| {
             song.slides().find(|(_, slide)| slide.id == id).map(|(_, slide)| (at, slide.clone()))
         });
+        let step = found.as_ref().and_then(|(_, slide)| step_asked(asked, slide.clicks().len()));
         let look = match &found {
             Some((at, slide)) => self.slide_look(*at, slide, version),
             None => match self.show.media().iter().find(|item| item.id == id) {
@@ -438,23 +459,30 @@ impl crate::App {
                 None => return Ok(Thumbed::Missing),
             },
         };
+        let look = step.map_or_else(|| look.clone(), |step| format!("{look}{step:04x}"));
         if look != asked {
             return Ok(Thumbed::Moved(look));
         }
-        Ok(self.draw_for_page(id, version, found)?.map_or(Thumbed::Missing, Thumbed::Drawn))
+        Ok(self.draw_for_page(id, version, step, found)?.map_or(Thumbed::Missing, Thumbed::Drawn))
     }
 
-    /// The drawing of [`App::remote_draw`], for a look already known to be the current one.
+    /// The drawing of [`App::remote_draw`], for a look already known to be the current one: whole, or as
+    /// it is after so many clicks (`step`).
     fn draw_for_page(
         &mut self,
         id: Uuid,
         version: Option<Uuid>,
+        step: Option<usize>,
         found: Option<(usize, Slide)>,
     ) -> Result<Option<Drawn>, HashSet<String>> {
         let (theme, shown, media) = match &found {
             Some((at, slide)) => {
                 let theme = self.theme_of(*at).clone();
                 let shown = version.and_then(|v| theme.slide_in_version(slide, v)).unwrap_or_else(|| slide.clone());
+                let shown = match step {
+                    Some(step) => shown.built(&theme, sp_model::BuildClock::settled(step)).0,
+                    None => shown,
+                };
                 let media = crate::home::media_of(slide).and_then(|media| {
                     let item = self.show.media().iter().find(|item| item.id == media)?;
                     Some((media, item.fit))
@@ -728,7 +756,7 @@ impl crate::App {
             Some((at.presentation, slide))
         });
         let (slide_id, thumb) = match slide {
-            Some((at, slide)) => (Some(slide.id), Some(self.thumb_address(at, &slide, version_on))),
+            Some((at, slide)) => (Some(slide.id), Some(self.live_thumb_address(at, &slide, version_on))),
             None => (None, None),
         };
         // No countdown for a slide that won't go on by itself now (`App::advance_due`): one whose
@@ -1417,6 +1445,17 @@ mod tests {
         assert_eq!(undo_part(&history, &[], false)["undo"]["at_computer"], true);
         assert!(history.step_removed(false).is_some());
         assert_eq!(undo_part(&history, &[], false)["redo"]["at_computer"], true);
+    }
+
+    #[test]
+    fn a_pictures_address_names_a_click_the_slide_has() {
+        let look = "00ff00ff00ff00ff";
+        assert_eq!(step_asked(look, 3), None, "the whole slide");
+        assert_eq!([0, 2, 3].map(|n| step_asked(&format!("{look}{n:04x}"), 3)), [Some(0), Some(2), Some(3)]);
+        // One it doesn't have is its last, so made-up ones can't have it drawn over and over.
+        assert_eq!(step_asked(&format!("{look}ffff"), 3), Some(3));
+        assert_eq!(step_asked(&format!("{look}0001"), 0), None, "a slide without clicks");
+        assert_eq!([step_asked(&format!("{look}01"), 3), step_asked("ff", 3)], [None, None]);
     }
 
     #[test]
