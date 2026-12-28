@@ -10954,7 +10954,12 @@ impl App {
         let commands = match stops.get(item)? {
             running::Stop::Song { at, .. } => {
                 let step = running::edge_step(self.show.presentations().get(*at)?, last)?;
-                vec![Command::GoToStep { presentation: *at, step }]
+                let mut commands = vec![Command::GoToStep { presentation: *at, step }];
+                if last {
+                    // Gone back to: as it was left, like any slide before.
+                    commands.push(Command::ShowAll);
+                }
+                commands
             }
             running::Stop::Passage => vec![Command::GoTo(self.open_passage_now(item, last, open_it)?)],
             running::Stop::Media(Some(at)) => vec![Command::ShowMedia(*at)],

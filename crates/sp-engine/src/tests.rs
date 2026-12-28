@@ -1239,4 +1239,12 @@ fn a_slide_gone_back_to_is_finished_and_one_shown_again_keeps_its_click() {
     s.apply(Command::ClearAll);
     s.apply(Command::Previous);
     assert_eq!(now(&s), (at(0, 0), 2), "cleared, the slide before is finished too");
+    s.apply(Command::GoTo(SlideRef { presentation: 0, slide: 1 }));
+    s.apply(Command::HideWords);
+    let changes = s.apply(Command::ShowAll);
+    assert!(changes.builds && changes.slides && !s.words_hidden());
+    assert_eq!((now(&s), s.builds_left()), ((at(0, 1), 2), false), "all of it at once");
+    assert_eq!(s.apply(Command::ShowAll), Changes::default(), "nothing is left to show");
+    s.apply(Command::ClearAll);
+    assert_eq!(s.apply(Command::ShowAll), Changes::default(), "nothing is up");
 }

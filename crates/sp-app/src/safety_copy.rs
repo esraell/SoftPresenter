@@ -1125,6 +1125,8 @@ enum Holder {
     /// An object of a slide, a theme's template, a prop or a stage layout. One made another kind
     /// of object meanwhile gets nothing back.
     Object,
+    /// A slide of a song or an imported presentation.
+    Slide,
     /// A gradient of an object or of its words. One that runs another way or to another colour now
     /// gets nothing back.
     Gradient,
@@ -1157,7 +1159,7 @@ enum Holder {
 /// `mirror.json`): an older version drops it only as AirPlay's settings are changed there, and off
 /// is then somebody's choice, which stays; that file never goes back. And a video's `fit_by_shape`,
 /// which 1.0.2 added and 1.0.1 drops: `media-scaling.json` keeps what it says (`media.rs`).
-static ADDED: [Added; 36] = [
+static ADDED: [Added; 37] = [
     Added { version: "1.1.0-0", of: Holder::Object, field: "value_links" },
     Added { version: "1.1.0-0", of: Holder::ObjectOf("image"), field: "mask" },
     Added { version: "1.1.0-0", of: Holder::ObjectOf("image"), field: "corner" },
@@ -1194,6 +1196,7 @@ static ADDED: [Added; 36] = [
     Added { version: "1.2.0-0", of: Holder::Words, field: "highlight" },
     Added { version: "1.2.0-0", of: Holder::Object, field: "words_along" },
     Added { version: "1.2.0-0", of: Holder::Object, field: "moments" },
+    Added { version: "1.2.0-0", of: Holder::Slide, field: "all_at_once" },
 ];
 
 impl Added {
@@ -1225,6 +1228,7 @@ impl Added {
             Holder::Gradient => {
                 matches!(list, "gradient" | "background_gradient") && ["kind", "to", "angle"].into_iter().all(same)
             }
+            Holder::Slide => list == "slides",
             Holder::Object => list == "objects" && same("kind"),
             // (The looks of single lines are for the words they were given to, and for the box's look.)
             Holder::ObjectOf("text") if self.field == "paragraphs" => {

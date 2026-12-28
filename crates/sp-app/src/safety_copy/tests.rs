@@ -1088,6 +1088,7 @@ fn every_field_added_since_1_0_2_is_on_the_list() {
                 Holder::Preferences => "Prefs".to_owned(),
                 Holder::Screen => "Screen".to_owned(),
                 Holder::Object => "Object".to_owned(),
+                Holder::Slide => "Slide".to_owned(),
                 Holder::Gradient => "Gradient".to_owned(),
                 Holder::Timer => "Timer".to_owned(),
                 Holder::ObjectOf(kind) => kind_named(kind),
@@ -1147,6 +1148,7 @@ fn all_filled() -> Vec<(&'static str, Value)> {
     .unwrap();
     let mut slide = sp_model::Slide::new(objects.clone());
     (slide.label, slide.notes) = (Some("Opening".to_owned()), Some("Lights down".to_owned()));
+    slide.all_at_once = true;
     let song = crate::deck::presentation("Amazing Grace".to_owned(), vec![slide]);
     let mut theme = sp_model::Theme::builtin();
     theme.templates[0].objects = objects.clone();
@@ -1226,6 +1228,7 @@ fn saved_by_1_0_2(file: &str, list: &str, value: &mut Value, lost: &mut BTreeSet
                     Some(known("SavedPassage").into_iter().chain(["kind"]).collect())
                 }
                 (BIBLE_HISTORY, "") => Some(known("HistoryEntry")),
+                (_, "slides") => Some(known("Slide")),
                 (_, "gradient") => Some(known("Gradient")),
                 (_, "style") => Some(known("TextStyle")),
                 (_, "spans") => Some(known("SpanStyle").into_iter().chain(["start", "end"]).collect()),
@@ -1302,6 +1305,7 @@ fn what_1_0_2_drops_comes_back_with_the_newer_version() {
                 Holder::Preferences | Holder::Timer | Holder::HistoryEntry => "",
                 Holder::Screen => "screens",
                 Holder::Object | Holder::ObjectOf(_) => "objects",
+                Holder::Slide => "slides",
                 Holder::Gradient => "gradient",
                 Holder::Style => "style",
                 Holder::Words => "spans",
