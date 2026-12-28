@@ -134,11 +134,15 @@ pub fn normalize(mut paragraphs: Vec<ParagraphStyle>, text: &str) -> Vec<Paragra
             *own = ParagraphStyle::default();
         }
     }
-    // (Too many pictures are none: the lines have their dots. This counts one box. A slide with several
-    // full ones, made by copying them, may be too large for a room's message, which the room then says.)
-    let letters = |own: &ParagraphStyle| own.marker_picture.as_ref().map_or(0, |picture| picture.saved().len());
-    if paragraphs.iter().map(letters).sum::<usize>() > crate::mark_picture::MOST_LETTERS_TOGETHER {
-        paragraphs.iter_mut().for_each(|own| own.marker_picture = None);
+    // (From the line on whose picture is one too many, lines have their dots. This counts one box. A slide
+    // with several full ones, made by copying them, may be too large for a room's message, which the room
+    // then says.)
+    let mut letters = 0;
+    for own in &mut paragraphs {
+        letters += own.marker_picture.as_ref().map_or(0, |picture| picture.saved().len());
+        if letters > crate::mark_picture::MOST_LETTERS_TOGETHER {
+            own.marker_picture = None;
+        }
     }
     // (The first line of all goes on from nothing.)
     paragraphs[0].continued = false;
@@ -455,7 +459,7 @@ mod tests {
     use crate::{Object, ObjectKind, Role};
 
     #[test]
-    fn a_box_with_too_many_pictures_before_its_lines_has_dots() {
+    fn lines_past_the_most_pictures_a_box_may_have_have_dots() {
         let picture =
             MarkPicture::new(30, 30, &(0..3600_u32).map(|at| ((at * at * 7) >> 3) as u8).collect::<Vec<_>>()).unwrap();
         let most = crate::mark_picture::MOST_LETTERS_TOGETHER / picture.saved().len();
@@ -463,7 +467,10 @@ mod tests {
         let own = ParagraphStyle { marker_picture: Some(picture), indent: Some(5.0), ..Default::default() };
         let kept = |count: usize| normalize(vec![own.clone(); count], &"\n".repeat(count - 1));
         assert!(kept(most).iter().all(|line| *line == own));
-        assert!(kept(most + 1).iter().all(|line| line.marker_picture.is_none() && line.indent == own.indent));
+        // Those before them keep theirs: a box grown too long by typing doesn't lose them all.
+        let long = kept(most + 3);
+        assert!(long[..most].iter().all(|line| *line == own));
+        assert!(long[most..].iter().all(|line| line.marker_picture.is_none() && line.indent == own.indent));
     }
 
     /// Entries told apart by their indent.
