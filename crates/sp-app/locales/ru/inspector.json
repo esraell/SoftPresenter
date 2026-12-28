@@ -180,7 +180,6 @@
   "inspector.build.file.comes_text": "Появляется по щелчкам {n}, по абзацу.",
   "inspector.build.file.leaves": "Уходит по щелчку {n}.",
   "inspector.build.file.leaves_more": "Уходит по щелчкам {n}.",
-  "inspector.build.file.replaces": "Эффект, выбранный здесь, заменит это.",
   "inspector.build.step.nothing": "Нечего показать",
   "inspector.build.step.fill": "{name}, заливка",
   "inspector.build.step.paragraph": "{name}, абзац {n}",

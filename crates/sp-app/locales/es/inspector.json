@@ -179,7 +179,6 @@
   "inspector.build.file.comes_text": "Entra en los clics {n}, párrafo a párrafo.",
   "inspector.build.file.leaves": "Sale en el clic {n}.",
   "inspector.build.file.leaves_more": "Sale en los clics {n}.",
-  "inspector.build.file.replaces": "Elegir aquí un efecto lo sustituye.",
   "inspector.build.step.nothing": "Nada que mostrar",
   "inspector.build.step.fill": "{name}, relleno",
   "inspector.build.step.paragraph": "{name}, párrafo {n}",
