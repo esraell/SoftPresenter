@@ -613,7 +613,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     slide crops them), solid, gradient and picture backgrounds, rectangles, rounded rectangles,
     ellipses and a few other simple shapes with their fill and outline, and lines, in their
     places, scaled from the deck's slide to SoftPresenter's (a 4:3 deck is centred, not
-    stretched). What a placeholder leaves unsaid comes from its slide layout and master, and
+    stretched). What a placeholder leaves unsaid comes from its own style if it has one (its fill,
+    line, shadow and its words' colour and typeface), then from its slide layout and master, and
     colours and fonts from the theme; the master's and layout's own pictures and shapes sit
     behind the slide. Speaker notes come into the slide's notes, and hidden slides come in
     disabled. A diagram (SmartArt) comes in as the words it was last drawn with and those of its

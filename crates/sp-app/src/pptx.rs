@@ -1151,6 +1151,20 @@ impl Level {
     }
 }
 
+/// Whether a shape's own style names one of the theme's fills or lines (`fillRef`, `lnRef`); number 0 is
+/// none of them.
+fn style_says(shape: Node, reference: &str) -> bool {
+    let named = child(shape, "style").and_then(|style| num(child(style, reference)?, "idx"));
+    named.is_some_and(|idx| idx > 0.0)
+}
+
+/// What says how a shape's line looks: its own, or that of the layout's or master's shape it follows, but
+/// for one whose own style names a line.
+fn line_of<'a, 'b>(chain: &[Node<'a, 'b>]) -> Option<Node<'a, 'b>> {
+    let last = if chain.first().is_some_and(|own| style_says(*own, "lnRef")) { 1 } else { chain.len() };
+    chain[..last].iter().find_map(|n| child(child(*n, "spPr")?, "ln"))
+}
+
 /// The settings for paragraphs at a level (0 is the first), from containers of `lvlNpPr`
 /// elements (a list style, a master's title or body style), the first the weakest, on top of `found`.
 fn level_from(mut found: Level, containers: &[Node], level: usize, colours: &Colours, theme: &Theme) -> Level {
@@ -2319,17 +2333,21 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         }
     }
 
-    /// A shape's fill, line and shadow.
+    /// A shape's fill, line and shadow: what it says itself, then its own style's, then those of the
+    /// layout's and master's shapes it follows (the rest of `chain`).
     fn look(&self, chain: &[Node], uses_style: bool) -> Look {
         let colours = self.colours();
+        let (own, followed) = chain.split_at(chain.len().min(1));
         let mut of_group = false;
-        let fill = chain.iter().filter_map(|n| child(*n, "spPr")).find_map(|p| {
-            // `grpFill`: what the group it is in is filled with.
-            of_group = child(p, "grpFill").is_some();
-            if of_group { self.group_fill.as_ref().map(|(fill, _)| fill.clone()) } else { read_fill(p, &colours) }
-        });
-        let style = chain.first().and_then(|n| child(*n, "style")).filter(|_| uses_style);
-        let fill = fill.or_else(|| {
+        let mut said = |shapes: &[Node]| {
+            shapes.iter().filter_map(|n| child(*n, "spPr")).find_map(|p| {
+                // `grpFill`: what the group it is in is filled with.
+                of_group = child(p, "grpFill").is_some();
+                if of_group { self.group_fill.as_ref().map(|(fill, _)| fill.clone()) } else { read_fill(p, &colours) }
+            })
+        };
+        let style = own.first().and_then(|n| child(*n, "style")).filter(|_| uses_style);
+        let of_style = || {
             let reference = child(style?, "fillRef")?;
             let idx = num(reference, "idx").filter(|idx| *idx > 0.0)?;
             let colour = colours.inside(reference);
@@ -2337,8 +2355,9 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             let drawn = self.theme_style("fillStyleLst", idx, |style| read_fill_element(style, &own));
             // (A picture there is the theme's own, which few have: its colour is taken.)
             drawn.filter(|fill| !matches!(fill, Fill::Picture(..) | Fill::None)).or(colour.map(Fill::Solid))
-        });
-        let line = chain.iter().filter_map(|n| child(*n, "spPr")).find_map(|p| child(p, "ln"));
+        };
+        let fill = said(own).or_else(of_style).or_else(|| said(followed));
+        let line = if uses_style { line_of(chain) } else { chain.iter().find_map(|n| child(child(*n, "spPr")?, "ln")) };
         let from_style = |wide: Option<f64>| {
             let reference = child(style?, "lnRef")?;
             let idx = num(reference, "idx").filter(|idx| *idx > 0.0)?;
@@ -2357,13 +2376,13 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             None => from_style(None),
         };
         let stroke = stroke.or_else(|| depth::contour(chain, &colours));
-        let cast = chain.iter().filter_map(|n| child(*n, "spPr")).find_map(|p| cast_of(p, &colours));
-        let cast = cast.or_else(|| {
+        let said = |shapes: &[Node]| shapes.iter().filter_map(|n| child(*n, "spPr")).find_map(|p| cast_of(p, &colours));
+        let of_style = || {
             let reference = child(style?, "effectRef")?;
             let own = Colours { placeholder: colours.inside(reference), ..self.colours() };
             self.theme_style("effectStyleLst", num(reference, "idx")?, |style| cast_of(style, &own))
-        });
-        let cast = cast.flatten();
+        };
+        let cast = said(own).or_else(of_style).or_else(|| said(followed)).flatten();
         let shadow = cast.map(|cast| self.geometry.shadow(cast));
         Look {
             fill,
@@ -2939,10 +2958,12 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         let corner = (preset == "roundRect").then(|| corner_of(form));
         let text_box = key.is_some()
             || child(shape, "nvSpPr").and_then(|n| child(n, "cNvSpPr")).and_then(|c| flag(c, "txBox")) == Some(true);
-        let mut look = self.look(&chain, key.is_none());
+        let mut look = self.look(&chain, true);
+        // (Its own style goes over what the layout and the master say.)
+        let styled = style_says(shape, "fillRef");
         let mut as_behind = chain.iter().find_map(|n| {
             let own = child(*n, "spPr").and_then(|p| read_fill(p, &self.colours())).map(|_| false);
-            own.or_else(|| flag(*n, "useBgFill").filter(|as_behind| *as_behind))
+            own.or_else(|| flag(*n, "useBgFill").filter(|as_behind| *as_behind)).or(styled.then_some(false))
         });
         // One left empty that looks as its layout has it isn't shown, wherever the slide puts it. (One the
         // slide gives a look is, with all of it. A blank typed in it, or a second line, is something in it.)
@@ -2954,7 +2975,8 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         let given = child(shape, "spPr").is_some_and(|own| {
             let place = |n: Node| matches!(n.tag_name().name(), "xfrm" | "prstGeom" | "custGeom" | "extLst");
             own.children().any(|n| n.is_element() && !place(n))
-        });
+        }) || styled
+            || style_says(shape, "lnRef");
         if key.is_some()
             && !given
             && flag(shape, "useBgFill") != Some(true)
@@ -2976,6 +2998,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         }
         let filled_by = chain
             .iter()
+            .take(if styled { 1 } else { chain.len() })
             .filter_map(|n| child(*n, "spPr"))
             .find(|own| child(*own, "grpFill").is_some() || read_fill(*own, &self.colours()).is_some());
         if let Some(fill) = look.fill.take() {
@@ -3229,7 +3252,10 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         }
         let theme = self.theme;
         let colours = Colours { theme, map: &self.map, placeholder: None };
-        let reference = child(chain[0], "style").filter(|_| key.is_none()).and_then(|s| child(s, "fontRef"));
+        // What the shape's own style names goes over all but the shape's own list.
+        let own_list = words_of(chain[0]).is_some_and(|b| child(b, "lstStyle").is_some());
+        let named_at = containers.len() - usize::from(own_list);
+        let reference = child(chain[0], "style").and_then(|s| child(s, "fontRef"));
         let font_ref = reference.and_then(|r| colours.inside(r));
         // Which of the theme's two typefaces.
         let face_ref = match reference.and_then(|r| r.attribute("idx")) {
@@ -3259,10 +3285,9 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             let properties = child(paragraph, "pPr");
             let at = properties.and_then(|p| num(p, "lvl")).unwrap_or(0.0).clamp(0.0, 8.0) as usize;
             let found = levels[at].get_or_insert_with(|| {
-                // What the shape's style names goes over the deck's own, and under the shape's list.
-                let (deck, own) = containers.split_at(parts.default_style.iter().count());
+                let (others, own) = containers.split_at(named_at);
                 let start = self.words_from.clone().unwrap_or_default();
-                let mut level = level_from(start, deck, at, &colours, theme);
+                let mut level = level_from(start, others, at, &colours, theme);
                 if font_ref.is_some() {
                     (level.colour, level.gradient) = (font_ref, None);
                 }
@@ -3743,6 +3768,7 @@ pub(crate) mod tests {
     mod forms;
     mod lines;
     mod objects;
+    mod own_style;
     mod theme_looks;
 
     pub(super) const NS: &str = "xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" \
