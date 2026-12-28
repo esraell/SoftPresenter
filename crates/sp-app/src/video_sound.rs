@@ -66,6 +66,15 @@ pub fn open_beside(
     Ok(player)
 }
 
+/// A video that is to play in a box.
+pub struct Wanted {
+    /// The file, as the box names it.
+    pub file: String,
+    pub place: Place,
+    /// Once, and it stays on its last picture; the others go round.
+    pub once: bool,
+}
+
 /// A video playing in a box, on the slide on screen or on a stage screen's layout.
 pub struct BoxVideo {
     /// The file, as the box names it.
@@ -75,9 +84,10 @@ pub struct BoxVideo {
 }
 
 impl BoxVideo {
-    /// Opens it, looping, and plays it.
-    pub fn play(file: String, path: &Path, place: Place, quiet: bool) -> Result<BoxVideo, String> {
-        let player = open_box(path, volume(None, quiet, place))?;
+    /// Opens it and plays it.
+    pub fn play(wanted: Wanted, path: &Path, quiet: bool) -> Result<BoxVideo, String> {
+        let Wanted { file, place, once } = wanted;
+        let player = open_box(path, volume(None, quiet, place), once)?;
         Ok(BoxVideo { file, player, place })
     }
 
@@ -90,21 +100,21 @@ impl BoxVideo {
     }
 }
 
-fn open_box(path: &Path, volume: f32) -> Result<sp_video::Player, String> {
-    let begin = sp_video::Begin { looping: true, ..Default::default() };
+fn open_box(path: &Path, volume: f32, once: bool) -> Result<sp_video::Player, String> {
+    let begin = sp_video::Begin { looping: !once, ..Default::default() };
     let mut player = open(path, crate::lend_over(), begin, volume)?;
     player.play();
     Ok(player)
 }
 
-/// Every video to play in a box, each once: those of the slide on screen, then those only on a
-/// stage screen's layout.
-pub fn boxes(on_slide: Vec<String>, on_stage: Vec<String>) -> Vec<(String, Place)> {
-    let mut wanted: Vec<(String, Place)> = Vec::new();
-    let slide = on_slide.into_iter().map(|file| (file, Place::SlideBox));
-    for (file, place) in slide.chain(on_stage.into_iter().map(|file| (file, Place::StageBox))) {
-        if !wanted.iter().any(|(have, _)| *have == file) {
-            wanted.push((file, place));
+/// Every video to play in a box, each one time: those of the slide on screen, then those only on a
+/// stage screen's layout. Each comes with whether it plays once.
+pub fn boxes(on_slide: Vec<(String, bool)>, on_stage: Vec<(String, bool)>) -> Vec<Wanted> {
+    let mut wanted: Vec<Wanted> = Vec::new();
+    let slide = on_slide.into_iter().map(|video| (video, Place::SlideBox));
+    for ((file, once), place) in slide.chain(on_stage.into_iter().map(|video| (video, Place::StageBox))) {
+        if !wanted.iter().any(|have| have.file == file) {
+            wanted.push(Wanted { file, place, once });
         }
     }
     wanted
@@ -115,23 +125,26 @@ pub fn boxes(on_slide: Vec<String>, on_stage: Vec<String>) -> Vec<(String, Place
 /// stop. Returns whether any stopped.
 pub fn bring_to(
     playing: &mut Vec<BoxVideo>,
-    wanted: Vec<(String, Place)>,
+    wanted: Vec<Wanted>,
     quiet: bool,
-    mut open: impl FnMut(String, Place) -> Option<BoxVideo>,
+    mut open: impl FnMut(Wanted) -> Option<BoxVideo>,
 ) -> bool {
     let mut kept = std::mem::take(playing);
     // The rest stop before any other is opened.
     let before = kept.len();
-    kept.retain(|video| wanted.iter().any(|(file, _)| *file == video.file));
+    kept.retain(|video| wanted.iter().any(|wanted| wanted.file == video.file));
     let stopped = kept.len() < before;
-    for (file, place) in wanted {
-        let video = match kept.iter().position(|video| video.file == file) {
+    for wanted in wanted {
+        let video = match kept.iter().position(|video| video.file == wanted.file) {
             Some(at) => {
                 let mut video = kept.remove(at);
-                video.move_to(place, quiet);
+                video.move_to(wanted.place, quiet);
+                if video.player.looping() == wanted.once {
+                    video.player.set_looping(!wanted.once);
+                }
                 Some(video)
             }
-            None => open(file, place),
+            None => open(wanted),
         };
         playing.extend(video);
     }
@@ -144,7 +157,7 @@ mod tests {
 
     /// A box video with a player of FFmpeg's (`None`, with a line said, on a computer without it).
     fn playing_in(place: Place) -> Option<BoxVideo> {
-        let made = open_box(Path::new("/x/none.mkv"), volume(None, false, place));
+        let made = open_box(Path::new("/x/none.mkv"), volume(None, false, place), false);
         let Ok(player) = made else {
             crate::tests::skipped("how loud a box's video is: this computer has no FFmpeg");
             return None;
@@ -175,9 +188,9 @@ mod tests {
         let file = slide.file.clone();
         let mut playing = vec![slide];
         let mut bring = |on_slide: &[&String], on_stage: &[&String]| {
-            let named = |files: &[&String]| files.iter().map(|file| (*file).clone()).collect();
+            let named = |files: &[&String]| files.iter().map(|file| ((*file).clone(), false)).collect();
             let wanted = boxes(named(on_slide), named(on_stage));
-            let stopped = bring_to(&mut playing, wanted, false, |_, _| panic!("it is playing already"));
+            let stopped = bring_to(&mut playing, wanted, false, |_| panic!("it is playing already"));
             (stopped, playing.first().map(|video| video.player.volume()))
         };
         assert_eq!(bring(&[&file], &[&file]), (false, Some(1.0)), "on both: the room hears the slide's");
@@ -219,6 +232,6 @@ mod tests {
     /// The box's player as the app opens it gives planes, and keeps a see-through video's alpha.
     #[test]
     fn slide_box_video_lends_planes_and_keeps_alpha_rows() {
-        crate::tests::assert_box_video_formats("slide-box", |path| open_box(path, 0.0));
+        crate::tests::assert_box_video_formats("slide-box", |path| open_box(path, 0.0, false));
     }
 }

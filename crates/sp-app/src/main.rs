@@ -8142,7 +8142,7 @@ impl App {
         let on_layers = followed::OnLayer::BOTH.into_iter().filter_map(|layer| self.shown_on(layer));
         let on_layers = on_layers.map(|item| item.path.clone());
         let boxes = self.box_videos_up();
-        on_layers.chain(boxes.iter().filter_map(|(file, _)| images::resolve(file))).collect()
+        on_layers.chain(boxes.iter().filter_map(|wanted| images::resolve(&wanted.file))).collect()
     }
 
     /// Lets go of the failures to play of files no longer up, on either layer or in a box, so they are
@@ -8171,22 +8171,22 @@ impl App {
     }
 
     /// The files of the videos in boxes on the slide on screen, in its theme's layout behind it and on
-    /// the stage screens, each with where it plays.
-    fn box_videos_up(&self) -> Vec<(String, video_sound::Place)> {
+    /// the stage screens, each with where and how it plays.
+    fn box_videos_up(&self) -> Vec<video_sound::Wanted> {
         // Every video in a box on the slide on screen, and in its theme's layout behind it: each
-        // plays, looping, while the slide is on screen.
-        let videos_in = |objects: &[sp_model::Object], away: &[usize], into: &mut Vec<String>| {
+        // plays, looping unless it is to play once, while the slide is on screen.
+        let videos_in = |objects: &[sp_model::Object], away: &[usize], into: &mut Vec<(String, bool)>| {
             let up = objects.iter().enumerate().filter(|(at, object)| !object.hidden && !away.contains(at));
             for (_, object) in up {
-                if let sp_model::ObjectKind::Image { file, .. } = &object.kind
+                if let sp_model::ObjectKind::Image { file, plays_once, .. } = &object.kind
                     && media::is_video(std::path::Path::new(file))
-                    && !into.contains(file)
+                    && !into.iter().any(|(there, _)| there == file)
                 {
-                    into.push(file.clone());
+                    into.push((file.clone(), *plays_once));
                 }
             }
         };
-        let mut on_slide: Vec<String> = Vec::new();
+        let mut on_slide: Vec<(String, bool)> = Vec::new();
         // Behind the gate of a box that follows a main computer, its own slide's videos don't
         // play (nor are heard): they start again with its own show (`room::follow`).
         if let Some((_, slide)) = self.show.live_slide().filter(|_| !self.room_following()) {
@@ -8197,7 +8197,7 @@ impl App {
             }
         }
         // A video on a stage screen's layout plays too.
-        let mut on_stage: Vec<String> = Vec::new();
+        let mut on_stage: Vec<(String, bool)> = Vec::new();
         let layouts = self.running.as_ref().map(|running| stage::shown_objects(&running.home_state));
         videos_in(&layouts.unwrap_or_default(), &[], &mut on_stage);
         video_sound::boxes(on_slide, on_stage)
@@ -8208,10 +8208,10 @@ impl App {
         let wanted = self.box_videos_up();
         let quiet = self.quiet();
         let mut playing = std::mem::take(&mut self.slide_videos);
-        let stopped = video_sound::bring_to(&mut playing, wanted, quiet, |file, place| {
+        let stopped = video_sound::bring_to(&mut playing, wanted, quiet, |wanted| {
             // (One that couldn't be played isn't tried again while it is up.)
-            let path = images::resolve(&file).filter(|path| !self.failed_to_play(path))?;
-            match video_sound::BoxVideo::play(file, &path, place, quiet) {
+            let path = images::resolve(&wanted.file).filter(|path| !self.failed_to_play(path))?;
+            match video_sound::BoxVideo::play(wanted, &path, quiet) {
                 Ok(video) => {
                     applog::event("video", &format!("playing {} in a box on the slide", path.display()));
                     Some(video)

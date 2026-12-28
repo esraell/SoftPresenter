@@ -1157,7 +1157,7 @@ enum Holder {
 /// `mirror.json`): an older version drops it only as AirPlay's settings are changed there, and off
 /// is then somebody's choice, which stays; that file never goes back. And a video's `fit_by_shape`,
 /// which 1.0.2 added and 1.0.1 drops: `media-scaling.json` keeps what it says (`media.rs`).
-static ADDED: [Added; 33] = [
+static ADDED: [Added; 34] = [
     Added { version: "1.1.0-0", of: Holder::Object, field: "value_links" },
     Added { version: "1.1.0-0", of: Holder::ObjectOf("image"), field: "mask" },
     Added { version: "1.1.0-0", of: Holder::ObjectOf("image"), field: "corner" },
@@ -1173,6 +1173,7 @@ static ADDED: [Added; 33] = [
     Added { version: "1.2.0-0", of: Holder::Object, field: "outline" },
     Added { version: "1.2.0-0", of: Holder::ObjectOf("text"), field: "paragraphs" },
     Added { version: "1.2.0-0", of: Holder::Object, field: "line_look" },
+    Added { version: "1.2.0-0", of: Holder::ObjectOf("image"), field: "plays_once" },
     Added { version: "1.2.0-0", of: Holder::Gradient, field: "stops" },
     Added { version: "1.2.0-0", of: Holder::Gradient, field: "path" },
     Added { version: "1.2.0-0", of: Holder::Gradient, field: "smooth" },
@@ -1229,6 +1230,10 @@ impl Added {
             }
             Holder::Style => list == "style",
             Holder::Words => false,
+            // (Said of the video it was given to, not of one chosen since.)
+            Holder::ObjectOf("image") if self.field == "plays_once" => {
+                list == "objects" && ["kind", "file"].into_iter().all(same)
+            }
             Holder::ObjectOf(kind) => {
                 list == "objects" && same("kind") && was.get("kind").and_then(Value::as_str) == Some(kind)
             }

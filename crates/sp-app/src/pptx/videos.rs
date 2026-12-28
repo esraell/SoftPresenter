@@ -155,12 +155,23 @@ pub(super) enum Starts {
     Later,
 }
 
+/// What a video does at its end.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Ends {
+    /// It goes round until its slide goes.
+    Round,
+    /// It stays on its last picture.
+    Stays,
+    /// Anything else: a few rounds, back to its start, or gone.
+    Otherwise,
+}
+
 /// What a deck says of how a video plays, against ours: it starts as soon as its slide is up,
 /// goes round until the slide goes, and plays whole, in its box, as loud as every other.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Plays {
     pub starts: Starts,
-    pub round: bool,
+    pub ends: Ends,
     pub as_it_is: bool,
 }
 
@@ -194,7 +205,22 @@ pub(super) fn plays(shape: Node) -> Plays {
     };
     let video = within("video").next();
     let node = video.and_then(|video| child(video, "cMediaNode"));
-    let round = node.and_then(|node| child(node, "cTn")).and_then(|time| time.attribute("repeatCount"));
+    let time = node.and_then(|node| child(node, "cTn"));
+    let ends = match time.and_then(|time| time.attribute("repeatCount")) {
+        Some("indefinite") => Ends::Round,
+        None | Some("1000") if node.is_none_or(|node| flag(node, "showWhenStopped") != Some(false)) => {
+            // (Rewound: written as a hold that goes with the end.)
+            if time.is_some_and(|time| time.attribute("fill") == Some("remove")) {
+                Ends::Otherwise
+            } else {
+                Ends::Stays
+            }
+        }
+        _ => Ends::Otherwise,
+    };
+    // (A step of the show that pauses or stops it.)
+    let halted = within("cmd")
+        .any(|step| !step.attribute("cmd").is_some_and(|cmd| cmd.starts_with("playFrom")) && !by_the_video(step));
     let loud =
         node.and_then(|node| node.attribute("vol")).is_none_or(|vol| matches!(vol, "50000" | "80000" | "100000"));
     let quiet = node.is_some_and(|node| flag(node, "mute") == Some(true));
@@ -205,7 +231,7 @@ pub(super) fn plays(shape: Node) -> Plays {
         .any(|n| n.attributes().any(|a| a.value().trim_start_matches(['0', '.']).chars().next().is_some()));
     Plays {
         starts: within("cmd").find_map(start_of).unwrap_or(Starts::AtClick),
-        round: round == Some("indefinite"),
+        ends: if halted { Ends::Otherwise } else { ends },
         as_it_is: loud && !quiet && !over_all && !cut,
     }
 }
@@ -288,7 +314,7 @@ impl SlideCx<'_, '_> {
             return None;
         }
         let plays = plays(shape);
-        if plays.starts == Starts::Later || !plays.round {
+        if plays.starts == Starts::Later || plays.ends == Ends::Otherwise {
             self.flag(t("notices.pptx.video_goes_round", "a video starts by itself and repeats"));
         }
         if !plays.as_it_is {
@@ -296,6 +322,9 @@ impl SlideCx<'_, '_> {
         }
         let mut object = base_object(name, frame);
         object.kind = ObjectKind::image(file, None, ImageFit::Stretch);
+        if let ObjectKind::Image { plays_once, .. } = &mut object.kind {
+            *plays_once = plays.ends == Ends::Stays;
+        }
         object.opacity = how.opacity;
         Some((object, plays.starts))
     }
@@ -319,8 +348,8 @@ impl SlideCx<'_, '_> {
             self.flag(t("notices.pptx.animated", "what comes and goes by animation shows all at once"));
         }
         let mut under = video.clone();
-        if let ObjectKind::Image { file, .. } = &mut under.kind {
-            *file = picture;
+        if let ObjectKind::Image { file, plays_once, .. } = &mut under.kind {
+            (*file, *plays_once) = (picture, false);
         }
         self.put_shadowed(under, still_shadow);
         // (The shadow is the still's, which stays.)

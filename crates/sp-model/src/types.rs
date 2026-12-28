@@ -116,6 +116,9 @@ pub enum ObjectKind {
         /// the usual corner ([`Shape::CORNER_USUAL`]). Only a rounded mask has one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         corner: Option<f32>,
+        /// A video that plays once and stays on its last picture, where the others go round.
+        #[serde(default, skip_serializing_if = "is_false")]
+        plays_once: bool,
     },
     /// A live web page in the object's place, laid out at the object's size. `url` is an
     /// `https` address (the app opens nothing else).
@@ -195,6 +198,8 @@ enum ObjectKindIn {
         mask: ImageMask,
         #[serde(default)]
         corner: Option<f32>,
+        #[serde(default)]
+        plays_once: bool,
     },
     Web {
         url: String,
@@ -242,7 +247,7 @@ impl From<ObjectKindIn> for ObjectKind {
                     .map(|corner| corner.clamp(0.0, Shape::CORNER_MOST)),
             },
             // Only a rounded mask has a corner of its own, a number within its range.
-            ObjectKindIn::Image { file, file_name, fit, mask, corner } => ObjectKind::Image {
+            ObjectKindIn::Image { file, file_name, fit, mask, corner, plays_once } => ObjectKind::Image {
                 file,
                 file_name,
                 fit,
@@ -250,6 +255,7 @@ impl From<ObjectKindIn> for ObjectKind {
                 corner: corner
                     .filter(|corner| mask == ImageMask::Rounded && corner.is_finite())
                     .map(|corner| corner.clamp(0.0, Shape::CORNER_MOST)),
+                plays_once,
             },
             ObjectKindIn::Web { url } => ObjectKind::Web { url },
             ObjectKindIn::Ndi { source, scaling, quality, sound } => {
@@ -264,7 +270,7 @@ impl From<ObjectKindIn> for ObjectKind {
 impl ObjectKind {
     /// A picture (or video) from a file, fitted as asked, showing whole in its place (no mask).
     pub fn image(file: String, file_name: Option<String>, fit: ImageFit) -> ObjectKind {
-        ObjectKind::Image { file, file_name, fit, mask: ImageMask::None, corner: None }
+        ObjectKind::Image { file, file_name, fit, mask: ImageMask::None, corner: None, plays_once: false }
     }
 
     /// How round a rectangle's corners are, as a share of its shorter side (see the `corner` of

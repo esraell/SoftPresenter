@@ -642,8 +642,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     may be a little beside it here. The numbers at bars and points
     are made smaller where they would run into each other; if they still do, the picture is taken,
     or the slide is named; a video inside the file comes in as a video in a box, which
-    starts with its slide, or at a click where the file has it wait for one, repeats, and plays whole at the
-    usual volume (the slide is named where the file has it otherwise), and one this computer can't play, one cropped or one over 1 GB comes in as its
+    starts with its slide, or at a click where the file has it wait for one, repeats or stays on its last
+    picture as in the file, and plays whole at the usual volume (the slide is named where the file has it otherwise), and one this computer can't play, one cropped or one over 1 GB comes in as its
     still picture, with the slide named; sound by itself, and a video the file only links to, aren't
     brought in. A box
     that mixes looks takes the look most of its letters have, and the words whose run differs (bold,

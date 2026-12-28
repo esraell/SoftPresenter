@@ -102,6 +102,7 @@ fn a_video_in_the_file_comes_in_as_a_video_under_a_name_of_ours() {
 fn a_video_that_plays_otherwise_in_the_file_is_marked() {
     let (round, whole) =
         ("a video starts by itself and repeats", "a video plays whole, in its box and at the usual volume");
+    let animated = "what comes and goes by animation shows all at once";
     let usual = || timing(STARTS, "afterEffect", "0", "", ROUND);
     let click = "<p:cond delay=\"indefinite\"/>";
     let trimmed = |st: &str| {
@@ -114,17 +115,34 @@ fn a_video_that_plays_otherwise_in_the_file_is_marked() {
         (String::new(), timing(STARTS, "withEffect", "0", "", ROUND), vec![]),
         (trimmed("0"), usual(), vec![]),
         // Started by a click on the video itself, and plays once.
-        (String::new(), String::new(), vec![round]),
+        (String::new(), String::new(), vec![]),
         (String::new(), timing(click, "clickEffect", "0", "", ROUND), vec![]),
         (String::new(), timing(STARTS, "afterEffect", "2000", "", ROUND), vec![round]),
-        (String::new(), timing(STARTS, "afterEffect", "0", "", ""), vec![round]),
+        (String::new(), timing(STARTS, "afterEffect", "0", "", ""), vec![]),
+        // Paused by a step of the show.
+        (
+            String::new(),
+            timing(STARTS, "afterEffect", "0", "", "").replace(
+                "<p:video ",
+                "<p:cmd cmd=\"togglePause\"><p:cBhvr><p:tgtEl><p:spTgt spid=\"4\"/></p:tgtEl></p:cBhvr></p:cmd><p:video ",
+            ),
+            vec![round],
+        ),
+        // Back to its start at the end, and gone at the end.
+        (String::new(), timing(STARTS, "afterEffect", "0", "", "fill=\"remove\""), vec![round]),
+        (
+            String::new(),
+            timing(STARTS, "afterEffect", "0", "", "").replace("vol=", "showWhenStopped=\"0\" vol="),
+            vec![round],
+        ),
         (String::new(), timing(STARTS, "afterEffect", "0", "", "repeatCount=\"3000\""), vec![round]),
         (trimmed("1500"), usual(), vec![whole]),
         (String::new(), usual().replace("vol=\"80000\"", "mute=\"1\""), vec![whole]),
         (String::new(), usual().replace("vol=\"80000\"", "vol=\"9000\""), vec![whole]),
         (String::new(), timing(STARTS, "afterEffect", "0", "fullScrn=\"1\"", ROUND), vec![whole]),
-        // Said of another shape.
-        (String::new(), usual().replace("spid=\"4\"", "spid=\"5\""), vec![round]),
+        // Said of another shape: this one waits for a click.
+        (String::new(), usual().replace("spid=\"4\"", "spid=\"5\"").replace("afterEffect", "clickEffect"), vec![animated]),
+        (String::new(), usual().replace("spid=\"4\"", "spid=\"5\""), vec![]),
     ] {
         let deck = deck(&film(STILL, &more), &timing, FILM);
         let (slide, check) = read_deck(&deck, &Videos::new(&deck, &folder.0, &|_| true, &on));
@@ -170,6 +188,19 @@ fn a_video_that_waits_for_a_click_comes_in_over_its_still_picture_at_one() {
     let (slide, check) = read(&film(STILL, ""), &both);
     assert_eq!(slide.click_steps(), [(1, true)]);
     assert_eq!(check, ["what comes and goes by animation shows all at once"]);
+}
+
+#[test]
+fn a_video_the_file_plays_once_plays_once() {
+    let folder = Folder::new();
+    for (time, once) in [("", true), (ROUND, false), ("repeatCount=\"3000\"", false)] {
+        let deck = deck(&film(STILL, ""), &timing(STARTS, "afterEffect", "0", "", time), FILM);
+        let (slide, _) = read_deck(&deck, &Videos::new(&deck, &folder.0, &|_| true, &on));
+        assert!(matches!(slide.objects[0].kind, ObjectKind::Image { plays_once, .. } if plays_once == once), "{time}");
+        let saved = serde_json::to_string(&slide.objects[0]).unwrap();
+        assert_eq!(saved.contains("plays_once"), once, "said only where it is so: {saved}");
+        assert_eq!(serde_json::from_str::<Object>(&saved).unwrap(), slide.objects[0]);
+    }
 }
 
 #[test]

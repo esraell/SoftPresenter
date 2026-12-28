@@ -4890,6 +4890,7 @@ fn the_processor_paints_pictures_as_the_gpu_does() {
         fit: ImageFit::Fit,
         mask: ImageMask::None,
         corner: None,
+        plays_once: false,
     };
     words.objects.push(logo);
     for (name, w, h) in [("processor-picture", 1280, 720), ("processor-picture-4x3", 800, 600)] {

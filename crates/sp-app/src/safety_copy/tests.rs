@@ -1139,6 +1139,7 @@ fn all_filled() -> Vec<(&'static str, Value)> {
             "style": {"size": 60.0, "columns": {"count": 2, "gap": 24}}, "spans": [
             {"start": 0, "end": 4, "weight": 700}, {"start": 4, "end": 5, "weight": 700, "raised": 0.3},
             {"start": 6, "end": 8, "highlight": sp_model::Rgba::WHITE}, {"start": 13, "end": 17, "capitals": "small"}]},
+        {"id": id(12), "name": "Film", "kind": "image", "file": "film.mp4", "plays_once": true},
     ]))
     .unwrap();
     let mut slide = sp_model::Slide::new(objects.clone());
@@ -1407,6 +1408,28 @@ fn looks_of_words_come_back_only_to_a_box_left_as_it_was() {
     assert!(!came_back(&|object| object["text"] = json!("Holy2 is the LORD")));
     assert!(!came_back(&|object| object["spans"][0]["weight"] = json!(400)));
     assert!(!came_back(&|object| object["spans"] = json!([])));
+}
+
+/// A video that plays once does so again after the older version, but one chosen there in its place goes
+/// round, as every video did.
+#[test]
+fn playing_once_comes_back_to_the_same_video_only() {
+    let library = library("once");
+    let song = all_filled().swap_remove(0).1;
+    let film = format!("{SLIDE}/objects/6");
+    let came_back = |file: &str| {
+        put(&library, SONG, &song.to_string());
+        went(&library, "1.2.0", "1.1.0", NOW);
+        let mut older = song.clone();
+        let object = older.pointer_mut(&film).unwrap();
+        assert!(object.as_object_mut().unwrap().remove("plays_once").is_some());
+        object["file"] = json!(file);
+        put(&library, SONG, &older.to_string());
+        at_start(&library, "1.2.0", Some("1.1.0"), NOW + DAY, &free);
+        value(&library, SONG).pointer(&film).unwrap().get("plays_once").cloned()
+    };
+    assert_eq!(came_back("film.mp4"), Some(json!(true)));
+    assert_eq!(came_back("other.mp4"), None);
 }
 
 /// An outline comes back with the colour written beside it, but not over a colour or another shape
