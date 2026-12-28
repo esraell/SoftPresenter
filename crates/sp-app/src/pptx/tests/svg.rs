@@ -107,6 +107,36 @@ fn a_form_that_says_nothing_is_black_and_the_frame_need_not_start_at_nought() {
 }
 
 #[test]
+fn the_colour_named_current_is_the_one_where_it_is_used() {
+    let at = drawn(svg("<g fill=\"currentColor\" color=\"lime\"><rect width=\"20\" height=\"20\" color=\"red\"/>\
+         <rect x=\"30\" width=\"20\" height=\"20\" style=\"color: blue\"/><rect x=\"60\" width=\"20\" height=\"20\"/></g>"))
+    .unwrap();
+    assert_eq!((at(10, 10), at(40, 10), at(70, 10)), (RED, BLUE, [0, 255, 0, 255]));
+}
+
+#[test]
+fn an_icon_has_an_end_to_its_lines_and_a_deck_to_the_icons_it_keeps() {
+    let lines = |many: usize| svg(&format!("<path d=\"M0 0{}\"/>", "L96 96 0 96".repeat(many / 2)));
+    assert!(drawn(lines(4_000)).is_some());
+    assert!(drawn(lines(5_000)).is_none(), "with where it starts, one more than there may be");
+    let two = lines(3_000);
+    let two = String::from_utf8(two).unwrap().replace("<path", "<path d=\"M0 0\"/><path").replacen(
+        "d=\"M0 0\"",
+        &format!("d=\"M0 0{}\"", "L96 96 0 96".repeat(1_500)),
+        1,
+    );
+    assert!(drawn(two.into_bytes()).is_none(), "its forms together");
+
+    let mut kept = crate::pptx::svg::Icons::default();
+    let large = || Some(Rc::new(vec![0; 40 * 1024 * 1024]));
+    kept.keep("not drawn", None);
+    kept.keep("a", large());
+    assert!(kept.of("a").flatten().is_some());
+    kept.keep("b", large());
+    assert!(kept.of("a").is_none() && kept.of("b").flatten().is_some() && kept.of("not drawn").is_some());
+}
+
+#[test]
 fn an_icon_in_other_colours_is_drawn_and_then_coloured() {
     let grey = ALONE.replace("<a:blip>", "<a:blip><a:grayscl/>");
     let (kept, marks) = came(&grey, vec![("a.svg", svg("<rect width=\"48\" height=\"96\" fill=\"red\"/>"))]);
@@ -137,6 +167,7 @@ fn an_icon_with_anything_else_keeps_its_mark() {
         "<path d=\"M0 0A1e30 1e30 0 0 1 9 9\"/>",
         "<path d=\"M0 0A99999999 9 0 0 1 9 9\"/>",
         "<style>rect { fill: red }</style>",
+        "<style media=\"print\">.a { fill: red }</style>",
         "<style>@media print { .a { fill: red } }</style>",
         "<style>.a { fill: red !important }</style>",
         "<g transform=\"scale(1000000)\"><rect width=\"9\" height=\"9\"/></g>",
