@@ -811,6 +811,43 @@ fn a_series_with_no_name_is_called_so_in_the_apps_language() {
 }
 
 #[test]
+fn dashed_lines_keep_their_dashes() {
+    let dash = |name: &str| {
+        format!(
+            "<c:spPr><a:ln w=\"28575\"><a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill><a:prstDash val=\"{name}\"/></a:ln></c:spPr>"
+        )
+    };
+    let one = series(0, "Goal", &["a", "b", "c"], &["1", "3", "2"], &dash("dash"));
+    let grid = format!("<c:majorGridlines>{}</c:majorGridlines>", dash("sysDot"));
+    let chart =
+        space("", &line_plot(&one).replace("<c:majorGridlines/>", &grid), "").replace("<c:marker val=\"1\"/>", "");
+    let (slide, check) = drawn(&chart);
+    assert!(check.is_empty(), "{check:?}");
+    let line = named(&slide, "Chart, Goal");
+    let outline = line[0].2.outline.as_ref().expect("an outline");
+    assert_eq!((line.len(), outline.paths()[0].steps.len()), (1, 3), "one line, round its corner");
+    assert_eq!(outline.look().unwrap().dashes, [4.0, 3.0]);
+    assert_eq!(line[0].2.stroke.unwrap().color, Rgba::rgb(255, 0, 0));
+    let lines = named(&slide, "Chart grid line");
+    assert!(
+        lines
+            .iter()
+            .all(|(.., o)| o.outline.as_ref().is_some_and(|o| o.look().is_some_and(|look| look.dashes == [1.0, 1.0])))
+    );
+    assert!(lines.iter().all(|(_, at, o)| at.h == 0.0 && o.rotation == 0.0));
+    // The way to the last but one has a look of its own, as what is only expected often has.
+    let expected = format!("<c:dPt><c:idx val=\"2\"/>{}</c:dPt>", dash("dash"));
+    for smooth in ["", "<c:smooth val=\"1\"/>"] {
+        let one = series(0, "Goal", &["a", "b", "c", "d"], &["1", "3", "2", "2"], &(expected.clone() + smooth));
+        let (slide, check) = drawn(&space("", &line_plot(&one), "").replace("<c:marker val=\"1\"/>", ""));
+        assert!(check.is_empty(), "{check:?}");
+        let line = named(&slide, "Chart, Goal");
+        assert_eq!(line.iter().filter(|(.., o)| o.outline.is_some()).count(), 1);
+        assert!(line.len() > 2, "the way before it and the one after are plain");
+    }
+}
+
+#[test]
 fn an_axis_the_other_way_round_starts_at_the_other_end() {
     let one = series(0, "Us", &["a", "b", "c"], &["1", "2", "4"], "");
     let round =

@@ -2636,12 +2636,18 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         let read = if is(form, "custGeom") { crate::pptx_outline::custom } else { crate::pptx_outline::named };
         let outline = read(form, size)?;
         let steps: usize = outline.paths().iter().map(|path| path.steps.len() + PATH_STEPS).sum();
+        self.steps_fit(steps).then_some(outline)
+    }
+
+    /// Counts the steps of outlines to be drawn, if the slide and the deck have room for them.
+    fn steps_fit(&self, steps: usize) -> bool {
+        let counts = self.reader.counts;
         let (on_slide, in_deck) = (self.steps.get() + steps, counts.now.get().steps + steps);
         if on_slide > MOST_SLIDE_STEPS || in_deck > counts.most.steps {
-            return None;
+            return false;
         }
         self.steps.set(on_slide);
-        counts.add(|now| &mut now.steps, steps).then_some(outline)
+        counts.add(|now| &mut now.steps, steps)
     }
 
     /// How the line of a shape is dashed and ended: as its own says, or its placeholder's.

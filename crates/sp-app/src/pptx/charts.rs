@@ -10,7 +10,7 @@ mod numbers;
 mod outline;
 
 use numbers::{Asked, Calendar, Scale, Unit, in_percent, shown};
-use outline::{Path, Point, between, on_circle, slice, straight, through};
+use outline::{Path, Point, Step, between, on_circle, slice, straight, through};
 
 use super::*;
 
@@ -502,6 +502,25 @@ fn shown_words(space: Node, drawn_on: Option<Node>) -> Letters {
 struct Paint {
     fill: Option<Fill>,
     stroke: Option<StrokeLook>,
+    /// How that line is dashed and ended.
+    look: sp_model::LineLook,
+}
+
+/// A line's colour and width, and how it is dashed and ended.
+#[derive(Clone, PartialEq)]
+struct Pen {
+    stroke: StrokeLook,
+    look: sp_model::LineLook,
+}
+
+impl Pen {
+    fn plain(stroke: StrokeLook) -> Pen {
+        Pen { stroke, look: sp_model::LineLook::default() }
+    }
+
+    fn paint(self) -> Paint {
+        Paint { fill: None, stroke: Some(self.stroke), look: self.look }
+    }
 }
 
 impl Paint {
@@ -515,7 +534,7 @@ enum Item {
     /// And whether its shadow falls the same way however it is turned.
     Object(Box<Object>, bool),
     /// An outline of its own form, with its name.
-    Path(String, Path, Paint),
+    Path(String, Path, Box<Paint>),
 }
 
 /// The words to put somewhere.
@@ -553,7 +572,7 @@ struct Key<'n> {
     name: String,
     made: bool,
     paint: Option<Paint>,
-    line: Option<StrokeLook>,
+    line: Option<Pen>,
     marker: Option<Marker<'n>>,
 }
 
@@ -685,7 +704,54 @@ fn outlined(name: &str, path: &Path, paint: &Paint, pieces: usize) -> Option<Vec
         return None;
     }
     let Some(stroke) = paint.stroke else { return Some(Vec::new()) };
+    if paint.look != sp_model::LineLook::default() {
+        return dashed(name, path, stroke, &paint.look).map(|object| vec![object]);
+    }
     Some(straight(path, pieces).into_iter().map(|(from, to)| line_object(name, from, to, stroke, true)).collect())
+}
+
+/// A line that is dashed, or has arrowheads, is one object, so that the dashes run on round its
+/// corners.
+fn dashed(name: &str, path: &Path, stroke: StrokeLook, look: &sp_model::LineLook) -> Option<Object> {
+    use sp_model::OutlineStep;
+    if let [Step::Move(from), Step::Line(to)] = path.0[..] {
+        // A straight one lies in a box of no height, turned.
+        let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+        let long = dx.hypot(dy);
+        let (x, y) = ((from.0 + to.0 - long) / 2.0, (from.1 + to.1) / 2.0);
+        let mut object = base_object(name, SlideRect { x: x as f32, y: y as f32, w: long as f32, h: 0.0 });
+        object.rotation = dy.atan2(dx).to_degrees() as f32;
+        let steps = vec![OutlineStep::Move([0.0, 0.0]), OutlineStep::Line([1.0, 0.0])];
+        return with_line(object, steps, stroke, look);
+    }
+    let (mut from, mut to) = ((f64::INFINITY, f64::INFINITY), (f64::NEG_INFINITY, f64::NEG_INFINITY));
+    for (x, y) in straight(path, 16).into_iter().flat_map(|(start, end)| [start, end]) {
+        (from, to) = ((from.0.min(x), from.1.min(y)), (to.0.max(x), to.1.max(y)));
+    }
+    let area = Area { x: from.0, y: from.1, w: (to.0 - from.0).max(1.0), h: (to.1 - from.1).max(1.0) };
+    if ![area.x, area.y, area.w, area.h].iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let share = |(x, y): Point| [((x - area.x) / area.w) as f32, ((y - area.y) / area.h) as f32];
+    let steps = path.0.iter().map(|step| match *step {
+        Step::Move(to) => OutlineStep::Move(share(to)),
+        Step::Line(to) => OutlineStep::Line(share(to)),
+        Step::Curve(first, second, to) => OutlineStep::Curve(share(first), share(second), share(to)),
+        Step::Close => OutlineStep::Close,
+    });
+    with_line(base_object(name, area.rect()), steps.collect(), stroke, look)
+}
+
+fn with_line(
+    mut object: Object,
+    steps: Vec<sp_model::OutlineStep>,
+    stroke: StrokeLook,
+    look: &sp_model::LineLook,
+) -> Option<Object> {
+    let path = sp_model::OutlinePath { steps, fill: sp_model::PathFill::None, line: true };
+    object.outline = Some(sp_model::Outline::new(vec![path])?.with_look(look.clone()));
+    object.stroke = Some(stroke);
+    Some(object)
 }
 
 /// A straight line: a thin box, turned, with round ends when it is one of several that join.
@@ -881,36 +947,47 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
             }
         };
         object.stroke = paint.stroke;
+        if !paint.look.dashes.is_empty() && object.stroke.is_some() && !matches!(paint.fill, Some(Fill::Picture(..))) {
+            object.outline = crate::pptx_outline::of_shape(shape).map(|form| form.with_look(paint.look.clone()));
+        }
         self.items.push(Item::Object(Box::new(object), false));
     }
 
-    fn line(&mut self, name: &str, from: Point, to: Point, stroke: StrokeLook) {
+    fn line(&mut self, name: &str, from: Point, to: Point, pen: &Pen) {
+        if pen.look != sp_model::LineLook::default() {
+            let path = through(&[from, to], false);
+            return self.items.push(Item::Path(name.to_owned(), path, Box::new(pen.clone().paint())));
+        }
+        let stroke = pen.stroke;
         self.items.push(Item::Object(Box::new(line_object(name, from, to, stroke, false)), false));
     }
 
     /// The box behind a part of the chart, if the file paints one.
     fn boxed(&mut self, name: &str, of: Node, area: Area) {
         let look = self.cx.look(&[of], false);
-        self.rectangle(name, area, &Paint { fill: look.fill, stroke: look.stroke });
+        let line = self.cx.line_look(&[of], look.stroke.as_ref());
+        self.rectangle(name, area, &Paint { fill: look.fill, stroke: look.stroke, look: line });
     }
 
     /// What a bar or a slice is painted with: its own, its series', or the colour of its place.
     fn paint(&self, chain: &[Node], own: Rgba) -> Paint {
         let look = self.cx.look(chain, false);
-        Paint { fill: Some(look.fill.unwrap_or(Fill::Solid(own))), stroke: look.stroke }
+        let line = self.cx.line_look(chain, look.stroke.as_ref());
+        Paint { fill: Some(look.fill.unwrap_or(Fill::Solid(own))), stroke: look.stroke, look: line }
     }
 
     /// The line of a part, if it shows: the colour and width it says, else these.
-    fn stroke(&self, chain: &[Node], own: Rgba, points: f64) -> Option<StrokeLook> {
+    fn stroke(&self, chain: &[Node], own: Rgba, points: f64) -> Option<Pen> {
         let width = (points * self.unit).max(1.0) as f32;
         let said = chain.iter().filter_map(|n| child(*n, "spPr")).find_map(|p| child(p, "ln"));
-        let Some(said) = said else { return Some(StrokeLook { width, color: own }) };
+        let Some(said) = said else { return Some(Pen::plain(StrokeLook { width, color: own })) };
         let wide = num(said, "w").map(|w| self.cx.geometry.units(w).max(1.0));
         let look = self.cx.look(chain, false).stroke;
         if look.is_none() && child(said, "noFill").is_some() {
             return None;
         }
-        Some(StrokeLook { width: wide.unwrap_or(width), color: look.map_or(own, |look| look.color) })
+        let stroke = StrokeLook { width: wide.unwrap_or(width), color: look.map_or(own, |look| look.color) };
+        Some(Pen { look: self.cx.line_look(chain, Some(&stroke)), stroke })
     }
 
     /// Something of the chart isn't drawn: the file's own picture of the chart is taken if there is
@@ -1352,7 +1429,7 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
             if let Some(paint) = &key.paint {
                 self.rectangle(&name, Area::around((x + size * 0.5, y), size * 0.55, size * 0.55), paint);
             }
-            if let Some(line) = key.line {
+            if let Some(line) = &key.line {
                 self.line(&name, (x + size * 0.1, y), (x + size * 1.7, y), line);
             }
             if key.line.is_some() || key.marker.is_some() {
@@ -1488,12 +1565,12 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         let area = Area::around(middle, wide, high);
         let called = Self::named(&["label", &series.name, name]);
         let behind = self.cx.look(&own.into_iter().chain([all]).collect::<Vec<_>>(), false);
-        self.rectangle(&called, area, &Paint { fill: behind.fill, stroke: behind.stroke });
+        self.rectangle(&called, area, &Paint { fill: behind.fill, stroke: behind.stroke, ..Paint::default() });
         self.say(called, &said, &look, area, stand);
     }
 
     /// A series' own line, if it shows.
-    fn series_line(&self, group: &Group, series: &Series, own: Rgba) -> Option<StrokeLook> {
+    fn series_line(&self, group: &Group, series: &Series, own: Rgba) -> Option<Pen> {
         let bare = group.kind == Kind::Scatter && says(group.node, "scatterStyle") == Some("marker");
         if bare && child(series.node, "spPr").and_then(|p| child(p, "ln")).is_none() {
             return None;
@@ -1522,10 +1599,11 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         let points = first("size").and_then(|size| size.trim().parse::<f64>().ok()).unwrap_or(5.0).clamp(2.0, 72.0);
         // Its own look, else the colour of the number's or the series' line.
         let line = point.into_iter().chain([series.node]).collect::<Vec<_>>();
-        let colour = self.stroke(&line, own, 1.0).map_or(own, |line| line.color);
+        let colour = self.stroke(&line, own, 1.0).map_or(own, |line| line.stroke.color);
         let chain: Vec<Node> = [of_point, of_series].into_iter().flatten().collect();
         let look = self.cx.look(&chain, false);
-        let paint = Paint { fill: Some(look.fill.unwrap_or(Fill::Solid(colour))), stroke: look.stroke };
+        let paint =
+            Paint { fill: Some(look.fill.unwrap_or(Fill::Solid(colour))), stroke: look.stroke, ..Paint::default() };
         Some(Marker { symbol, size: points * self.unit, paint })
     }
 
@@ -1541,7 +1619,7 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
             "x" | "star" | "plus" => {
                 let filled = if let Some(Fill::Solid(colour)) = marker.paint.fill { Some(colour) } else { None };
                 let Some(color) = marker.paint.stroke.map(|s| s.color).or(filled) else { return };
-                let stroke = StrokeLook { width: (size / 6.0).max(1.0) as f32, color };
+                let stroke = &Pen::plain(StrokeLook { width: (size / 6.0).max(1.0) as f32, color });
                 if marker.symbol != "plus" {
                     self.line(name, (x - half, y - half), (x + half, y + half), stroke);
                     self.line(name, (x - half, y + half), (x + half, y - half), stroke);
@@ -2040,7 +2118,7 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         let Some(lines) = axis.node.and_then(|node| child(node, "majorGridlines")) else { return };
         let Some(stroke) = self.stroke(&[lines], self.faint(), 0.75) else { return };
         for at in Self::stops(axis).into_iter().filter(|at| (-1e-6..=1.0 + 1e-6).contains(at)) {
-            self.line("Chart grid line", Self::point(axis, plot, at, 0.0), Self::point(axis, plot, at, 1.0), stroke);
+            self.line("Chart grid line", Self::point(axis, plot, at, 0.0), Self::point(axis, plot, at, 1.0), &stroke);
         }
     }
 
@@ -2050,7 +2128,7 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         let Some(node) = axis.node.filter(|_| !axis.gone) else { return };
         let Some(stroke) = self.stroke(&[node], self.faint(), 0.75) else { return };
         let q = axis.crossing;
-        self.line("Chart axis", Self::point(axis, plot, 0.0, q), Self::point(axis, plot, 1.0, q), stroke);
+        self.line("Chart axis", Self::point(axis, plot, 0.0, q), Self::point(axis, plot, 1.0, q), &stroke);
         let kind = says(node, "majorTickMark").unwrap_or("out");
         let stops = Self::stops(axis);
         if kind == "none" || stops.len() > MOST_MARKS {
@@ -2066,7 +2144,7 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
             let (x, y) = Self::point(axis, plot, at, q);
             // Outwards is down, or to the left.
             let moved = |by: f64| if axis.flat { (x, y + by) } else { (x - by, y) };
-            self.line("Chart axis mark", moved(from), moved(to), stroke);
+            self.line("Chart axis mark", moved(from), moved(to), &Pen::plain(stroke.stroke));
         }
     }
 
@@ -2260,7 +2338,7 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
             let paint = self.paint(&[series.node], self.own_colour(group, series, 0));
             if paint.visible() && !whole.is_empty() {
                 let path = between(&row(true), &row(false));
-                self.items.push(Item::Path(Self::named(&[&series.name]), path, paint));
+                self.items.push(Item::Path(Self::named(&[&series.name]), path, Box::new(paint)));
             }
         }
     }
@@ -2297,28 +2375,48 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
             let spots = Self::spots(group, axes, plot, nth, &spans);
             let own = self.own_colour(group, series, 0);
             let smooth = on(series.node, "smooth") == Some(true);
-            if let Some(stroke) = self.series_line(group, series, own) {
-                let mut runs: Vec<Vec<Spot>> = vec![Vec::new()];
-                for spot in order.iter().filter_map(|at| spots.get(*at)) {
-                    match spot {
-                        Some(spot) => runs.last_mut().into_iter().for_each(|run| run.push(*spot)),
-                        None if blanks == "span" => {}
-                        None => runs.push(Vec::new()),
-                    }
+            let of_series = self.series_line(group, series, own);
+            // The way to a number may have a look of its own: dashed for what is only expected.
+            let pen = |at: usize| match series.points.get(&at) {
+                Some(point) if child(*point, "spPr").is_some_and(|look| child(look, "ln").is_some()) => {
+                    self.stroke(&[*point, series.node], own, 2.25)
                 }
-                let paint = Paint { fill: None, stroke: Some(stroke) };
-                for run in runs.iter().filter(|run| run.len() > 1) {
-                    let name = Self::named(&[&series.name]);
-                    if run.iter().all(|spot| spot.inside) {
-                        let points: Vec<Point> = run.iter().map(|spot| spot.at).collect();
-                        self.items.push(Item::Path(name, through(&points, smooth), paint.clone()));
-                        continue;
-                    }
-                    // Past the end of an axis it is cut off.
-                    for (from, to) in run.windows(2).filter_map(|two| cut(two[0].at, two[1].at, plot)) {
-                        self.items.push(Item::Path(name.clone(), through(&[from, to], false), paint.clone()));
-                    }
+                _ => of_series.clone(),
+            };
+            let mut runs: Vec<Vec<(usize, Spot)>> = vec![Vec::new()];
+            for at in &order {
+                match spots.get(*at).copied().flatten() {
+                    Some(spot) => runs.last_mut().into_iter().for_each(|run| run.push((*at, spot))),
+                    None if blanks == "span" => {}
+                    None => runs.push(Vec::new()),
                 }
+            }
+            let mut parts: Vec<(Pen, Path, Point)> = Vec::new();
+            for run in &runs {
+                let points: Vec<Point> = run.iter().map(|(_, spot)| spot.at).collect();
+                let whole = through(&points, smooth && run.iter().all(|(_, spot)| spot.inside));
+                let mut first = true;
+                for ((two, step), (at, _)) in points.windows(2).zip(whole.0.iter().skip(1)).zip(run.iter().skip(1)) {
+                    let Some(pen) = pen(*at) else { continue };
+                    let (mut from, mut to, mut step) = (two[0], two[1], *step);
+                    if !matches!(step, Step::Curve(..)) {
+                        // Past the end of an axis it is cut off.
+                        let Some(within) = cut(from, to, plot) else { continue };
+                        (from, to) = within;
+                        step = Step::Line(to);
+                    }
+                    match parts.last_mut() {
+                        Some((before, path, end)) if !first && *before == pen && *end == from => {
+                            path.0.push(step);
+                            *end = to;
+                        }
+                        _ => parts.push((pen, Path(vec![Step::Move(from), step]), to)),
+                    }
+                    first = false;
+                }
+            }
+            for (pen, path, _) in parts {
+                self.items.push(Item::Path(Self::named(&[&series.name]), path, Box::new(pen.paint())));
             }
             for (at, spot) in spots.iter().enumerate() {
                 let Some(spot) = spot.filter(|spot| spot.inside) else { continue };
@@ -2429,7 +2527,7 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
                         self.items.push(Item::Path(
                             said,
                             slice(middle, outer, if ring { inner } else { 0.0 }, from, to),
-                            paint,
+                            Box::new(paint),
                         ));
                     }
                     labels.push((at, share, middle, half));
@@ -2479,7 +2577,7 @@ fn cut(from: Point, to: Point, area: Area) -> Option<(Point, Point)> {
             end = end.min(room / way);
         }
     }
-    let at = |share: f64| (from.0 + dx * share, from.1 + dy * share);
+    let at = |share: f64| if share == 1.0 { to } else { (from.0 + dx * share, from.1 + dy * share) };
     (start < end).then(|| (at(start), at(end)))
 }
 
@@ -2611,6 +2709,16 @@ impl SlideCx<'_, '_> {
             return Err(letters);
         }
         let Plot { mut cx, items, made, .. } = plot;
+        let outlines = items.iter().filter_map(|item| match item {
+            Item::Path(_, path, paint) if paint.look != sp_model::LineLook::default() => {
+                Some(path.0.len() + PATH_STEPS)
+            }
+            Item::Object(object, _) => object.outline.as_ref().map(|_| 5 + PATH_STEPS),
+            Item::Path(..) => None,
+        });
+        if !cx.steps_fit(outlines.sum()) {
+            return Err(letters);
+        }
         // (Curves are drawn in pieces as long as there aren't too many.)
         let curved = items.iter().map(|item| if let Item::Path(_, path, _) = item { path.0.len() } else { 0 }).sum();
         let pieces = (MOST_POINTS * 2).checked_div(curved).unwrap_or(1).clamp(1, 8);
