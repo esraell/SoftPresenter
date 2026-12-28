@@ -33749,6 +33749,13 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
     let editing = boxed.ok(&["remote", "pair", "--editing"]);
     assert_eq!(editing.data["role"], "control");
     let program_token = page.pair(editing.data["code"].as_str().expect("the code"), "Stream Deck that edits");
+    // The three pages answer the server's pings all the way through, as a browser does by itself: on a
+    // slow computer more than 45 s pass between two commands of one page, and it would be let go.
+    let hear_pages = |phone: &mut remote::Socket, admin: &mut remote::Socket, program: &mut remote::Socket| {
+        for socket in [phone, admin, program] {
+            page.hear(socket);
+        }
+    };
     let mut program = page.socket(&program_token);
     page.send(&mut program, serde_json::json!({"type": "hello"}));
     assert_eq!(page.receive_type(&mut program, "snapshot")["you"]["role"], "control");
@@ -33785,6 +33792,7 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
     wait_until(&run, "the main's next change followed", Duration::from_secs(20), || {
         followed(&boxed, "Morning has broken")
     });
+    hear_pages(&mut phone, &mut admin, &mut program);
     // `sp` at the box is the admin too: it acts, never silently.
     boxed.ok(&["go", "Sample song", "1"]);
     wait_until(&run, "sp at the box on the screens", Duration::from_secs(20), || at_box(&boxed)["following"] == false);
@@ -33810,6 +33818,7 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
     wait_until(&run, "the admin's stage off over the main's picture", Duration::from_secs(20), || {
         room_stage(&boxed) == SWITCHED_OFF
     });
+    hear_pages(&mut phone, &mut admin, &mut program);
     assert!(followed(&boxed, "Sweet the rain's new fall"), "stage took the screens: {}", at_box(&boxed));
     // The main's link blips (let go and taken again, nothing changed): its state, sent again, is
     // refused as applied, and the gate stays shut. That coming isn't acted on later: neither at the
@@ -33843,6 +33852,7 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
     wait_until(&run, "the main's change after the admin's", Duration::from_secs(20), || {
         followed(&boxed, "Sweet the rain's new fall")
     });
+    hear_pages(&mut phone, &mut admin, &mut program);
     assert_eq!(room_stage(&boxed), SWITCHED_OFF, "a stale coming switched the stage screens on{}", run.context());
     // An admin's take survives the main's link coming back: its state, sent again, doesn't take
     // the screens back; the main's next change does, and the admin's stage switch stays off.
@@ -33866,6 +33876,7 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
     wait_until(&run, "the main on slide 2 again", Duration::from_secs(20), || {
         followed(&boxed, "Sweet the rain's new fall")
     });
+    hear_pages(&mut phone, &mut admin, &mut program);
     assert_eq!(page.command(&mut admin, 37, &["stage", "on"])["ok"], true);
     wait_until(&run, "the admin's stage on", Duration::from_secs(20), || room_stage(&boxed) != SWITCHED_OFF);
     // An admin's take, then the main gone and the phone running the room (the stage screens
@@ -33886,6 +33897,7 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
     wait_until(&run, "the stage screens on as the main came back", Duration::from_secs(20), || {
         room_stage(&boxed) != SWITCHED_OFF
     });
+    hear_pages(&mut phone, &mut admin, &mut program);
     // Preparing at the box changes nothing its own show puts on the screens: the main's picture
     // stays.
     let prepared = song_text(&[("Verse 1", "Evening comes to the town")]);
@@ -33912,6 +33924,7 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
     wait_until(&run, "the main back, the room's screen on", Duration::from_secs(20), || {
         followed(&boxed, "Sweet the rain's new fall") && room_tv(&boxed) != SWITCHED_OFF
     });
+    hear_pages(&mut phone, &mut admin, &mut program);
     assert_eq!(boxed.status()["audience_on"], true, "{}", run.context());
     main.ok(&["go", "Room Hymn", "1"]);
     wait_until(&run, "the main on slide 1 again", Duration::from_secs(20), || followed(&boxed, "Morning has broken"));
@@ -33938,6 +33951,7 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
     wait_until(&run, "the main back after the theme", Duration::from_secs(20), || {
         followed(&boxed, "Morning has broken")
     });
+    hear_pages(&mut phone, &mut admin, &mut program);
     // The video played or paused at the box is meant for the room too (a silent test video in the
     // box's own show, behind the main's picture). Behind it, the video is paused.
     let name = "the_main_is_in_control_while_on_and_the_rooms_admin_always_acts";
@@ -34022,6 +34036,7 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
         let rooms = main.ok(&["room"]);
         rooms.data["rooms"][0]["admin_off"] == true && rooms.text.contains("admin disconnected this computer")
     });
+    hear_pages(&mut phone, &mut admin, &mut program);
     let devices = boxed.ok(&["remote"]).data["devices"].clone();
     assert!(devices.as_array().is_some_and(|all| all.iter().any(|d| d["role"] == "main")), "still paired: {devices}");
     // The main's changes don't reach the box now, and the room phone runs the room.
@@ -34041,6 +34056,7 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
         let room = at_box(&boxed);
         room["connected"] == false && room["let_go"] == true && room["following"] == true
     });
+    hear_pages(&mut phone, &mut admin, &mut program);
     assert_eq!(main.ok(&["room"]).data["rooms"][0]["let_go"], true);
     // Identify and a stage layout act beside the main's last picture: it stays. The main coming
     // back puts Identify off, though its picture is the one it left; the layout the phone chose
@@ -34078,6 +34094,7 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
         let room = at_box(&boxed);
         room["connected"] == false && room["let_go"] == true && room["following"] == true
     });
+    hear_pages(&mut phone, &mut admin, &mut program);
     // Opening a playlist, or preparing, only lines things up: the main's last picture stays.
     for (id, args) in [
         (43, &["playlist", "new", "Evening"][..]),
