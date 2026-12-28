@@ -410,7 +410,9 @@ process, and nextest gives each test a process of its own). One test alone:
   of the graphics device being taken for lost, wgpu's issue 9029, mended in its pull request 11000
   but in no release yet, and so that an Intel Mac's windows are each shown through a graphics queue
   of their own, where one picture could hold up the audience's next slide) are not workspace crates either; naga has no `unsafe` code, wgpu-hal carries its own throughout (calls
-  into the systems' graphics), and changes made to them here add no `unsafe` block. The owner agreed to
+  into the systems' graphics), and changes made to them here add no `unsafe` code, but for one place: in wgpu-hal,
+  DirectX 12's queue is waited for with a limit (`wait_for_present_queue_idle` and its `Idler`), so that a
+  window's set-up can't hang a start on Windows. The owner agreed to that on 2026-12-28, and to
   carrying them, with wgpu-hal's `unsafe` code of its own, on 2026-11-28. wgpu has the fault as
   its issue 5827, with a fix proposed in its pull request 10731, and the short wait as its issue
   5299; the copies go when wgpu releases a fix for both, and the app's call for the long waits
