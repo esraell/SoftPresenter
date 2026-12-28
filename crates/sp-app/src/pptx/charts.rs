@@ -754,8 +754,10 @@ struct Plot<'x, 'b, 'p> {
     /// number is gone), and whether one of them says what the file doesn't keep.
     own_labels: HashSet<NodeId>,
     unsaid: bool,
-    /// Where the plot is, when the file has no place for it.
+    /// Where the plot is, when the file doesn't say all of that.
     own_plot: Option<Area>,
+    /// Whether the file has no place at all for the plot, so that it is laid out by `own`.
+    free_plot: bool,
     /// The room there is for one with the words along its axes.
     free: Area,
 }
@@ -2250,6 +2252,7 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
             (0..axes.len()).filter(|at| groups.iter().any(|group| group.along == *at || group.up == *at)).collect();
         // What the words beside the plot need, then with the width that leaves, those under it.
         let free = place.is_none();
+        self.free_plot = free;
         let mut plot = own;
         for flat in [false, true] {
             let (mut before, mut after) = (0.0_f64, 0.0_f64);
@@ -2334,7 +2337,8 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
             }
             plot = plot.kept(own);
         }
-        self.own_plot = place.is_none().then_some(plot);
+        // (A place can be a corner without a width or a height.)
+        self.own_plot = place.is_none_or(|place| place.w.is_none() || place.h.is_none()).then_some(plot);
         self.boxed("Chart plot background", area, plot);
         for &at in &used {
             self.grid(&axes[at], plot);
@@ -2462,7 +2466,7 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         };
         let look = Level { size: Some(axis.fit.size), ..axis.look.clone() };
         let (size, line) = (self.size(&look), self.line_height(&look));
-        let free = self.own_plot.is_some();
+        let free = self.free_plot;
         let gap = self.size(&axis.look) * Self::gap(free, axis.flat, &axis.fit);
         let out = if far { -1.0 } else { 1.0 };
         let every = axis.fit.every.max(1);
@@ -3034,6 +3038,7 @@ impl SlideCx<'_, '_> {
             own_labels: HashSet::new(),
             unsaid: false,
             own_plot: None,
+            free_plot: false,
             free: space,
         };
         plot.base = Level { size: Some(10.0), colour: Some(plot.dark()), ..Level::default() };

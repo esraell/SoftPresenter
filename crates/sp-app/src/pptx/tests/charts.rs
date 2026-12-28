@@ -663,6 +663,12 @@ fn what_lies_on_a_plot_the_file_has_no_place_for_is_to_be_checked() {
     assert_eq!(check(&plain, "", &on_plot), MAYBE);
     assert_eq!(check(&unsaid, "", &on_plot), MAYBE);
     assert!(check(&placed, "", &on_plot).is_empty(), "its place is the file's");
+    // Only a corner, or no height: how large it is is ours.
+    let corner = placed.replace("<c:w val=\"0.6\"/><c:h val=\"0.6\"/>", "");
+    let no_height = placed.replace("<c:h val=\"0.6\"/>", "");
+    assert!(corner != placed && no_height != placed);
+    assert_eq!(check(&corner, "", &on_plot), MAYBE);
+    assert_eq!(check(&no_height, "", &on_plot), MAYBE);
     assert!(check(&plain, &on_plot, "").is_empty(), "behind the chart");
     assert!(check(&plain, "", &shape(1.1, 0.4, 0.1, 0.1, 0)).is_empty(), "beside the chart");
     assert!(check(&plain, "", &shape(0.0, 0.4, 0.004, 0.2, 0)).is_empty(), "on the edge of the chart, beside its plot");
