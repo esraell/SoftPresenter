@@ -5,16 +5,8 @@ use super::*;
 /// How the first of these that says something about it bends its words.
 fn bent_by<'a, 'i>(chain: &[Node<'a, 'i>]) -> Option<Node<'a, 'i>> {
     let form = chain.iter().find_map(|n| child(child(child(*n, "txBody")?, "bodyPr")?, "prstTxWarp"))?;
-    let bends = match form.attribute("prst") {
-        None | Some("textNoShape") => false,
-        // A straight one, unless its handle was moved: then it leans.
-        Some("textPlain") => child(form, "avLst").is_some_and(|handles| {
-            let moved = |handle: Node| handle.attribute("fmla").is_some_and(|at| at.trim() != "val 50000");
-            handles.children().any(moved)
-        }),
-        Some(_) => true,
-    };
-    bends.then_some(form)
+    // (`textPlain` is straight, but its words fill their box; with its handle moved it leans.)
+    form.attribute("prst").is_some_and(|name| name != "textNoShape").then_some(form)
 }
 
 /// Whether a deck of the older kind bent these words, before it was saved as a `.pptx`.
@@ -129,15 +121,14 @@ mod tests {
             form("textArchUp", ""),
             form("textArchUp", &handle("adj", "12795000")),
             "<a:prstTxWarp prst=\"textCircle\"/>".to_owned(),
+            form("textPlain", ""),
             form("textPlain", &handle("adj", "30000")),
             form("textInflate", &handle("adj", "20000")),
         ] {
             assert!(said(&bent, WORD).is_empty(), "{bent}: {:?}", said(&bent, WORD));
             assert!(the_box(&read_box(&bent, "", WORD)).words_along.is_some(), "{bent}");
         }
-        for straight in
-            [String::new(), form("textNoShape", ""), form("textPlain", ""), form("textPlain", &handle("adj", "50000"))]
-        {
+        for straight in [String::new(), form("textNoShape", "")] {
             assert!(said(&straight, WORD).is_empty(), "{straight}");
             assert!(the_box(&read_box(&straight, "", WORD)).words_along.is_none(), "{straight}");
         }
