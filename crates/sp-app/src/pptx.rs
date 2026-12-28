@@ -25,6 +25,7 @@
 //! apart from the reading of its shapes ([`count_words`]), and a slide some of whose letters
 //! didn't come in is marked too.
 
+mod bent_words;
 mod charts;
 
 use std::cell::{Cell, RefCell};
@@ -2902,6 +2903,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             chain.extend(self.inherited(parts, key, true));
         }
         let Some(boxed) = chain.iter().find_map(|n| xfrm_of(*n).and_then(box_of)) else { return };
+        self.flag_bent_words(&chain);
         let frame = self.geometry.rect(place.apply_turned(boxed, xfrm_of(shape).map_or(0.0, turn_of)));
         let own_xfrm = xfrm_of(shape);
         let rotation = own_xfrm.map_or(0.0, turn_of);

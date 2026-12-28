@@ -660,7 +660,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     that mixes looks takes the look most of its letters have, and the words whose run differs (bold,
     italic, underline, strike-through, size, colour or typeface) keep their own as styled words. Every
     slide that has a chart or other thing that can't be drawn is named when the import is
-    done, and so is one some of whose words are seen to be missing, one with an equation (it comes in as
+    done, and so is one some of whose words are seen to be missing, one whose words are bent along a curve or into a
+    shape (they come in straight), one with an equation (it comes in as
     its picture, or as plain letters in a row), and one where things are found to take each
     other's place by animation, as here they show all at once. A picture repeated over the slide
     or a box is drawn repeated, as one picture: "“Sermon” came in as 24 slides. Check slides 3 and 7: a chart came in as its picture;

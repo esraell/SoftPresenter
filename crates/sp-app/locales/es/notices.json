@@ -260,6 +260,7 @@
   "notices.pptx.diagram_boxes": "los puntos de un diagrama entraron como cuadros, no con su propia forma",
   "notices.pptx.diagram_form": "un diagrama puede verse un poco distinto",
   "notices.pptx.compare_chart": "un gráfico se dibujó a partir de los números del archivo; compáralo con el original",
+  "notices.pptx.words_bent": "un texto curvado entró recto",
   "notices.pptx.words_missing": "algunas palabras no pudieron entrar",
   "notices.pptx.animated": "lo que aparece y desaparece con animación se ve todo a la vez",
   "notices.pptx.equation_plain": "una ecuación entró como letras normales",
