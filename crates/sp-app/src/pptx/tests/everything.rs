@@ -721,10 +721,10 @@ fn unsaid() -> Vec<Case> {
                 &format!("{pictured}<a:effectLst><a:fillOverlay blend=\"mult\">{RED}</a:fillOverlay></a:effectLst>"),
                 "",
             ),
-            Came::Marked,
+            Came::In,
         )
         .links(green)
-        .look(has_green),
+        .look(|seen| wrong_unless(seen.pictures().iter().any(|(_, c)| *c == [27, 27, 5]), "both colours multiplied")),
         Case::new(
             "B2b",
             "text box filled with a picture",
@@ -1687,7 +1687,6 @@ const SAID: &[(&str, &str)] = &[
     ("A6b", "embedded sound or video didn't come in"),
     ("B1a", "an equation came in as its picture"),
     ("B1b", "an equation came in as its picture"),
-    ("B2d", "the colours over a picture didn't come in"),
     ("B6a", "an embedded object came in as its picture"),
     ("B6b", "something couldn't come in"),
     ("B6c", "something couldn't come in, some words couldn't come in"),

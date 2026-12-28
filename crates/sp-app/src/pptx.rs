@@ -45,6 +45,7 @@ mod depth;
 mod diagrams;
 mod fills;
 mod lines;
+mod overlays;
 mod picture_colours;
 mod table_styles;
 mod tables;
@@ -1529,12 +1530,6 @@ fn words_in_form(chain: &[Node], frame: SlideRect) -> [f32; 4] {
     if mirrored("flipH") != mirrored("flipV") { [right, top, left, bottom] } else { [left, top, right, bottom] }
 }
 
-/// Whether an effect lays colours over all of the shape's picture, which we don't draw.
-fn is_coloured_over(chain: &[Node]) -> bool {
-    let effects = chain.iter().find_map(|n| child(child(*n, "spPr")?, "effectLst"));
-    effects.is_some_and(|effects| child(effects, "fillOverlay").is_some())
-}
-
 /// What a form is drawn as: itself, where it has an outline of its own or by its name, or one of
 /// the editor's shapes. Neither is a form we don't draw.
 fn drawn_as<'a, 'i>(form: Option<Node<'a, 'i>>) -> (Option<Node<'a, 'i>>, Option<Shape>) {
@@ -2071,7 +2066,8 @@ impl<'a, 'p> SlideCx<'a, 'p> {
     }
 
     fn picture_object(&mut self, name: &str, frame: SlideRect, path: &str, shown: Shown) -> Option<Object> {
-        let over = shown.repeated.and_then(|how| self.repeated_picture(path, shown.crop, how, frame, &shown.colours));
+        let over =
+            shown.repeated.and_then(|how| self.whole_picture(path, shown.crop, Some(how), frame, &shown.colours, None));
         if shown.repeated.is_some() && over.is_none() {
             self.flag(t("notices.pptx.picture_stretched", "a repeated picture came in stretched"));
         }
@@ -2087,14 +2083,16 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         Some(object)
     }
 
-    /// A picture repeated over a box as large as `frame`, kept as one picture.
-    fn repeated_picture(
+    /// A picture as large as the box `frame`, repeated over it (`how`) or stretched, with the colours
+    /// laid over it.
+    fn whole_picture(
         &mut self,
         path: &str,
         crop: Option<[f32; 4]>,
-        how: Repeated,
+        how: Option<Repeated>,
         frame: SlideRect,
         changes: &picture_colours::Changes,
+        over: Option<&overlays::Over>,
     ) -> Option<Kept> {
         let bytes = self.reader.package.media.get(path)?;
         if !(1.0..=WIDEST_REPEATED).contains(&frame.w) || !(1.0..=WIDEST_REPEATED).contains(&frame.h) {
@@ -2103,6 +2101,8 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         let size = [frame.w.round() as u32, frame.h.round() as u32];
         // One a master's shape has is asked for again on every slide.
         let part = crop.map_or([u32::MAX; 4], |crop| crop.map(f32::to_bits));
+        let stretched = how.is_none();
+        let how = how.unwrap_or(Repeated { scale: [0.0; 2], from: [0.0; 2], corner: [0.0; 2], mirrored: [false; 2] });
         // The slide's own box for a background, which on a slide of another shape is not all of
         // the screen: the pictures start at its corner.
         let own = if frame == sp_model::WHOLE_SLIDE { self.geometry.slide() } else { frame };
@@ -2110,7 +2110,9 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         let corner: [f64; 2] =
             std::array::from_fn(|side| f64::from(corner[side]) + how.from[side] * self.geometry.scale);
         let how_bits = [how.scale, corner, how.corner].map(|pair| pair.map(f64::to_bits));
-        let key = (path.to_owned(), part, size, how_bits, how.mirrored, *changes);
+        // (No part of a package has a line's end in its name.)
+        let named = over.map_or_else(|| path.to_owned(), |over| format!("{path}\n{}", over.key()));
+        let key = (named, part, size, how_bits, how.mirrored, *changes);
         if let Some(found) = self.reader.repeated.borrow().get(&key) {
             return found.clone();
         }
@@ -2135,9 +2137,15 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             let long = |dots: u32, inch: f64, share: f64| {
                 (f64::from(dots) / inch * 914_400.0 * share * self.geometry.scale).max(1.0)
             };
-            let tile = [long(own.0, inch[0], how.scale[0]), long(own.1, inch[1], how.scale[1])];
+            let mut tile = [long(own.0, inch[0], how.scale[0]), long(own.1, inch[1], how.scale[1])];
+            if stretched {
+                tile = size.map(f64::from);
+            }
             let start = std::array::from_fn(|side| corner[side] - tile[side] * how.corner[side]);
-            let all = repeat(picture, size, tile, start, how.mirrored);
+            let mut all = repeat(picture, size, tile, start, how.mirrored);
+            if let Some(over) = over {
+                over.lay(&mut all);
+            }
             let mut png = std::io::Cursor::new(Vec::new());
             all.write_to(&mut png, image::ImageFormat::Png).ok()?;
             (self.save)(png.get_ref(), "png", None).ok()
@@ -2622,7 +2630,11 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         let still = (starts == Some(videos::Starts::AtClick))
             .then(|| self.picture(path.as_ref()?, None, &how.colours))
             .flatten();
-        let Some(mut object) = video.or_else(|| self.picture_object(&name, rect, &path?, how)) else {
+        // (Colours can be laid over a picture, not over one that moves.)
+        if video.is_some() && overlays::overlay_of(&chain).is_some() {
+            self.flag_colours();
+        }
+        let Some(mut object) = video.or_else(|| self.coloured_picture(&chain, &name, rect, &path?, how)) else {
             self.flag(t("notices.pptx.picture_unread", "a picture couldn't be read"));
             return;
         };
@@ -2638,19 +2650,12 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         if !self.cut_picture(&mut object, form_of(&chain), rect, (boxed[2], boxed[3])) {
             self.flag(t("notices.pptx.picture_not_cut", "a picture isn't cut to its shape"));
         }
-        self.flag_coloured_over(&chain);
         fills::give_line_look(&mut object, &line);
         if starts == Some(videos::Starts::AtClick) {
             let clicks = videos::clicks_are_the_videos(shape.document());
             object = self.start_at_a_click(object, still, look.still, clicks);
         }
         self.put_shadowed(object, look.still);
-    }
-
-    fn flag_coloured_over(&mut self, chain: &[Node]) {
-        if is_coloured_over(chain) {
-            self.flag_colours();
-        }
     }
 
     fn flag_colours(&mut self) {
@@ -2929,7 +2934,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             let path = from.map_or(parts.rels, |base| &base.rels).get(id);
             let solid = path.and_then(|(_, p)| self.reader.package.media.get(p)).is_some_and(|b| has_no_clear_dots(b))
                 && !picture_colours::clears(&shown.colours);
-            Some((path.and_then(|(_, path)| self.picture_object(&name, frame, path, *shown)), solid))
+            Some((path.and_then(|(_, path)| self.coloured_picture(&chain, &name, frame, path, *shown)), solid))
         } else {
             None
         };
@@ -2940,7 +2945,6 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                     object.stroke = look.stroke;
                     object.shadow = look.shadow.filter(|_| solid);
                     let cut = self.cut_picture(&mut object, form, frame, (boxed[2], boxed[3]));
-                    self.flag_coloured_over(&chain);
                     fills::give_line_look(&mut object, &edge);
                     object.rotation = rotation;
                     object.flip_h = flip_h;
