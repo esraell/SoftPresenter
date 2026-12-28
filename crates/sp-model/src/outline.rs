@@ -52,6 +52,19 @@ pub struct OutlinePath {
     pub line: bool,
 }
 
+impl OutlinePath {
+    /// The same path with each of its points moved.
+    pub fn moved(&self, to: impl Fn([f32; 2]) -> [f32; 2]) -> OutlinePath {
+        let steps = self.steps.iter().map(|step| match *step {
+            OutlineStep::Move(at) => OutlineStep::Move(to(at)),
+            OutlineStep::Line(at) => OutlineStep::Line(to(at)),
+            OutlineStep::Curve(by, then, at) => OutlineStep::Curve(to(by), to(then), to(at)),
+            OutlineStep::Close => OutlineStep::Close,
+        });
+        OutlinePath { steps: steps.collect(), ..*self }
+    }
+}
+
 /// What is drawn at an end of an open line.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LineEnd {
@@ -450,6 +463,30 @@ mod tests {
         let far = Outline::new(vec![path(&steps)]).unwrap();
         let saved = serde_json::to_string(&far).unwrap();
         assert_eq!(read(&saved).outline, Some(far));
+    }
+
+    /// The lines words are bent by are saved with them in the same way; damaged ones are none, and the
+    /// words stay.
+    #[test]
+    fn lines_to_bend_words_by_are_saved_and_read_back() {
+        let line = OutlinePath {
+            fill: PathFill::None,
+            ..path(&[Move([0.0, 0.5]), Curve([0.0, 0.1], [1.0, 0.1], [1.0, 0.5])])
+        };
+        let mut with = song(None);
+        let words = with.groups[0].slides[0].objects.last_mut().unwrap();
+        assert!(matches!(words.kind, ObjectKind::Text { .. }));
+        words.words_along = Outline::new(vec![line]);
+        let text = crate::to_json(&with);
+        let back = crate::from_json(&text).unwrap();
+        assert_eq!((&back, crate::to_json(&back)), (&with, text.clone()));
+        let mut damaged: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let objects = damaged.pointer_mut("/groups/0/slides/0/objects").unwrap().as_array_mut().unwrap();
+        objects.last_mut().unwrap()["words_along"] = "round".into();
+        let back = crate::from_json(&damaged.to_string()).unwrap();
+        with.groups[0].slides[0].objects.last_mut().unwrap().words_along = None;
+        assert_eq!(back, with);
+        assert!(!crate::to_json(&with).contains("words_along"));
     }
 
     /// An older version reads the file (it takes version 1) and looks past the one field it doesn't

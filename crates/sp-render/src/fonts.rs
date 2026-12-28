@@ -51,6 +51,8 @@ use parley::fontique::{
 use parley::{FontContext, LayoutContext};
 use sp_model::DEFAULT_FONT_FAMILY;
 
+use crate::scene::bent::Bent;
+
 /// SoftPresenter Sans, the default typeface for slides, built into the program so that every
 /// computer has it: Regular, Bold, Italic and Bold Italic. It is Libertinus Sans under another
 /// name, licensed under the SIL Open Font License 1.1 (`fonts/OFL.txt`).
@@ -83,6 +85,9 @@ pub struct Fonts {
     /// size, laying the text out each time, and a slide behind a playing video is drawn again
     /// for every picture of it.
     fitted: Vec<Fitted>,
+    /// The bent words drawn lately, newest last ([`crate::scene::bent`]): bending takes every letter's
+    /// outline apart.
+    bent: Vec<KeptBent>,
     /// While set, sizes fitted are not remembered: the trials of a search (the room made for
     /// the end of a song's mark) would push out the sizes the slides are really drawn at.
     pub(crate) trying: bool,
@@ -117,6 +122,18 @@ struct Fitted {
     style: sp_model::BoxStyle,
     box_size: (f32, f32),
     size: f32,
+}
+
+/// Words bent before: the same words, look, box and lines always come out the same. `None` where they
+/// were found not to bend.
+struct KeptBent {
+    text: String,
+    spans: Vec<sp_model::TextSpan>,
+    own: Vec<sp_model::ParagraphStyle>,
+    style: sp_model::BoxStyle,
+    room: (f32, f32),
+    along: sp_model::Outline,
+    bent: Option<Arc<Bent>>,
 }
 
 /// One box of a slide's song words, as far as where its words lie depends on it.
@@ -185,6 +202,9 @@ fn placing(look: &sp_model::EndLook) -> sp_model::EndLook {
 /// How many slides' rooms for the mark are remembered: the last slides of the songs lately on
 /// screen, in each theme a screen draws them with.
 const MOST_MARK_ROOMS: usize = 16;
+
+/// How many boxes of bent words are remembered.
+const MOST_BENT: usize = 32;
 
 /// How many fitted sizes are remembered (a few screens' worth of boxes, several slides each).
 const MOST_FITTED: usize = 64;
@@ -479,6 +499,7 @@ impl Fonts {
             font_cx: FontContext { collection, source_cache },
             layout_cx: LayoutContext::new(),
             fitted: Vec::new(),
+            bent: Vec::new(),
             trying: false,
             mark_rooms: Vec::new(),
             letters: Vec::new(),
@@ -497,6 +518,7 @@ impl Fonts {
                 self.font_cx.collection = collection.clone();
                 self.found = true;
                 self.fitted.clear();
+                self.bent.clear();
                 self.mark_rooms.clear();
                 self.letters.clear();
             } else if let Some(loaded) = elsewhere()
@@ -513,6 +535,7 @@ impl Fonts {
             if refused != self.refused {
                 self.refused = refused;
                 self.fitted.clear();
+                self.bent.clear();
                 self.mark_rooms.clear();
                 self.letters.clear();
                 // Forgets only the files remembered as failed, so they are asked for again.
@@ -566,6 +589,52 @@ impl Fonts {
             style: style.clone(),
             box_size,
             size,
+        });
+    }
+
+    /// Words bent before, in this look, by these lines in a box of this size.
+    pub(crate) fn bent_before(
+        &mut self,
+        (text, spans, own): crate::scene::Wording,
+        style: &sp_model::BoxStyle,
+        room: (f32, f32),
+        along: &sp_model::Outline,
+    ) -> Option<Option<Arc<Bent>>> {
+        self.catch_up();
+        let at = self.bent.iter().rposition(|kept| {
+            kept.room == room
+                && kept.text == text
+                && kept.spans == spans
+                && kept.own == own
+                && kept.along == *along
+                && kept.style == *style
+        })?;
+        let found = self.bent.remove(at);
+        let bent = found.bent.clone();
+        self.bent.push(found);
+        Some(bent)
+    }
+
+    /// Remembers them.
+    pub(crate) fn remember_bent(
+        &mut self,
+        (text, spans, own): crate::scene::Wording,
+        style: &sp_model::BoxStyle,
+        room: (f32, f32),
+        along: &sp_model::Outline,
+        bent: Option<Arc<Bent>>,
+    ) {
+        if self.bent.len() >= MOST_BENT {
+            self.bent.remove(0);
+        }
+        self.bent.push(KeptBent {
+            text: text.to_owned(),
+            spans: spans.to_vec(),
+            own: own.to_vec(),
+            style: style.clone(),
+            room,
+            along: along.clone(),
+            bent,
         });
     }
 

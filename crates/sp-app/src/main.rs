@@ -17744,6 +17744,7 @@ impl App {
             if running.home_state.theme_edit.is_some() {
                 editor::theme_canvas_samples(&mut slide);
             }
+            draft.straighten_words_typed_in(&mut slide);
             // A timer shows its time now (a stage's Timer item keeps its stand-in, in its format,
             // as before items had links). A configured clock uses a sample in its chosen format.
             let stage = stage_editor::is_stage(draft);

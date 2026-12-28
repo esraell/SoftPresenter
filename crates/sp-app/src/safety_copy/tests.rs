@@ -1143,6 +1143,8 @@ fn all_filled() -> Vec<(&'static str, Value)> {
             {"start": 0, "end": 4, "weight": 700}, {"start": 4, "end": 5, "weight": 700, "raised": 0.3},
             {"start": 6, "end": 8, "highlight": sp_model::Rgba::WHITE}, {"start": 13, "end": 17, "capitals": "small"}]},
         {"id": id(12), "name": "Film", "kind": "image", "file": "film.mp4", "plays_once": true},
+        {"id": id(13), "name": "Arch", "kind": "text", "text": "Welcome",
+            "words_along": {"paths": [{"path": "M0 0.5C0 0 1 0 1 0.5", "fill": "none"}]}},
     ]))
     .unwrap();
     let mut slide = sp_model::Slide::new(objects.clone());
@@ -1472,6 +1474,29 @@ fn playing_once_comes_back_to_the_same_video_only() {
     };
     assert_eq!(came_back("film.mp4"), Some(json!(true)));
     assert_eq!(came_back("other.mp4"), None);
+}
+
+/// 1.2.0 doesn't know bent words: a library with them counts as newer than it, and the lines they
+/// are bent along, which it drops as it saves, come back with the version after it.
+#[test]
+fn bent_words_come_back_after_1_2_0() {
+    let library = library("bent");
+    let song = all_filled().swap_remove(0).1;
+    let arch = format!("{SLIDE}/objects/7");
+    let field = ADDED.iter().find(|added| added.field == "words_along").unwrap();
+    let version = |text: &str| Version::parse(text).unwrap();
+    assert!(field.since(&version("1.2.0")) && !field.since(&version("1.3.0")));
+    put(&library, SONG, &song.to_string());
+    went(&library, "1.3.0", "1.2.0", NOW);
+    let mut older = song.clone();
+    let object = older.pointer_mut(&arch).unwrap();
+    assert!(object.as_object_mut().unwrap().remove("words_along").is_some());
+    object["text"] = json!("Welcome home");
+    put(&library, SONG, &older.to_string());
+    at_start(&library, "1.3.0", Some("1.2.0"), NOW + DAY, &free);
+    let back = value(&library, SONG).pointer(&arch).unwrap().clone();
+    assert_eq!(back["text"], "Welcome home");
+    assert_eq!(back["words_along"], song.pointer(&arch).unwrap()["words_along"]);
 }
 
 /// An outline comes back with the colour written beside it, but not over a colour or another shape

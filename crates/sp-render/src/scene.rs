@@ -13,6 +13,7 @@ use vello::{Glyph, Scene};
 
 use crate::{Fonts, LoneMedia, Picture, gradients};
 
+pub(crate) mod bent;
 mod columns;
 mod word_looks;
 
@@ -1254,7 +1255,10 @@ fn draw_objects(
             }
         });
         let rect = match (&object.kind, &text_look) {
-            (ObjectKind::Text { text, spans, .. }, Some(look)) if look.scaling == Scaling::ContainerUpOrDown => {
+            (ObjectKind::Text { text, spans, .. }, Some(look))
+                if look.scaling == Scaling::ContainerUpOrDown
+                    && bent::wanted(object.words_along.as_ref(), text, look).is_none() =>
+            {
                 fitted_container(fonts, (text, spans, object.paragraphs()), look, rect)
             }
             _ => rect,
@@ -1392,8 +1396,17 @@ fn draw_objects(
                 None => rect,
             };
             let shown = (text.as_str(), spans.as_slice(), object.paragraphs());
-            let (spilt, laid) =
-                draw_text_box(scene, fonts, placed, shown, &style, words_rect, time, object.shown_paragraphs);
+            // Words bent along lines fill their box by themselves: never too large for it, and no place
+            // for a mark under them.
+            let bent = bent::wanted(object.words_along.as_ref(), text, &style)
+                .and_then(|along| bent::bent(fonts, shown, &style, (rect.w, rect.h), along));
+            let (spilt, laid) = match bent {
+                Some(bent) => {
+                    bent::draw(scene, placed, &bent, shown, &style, rect, object.shown_paragraphs);
+                    (false, None)
+                }
+                None => draw_text_box(scene, fonts, placed, shown, &style, words_rect, time, object.shown_paragraphs),
+            };
             overflow |= spilt;
             // The mark goes under the song's own words (the main language's and the
             // translation's), never under a caption, a clock or a deck's text box. Words in a
@@ -3137,6 +3150,24 @@ fn shadow_layers(std_dev: f64, alpha: f32, group_alpha: f32, count: usize) -> im
     })
 }
 
+/// The passes the shadow of a box's words is drawn in, the widest first: each with how dark it is.
+fn shadow_strokes(style: &BoxStyle) -> Vec<(Stroke, f32)> {
+    let look = style.shadow_look;
+    let alpha = shadow_alpha(look);
+    if !style.shadow || alpha <= 0.0 {
+        return Vec::new();
+    }
+    let std_dev = f64::from(look.blur.max(0.0)) / 2.0;
+    // Each pass repeats the glyph outlines. Keep the text cap lower than the shape cap
+    // so that a slide with many words has a bounded cost per glyph run.
+    // Words keep the six passes their shadow has always cost (it is on most slides); only how
+    // wide each is and how dark changes, so the six fade evenly.
+    let count = if std_dev > 0.0 { shadow_layer_count(alpha, 6) } else { 1 };
+    shadow_layers(std_dev, alpha, 1.0, count)
+        .map(|(width, alpha)| (Stroke::new(f64::from(style.outline_width) * 2.0 + width).with_join(Join::Round), alpha))
+        .collect()
+}
+
 /// Draws one box: soft shadow, then outline, then fill. Returns whether the text overflowed,
 /// and where the words it drew lie: `None` when it drew none (no words, or none of their
 /// paragraphs shown yet), or when they scroll and so lie nowhere for long.
@@ -3296,6 +3327,10 @@ pub fn measure_words(
             template.text_style(object.role.as_ref(), style)
         };
         let Some(look) = look else { return false };
+        // Bent along lines, they fill their box whatever their size.
+        if bent::wanted(object.words_along.as_ref(), text, &look).is_some() {
+            return false;
+        }
         let rect = object.frame.unwrap_or_else(|| template.place_for(object.role.as_ref()));
         let rect = if look.scaling == Scaling::ContainerUpOrDown {
             fitted_container(fonts, (text, spans, object.paragraphs()), &look, rect)
@@ -3328,6 +3363,16 @@ pub fn words_fit_at(fonts: &mut Fonts, words: &MeasuredWords, size: f32) -> bool
         ..words.look.clone()
     };
     !place_text(fonts, (text, &spans, &lines), &style, words.rect, 0.0).overflow
+}
+
+/// How many times as large measured words could be, bent by these lines, for the longest to end with its
+/// line (1 where they fill a room). `None` if they can't be bent: they are too many, or one of their
+/// letters has no outline. They are drawn straight then.
+pub fn words_bend(fonts: &mut Fonts, words: &MeasuredWords, along: &sp_model::Outline) -> Option<f64> {
+    let ObjectKind::Text { text, spans, .. } = &words.object.kind else { return None };
+    let along = bent::wanted(Some(along), text, words.look)?;
+    let shown = (text.as_str(), spans.as_slice(), words.object.paragraphs());
+    Some(bent::bent(fonts, shown, words.look, (words.rect.w, words.rect.h), along)?.largest)
 }
 
 /// How wide the longest line of measured words is, on one row at the size the box gives them.
@@ -3480,23 +3525,9 @@ fn text_box(
         color(style.fill).into()
     };
     let outline_color = color(style.outline_color);
-    let look = style.shadow_look;
-    let alpha = shadow_alpha(look);
-    let std_dev = f64::from(look.blur.max(0.0)) / 2.0;
-    let shadow_ink = color(Rgba { a: 255, ..look.color });
-    let shadow_place = shadow_offset(look);
-    let mut layers = Vec::new();
-    if style.shadow && alpha > 0.0 {
-        // Each pass repeats the glyph outlines. Keep the text cap lower than the shape cap
-        // so that a slide with many words has a bounded cost per glyph run.
-        // Words keep the six passes their shadow has always cost (it is on most slides); only how
-        // wide each is and how dark changes, so the six fade evenly.
-        let count = if std_dev > 0.0 { shadow_layer_count(alpha, 6) } else { 1 };
-        layers.extend(
-            shadow_layers(std_dev, alpha, 1.0, count)
-                .map(|(width, alpha)| (Stroke::new(outline_width * 2.0 + width).with_join(Join::Round), alpha)),
-        );
-    }
+    let shadow_ink = color(Rgba { a: 255, ..style.shadow_look.color });
+    let shadow_place = shadow_offset(style.shadow_look);
+    let layers = shadow_strokes(style);
 
     // A band of colour behind each line: under its words, or across the box.
     if style.line_fill.on {

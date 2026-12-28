@@ -797,6 +797,12 @@ pub struct Object {
     /// opens.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::Outline::lenient")]
     pub outline: Option<crate::Outline>,
+    /// For a text object: the lines its words are bent along or between, as shares of its box (its
+    /// margins don't count). An odd number of paths: words run along each, smaller where they are too
+    /// long for it. An even number: words fill the room between each path and the next, from left to right. A version
+    /// that doesn't know them, and lines that can't be read, leave the words straight. (Import only.)
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::Outline::lenient")]
+    pub words_along: Option<crate::Outline>,
     /// A shadow behind the object's box or shape. `None` draws none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shadow: Option<Shadow>,
@@ -913,6 +919,7 @@ impl Object {
             stroke: None,
             line_look: None,
             outline: None,
+            words_along: None,
             shadow: None,
             flip_h: false,
             flip_v: false,
@@ -947,6 +954,7 @@ impl Object {
             stroke: None,
             line_look: None,
             outline: None,
+            words_along: None,
             shadow: None,
             flip_h: false,
             flip_v: false,
