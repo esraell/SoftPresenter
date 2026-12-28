@@ -34,7 +34,7 @@ pub(super) fn any_highlight(layout: &Layout<Ink>) -> bool {
 
 /// The colour behind the words of a line, as high as the letters of their size reach: one piece for
 /// neighbours that are alike, so no seam shows between them.
-fn highlights(line: &Line<'_, Ink>) -> Vec<(Rgba, Rect)> {
+pub(super) fn highlights(line: &Line<'_, Ink>) -> Vec<(Rgba, Rect)> {
     let mut pieces: Vec<(Rgba, Rect)> = Vec::new();
     // The space a line ends with stands outside it.
     let mut end = f64::INFINITY;

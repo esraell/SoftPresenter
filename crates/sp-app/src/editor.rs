@@ -1167,6 +1167,7 @@ impl EditDraft {
             stroke: None,
             line_look: None,
             outline: None,
+            words_along: None,
             shadow: None,
             flip_h: false,
             flip_v: false,
@@ -1678,6 +1679,13 @@ impl EditDraft {
             self.last_recorded = f64::NEG_INFINITY;
         }
         changed
+    }
+
+    /// Bent words are drawn straight while they are typed in, where the caret is, and bend again after.
+    pub fn straighten_words_typed_in(&self, slide: &mut Slide) {
+        if let Some(object) = slide.objects.iter_mut().find(|object| Some(object.id) == self.typing) {
+            object.words_along = None;
+        }
     }
 
     /// The text object being typed in, and the first and last character of the words selected
@@ -2361,6 +2369,37 @@ pub(crate) mod tests {
     use super::*;
 
     const F: SlideRect = SlideRect { x: 100.0, y: 200.0, w: 400.0, h: 300.0 };
+
+    /// Typing in bent words changes neither their lines nor their box: they are straight on the canvas
+    /// meanwhile, and only those.
+    #[test]
+    fn bent_words_are_straight_only_while_they_are_typed_in() {
+        let mut d = draft();
+        let line = sp_model::OutlinePath {
+            steps: vec![sp_model::OutlineStep::Move([0.0, 0.5]), sp_model::OutlineStep::Line([1.0, 0.2])],
+            fill: sp_model::PathFill::None,
+            line: true,
+        };
+        let lines = sp_model::Outline::new(vec![line]);
+        let mut words = ["One", "Two"].map(|words| Object::text(sp_model::Role::primary(), words));
+        words.iter_mut().for_each(|words| words.words_along = lines.clone());
+        let ids = words.each_ref().map(|words| words.id);
+        d.slide.objects.extend(words);
+        let on_canvas = |d: &EditDraft| {
+            let mut slide = d.slide.clone();
+            d.straighten_words_typed_in(&mut slide);
+            ids.map(|id| slide.objects.iter().find(|o| o.id == id).unwrap().clone())
+        };
+        let before = on_canvas(&d);
+        assert!(before.iter().all(|o| o.words_along == lines));
+        d.typing = Some(ids[0]);
+        d.slide.objects.iter_mut().find(|o| o.id == ids[0]).unwrap().set_text("One and more");
+        let during = on_canvas(&d);
+        assert!(during[0].words_along.is_none() && during[1] == before[1]);
+        d.typing = None;
+        let after = on_canvas(&d);
+        assert_eq!((&after[0].words_along, after[0].frame), (&lines, before[0].frame));
+    }
 
     fn draft() -> EditDraft {
         let show = Show::new(vec![Arc::new(parse_song_text("S", "Main words\n--\nПеревод\n"))]);

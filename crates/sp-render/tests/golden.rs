@@ -5843,3 +5843,65 @@ fn a_picture_is_copied_into_a_part_of_a_window_pixel_for_pixel() {
     assert_eq!(pixel(&half, w, 99, 117), [0, 0, 0, 255]);
     assert!(drawn([5, 5, 0, 10]).chunks(4).all(|p| p == [0, 0, 0, 255]));
 }
+
+/// Words along an arch, in a bowl and round a circle, and words that fill a wave and a bulge: with an
+/// outline, a gradient, a shadow, and words of their own colour.
+#[test]
+fn bent_words_are_drawn_along_their_lines() {
+    use sp_model::OutlineStep::{Curve, Line, Move};
+    use sp_model::{Rgba, SlideRect};
+    const K: f32 = 0.276_142;
+    let along = |paths: Vec<Vec<sp_model::OutlineStep>>| {
+        let path = |steps| sp_model::OutlinePath { steps, fill: sp_model::PathFill::None, line: true };
+        sp_model::Outline::new(paths.into_iter().map(path).collect())
+    };
+    let words = |text: &str, [x, y, w, h]: [f32; 4], lines, look: fn(&mut sp_model::TextStyle)| {
+        let mut object = Object::text(Role::primary(), text);
+        object.frame = Some(SlideRect { x, y, w, h });
+        object.words_along = lines;
+        let ObjectKind::Text { style, .. } = &mut object.kind else { panic!("words") };
+        (style.size, style.align) = (Some(70.0), Some(sp_model::Align::Center));
+        (style.scaling, style.shadow) = (Some(sp_model::Scaling::None), Some(false));
+        look(style);
+        object
+    };
+    let arch = vec![
+        Move([0.0, 0.5]),
+        Curve([0.0, 0.5 - K], [0.5 - K, 0.0], [0.5, 0.0]),
+        Curve([0.5 + K, 0.0], [1.0, 0.5 - K], [1.0, 0.5]),
+    ];
+    let bowl = vec![
+        Move([0.0, 0.5]),
+        Curve([0.0, 0.5 + K], [0.5 - K, 1.0], [0.5, 1.0]),
+        Curve([0.5 + K, 1.0], [1.0, 0.5 + K], [1.0, 0.5]),
+    ];
+    let mut circle = arch.clone();
+    circle
+        .extend([Curve([1.0, 0.5 + K], [0.5 + K, 1.0], [0.5, 1.0]), Curve([0.5 - K, 1.0], [0.0, 0.5 + K], [0.0, 0.5])]);
+    let wave = |y: f32| vec![Move([0.0, y]), Curve([0.33, y - 0.35], [0.66, y + 0.35], [1.0, y])];
+    let bulge = vec![Move([0.0, 0.3]), Curve([0.33, -0.1], [0.66, -0.1], [1.0, 0.3])];
+    let floor = vec![Move([0.0, 1.0]), Line([1.0, 1.0])];
+    let mut coloured = words("Hope and joy", [1300.0, 130.0, 500.0, 500.0], along(vec![circle]), |_| {});
+    if let ObjectKind::Text { spans, .. } = &mut coloured.kind {
+        let red =
+            sp_model::SpanStyle { fill: Some(Rgba::rgb(230, 60, 60)), underline: Some(true), ..Default::default() };
+        spans.push(sp_model::TextSpan::new(0, 4, red));
+    }
+    let slide = Slide::new(vec![
+        words("Amazing Grace\nhow sweet", [120.0, 180.0, 500.0, 500.0], along(vec![arch]), |style| {
+            style.shadow = Some(true);
+        }),
+        words("Shine\non us", [740.0, 60.0, 420.0, 300.0], along(vec![bowl]), |_| {}),
+        coloured,
+        words("Christmas Eve", [100.0, 700.0, 800.0, 300.0], along(vec![wave(0.15), wave(0.85)]), |style| {
+            style.outline_width = Some(4.0);
+            style.outline_color = Some(Rgba::rgb(40, 90, 200));
+        }),
+        words("Welcome\nto our church", [1020.0, 700.0, 800.0, 320.0], along(vec![bulge, floor]), |style| {
+            style.fill = Some(Rgba::rgb(250, 190, 60));
+        }),
+    ]);
+    let (w, h) = (960, 540);
+    let pixels = render_with(Some(&slide), &Theme::builtin(), w, h);
+    assert_matches_golden("bent_words", &pixels, w, h);
+}
