@@ -255,6 +255,7 @@
   "notices.pptx.kind.something": "что-то",
   "notices.pptx.as_picture": "{what} — добавлено картинкой",
   "notices.pptx.not_in": "{what} — не удалось добавить",
+  "notices.pptx.on_chart": "то, что лежит поверх диаграммы, может быть чуть сдвинуто",
   "notices.pptx.diagram_words": "от схемы добавлены только слова",
   "notices.pptx.words_missing": "некоторые слова не удалось добавить",
   "notices.pptx.animated": "то, что появляется и исчезает с анимацией, видно всё сразу",

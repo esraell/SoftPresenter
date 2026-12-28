@@ -504,6 +504,105 @@ fn a_pies_slices_are_its_shares_with_their_names_and_percents() {
     assert!(check.is_empty() && !named(&slide, "Chart, Growth").is_empty(), "{check:?}");
 }
 
+/// What lies on a plot says what its place on it says. Where the file leaves that place to the
+/// program, ours may be a little beside it, and the slide says so.
+#[test]
+fn what_lies_on_a_plot_the_file_has_no_place_for_is_to_be_checked() {
+    const MAYBE: [&str; 1] = ["what lies on a chart may be a little beside its place"];
+    let plain = space(
+        "",
+        &(bars("clustered", &series(0, "Us", &["a", "b"], &["5", "10"], "")) + CATEGORY_AXIS + VALUE_AXIS),
+        LEGEND,
+    );
+    let place = "<c:layout><c:manualLayout><c:layoutTarget val=\"inner\"/><c:xMode val=\"edge\"/><c:yMode val=\"edge\"/>\
+        <c:x val=\"0.2\"/><c:y val=\"0.2\"/><c:w val=\"0.6\"/><c:h val=\"0.6\"/></c:manualLayout></c:layout>";
+    let placed = plain.replacen("<c:layout/>", place, 1);
+    let unsaid = plain.replacen("<c:layout/>", "", 1);
+    // One of the slide's own at a share of the chart, whose frame is that of `graphic`.
+    let frame_of = [500_000, 500_000, 8_000_000, 4_000_000];
+    let shape = |x: f64, y: f64, w: f64, h: f64, turn: i64| {
+        let of = |from: i64, long: i64, share: f64| from + (long as f64 * share) as i64;
+        format!(
+            "<p:sp><p:nvSpPr><p:cNvPr id=\"9\" name=\"Here\"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>\
+             <a:xfrm rot=\"{}\"><a:off x=\"{}\" y=\"{}\"/><a:ext cx=\"{}\" cy=\"{}\"/></a:xfrm>\
+             <a:prstGeom prst=\"rect\"/><a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill></p:spPr></p:sp>",
+            turn * 60_000,
+            of(frame_of[0], frame_of[2], x),
+            of(frame_of[1], frame_of[3], y),
+            of(0, frame_of[2], w),
+            of(0, frame_of[3], h)
+        )
+    };
+    let check = |chart: &str, before: &str, after: &str| {
+        let shapes = format!("{before}{}{after}", graphic("rId9"));
+        let links = vec![("rId9", "chart", "../charts/chart1.xml")];
+        let deck = frame(&[(String::new(), slide("", "", &shapes), links)], vec![part("ppt/charts/chart1.xml", chart)]);
+        let mut read = read(&deck, "Deck.pptx", 9, &mut numbered_saver(), &on).unwrap();
+        assert!(!named(&read.slides[0], "Chart, Us, ").is_empty(), "it stays drawn");
+        read.check.pop().map(|(_, why)| why).unwrap_or_default()
+    };
+    let on_plot = shape(0.45, 0.4, 0.1, 0.1, 0);
+    assert_eq!(check(&plain, "", &on_plot), MAYBE);
+    assert_eq!(check(&unsaid, "", &on_plot), MAYBE);
+    assert!(check(&placed, "", &on_plot).is_empty(), "its place is the file's");
+    assert!(check(&plain, &on_plot, "").is_empty(), "behind the chart");
+    assert!(check(&plain, "", &shape(1.1, 0.4, 0.1, 0.1, 0)).is_empty(), "beside the chart");
+    assert!(check(&plain, "", &shape(0.0, 0.4, 0.004, 0.2, 0)).is_empty(), "on the edge of the chart, beside its plot");
+    // A long thin one across that edge meets the plot only once it is turned.
+    assert!(check(&plain, "", &shape(-0.3, 0.1, 0.302, 0.01, 0)).is_empty());
+    assert_eq!(check(&plain, "", &shape(-0.1, 0.1, 0.004, 0.9, 90)), MAYBE);
+
+    // One of the chart's own drawing.
+    let upon = |chart: &str, x: f64| {
+        let chart = chart.replacen("</c:chartSpace>", "<c:userShapes r:id=\"rId1\"/></c:chartSpace>", 1);
+        let drawing = format!(
+            "<c:userShapes {C} xmlns:cdr=\"http://schemas.openxmlformats.org/drawingml/2006/chartDrawing\"><cdr:relSizeAnchor>\
+             <cdr:from><cdr:x>{x}</cdr:x><cdr:y>0.4</cdr:y></cdr:from><cdr:to><cdr:x>{}</cdr:x><cdr:y>0.5</cdr:y></cdr:to>\
+             <cdr:sp><cdr:nvSpPr><cdr:cNvPr id=\"2\" name=\"Oval\"/><cdr:cNvSpPr/></cdr:nvSpPr><cdr:spPr>\
+             <a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"900\" cy=\"900\"/></a:xfrm><a:prstGeom prst=\"ellipse\"/>\
+             <a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill></cdr:spPr></cdr:sp></cdr:relSizeAnchor></c:userShapes>",
+            x + 0.004
+        );
+        let parts = vec![
+            part("ppt/charts/chart1.xml", &chart),
+            rels("ppt/charts/chart1.xml", &[("rId1", "chartUserShapes", "../drawings/drawing1.xml")]),
+            part("ppt/drawings/drawing1.xml", &drawing),
+        ];
+        let read = read(&chart_deck(1, parts), "Deck.pptx", 9, &mut numbered_saver(), &on).unwrap();
+        assert_eq!(read.slides[0].objects.iter().filter(|o| o.name == "Oval").count(), 1);
+        read.check.into_iter().flat_map(|(_, why)| why).collect::<Vec<_>>()
+    };
+    assert_eq!(upon(&plain, 0.5), MAYBE);
+    assert!(upon(&plain, 0.0).is_empty());
+    assert!(upon(&placed, 0.5).is_empty());
+}
+
+/// Only so many charts of a slide are held against all that is on it.
+#[test]
+fn a_slide_of_many_charts_is_to_be_checked_without_looking_at_each() {
+    let gone = |axis: &str| axis.replace("delete val=\"0\"", "delete val=\"1\"");
+    let small = bars("clustered", &series(0, "Us", &["a"], &["5"], "")) + &gone(CATEGORY_AXIS) + &gone(VALUE_AXIS);
+    let small = part("ppt/charts/chart1.xml", &space("", &small, ""));
+    let of = |many: usize| {
+        let place = |n: usize| {
+            let own = format!(
+                "<a:off x=\"{}\" y=\"{}\"/><a:ext cx=\"800000\" cy=\"600000\"/>",
+                n % 10 * 900_000,
+                n / 10 * 700_000
+            );
+            graphic("rId9").replace("<a:off x=\"500000\" y=\"500000\"/><a:ext cx=\"8000000\" cy=\"4000000\"/>", &own)
+        };
+        let shapes: String = (0..many).map(place).collect();
+        let links = vec![("rId9", "chart", "../charts/chart1.xml")];
+        let deck = frame(&[(String::new(), slide("", "", &shapes), links)], vec![small.clone()]);
+        let read = read_counted(&deck, MOST, &on).0.unwrap();
+        assert_eq!(named(&read.slides[0], "Chart, Us, ").len(), many);
+        read.check
+    };
+    assert!(of(64).is_empty(), "side by side");
+    assert_eq!(of(65)[0].1, ["what lies on a chart may be a little beside its place"]);
+}
+
 #[test]
 fn a_chart_is_drawn_sooner_than_taken_as_the_picture_kept_of_it() {
     let picture = "<p:pic><p:nvPicPr><p:cNvPr id=\"6\" name=\"Kept\"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed=\"rId3\"/></p:blipFill>\

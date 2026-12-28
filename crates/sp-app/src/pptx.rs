@@ -1554,6 +1554,9 @@ struct SlideCx<'a, 'p> {
     /// The same for a chart, and what a chart's words start from.
     in_chart: bool,
     words_from: Option<Level>,
+    /// The plots of the slide's charts that the file has no place for, and how many objects were
+    /// there before anything could lie on each.
+    own_plots: Vec<(usize, SlideRect)>,
     /// What the group being read is filled with, for the shapes that take it.
     group_fill: Option<Fill>,
     /// What fills the slide's background, for the shapes filled with the same (`useBgFill`).
@@ -3392,6 +3395,7 @@ fn read_slides(reader: &Reader, most: usize, save: &mut Save<'_>) -> Option<Read
             diagram_words: HashMap::new(),
             in_chart: false,
             words_from: None,
+            own_plots: Vec::new(),
             group_fill: None,
             behind: None,
             as_behind: HashSet::new(),
@@ -3437,6 +3441,7 @@ fn read_slides(reader: &Reader, most: usize, save: &mut Save<'_>) -> Option<Read
                 widen(object, wide);
             }
         }
+        cx.mark_what_lies_on_plots();
         for object in &cx.objects {
             if let ObjectKind::Text { text, .. } = &object.kind {
                 count_letters(text, -1, &mut cx.letters);

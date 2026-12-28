@@ -255,6 +255,7 @@
   "notices.pptx.kind.something": "algo",
   "notices.pptx.as_picture": "{what} entró como imagen",
   "notices.pptx.not_in": "{what} no pudo entrar",
+  "notices.pptx.on_chart": "lo que está sobre un gráfico puede quedar un poco desplazado",
   "notices.pptx.diagram_words": "de un diagrama solo entraron las palabras",
   "notices.pptx.words_missing": "algunas palabras no pudieron entrar",
   "notices.pptx.animated": "lo que aparece y desaparece con animación se ve todo a la vez",

@@ -44,6 +44,17 @@ impl Area {
         Area { x: x - w / 2.0, y: y - h / 2.0, w, h }
     }
 
+    fn of(rect: SlideRect) -> Area {
+        Area { x: f64::from(rect.x), y: f64::from(rect.y), w: f64::from(rect.w), h: f64::from(rect.h) }
+    }
+
+    /// The box around this one when it is turned about its middle, by so many degrees.
+    fn turned(self, degrees: f64) -> Area {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        let (sin, cos) = (sin.abs(), cos.abs());
+        Area::around(self.middle(), self.w * cos + self.h * sin, self.w * sin + self.h * cos)
+    }
+
     fn rect(self) -> SlideRect {
         SlideRect { x: self.x as f32, y: self.y as f32, w: self.w.max(1.0) as f32, h: self.h.max(1.0) as f32 }
     }
@@ -727,6 +738,8 @@ struct Plot<'x, 'b, 'p> {
     /// number is gone), and whether one of them says what the file doesn't keep.
     own_labels: HashSet<NodeId>,
     unsaid: bool,
+    /// Where the plot is, when the file has no place for it.
+    own_plot: Option<Area>,
 }
 
 #[cfg(test)]
@@ -2148,7 +2161,7 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         let place = manual(area);
         let own = place.as_ref().map_or(room, |place| place.over(room, self.space));
         self.scaled(groups, axes, own)?;
-        let inner = place.is_some_and(|place| place.inner);
+        let inner = place.as_ref().is_some_and(|place| place.inner);
         let used: Vec<usize> =
             (0..axes.len()).filter(|at| groups.iter().any(|group| group.along == *at || group.up == *at)).collect();
         // What the words beside the plot need, then with the width that leaves, those under it.
@@ -2210,6 +2223,7 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
             }
             plot = plot.kept(own);
         }
+        self.own_plot = place.is_none_or(|place| place.w.is_none() || place.h.is_none()).then_some(plot);
         self.boxed("Chart plot background", area, plot);
         for &at in &used {
             self.grid(&axes[at], plot);
@@ -2860,6 +2874,7 @@ impl SlideCx<'_, '_> {
                 diagram_words: HashMap::new(),
                 in_chart: true,
                 words_from: None,
+                own_plots: Vec::new(),
                 group_fill: None,
                 behind: self.behind.clone(),
                 as_behind: HashSet::new(),
@@ -2890,11 +2905,12 @@ impl SlideCx<'_, '_> {
             less: 1.0,
             own_labels: HashSet::new(),
             unsaid: false,
+            own_plot: None,
         };
         plot.base = Level { size: Some(10.0), colour: Some(plot.dark()), ..Level::default() };
         plot.base = plot.look(Some(root), &plot.base);
         plot.lay_out(root)?;
-        let Plot { mut cx, items, made, own_labels, .. } = plot;
+        let Plot { mut cx, items, made, own_labels, own_plot, .. } = plot;
         for label in own_labels.into_iter().filter_map(|label| document.get_node(label)) {
             typed_words(label, &mut letters);
         }
@@ -2925,6 +2941,7 @@ impl SlideCx<'_, '_> {
             }
         }
         objects.into_iter().for_each(|(object, still)| cx.put_shadowed(object, still));
+        let of_chart = cx.objects.len();
         if let Some((path, on)) = &drawn_on {
             cx.drawn_upon(on.root_element(), &reader.rels(path), space);
         }
@@ -2943,6 +2960,7 @@ impl SlideCx<'_, '_> {
         }
         // What is known of the objects drawn on it is known by their place, which moves.
         let before = self.objects.len();
+        self.own_plots.extend(own_plot.map(|plot| (before + of_chart, plot.rect())));
         self.as_behind.extend(as_behind.into_iter().map(|at| at + before));
         self.unbroken.extend(unbroken.into_iter().map(|(at, wide)| (at + before, wide)));
         self.steps.set(steps.get());
@@ -2954,6 +2972,23 @@ impl SlideCx<'_, '_> {
         self.objects.append(&mut objects);
         flags.iter().for_each(|flag| self.flag(flag));
         Some(())
+    }
+
+    /// Marks the slide when something lies on the plot of a chart the file has no place for: an arrow
+    /// at a bar, say. Ours isn't to the hair where the original has it, and what lies there would
+    /// point at something else. Called when all of the slide's objects are there.
+    pub(super) fn mark_what_lies_on_plots(&mut self) {
+        /// Every object is held against the plots of so many charts; past that it isn't looked at.
+        const MOST_PLOTS: usize = 64;
+        let plots = std::mem::take(&mut self.own_plots);
+        let lies_on = |(before, plot): &(usize, SlideRect)| {
+            let plot = Area::of(*plot);
+            let after = self.objects.iter().skip(*before).filter_map(|object| Some((object.frame?, object.rotation)));
+            after.map(|(frame, turn)| Area::of(frame).turned(f64::from(turn))).any(|frame| frame.meets(plot))
+        };
+        if plots.len() > MOST_PLOTS || plots.iter().any(lies_on) {
+            self.flag(t("notices.pptx.on_chart", "what lies on a chart may be a little beside its place"));
+        }
     }
 
     /// The boxes and lines drawn on a chart, each placed by shares of it.

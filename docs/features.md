@@ -637,7 +637,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     and one of whose numbers or names something is missing or can't be read, comes in as the picture
     the file keeps for it if it keeps one (often beside the object), otherwise it is left out, and
     so is an embedded object. Only a shape drawn on top of a chart that the import doesn't know is
-    missing from one that is drawn, and the slide is named for it. The numbers at bars and points
+    missing from one that is drawn, and the slide is named for it. It is named too when something
+    lies on the plot of a chart whose file leaves the plot's place to the program: what it points at
+    may be a little beside it here. The numbers at bars and points
     are made smaller where they would run into each other; if they still do, the picture is taken,
     or the slide is named; embedded sound and video aren't brought in (a video's poster picture is). A box
     that mixes looks takes the look most of its letters have, and the words whose run differs (bold,

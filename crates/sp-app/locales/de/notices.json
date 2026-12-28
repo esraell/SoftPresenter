@@ -255,6 +255,7 @@
   "notices.pptx.kind.something": "etwas",
   "notices.pptx.as_picture": "{what} wurde als Bild übernommen",
   "notices.pptx.not_in": "{what} konnte nicht übernommen werden",
+  "notices.pptx.on_chart": "was auf einem Diagramm liegt, kann etwas verschoben sein",
   "notices.pptx.diagram_words": "von einem Schaubild wurden nur die Wörter übernommen",
   "notices.pptx.words_missing": "einige Wörter konnten nicht übernommen werden",
   "notices.pptx.animated": "was durch Animation kommt und geht, ist gleichzeitig zu sehen",
