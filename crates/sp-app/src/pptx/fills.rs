@@ -49,14 +49,38 @@ pub(super) fn gradient(element: Node, colours: &Colours) -> Fill {
 /// Turns the gradient a shape or a background has itself as far as its box asks (`scaled`): at 45
 /// degrees the colour halfway runs from corner to corner, however long the box is. (The standard
 /// says it otherwise; this is what PowerPoint draws.)
-pub(super) fn turn_to_box(fill: &mut Fill, holder: Node, frame: SlideRect) {
-    let line = child(holder, "gradFill").and_then(|own| child(own, "lin"));
+pub(super) fn turn_to_box(fill: &mut Fill, said: Option<Node>, frame: SlideRect) {
+    let line = said.and_then(|own| child(own, "lin"));
     if let (Fill::Gradient(_, gradient), Some(true)) = (fill, line.and_then(|line| flag(line, "scaled"))) {
         let (down, across) = gradient.angle.to_radians().sin_cos();
         let (down, across) = (down * frame.w, across * frame.h);
         if gradient.kind == GradientKind::Linear && (down != 0.0 || across != 0.0) {
             gradient.angle = down.atan2(across).to_degrees().rem_euclid(360.0);
         }
+    }
+}
+
+/// A gradient (`said` in the file) as a shape in this box has it, turned and mirrored so: turned to
+/// the box, and where it doesn't turn with the shape, the part of it that is there.
+pub(super) fn settled(fill: &Fill, said: Node, frame: SlideRect, turned: (f32, bool, bool)) -> Fill {
+    let mut fill = fill.clone();
+    let stays = flag(said, "rotWithShape") == Some(false) && turned != (0.0, false, false);
+    let Fill::Gradient(from, gradient) = &fill else { return fill };
+    if !stays || frame.w <= 0.0 || frame.h <= 0.0 {
+        turn_to_box(&mut fill, Some(said), frame);
+        return fill;
+    }
+    // It runs over the upright box the turned shape stands in.
+    let (sin, cos) = turned.0.to_radians().sin_cos();
+    let (w, h) = (frame.w * cos.abs() + frame.h * sin.abs(), frame.w * sin.abs() + frame.h * cos.abs());
+    let whole = SlideRect { x: frame.x + (frame.w - w) / 2.0, y: frame.y + (frame.h - h) / 2.0, w, h };
+    let mut upright = Fill::Gradient(*from, gradient.clone());
+    turn_to_box(&mut upright, Some(said), whole);
+    let mut object = base_object("", frame);
+    (object.rotation, object.flip_h, object.flip_v) = turned;
+    match &upright {
+        Fill::Gradient(from, gradient) => part_of(*from, gradient, whole, &object, frame),
+        _ => fill,
     }
 }
 

@@ -2191,7 +2191,8 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             }
             let fill = if let Some(properties) = child(bg, "bgPr") {
                 let mut fill = read_fill(properties, &self.colours());
-                fill.iter_mut().for_each(|fill| fills::turn_to_box(fill, properties, sp_model::WHOLE_SLIDE));
+                let own = child(properties, "gradFill");
+                fill.iter_mut().for_each(|fill| fills::turn_to_box(fill, own, sp_model::WHOLE_SLIDE));
                 fill
             } else if let Some(reference) = child(bg, "bgRef") {
                 self.background_style(reference)
@@ -2226,7 +2227,11 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         self.reader.counts.add(|now| &mut now.again, theme.descendants().len());
         let list = theme.descendants().find(|n| is(*n, list))?;
         let style = list.children().filter(Node::is_element).nth(nth)?;
-        read_fill_element(style, &colours).or_else(|| placeholder.map(Fill::Solid))
+        let mut fill = read_fill_element(style, &colours).or_else(|| placeholder.map(Fill::Solid))?;
+        if is(list, "bgFillStyleLst") {
+            fills::turn_to_box(&mut fill, Some(style), sp_model::WHOLE_SLIDE);
+        }
+        Some(fill)
     }
 
     /// The theme's own style number `idx` (from 1) of a kind: `fillStyleLst`, `lnStyleLst`…
@@ -2366,7 +2371,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                 let boxed = properties.and_then(|p| child(p, "xfrm")).and_then(box_of).unwrap_or_default();
                 let area = self.geometry.rect(place.apply(boxed));
                 let own_fill = own_fill.map(|mut fill| {
-                    properties.iter().for_each(|own| fills::turn_to_box(&mut fill, *own, area));
+                    fills::turn_to_box(&mut fill, properties.and_then(|own| child(own, "gradFill")), area);
                     (fill, area)
                 });
                 self.group_fill = own_fill.or_else(|| around.clone());
@@ -2869,8 +2874,17 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             .iter()
             .filter_map(|n| child(*n, "spPr"))
             .find(|own| child(*own, "grpFill").is_some() || read_fill(*own, &self.colours()).is_some());
-        if let (Some(fill), Some(own)) = (&mut look.fill, filled_by.filter(|_| as_behind != Some(true))) {
-            fills::turn_to_box(fill, own, frame);
+        if let Some(fill) = look.fill.take() {
+            let (own, turned) = (filled_by.map(|own| child(own, "gradFill")), (rotation, flip_h, flip_v));
+            let settled = |gradient: Node| Some(fills::settled(&fill, gradient, frame, turned));
+            let settled = match own {
+                _ if as_behind == Some(true) || !matches!(fill, Fill::Gradient(..)) => None,
+                Some(own) => own.and_then(settled),
+                None => child(shape, "style")
+                    .and_then(|style| num(child(style, "fillRef")?, "idx"))
+                    .and_then(|idx| self.theme_style("fillStyleLst", idx, settled)),
+            };
+            look.fill = Some(settled.unwrap_or(fill));
         }
         if look.of_group
             && let Some(fill) = look.fill.take()
@@ -3613,6 +3627,7 @@ pub(crate) mod tests {
     mod everything;
     mod forms;
     mod lines;
+    mod theme_looks;
 
     pub(super) const NS: &str = "xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" \
         xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" \
