@@ -406,6 +406,13 @@ pub struct Info {
     /// Its pictures name no colour standard and are 720 lines or more: BT.709's
     /// ([`Matrix::unnamed`]), which FFmpeg's converter is told when it makes the pixels.
     unnamed_hd: bool,
+    /// The file keeps no times for when its pictures are shown (H.264 and HEVC in an .avi), only their
+    /// order. FFmpeg takes such a film round by itself with the first pass's times again, and drops
+    /// every picture after the first pass, for ever.
+    keeps_no_times: bool,
+    /// The file doesn't say how long its pictures last by themselves (an .flv never does), and it has
+    /// sound: [`Info::pictures`] is then the whole file's length, which may be a few pictures longer.
+    pictures_length_unsaid: bool,
 }
 
 /// How much longer than its pictures a video's sound may go on and FFmpeg still take the two
@@ -454,14 +461,18 @@ impl Info {
     }
 
     /// Whether FFmpeg may take a looping video round by itself (`-stream_loop`) on a run from
-    /// `from` seconds: only from its very start, and only while its sound doesn't outlast its
-    /// pictures. From anywhere later, FFmpeg's later passes keep the first pass's times, and
+    /// `from` seconds: only from its very start, only while its sound doesn't outlast its
+    /// pictures, only if its file [keeps their times](Self::keeps_no_times), and, with sound, only if
+    /// it says how long its pictures last: FFmpeg takes them round at their own end, and the sound went
+    /// round at the whole file's (67 ms apart in an .flv of 10 s, and 67 ms more every time round). From
+    /// anywhere later, FFmpeg's later passes keep the first pass's times, and
     /// it drops their pictures up to about where the first began: the screens stood on the
     /// last picture while FFmpeg decoded through them (on a Windows PC, for 8 to 14 s on a
     /// 60 s video started at 50 s), and every pass after went on from the middle, never from
     /// the start.
     fn loops_itself_from(&self, from: f64) -> bool {
-        from <= 0.0 && !self.sound_outlasts_pictures()
+        let unsaid = self.pictures_length_unsaid && self.pictures.is_none_or(|length| length >= SHORTEST_PASS);
+        from <= 0.0 && !self.sound_outlasts_pictures() && !self.keeps_no_times && !unsaid
     }
 
     /// Whether a looping video that FFmpeg takes round by itself has its sound taken round
@@ -1160,6 +1171,8 @@ fn info_from(json: &serde_json::Value) -> Option<Info> {
         interlaced,
         start,
         unnamed_hd,
+        keeps_no_times: json["format"]["format_name"] == "avi" && matches!(codec, Codec::H264 | Codec::Hevc),
+        pictures_length_unsaid: sound && stream_length(video).is_none(),
     })
 }
 
@@ -1631,17 +1644,34 @@ fn answer_words(how: Answer) -> &'static str {
     }
 }
 
-/// The arguments every FFmpeg program for a file starts with: errors only, where to start
-/// (`None`: no `-ss` at all, from the file's very start), whether FFmpeg goes round and round
-/// by itself (`goes_round`; a video's run does only from its very start, see
-/// [`Info::loops_itself_from`]), and the file.
-fn input(command: &mut Command, path: &Path, from: Option<f64>, goes_round: bool) {
+/// A start less than this many seconds in isn't looked for in the file: it is read from its very
+/// start, and what comes before is dropped. For a video with B-pictures in a file that keeps no times of
+/// its own for them (AVI, FLV) FFmpeg looks 3/23 s before the place asked for. Before the first picture
+/// it finds nothing, says so only in a warning, and reads on from further in: the pictures began at the
+/// next keyframe, or there were none.
+const NEAR_THE_START: f64 = 0.25;
+
+/// Whether FFmpeg is to look for this place in the file (see [`NEAR_THE_START`]).
+fn is_looked_for(from: f64) -> bool {
+    from >= NEAR_THE_START
+}
+
+/// The arguments every FFmpeg program for a file starts with: errors only, where to start,
+/// whether FFmpeg goes round and round by itself (`goes_round`; a video's run does only from its
+/// very start, see [`Info::loops_itself_from`]), and the file.
+///
+/// From the file's very start it is asked with no `-ss`: see [`NEAR_THE_START`], and in Matroska and
+/// WebM the first packet of AAC or Opus sound has a time before 0 (the encoder's priming, which the
+/// decoder skips), and `-ss 0` drops that whole packet, so the sound came 20 to 23 ms ahead of its
+/// pictures.
+fn input(command: &mut Command, path: &Path, from: f64, goes_round: bool) {
     command.args(["-nostdin", "-hide_banner", "-loglevel", "error"]);
     if goes_round {
         command.args(["-stream_loop", "-1"]);
     }
-    if let Some(from) = from {
-        command.args(["-ss", &format!("{from:.3}")]);
+    let start = format!("{from:.3}");
+    if is_looked_for(from) {
+        command.args(["-ss", &start]);
     }
     #[cfg(test)]
     if path.file_name().is_some_and(|name| name.to_string_lossy().contains(tests::ON_A_SLOW_DISK)) {
@@ -1653,6 +1683,10 @@ fn input(command: &mut Command, path: &Path, from: Option<f64>, goes_round: bool
         }
     }
     command.arg("-i").arg(path).stdin(Stdio::null());
+    // (After the file it is said of what comes out.)
+    if from > 0.0 && !is_looked_for(from) {
+        command.args(["-ss", &start]);
+    }
 }
 
 fn picture_input(
@@ -1679,7 +1713,7 @@ fn picture_input(
     if info.codec == Codec::Av1 && no_av1_aid() {
         pictures.args(["-c:v", "av1"]);
     }
-    input(&mut pictures, path, Some(from), goes_round);
+    input(&mut pictures, path, from, goes_round);
     pictures
 }
 
@@ -1687,13 +1721,9 @@ fn picture_input(
 /// with `goes_round`), for `limit` seconds at most: stereo 32-bit floats at `rate` samples a
 /// second, to its output. The video player's sound and the audio player's tracks are both
 /// decoded this way.
-///
-/// From the file's very start it is asked with no `-ss`. In Matroska and WebM the first packet
-/// of AAC or Opus sound has a time before 0 (the encoder's priming, which the decoder skips),
-/// and `-ss 0` drops that whole packet, so the sound came 20 to 23 ms ahead of its pictures.
 fn sound_command(ffmpeg: &Path, path: &Path, from: f64, goes_round: bool, rate: u32, limit: Option<f64>) -> Command {
     let mut command = quiet(ffmpeg);
-    input(&mut command, path, (from > 0.0).then_some(from), goes_round);
+    input(&mut command, path, from, goes_round);
     if let Some(limit) = limit {
         command.args(["-t", &format!("{limit:.6}")]);
     }
@@ -1865,18 +1895,15 @@ fn still_with(path: &Path, max_side: u32, at: f64, hardware: Option<&'static str
     let (hardware, _) = decoder_for(hardware, &info, true);
     let read = |hardware: Option<&str>| {
         let mut command = quiet(&ffmpeg);
-        command.args(["-nostdin", "-hide_banner", "-loglevel", "error"]);
         if let Some(decoder) = hardware {
             // Stopped at its first error: one that can't decode the video would have FFmpeg read
             // the file to its end first.
             command.arg("-xerror").args(hwaccel_args(decoder));
         }
+        input(&mut command, path, at, false);
         command
-            .args(["-ss", &format!("{at:.3}"), "-i"])
-            .arg(path)
             .args(["-frames:v", "1", "-an", "-sn", "-vf", &format!("scale={w}:{h},setsar=1")])
             .args(["-pix_fmt", "rgba", "-f", "rawvideo", "pipe:1"])
-            .stdin(Stdio::null())
             .stderr(Stdio::null())
             .output()
             .map_err(|e| format!("{}: FFmpeg could not be started ({e}).", shown_name(path)))
@@ -3265,7 +3292,7 @@ impl Pictures {
             if info.codec == Codec::Av1 && no_av1_aid() {
                 command.args(["-c:v", "av1"]);
             }
-            input(&mut command, path, Some(from), goes_round);
+            input(&mut command, path, from, goes_round);
             command
         } else {
             picture_input(ffmpeg, path, (from, goes_round), info, hardware, self.light)
@@ -6050,8 +6077,6 @@ pub(crate) mod tests {
                 "error",
                 "-stream_loop",
                 "-1",
-                "-ss",
-                "0.000",
                 "-i",
                 "movie.mp4",
                 "-an",
@@ -6271,7 +6296,9 @@ pub(crate) mod tests {
                 interlaced: false,
                 start: 0.0,
                 // (It names no colour standard, and has 2160 lines.)
-                unnamed_hd: true
+                unnamed_hd: true,
+                keeps_no_times: false,
+                pictures_length_unsaid: true,
             }
         );
         assert_eq!(fitted(&info, MAX_W, MAX_H), (1920, 1080));
@@ -6425,6 +6452,12 @@ pub(crate) mod tests {
         assert_eq!((mkv.pictures, mkv.sound_length), (Some(3.0), Some(65.5)));
         let untimed = video(picture(serde_json::json!({"tags": {"DURATION": "soon"}})), None);
         assert_eq!((untimed.pictures, untimed.sound_length, untimed.sound), (Some(5.0), None, false));
+        // A file that doesn't say how long its pictures last (.flv) is taken round by FFmpeg only without
+        // sound, or where the passes are too short to start each again.
+        assert!(untimed.loops_itself_from(0.0));
+        let unsaid = video(picture(serde_json::json!({})), Some(serde_json::json!({"codec_type": "audio"})));
+        assert!(!unsaid.loops_itself_from(0.0) && !unsaid.sound_outlasts_pictures());
+        assert!(Info { pictures: Some(0.9), ..unsaid }.loops_itself_from(0.0));
 
         // Sound longer than the pictures by more than a picture: FFmpeg never takes it round by
         // itself, and its sound is cut at the pictures' end, from wherever a run starts.
@@ -6462,14 +6495,17 @@ pub(crate) mod tests {
         let args =
             |command: &Command| command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect::<Vec<_>>();
         let mut pictures = Command::new("ffmpeg");
-        input(&mut pictures, Path::new("clip.mkv"), Some(0.0), true);
+        input(&mut pictures, Path::new("clip.mkv"), 0.0, true);
         assert_eq!(
             args(&pictures),
-            ["-nostdin", "-hide_banner", "-loglevel", "error", "-stream_loop", "-1", "-ss", "0.000", "-i", "clip.mkv"]
+            ["-nostdin", "-hide_banner", "-loglevel", "error", "-stream_loop", "-1", "-i", "clip.mkv"]
         );
         let mut later = Command::new("ffmpeg");
-        input(&mut later, Path::new("clip.mkv"), Some(2.5), false);
+        input(&mut later, Path::new("clip.mkv"), 2.5, false);
         assert_eq!(args(&later), ["-nostdin", "-hide_banner", "-loglevel", "error", "-ss", "2.500", "-i", "clip.mkv"]);
+        let mut near = Command::new("ffmpeg");
+        input(&mut near, Path::new("clip.mkv"), 0.1, false);
+        assert_eq!(args(&near), ["-nostdin", "-hide_banner", "-loglevel", "error", "-i", "clip.mkv", "-ss", "0.100"]);
         let sound = args(&sound_command(Path::new("ffmpeg"), Path::new("clip.mkv"), 0.0, false, 48_000, Some(3.0)));
         assert!(!sound.iter().any(|arg| arg == "-stream_loop"), "{sound:?}");
         assert!(sound.windows(2).any(|two| two == ["-t", "3.000000"]), "{sound:?}");
@@ -6478,6 +6514,46 @@ pub(crate) mod tests {
         assert!(!sound.contains(&"-ss".to_owned()) && !round.contains(&"-ss".to_owned()), "{sound:?} {round:?}");
         let seek = args(&sound_command(Path::new("ffmpeg"), Path::new("clip.mkv"), 2.5, false, 48_000, None));
         assert!(seek.windows(2).any(|two| two == ["-ss", "2.500"]), "{seek:?}");
+    }
+
+    /// Films in files that keep no times of their own for B-pictures give each picture from the start on,
+    /// from a place just after it, and where FFmpeg takes them round, each time round. (Made by us: 50 pictures, 25 a second, each
+    /// lighter than the one before by four of 219 steps.)
+    #[test]
+    fn a_film_with_b_pictures_in_an_avi_or_flv_file_begins_with_its_first_picture() {
+        let Some(ffmpeg) = tool("ffmpeg").filter(|_| tool("ffprobe").is_some()) else {
+            crate::skipped("FFmpeg isn't on this computer: the start of films with B-pictures wasn't checked");
+            return;
+        };
+        for name in ["b-pictures.avi", "b-pictures.flv"] {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata").join(name);
+            let info = probe(&path).unwrap();
+            let numbers = |from: f64, goes_round: bool| {
+                let out = picture_input(&ffmpeg, &path, (from, goes_round), &info, None, Light::Whole)
+                    .args(["-frames:v", "70", "-an", "-vf", "fps=25,scale=1:1", "-pix_fmt", "gray"])
+                    .args(["-f", "rawvideo", "pipe:1"])
+                    .output()
+                    .expect("FFmpeg runs");
+                out.stdout.iter().map(|light| (f32::from(*light) * 219.0 / 255.0 / 4.0).round() as i32).collect()
+            };
+            // (An AVI's pictures lie two later than it says.)
+            for (from, first) in [(0.0, 0), (0.04, 1), (0.08, 2), (0.2, 5), (0.24, 6), (0.28, 7), (0.52, 13)] {
+                let came: Vec<i32> = numbers(from, false);
+                let begins = came.first().is_some_and(|number| (first - 2..=first).contains(number));
+                assert!(begins && came.last() == Some(&49), "{name} from {from} s: {came:?}");
+            }
+            // (An AVI keeps no times for these pictures: the player starts each pass itself.)
+            assert_eq!(info.loops_itself_from(0.0), name.ends_with(".flv"), "{name}");
+            if info.loops_itself_from(0.0) {
+                let round: Vec<i32> = numbers(0.0, true);
+                assert!(round.starts_with(&[0, 1, 2]) && round.len() == 70, "{name} going round: {round:?}");
+                assert_eq!(round.iter().filter(|number| **number == 10).count(), 2, "{name} going round: {round:?}");
+            }
+            let still = still_with(&path, 64, 0.0, None).unwrap();
+            assert!(still.rgba[0] < 5, "{name}: its still is its first picture, not {}", still.rgba[0]);
+            let checked = measuring::first_picture(&path, &AtomicBool::new(false));
+            assert!(checked.is_ok(), "{name}: {checked:?}");
+        }
     }
 
     /// A Matroska file's AAC sound, decoded from its start as a video's sound is, keeps its first
@@ -7307,6 +7383,8 @@ pub(crate) mod tests {
             interlaced: false,
             start: 0.0,
             unnamed_hd: false,
+            keeps_no_times: false,
+            pictures_length_unsaid: false,
         };
         let hd = DecoderKind::of("d3d11va", &info(1920, 1080, "h264"));
         assert_eq!(hd, DecoderKind { decoder: "d3d11va", codec: Codec::H264, size: 0 });
@@ -8834,6 +8912,22 @@ pub(crate) mod tests {
         assert!(!notes.iter().any(|note| note.starts_with("FFmpeg started again")), "{notes:?}");
         assert!(seen.behind < Duration::from_millis(150), "the place read before the picture for {:?}", seen.behind);
         assert!(seen.furthest < 4.0, "the place goes round at the pictures' end: {}", seen.furthest);
+    }
+
+    /// H.264 in an .avi goes round and round too. (Taken round by FFmpeg itself it stood on its last
+    /// picture after the first pass, for ever, with a processor core busy.)
+    #[test]
+    fn a_looping_video_whose_file_keeps_no_times_goes_round() {
+        if tool("ffmpeg").is_none() || tool("ffprobe").is_none() {
+            crate::skipped("FFmpeg isn't on this computer: a looping .avi wasn't checked");
+            return;
+        }
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/b-pictures.avi");
+        // (It has 50 pictures and lasts two seconds.)
+        let began = Instant::now();
+        let (pictures, player) = watched(&path, true, Duration::from_secs(12), 110);
+        eprintln!("an .avi looping: {pictures} pictures in {:?}", began.elapsed());
+        assert_eq!(pictures, 110, "it went round twice: {:?}, {}", player.problem(), player.asked());
     }
 
     /// A looping video with a start point goes round from that point every time, its first pass
