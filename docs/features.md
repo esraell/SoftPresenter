@@ -665,6 +665,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     them. The app is started without a window and without coming to the front where it allows
     that; macOS asks once to allow it, an app SoftPresenter started is closed again, and one
     that was already open is left alone. If no compatible app is installed, the notice says which file could not be opened.
+    Where two versions of one such app are installed, the newer is asked first. If an app doesn't
+    answer within two minutes and no other draws the file, the notice names it: it may be asking something.
     When some slides of a `.pptx` are to be checked and an app here can draw it, the notice that
     names them has a key, **Bring In as Pictures**: the pictures come in as a second presentation,
     "Sermon (as pictures)", with the theme of the first, right after it in its playlist or in the

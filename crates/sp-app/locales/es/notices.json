@@ -219,6 +219,7 @@
   "notices.as_pictures.both": "Las diapositivas que entraron primero siguen aquí, sin cambios.",
   "notices.convert.no_work_folder": "No se pudo crear una carpeta de trabajo: {error}",
   "notices.convert.no_pdf": "no generó ningún PDF",
+  "notices.convert.no_answer": "No se pudo dibujar {name} como imágenes: {app} no responde. Puede que esté preguntando algo: abre {app}, contesta e importa el archivo otra vez.",
   "notices.convert.not_drawn": "No se pudo dibujar {name} como imágenes (la aplicación que lo abrió dijo: {said}). Expórtalo como PDF y suelta aquí ese archivo.",
   "notices.convert.not_copied": "{name} no se pudo dibujar como imágenes: no se pudo hacer una copia para dibujarlo ({error}).",
   "notices.convert.no_home": "no hay carpeta de inicio",

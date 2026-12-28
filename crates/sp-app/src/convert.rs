@@ -22,17 +22,18 @@
 //! The exporting app exists twice: an older one and a newer one, which a Mac can have side by
 //! side, and both answer to one name. So neither is found or asked by name, only by the bundle id
 //! that tells them apart ([`Program::exporter_id`]): the id is what the app's own Info.plist
-//! says, and scripts speak to `application id "…"`. The older one is asked first, because it is
-//! the one these scripts were tried on; the newer one is asked where the older isn't installed, or
-//! couldn't make the pictures.
+//! says, and scripts speak to `application id "…"`. The newer one is asked first: beside it, the older
+//! can ask at its start whether to go over to the newer, and then neither finishes nor quits until somebody
+//! answers. The older one is asked where the newer isn't installed, or couldn't make the pictures.
 //!
 //! On Windows the saving app is asked through Windows PowerShell instead (its own automation,
 //! opened read-only and without a window, hidden slides left out, saved as a PDF and closed), and
 //! the headless app is run the same way as on a Mac; their PDFs are drawn by Windows' own PDF
 //! reader (`sp_video::pdf_draw`).
 //!
-//! What the person is told never names an app: the apps are named here, in code, only because
-//! they have to be started by the names they are installed under.
+//! What the person is told names an app only where they have to open it themselves (one that doesn't
+//! answer, [`Draws::to_open`]), and then as it is called on their computer: the apps are named here, in
+//! code, only because they have to be started by the names they are installed under.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -220,6 +221,8 @@ trait Draws: Copy + std::fmt::Debug {
     fn draw(self, file: &Path, folder: &Path) -> Result<PathBuf, String>;
     /// See [`Program::tidy`].
     fn leave(self, ours: &str, quit: bool) -> Left;
+    /// What the app is called here, where the person can open it to see what it asks.
+    fn to_open(self) -> Option<String>;
 }
 
 /// How the scripted apps on a Mac are asked. (Not on Windows, whose running app is asked otherwise.)
@@ -293,6 +296,11 @@ impl Draws for Program {
 
     fn takes_a_copy(self) -> bool {
         self != Program::Headless
+    }
+
+    fn to_open(self) -> Option<String> {
+        let app = self.app().filter(|_| cfg!(target_os = "macos") && self != Program::Headless)?;
+        Some(app.file_stem()?.to_string_lossy().into_owned())
     }
 
     fn draw(self, file: &Path, folder: &Path) -> Result<PathBuf, String> {
@@ -428,18 +436,17 @@ fn wait_until_gone(running: impl Fn() -> bool, allowed: Duration) {
 pub fn programs_for(path: &Path) -> &'static [Program] {
     let ending = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     match ending.as_str() {
-        // The exporting ones first, the older before the newer: the older has been tried and
-        // works. The one that saves is asked when neither is there, until it has been tried.
+        // The exporting ones first, the newer before the older, which can wait for an answer where both
+        // are. The one that saves is asked when neither is there, until it has been tried.
         "pptx" | "ppt" | "pps" | "ppsx" | "potx" => {
-            &[Program::ScriptExports, Program::ScriptExportsNewer, Program::ScriptSaves, Program::Headless]
+            &[Program::ScriptExportsNewer, Program::ScriptExports, Program::ScriptSaves, Program::Headless]
         }
         // One that may hold macros: never by the app that could run them, but on Windows, where it
         // is told not to. The others know nothing of them, or leave them alone.
         "pptm" | "ppsm" if cfg!(windows) => &[Program::ScriptSaves, Program::Headless],
-        "pptm" | "ppsm" => &[Program::ScriptExports, Program::ScriptExportsNewer, Program::Headless],
-        // A file saved by the newer app may be more than the older one can open: then the newer
-        // one is asked.
-        "key" => &[Program::ScriptExports, Program::ScriptExportsNewer],
+        "pptm" | "ppsm" => &[Program::ScriptExportsNewer, Program::ScriptExports, Program::Headless],
+        // (A file saved by the newer app may also be more than the older one can open.)
+        "key" => &[Program::ScriptExportsNewer, Program::ScriptExports],
         "odp" => &[Program::Headless, Program::ScriptSaves],
         _ => &[],
     }
@@ -697,7 +704,7 @@ fn to_pdf_by<D: Draws>(programs: &[D], path: &Path, folder: &Path) -> Result<(Pa
         )
     })?;
     let mut problems = Vec::new();
-    let mut not_copied = None;
+    let (mut not_copied, mut silent) = (None, None);
     let ours = Ours::new();
     for program in programs.iter().copied().filter(|p| p.is_installed()) {
         let given = if program.takes_a_copy() { ours.copy(&full, folder) } else { Ok(full.clone()) };
@@ -720,6 +727,9 @@ fn to_pdf_by<D: Draws>(programs: &[D], path: &Path, folder: &Path) -> Result<(Pa
             Err(problem) => problem,
         };
         crate::applog::event("slides", &format!("{program:?} drew no pictures of {name}: {problem}"));
+        if problem == too_long() {
+            silent = silent.or(program.to_open());
+        }
         problems.push(problem);
     }
     if let (true, Some(problem)) = (problems.is_empty(), not_copied) {
@@ -731,6 +741,13 @@ fn to_pdf_by<D: Draws>(programs: &[D], path: &Path, folder: &Path) -> Result<(Pa
     }
     if problems.is_empty() {
         return Err(none_installed(path));
+    }
+    if let Some(app) = silent {
+        return Err(tf(
+            "notices.convert.no_answer",
+            "{name} could not be drawn as pictures: {app} doesn't answer. It may be asking something: open {app}, answer it, and bring the file in again.",
+            &[("name", &name), ("app", &app)],
+        ));
     }
     Err(tf(
         "notices.convert.not_drawn",
@@ -961,6 +978,10 @@ fn osascript(script: &str, paths: &[&Path]) -> Command {
     command
 }
 
+fn too_long() -> &'static str {
+    t("notices.convert.too_long", "it took too long")
+}
+
 /// Runs a program for at most [`TIME_ALLOWED`], and says in plain words why it failed.
 fn run(command: Command) -> Result<(), String> {
     run_for(command, TIME_ALLOWED)
@@ -987,7 +1008,7 @@ fn run_for(mut command: Command, allowed: Duration) -> Result<(), String> {
             None if started.elapsed() > allowed => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(t("notices.convert.too_long", "it took too long").to_owned());
+                return Err(too_long().to_owned());
             }
             None => std::thread::sleep(Duration::from_millis(50)),
         }
@@ -1032,7 +1053,7 @@ mod tests {
 
     #[test]
     fn each_kind_of_file_has_its_programs_best_first() {
-        let exporters = [Program::ScriptExports, Program::ScriptExportsNewer];
+        let exporters = [Program::ScriptExportsNewer, Program::ScriptExports];
         let all = [&exporters[..], &[Program::ScriptSaves, Program::Headless]].concat();
         assert_eq!(programs_for(Path::new("a.PPTX")), all);
         assert_eq!(programs_for(Path::new("a.potx")), all);
@@ -1145,6 +1166,9 @@ mod tests {
         fn takes_a_copy(self) -> bool {
             true
         }
+        fn to_open(self) -> Option<String> {
+            None
+        }
         fn draw(self, file: &Path, folder: &Path) -> Result<PathBuf, String> {
             self.started.store(true, SeqCst);
             self.most.fetch_max(self.at_once.fetch_add(1, SeqCst) + 1, SeqCst);
@@ -1196,6 +1220,9 @@ mod tests {
         }
         fn takes_a_copy(self) -> bool {
             true
+        }
+        fn to_open(self) -> Option<String> {
+            None
         }
         fn draw(self, file: &Path, folder: &Path) -> Result<PathBuf, String> {
             self.runs_for(Duration::from_secs(3600));
@@ -1286,6 +1313,49 @@ mod tests {
         leave(app, "ours", true, again);
         assert_eq!(left.lock().unwrap().len(), 1, "it wasn't there");
         assert!(!woken.load(SeqCst) && !app.is_running());
+    }
+
+    /// One of two apps side by side: whether it is there, and whether it draws or waits for an answer.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    struct OfTwo(&'static str, bool, bool);
+
+    impl Draws for OfTwo {
+        fn is_installed(self) -> bool {
+            self.1
+        }
+        fn is_running(self) -> bool {
+            false
+        }
+        fn takes_a_copy(self) -> bool {
+            true
+        }
+        fn to_open(self) -> Option<String> {
+            Some(self.0.to_owned())
+        }
+        fn draw(self, file: &Path, folder: &Path) -> Result<PathBuf, String> {
+            let pdf = folder.join("slides.pdf");
+            std::fs::copy(file, &pdf).unwrap();
+            if self.2 { Ok(pdf) } else { Err(too_long().to_owned()) }
+        }
+        fn leave(self, _ours: &str, _quit: bool) -> Left {
+            Left::Quits
+        }
+    }
+
+    /// An app that waits for an answer nobody sees said only that it took too long: the person is told
+    /// which app to open. Another that is there is asked first.
+    #[test]
+    fn an_app_that_waits_for_an_answer_is_named_once_no_other_draws() {
+        let folder = crate::test_folder::folder();
+        let file = folder.join("Talk.key");
+        std::fs::write(&file, "a").unwrap();
+        let draw = |apps: [OfTwo; 2]| to_pdf_by(&apps, &file, &folder.join("work")).map(|(_, app)| app.0);
+        let (newer, older) = (OfTwo("Newer", true, true), OfTwo("Older", true, true));
+        assert_eq!(draw([newer, older]), Ok("Newer"));
+        assert_eq!(draw([OfTwo("Newer", false, true), older]), Ok("Older"), "the only one installed");
+        assert_eq!(draw([OfTwo("Newer", true, false), older]), Ok("Older"), "the first waits for an answer");
+        let said = draw([OfTwo("Newer", false, true), OfTwo("Older", true, false)]).unwrap_err();
+        assert!(said.contains("Older doesn't answer") && said.contains("open Older"), "{said}");
     }
 
     #[test]
@@ -1472,7 +1542,7 @@ mod tests {
     /// in one place, where nothing is open in it any more.
     #[test]
     fn the_scripts_touch_only_our_document_and_quit_only_an_empty_app() {
-        let exporters = [Program::ScriptExports, Program::ScriptExportsNewer];
+        let exporters = [Program::ScriptExportsNewer, Program::ScriptExports];
         let drawing = exporters.map(|program| exporting_script(program.exporter_id().unwrap()));
         for script in drawing.iter().map(String::as_str).chain([SAVING_SCRIPT]) {
             assert!(script.contains("starts with ourName") && script.contains("error \"The file didn't open"));
