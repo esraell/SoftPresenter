@@ -1135,10 +1135,8 @@ enum Holder {
     ObjectOf(&'static str),
     /// The look of a text box's words.
     Style,
-    /// Some of the words of a text box ([`bring_in_parts`]).
+    /// Some of the words of a text box ([`bring_in_words`]).
     Words,
-    /// One of the lines of a text box ([`bring_in_parts`]).
-    Line,
     /// A media playlist.
     MediaPlaylist,
     /// A picture or video in the media bin. One with another file meanwhile gets nothing back: its
@@ -1159,7 +1157,7 @@ enum Holder {
 /// `mirror.json`): an older version drops it only as AirPlay's settings are changed there, and off
 /// is then somebody's choice, which stays; that file never goes back. And a video's `fit_by_shape`,
 /// which 1.0.2 added and 1.0.1 drops: `media-scaling.json` keeps what it says (`media.rs`).
-static ADDED: [Added; 36] = [
+static ADDED: [Added; 35] = [
     Added { version: "1.1.0-0", of: Holder::Object, field: "value_links" },
     Added { version: "1.1.0-0", of: Holder::ObjectOf("image"), field: "mask" },
     Added { version: "1.1.0-0", of: Holder::ObjectOf("image"), field: "corner" },
@@ -1194,8 +1192,7 @@ static ADDED: [Added; 36] = [
     Added { version: "1.2.0-0", of: Holder::Words, field: "raised" },
     Added { version: "1.2.0-0", of: Holder::Words, field: "capitals" },
     Added { version: "1.2.0-0", of: Holder::Words, field: "highlight" },
-    Added { version: "1.3.0-0", of: Holder::Line, field: "marker_picture" },
-    Added { version: "1.3.0-0", of: Holder::Object, field: "words_along" },
+    Added { version: "1.2.0-0", of: Holder::Object, field: "words_along" },
 ];
 
 impl Added {
@@ -1233,7 +1230,7 @@ impl Added {
                 list == "objects" && ["kind", "text", "style"].into_iter().all(same)
             }
             Holder::Style => list == "style",
-            Holder::Words | Holder::Line => false,
+            Holder::Words => false,
             // (Said of the video it was given to, not of one chosen since.)
             Holder::ObjectOf("image") if self.field == "plays_once" => {
                 list == "objects" && ["kind", "file"].into_iter().all(same)
@@ -1373,8 +1370,7 @@ fn bring_in(was: &Value, now: &mut Value, file: &str, list: &str, lost: &[&Added
                 }
             }
             if list == "objects" {
-                added += usize::from(bring_in_parts::<sp_model::TextSpan>(was, now, lost));
-                added += usize::from(bring_in_parts::<sp_model::ParagraphStyle>(was, now, lost));
+                added += usize::from(bring_in_words(was, now, lost));
             }
             added
         }
@@ -1392,59 +1388,31 @@ fn bring_in(was: &Value, now: &mut Value, file: &str, list: &str, lost: &[&Added
     }
 }
 
-/// The looks of parts of a box's text: of some of its words, or of its lines.
-trait OfText: PartialEq + serde::de::DeserializeOwned {
-    /// The object's field they are in, what they are to [`ADDED`], and the fields of the object they are
-    /// for.
-    const FIELD: &'static str;
-    const HOLDER: Holder;
-    const FOR: &'static [&'static str];
-    /// As a version makes them fit the text when it reads them.
-    fn as_read(all: Vec<Self>, text: &str) -> Vec<Self>;
-}
-
-impl OfText for sp_model::TextSpan {
-    const FIELD: &'static str = "spans";
-    const HOLDER: Holder = Holder::Words;
-    const FOR: &'static [&'static str] = &["kind", "text"];
-    fn as_read(all: Vec<Self>, text: &str) -> Vec<Self> {
-        sp_model::TextSpan::normalize(all, text.chars().count())
-    }
-}
-
-impl OfText for sp_model::ParagraphStyle {
-    const FIELD: &'static str = "paragraphs";
-    const HOLDER: Holder = Holder::Line;
-    const FOR: &'static [&'static str] = &["kind", "text", "style"];
-    fn as_read(all: Vec<Self>, text: &str) -> Vec<Self> {
-        sp_model::paragraphs::normalize(all, text)
-    }
-}
-
-/// [`bring_in`] for the looks of parts of a box's text, which have no id: they come back where the
-/// text and all the looks the older version knows were left as they were, and nowhere else.
-fn bring_in_parts<T: OfText>(was: &Map<String, Value>, now: &mut Map<String, Value>, lost: &[&Added]) -> bool {
-    let fields: Vec<&str> = lost.iter().filter(|lost| lost.of == T::HOLDER).map(|lost| lost.field).collect();
-    let Some(before) = was.get(T::FIELD).filter(|_| T::FOR.iter().all(|f| was.get(*f) == now.get(*f))) else {
+/// [`bring_in`] for the looks of some of a box's words, which have no id: they come back where the
+/// words and all the looks the older version knows were left as they were, and nowhere else.
+fn bring_in_words(was: &Map<String, Value>, now: &mut Map<String, Value>, lost: &[&Added]) -> bool {
+    const SPANS: &str = "spans";
+    let of_words: Vec<&str> = lost.iter().filter(|lost| lost.of == Holder::Words).map(|lost| lost.field).collect();
+    let Some(before) = was.get(SPANS).filter(|_| ["kind", "text"].iter().all(|f| was.get(*f) == now.get(*f))) else {
         return false;
     };
     let mut known = before.clone();
     let mut gone = 0;
     for span in known.as_array_mut().into_iter().flatten().filter_map(Value::as_object_mut) {
-        gone += fields.iter().filter(|field| span.remove(**field).is_some()).count();
+        gone += of_words.iter().filter(|field| span.remove(**field).is_some()).count();
     }
     if gone == 0 {
         return false;
     }
     // What the older version made of them as it read them.
-    let text = was.get("text").and_then(Value::as_str).unwrap_or_default();
-    let as_read = |looks: Option<&Value>| -> Option<Vec<T>> {
-        let looks = looks.map_or(Some(Vec::new()), |looks| serde_json::from_value(looks.clone()).ok())?;
-        Some(T::as_read(looks, text))
+    let length = was.get("text").and_then(Value::as_str).map_or(0, |text| text.chars().count());
+    let as_read = |spans: Option<&Value>| -> Option<Vec<sp_model::TextSpan>> {
+        let spans = spans.map_or(Some(Vec::new()), |spans| serde_json::from_value(spans.clone()).ok())?;
+        Some(sp_model::TextSpan::normalize(spans, length))
     };
-    let same = as_read(Some(&known)).is_some_and(|known| as_read(now.get(T::FIELD)) == Some(known));
+    let same = as_read(Some(&known)).is_some_and(|known| as_read(now.get(SPANS)) == Some(known));
     if same {
-        now.insert(T::FIELD.to_owned(), before.clone());
+        now.insert(SPANS.to_owned(), before.clone());
     }
     same
 }
