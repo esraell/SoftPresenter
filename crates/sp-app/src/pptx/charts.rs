@@ -461,7 +461,7 @@ fn left_out(legend: Node) -> HashSet<usize> {
 }
 
 /// The letters of the words a chart shows, counted in its part apart from the drawing: its titles,
-/// the names in its legend and along its axes, and the words typed in its labels.
+/// and the names in its legend and along its axes.
 fn shown_words(space: Node, drawn_on: Option<Node>) -> Letters {
     let mut letters = Letters::new();
     let words_in = |title: Option<Node>, letters: &mut Letters| {
@@ -524,19 +524,19 @@ fn shown_words(space: Node, drawn_on: Option<Node>) -> Letters {
         let on_it: Vec<Node> = groups.iter().copied().filter(on_it).collect();
         names_of(&on_it, &|at| at.is_multiple_of(skip), &mut letters);
     }
-    for ser in groups.iter().flat_map(|group| children(*group, "ser")).take(MOST_SERIES) {
-        let labels = child(ser, "dLbls").into_iter().flat_map(|all| children(all, "dLbl"));
-        for tx in labels.filter(|l| shows_something(*l)).filter_map(|l| child(l, "tx")) {
-            match child(tx, "rich") {
-                Some(rich) => own_words(rich, &mut letters, 1),
-                None => cache(Some(tx)).points.iter().for_each(|(_, words, _)| count_letters(words, 1, &mut letters)),
-            }
-        }
-    }
     if let Some(drawn_on) = drawn_on {
         count_words(drawn_on, 1, &mut letters);
     }
     letters
+}
+
+/// The letters of the words typed in a label, or kept of the cell it is linked to.
+fn typed_words(label: Node, letters: &mut Letters) {
+    let Some(tx) = child(label, "tx") else { return };
+    match child(tx, "rich") {
+        Some(rich) => own_words(rich, letters, 1),
+        None => cache(Some(tx)).points.iter().for_each(|(_, words, _)| count_letters(words, 1, letters)),
+    }
 }
 
 // ---- drawing ---------------------------------------------------------------------------------
@@ -708,6 +708,10 @@ struct Plot<'x, 'b, 'p> {
     crowded: bool,
     /// How much smaller the labels are than the file says, so that they don't.
     less: f64,
+    /// The labels of their own that numbers on the plot have (one can stay in the file after its
+    /// number is gone), and whether one of them says what the file doesn't keep.
+    own_labels: HashSet<NodeId>,
+    unsaid: bool,
 }
 
 #[cfg(test)]
@@ -1101,6 +1105,9 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         } else {
             self.plot(area, &groups, &mut axes, room)?;
         }
+        if self.unsaid {
+            return None;
+        }
         if self.crowded {
             // All of it is there, but not all of it can be read: the file's own picture is better.
             if self.pictured {
@@ -1221,9 +1228,6 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
                 nameless |= refers("cat");
                 // (Points whose places across weren't kept would stand anywhere.)
                 if kind == Kind::Scatter && (refers("xVal") || unread_across(ser)) {
-                    return None;
-                }
-                if child(ser, "dLbls").into_iter().flat_map(|all| children(all, "dLbl")).any(unsaid) {
                     return None;
                 }
                 let read = self.series(ser, &values, count - 1)?;
@@ -1577,6 +1581,8 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         if !shows_something(from) && !(on(from, "delete") != Some(true) && of_cells(from) && cell.is_some()) {
             return;
         }
+        self.own_labels.extend(own.map(|own| own.id()));
+        self.unsaid |= own.is_some_and(unsaid);
         let first = |name: &'static str| own.and_then(|own| child(own, name)).or_else(|| child(all, name));
         let code = first("numFmt").filter(|f| flag(*f, "sourceLinked") != Some(true));
         let code = code.and_then(|f| f.attribute("formatCode"));
@@ -2834,11 +2840,16 @@ impl SlideCx<'_, '_> {
             labelled: Vec::new(),
             crowded: false,
             less: 1.0,
+            own_labels: HashSet::new(),
+            unsaid: false,
         };
         plot.base = Level { size: Some(10.0), colour: Some(plot.dark()), ..Level::default() };
         plot.base = plot.look(Some(root), &plot.base);
         plot.lay_out(root)?;
-        let Plot { mut cx, items, made, .. } = plot;
+        let Plot { mut cx, items, made, own_labels, .. } = plot;
+        for label in own_labels.into_iter().filter_map(|label| document.get_node(label)) {
+            typed_words(label, &mut letters);
+        }
         let outlines = items.iter().filter_map(|item| match item {
             Item::Path(_, path, paint) if paint.look != sp_model::LineLook::default() => {
                 Some(path.0.len() + PATH_STEPS)

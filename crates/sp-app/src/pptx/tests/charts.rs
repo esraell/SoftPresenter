@@ -1167,6 +1167,31 @@ fn a_label_linked_to_a_cell_says_what_the_cell_does() {
 }
 
 #[test]
+fn a_label_typed_for_a_number_that_is_gone_is_not_missed() {
+    let typed = "<c:rich><a:p><a:r><a:t>Goal reached</a:t></a:r></a:p></c:rich>";
+    let of_cell = "<c:strRef><c:f>S!$C$2</c:f></c:strRef>";
+    let label = |at: usize, tx: &str| {
+        format!("<c:dLbls><c:dLbl><c:idx val=\"{at}\"/><c:tx>{tx}</c:tx><c:showVal val=\"1\"/></c:dLbl></c:dLbls>")
+    };
+    let ends = "<c:scaling><c:max val=\"50\"/><c:min val=\"0\"/></c:scaling><c:delete";
+    let to_fifty = VALUE_AXIS.replace("<c:delete", ends);
+    // Past the end of the list, for a cell left empty, and over the end of the axis.
+    for tx in [typed, of_cell] {
+        for (at, values, axis) in
+            [(5, ["1", "2", "3"], VALUE_AXIS), (1, ["1", "", "3"], VALUE_AXIS), (1, ["1", "90", "3"], &to_fifty)]
+        {
+            let one = series(0, "Us", &["a", "b", "c"], &values, &label(at, tx));
+            let (slide, check) = drawn(&space("", &line_plot(&one).replace(VALUE_AXIS, axis), ""));
+            assert!(check.is_empty(), "{at} {values:?}: {check:?}");
+            assert!(has(&slide, "a") && !has(&slide, "Goal reached"), "{:?}", words_on(&slide));
+        }
+    }
+    let three = series(0, "Us", &["a", "b", "c"], &["1", "2", "3"], &label(5, typed));
+    let (slide, check) = columns(&three, CATEGORY_AXIS, VALUE_AXIS);
+    assert!(check.is_empty() && named(&slide, "Chart, Us, ").len() == 3, "{check:?}");
+}
+
+#[test]
 fn an_axis_starts_where_the_file_says_even_above_all_the_numbers() {
     let one = series(0, "Us", &["a", "b"], &["60", "90"], "");
     let axis = |ends: &str| VALUE_AXIS.replace("<c:delete", &format!("<c:scaling>{ends}</c:scaling><c:delete"));
