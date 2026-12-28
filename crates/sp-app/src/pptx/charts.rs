@@ -58,6 +58,10 @@ impl Area {
         self.y + self.h
     }
 
+    fn meets(self, other: Area) -> bool {
+        self.x < other.right() && other.x < self.right() && self.y < other.bottom() && other.y < self.bottom()
+    }
+
     /// Never less than a tenth of `least`, so what is squeezed out still has a place.
     fn kept(self, least: Area) -> Area {
         Area { w: self.w.max(least.w / 10.0), h: self.h.max(least.h / 10.0), ..self }
@@ -657,6 +661,9 @@ struct Plot<'x, 'b, 'p> {
     made: Letters,
     /// The file has a picture of the chart, to be taken where this can't draw all of it.
     pictured: bool,
+    /// Where the labels' words are, and whether some of them run into each other.
+    labelled: Vec<Area>,
+    crowded: bool,
 }
 
 #[cfg(test)]
@@ -1043,6 +1050,9 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
             self.pies(area, &groups, room);
         } else {
             self.plot(area, chart, &groups, &mut axes, room)?;
+        }
+        if self.crowded {
+            self.partly(t("notices.pptx.labels_overlap", "numbers in a chart run into each other"))?;
         }
         if let Some((said, look, area, made)) = title {
             let stand = Stand { fit: true, made, ..MIDDLE };
@@ -1552,17 +1562,32 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         if matches!(&said, Said::Plain(words) if words.trim().is_empty()) {
             return;
         }
-        let (wide, high) = self.measured(&said, &look, self.space.w * 0.25);
-        let (wide, high) = (wide * 1.1 + self.size(&look) * 0.5, high * 1.05);
-        let gap = self.size(&look) * 0.2;
         let (point, toward) = place(first("dLblPos").and_then(|p| p.attribute("val")).unwrap_or(""));
         let shift = own.and_then(manual);
         let moved = |by: Option<f64>, long: f64| by.unwrap_or(0.0) * long;
-        let middle = (
-            point.0 + toward.0 * (wide / 2.0 + gap) + moved(shift.as_ref().and_then(|s| s.x), self.space.w),
-            point.1 + toward.1 * (high / 2.0 + gap) + moved(shift.as_ref().and_then(|s| s.y), self.space.h),
-        );
-        let area = Area::around(middle, wide, high);
+        // Smaller where it would run into the label beside it: "3.3" and "3.2" read as one number.
+        let whole = points(&look);
+        let mut area = Area::default();
+        for less in [1.0, 0.85, 0.7] {
+            look.size = Some(whole * less);
+            let (wide, high) = self.measured(&said, &look, self.space.w * 0.25);
+            let size = self.size(&look);
+            let (box_wide, box_high, gap) = (wide * 1.1 + size * 0.5, high * 1.05, size * 0.2);
+            let middle = (
+                point.0 + toward.0 * (box_wide / 2.0 + gap) + moved(shift.as_ref().and_then(|s| s.x), self.space.w),
+                point.1 + toward.1 * (box_high / 2.0 + gap) + moved(shift.as_ref().and_then(|s| s.y), self.space.h),
+            );
+            area = Area::around(middle, box_wide, box_high);
+            let words = Area::around(middle, wide + size * 0.15, high * 0.7);
+            if !self.labelled.iter().any(|other| other.meets(words)) {
+                self.labelled.push(words);
+                break;
+            }
+            if less == 0.7 {
+                self.labelled.push(words);
+                self.crowded = true;
+            }
+        }
         let called = Self::named(&["label", &series.name, name]);
         let behind = self.cx.look(&own.into_iter().chain([all]).collect::<Vec<_>>(), false);
         self.rectangle(&called, area, &Paint { fill: behind.fill, stroke: behind.stroke, ..Paint::default() });
@@ -1688,8 +1713,8 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
                 .map(|word| ems(word) * size * less)
                 .fold(0.0, f64::max);
             let lines =
-                axis.labels.iter().map(|(_, words, _)| broken(words, room * 0.95, size * less).1).max().unwrap_or(1);
-            (widest <= room * 0.97 && lines <= 4).then(|| Fit {
+                axis.labels.iter().map(|(_, words, _)| broken(words, room * 0.92, size * less).1).max().unwrap_or(1);
+            (widest <= room * 0.92 && lines <= 4).then(|| Fit {
                 size: own * less,
                 every,
                 thick: (lines as f64 * line * less).min(limit),
@@ -2702,6 +2727,8 @@ impl SlideCx<'_, '_> {
             items: Vec::new(),
             made: Letters::new(),
             pictured,
+            labelled: Vec::new(),
+            crowded: false,
         };
         plot.base = Level { size: Some(10.0), colour: Some(plot.dark()), ..Level::default() };
         plot.base = plot.look(Some(root), &plot.base);

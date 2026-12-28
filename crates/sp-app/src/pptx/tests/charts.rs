@@ -848,6 +848,28 @@ fn dashed_lines_keep_their_dashes() {
 }
 
 #[test]
+fn labels_that_would_read_as_one_number_are_made_smaller_or_said() {
+    let many = |of: usize| {
+        let names: Vec<String> = (0..of).map(|n| format!("n{n}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let (slide, check) = columns(&series(0, "Us", &names, &vec!["12345"; of], VALUES), CATEGORY_AXIS, VALUE_AXIS);
+        let sizes: Vec<f32> = slide
+            .objects
+            .iter()
+            .filter(|o| o.name.starts_with("Chart, label"))
+            .map(|o| text_of(o).1.size.unwrap())
+            .collect();
+        assert_eq!(sizes.len(), of);
+        (sizes.into_iter().fold(f32::INFINITY, f32::min), check)
+    };
+    let (large, check) = many(8);
+    assert!(check.is_empty(), "{check:?}");
+    let (small, check) = many(22);
+    assert!(small < large && check.is_empty(), "{small} {large} {check:?}");
+    assert_eq!(many(60).1, ["numbers in a chart run into each other"]);
+}
+
+#[test]
 fn an_axis_the_other_way_round_starts_at_the_other_end() {
     let one = series(0, "Us", &["a", "b", "c"], &["1", "2", "4"], "");
     let round =

@@ -249,6 +249,7 @@
   "notices.pptx.chart_millions": "Миллионы",
   "notices.pptx.chart_billions": "Миллиарды",
   "notices.pptx.chart_trillions": "Триллионы",
+  "notices.pptx.labels_overlap": "числа на диаграмме наезжают друг на друга",
   "notices.pptx.kind.diagram": "схема",
   "notices.pptx.kind.embedded": "встроенный объект",
   "notices.pptx.kind.something": "что-то",

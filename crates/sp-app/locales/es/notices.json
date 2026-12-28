@@ -249,6 +249,7 @@
   "notices.pptx.chart_millions": "Millones",
   "notices.pptx.chart_billions": "Miles de millones",
   "notices.pptx.chart_trillions": "Billones",
+  "notices.pptx.labels_overlap": "unos números de un gráfico se pisan",
   "notices.pptx.kind.diagram": "un diagrama",
   "notices.pptx.kind.embedded": "un objeto incrustado",
   "notices.pptx.kind.something": "algo",
