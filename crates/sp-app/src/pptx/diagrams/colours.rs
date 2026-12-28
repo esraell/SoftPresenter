@@ -67,7 +67,7 @@ impl Shades {
 /// The colours of a diagram's parts, by the part's name.
 #[derive(Debug, Default)]
 pub(super) struct PartColours {
-    parts: HashMap<String, (Option<Shades>, Option<Shades>)>,
+    parts: HashMap<String, [Option<Shades>; 3]>,
 }
 
 impl PartColours {
@@ -75,17 +75,26 @@ impl PartColours {
         let parts = document.into_iter().flat_map(|document| children(document.root_element(), "styleLbl"));
         let read = parts.filter_map(|part| {
             let of = |list| Shades::read(child(part, list), colours);
-            Some((part.attribute("name")?.to_owned(), (of("fillClrLst"), of("linClrLst"))))
+            Some((part.attribute("name")?.to_owned(), ["fillClrLst", "linClrLst", "txFillClrLst"].map(of)))
         });
         PartColours { parts: read.collect() }
     }
 
+    fn of(&self, list: usize, part: &str, nth: usize, count: usize) -> Option<Rgba> {
+        Some(self.parts.get(part)?[list].as_ref()?.of(nth, count))
+    }
+
+    /// The fill of a part's shape `nth` of `count`, its line and its words.
     pub(super) fn fill(&self, part: &str, nth: usize, count: usize) -> Option<Rgba> {
-        Some(self.parts.get(part)?.0.as_ref()?.of(nth, count))
+        self.of(0, part, nth, count)
     }
 
     pub(super) fn line(&self, part: &str, nth: usize, count: usize) -> Option<Rgba> {
-        Some(self.parts.get(part)?.1.as_ref()?.of(nth, count))
+        self.of(1, part, nth, count)
+    }
+
+    pub(super) fn words(&self, part: &str, nth: usize, count: usize) -> Option<Rgba> {
+        self.of(2, part, nth, count)
     }
 }
 

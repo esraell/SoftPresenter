@@ -5,6 +5,9 @@ use super::*;
 
 mod boxes;
 mod colours;
+mod layout;
+
+pub(super) use layout::DiagramParts;
 
 /// The words of a point of a diagram.
 pub(super) struct PointWords<'a> {
@@ -15,6 +18,14 @@ pub(super) struct PointWords<'a> {
     pub(super) main: usize,
     /// One for each paragraph with words.
     pub(super) lines: Vec<String>,
+    /// The size somebody gave the letters of each, in points.
+    pub(super) sizes: Vec<Option<f64>>,
+}
+
+/// The size given to the letters of a paragraph: that of its first run that has one.
+fn given_size(paragraph: Node) -> Option<f64> {
+    let runs = children(paragraph, "r").filter_map(|run| child(run, "rPr"));
+    runs.filter_map(|look| num(look, "sz")).map(|size| size / 100.0).find(|size| (1.0..=400.0).contains(size))
 }
 
 /// The points of a diagram's data with their words, each after the one it is under, in their order.
@@ -48,8 +59,12 @@ pub(super) fn diagram_words<'a>(data: &'a Document) -> Vec<PointWords<'a>> {
             let Some(point) = by_id.get(id).filter(|_| seen.insert(id)) else { continue };
             main += usize::from(depth <= 1);
             let paragraphs = child(*point, "t").into_iter().flat_map(|words| children(words, "p"));
-            let lines = paragraphs.map(paragraph_words).filter(|line| !line.trim().is_empty()).collect();
-            words.push(PointWords { id, depth, main, lines });
+            // (Without this, a size is only what the letters last came out as.)
+            let given = child(*point, "prSet").and_then(|set| flag(set, "custT")) == Some(true);
+            let size = |paragraph| given_size(paragraph).filter(|_| given);
+            let lines = paragraphs.map(|paragraph| (paragraph_words(paragraph), size(paragraph)));
+            let (lines, sizes) = lines.filter(|(line, _)| !line.trim().is_empty()).unzip();
+            words.push(PointWords { id, depth, main, lines, sizes });
             next.extend(under.get(id).into_iter().flatten().rev().map(|(_, below)| (*below, depth + 1)));
         }
     }

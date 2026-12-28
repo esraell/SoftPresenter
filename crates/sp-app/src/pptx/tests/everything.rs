@@ -1677,7 +1677,7 @@ fn files_table() -> Vec<Line> {
 /// says nothing of it.
 #[rustfmt::skip]
 const SAID: &[(&str, &str)] = &[
-    ("A1b", "a diagram came in as its words only"),
+    ("A1b", "a diagram's points came in as boxes, not in its own form"),
     ("A3c", "a chart couldn't come in"),
     ("A4e", "a shape couldn't be drawn"),
     ("A5a", "a picture couldn't be read"),

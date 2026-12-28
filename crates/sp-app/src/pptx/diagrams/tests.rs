@@ -213,7 +213,7 @@ fn sizes(object: &Object) -> Vec<i32> {
 fn a_diagram_without_a_drawing_has_its_points_in_boxes_that_can_be_read() {
     let points: [(&str, &[&str]); 5] = [("A", &[]), ("B", &[]), ("C", &[]), ("D", &[]), ("E", &[])];
     let (boxes, marked) = objects_of(vec![data_of(&points, "", "")]);
-    assert_eq!(marked, ["a diagram came in as its words only"]);
+    assert_eq!(marked, ["a diagram's points came in as boxes, not in its own form"]);
     assert_eq!(boxes.iter().map(|o| text_of(o).0).collect::<Vec<_>>(), points.map(|(words, _)| words));
     let unit = 1920.0 / 9_144_000.0;
     let (left, top) = (1_000_000.0 * unit, 500_000.0 * unit);
@@ -249,7 +249,7 @@ fn what_is_under_a_point_is_in_its_box_and_no_word_is_lost() {
     let long = "so we have the word confirmed";
     let points: [(&str, &[&str]); 3] = [("Word", &["Read it", long]), ("Prayer", &[]), ("", &["Without a head"])];
     let (boxes, marked) = objects_of(vec![data_of(&points, "", "")]);
-    assert_eq!(marked, ["a diagram came in as its words only"], "nothing is missing");
+    assert_eq!(marked, ["a diagram's points came in as boxes, not in its own form"], "nothing is missing");
     let words: Vec<&str> = boxes.iter().map(|o| text_of(o).0).collect();
     assert_eq!(words, [&format!("Word\nRead it\n{long}"), "Prayer", "Without a head"]);
     let ObjectKind::Text { text, style, paragraphs, .. } = &boxes[0].kind else { panic!() };
@@ -315,7 +315,7 @@ fn a_diagram_of_very_many_points_comes_in_one_box() {
     let points: Vec<(&str, &[&str])> = many.iter().map(|words| (words.as_str(), &[][..])).collect();
     let (boxes, marked) = objects_of(vec![data_of(&points, "", "")]);
     assert_eq!((boxes.len(), text_of(&boxes[0]).0), (1, many.join("\n").as_str()));
-    assert_eq!(marked, ["a diagram came in as its words only"]);
+    assert_eq!(marked, ["a diagram's points came in as boxes, not in its own form"]);
 }
 
 #[test]
@@ -360,5 +360,327 @@ fn what_is_deeper_under_a_point_is_set_in_further() {
         let further: Vec<f32> = paragraphs.iter().skip(skip).map(|own| own.indent.unwrap_or(0.0)).collect();
         let letters = style.size.unwrap();
         assert_eq!(further, [0.0, letters, 2.0 * letters], "{head:?}");
+    }
+}
+
+/// A drawing without words is taken off the slide again. What was noted of its shapes, by their place
+/// among the slide's objects, isn't said of the boxes that then stand there.
+#[test]
+fn what_is_noted_of_a_drawing_goes_with_it() {
+    let shape = drawn(&xfrm(0, 0, 2000000, 800000), "<a:prstGeom prst=\"rect\"/>", "", "");
+    let as_behind = shape.replace("<dsp:sp>", "<dsp:sp useBgFill=\"1\">");
+    let deck = |shape: &str| {
+        let deck = diagram_deck(1, vec![diagram_data(1, "rIdS1"), self::drawing(1, shape)]);
+        let name = "ppt/slides/slide1.xml";
+        let slide = unzip_all(&deck).into_iter().find(|(at, _)| at == name).unwrap().1;
+        let fading = "<p:bg><p:bgPr><a:gradFill><a:gsLst><a:gs pos=\"0\"><a:srgbClr val=\"FF0000\"/></a:gs>\
+                      <a:gs pos=\"100000\"><a:srgbClr val=\"0000FF\"/></a:gs></a:gsLst><a:lin ang=\"0\"/></a:gradFill>\
+                      <a:effectLst/></p:bgPr></p:bg><p:spTree>";
+        with_part(&deck, name, &String::from_utf8(slide).unwrap().replacen("<p:spTree>", fading, 1))
+    };
+    let fills = |shape: &str| {
+        let read = read(&deck(shape), "Plan.pptx", 300, &mut numbered_saver(), &on).unwrap();
+        let texts = read.slides[0].objects.iter().filter(|o| matches!(o.kind, ObjectKind::Text { .. }));
+        texts.map(|o| (o.fill, o.gradient.clone())).collect::<Vec<_>>()
+    };
+    let boxes = fills(&as_behind);
+    assert!(boxes.len() == 2 && boxes.iter().all(|(fill, fading)| fill.is_some() && fading.is_none()), "{boxes:?}");
+    assert_eq!(boxes, fills(&shape));
+}
+
+/// The boxes of a diagram in a turned group stand where the group's turn puts them, turned with it.
+#[test]
+fn a_diagram_in_a_turned_group_turns_with_it() {
+    let name = "ppt/slides/slide1.xml";
+    let deck = diagram_deck(1, vec![diagram_data(1, "none")]);
+    let slide = String::from_utf8(unzip_all(&deck).into_iter().find(|(at, _)| at == name).unwrap().1).unwrap();
+    let texts = |slide: &str| {
+        let read = read(&with_part(&deck, name, slide), "Plan.pptx", 300, &mut numbered_saver(), &on).unwrap();
+        let texts = read.slides[0].objects.iter().filter(|o| matches!(o.kind, ObjectKind::Text { .. }));
+        texts.map(|o| (o.frame.unwrap(), o.rotation)).collect::<Vec<_>>()
+    };
+    let grouped = |turn: &str| {
+        let at = "<a:off x=\"1000000\" y=\"500000\"/><a:ext cx=\"4000000\" cy=\"2000000\"/>\
+                  <a:chOff x=\"1000000\" y=\"500000\"/><a:chExt cx=\"4000000\" cy=\"2000000\"/>";
+        let group =
+            format!("<p:grpSp><p:nvGrpSpPr/><p:grpSpPr><a:xfrm {turn}>{at}</a:xfrm></p:grpSpPr><p:graphicFrame>");
+        let slide = slide.replacen("<p:graphicFrame>", &group, 1);
+        texts(&slide.replacen("</p:graphicFrame>", "</p:graphicFrame></p:grpSp>", 1))
+    };
+    let upright = texts(&slide);
+    assert_eq!((upright.len(), &upright), (2, &grouped("")));
+    let turned = grouped("rot=\"5400000\"");
+    // The middle of the group, which a quarter turn goes round.
+    let unit = 1920.0 / 9_144_000.0;
+    let (x, y) = (3_000_000.0 * unit, 1_500_000.0 * unit);
+    let middle = |f: SlideRect| (f.x + f.w / 2.0, f.y + f.h / 2.0);
+    for ((from, _), (to, turn)) in upright.iter().zip(&turned) {
+        let (from_x, from_y) = middle(*from);
+        let (to_x, to_y) = middle(*to);
+        assert!((to_x - (x - (from_y - y))).abs() < 0.5 && (to_y - (y + (from_x - x))).abs() < 0.5, "{turned:?}");
+        assert_eq!((to.w, to.h, *turn), (from.w, from.h, 90.0));
+    }
+}
+
+#[test]
+fn letters_somebody_gave_a_size_keep_it() {
+    let points: [(&str, &[&str]); 2] = [("Large", &[]), ("Small", &["Under it"])];
+    let (name, data) = data_of(&points, "", "");
+    let given = |words: &str, size: &str| format!("<a:rPr sz=\"{size}\"/><a:t>{words}</a:t>");
+    let data = String::from_utf8(data).unwrap().replace("<a:t>Small</a:t>", &given("Small", "1400"));
+    let data = data.replace("<dgm:pt modelId=\"m1\">", "<dgm:pt modelId=\"m1\"><dgm:prSet custT=\"1\"/>");
+    let (boxes, _) = objects_of(vec![(name.clone(), data.clone().into_bytes())]);
+    assert!(sizes(&boxes[0])[0] > 20, "the other has the room there is: {:?}", sizes(&boxes[0]));
+    assert!(sizes(&boxes[1]).contains(&14), "{:?}", sizes(&boxes[1]));
+    // A size nobody gave is only what the letters last came out as.
+    let (boxes, _) = objects_of(vec![(name.clone(), data.replace(" custT=\"1\"", "").into_bytes())]);
+    assert!(!sizes(&boxes[1]).contains(&14), "{:?}", sizes(&boxes[1]));
+    // One far too large for its box is as large as the others.
+    let huge = data.replace("sz=\"1400\"", "sz=\"30000\"");
+    let (boxes, _) = objects_of(vec![(name, huge.into_bytes())]);
+    assert!(sizes(&boxes[1]).contains(&sizes(&boxes[0])[0]), "{:?}", sizes(&boxes[1]));
+}
+
+/// A diagram with these main points, a shape for each named "box" and one named "gap" between them, in
+/// one named "all", as the points of a diagram's data are; and its layout part.
+fn laid_out(words: &[&str], layout: &str) -> Vec<u8> {
+    let (mut points, mut links) = (String::new(), String::new());
+    let mut nth = 0;
+    let mut inside = |name: &str, of: &str| {
+        nth += 1;
+        points += &format!(
+            "<dgm:pt modelId=\"p{nth}\" type=\"pres\"><dgm:prSet presAssocID=\"{of}\" presName=\"{name}\" presStyleLbl=\"node1\"/><dgm:spPr/></dgm:pt>"
+        );
+        links += &format!("<dgm:cxn type=\"presParOf\" srcId=\"all\" destId=\"p{nth}\" srcOrd=\"{nth}\"/>");
+        if name == "box" {
+            links += &format!("<dgm:cxn type=\"presOf\" srcId=\"{of}\" destId=\"p{nth}\"/>");
+        }
+    };
+    for at in 0..words.len() {
+        if at > 0 {
+            inside("gap", &format!("m{}", at - 1));
+        }
+        inside("box", &format!("m{at}"));
+    }
+    points += "<dgm:pt modelId=\"all\" type=\"pres\"><dgm:prSet presAssocID=\"0\" presName=\"all\"/></dgm:pt>";
+    let main: Vec<(&str, &[&str])> = words.iter().map(|words| (*words, &[][..])).collect();
+    with_layout(data_of(&main, &points, &links), layout)
+}
+
+/// A deck with a diagram of this data and this layout.
+fn with_layout(data: (String, Vec<u8>), layout: &str) -> Vec<u8> {
+    let layout = format!("<dgm:layoutDef {NS} xmlns:dgm=\"d\" uniqueId=\"urn:x/layout/test\">{layout}</dgm:layoutDef>");
+    let deck = diagram_deck(1, vec![data, part("ppt/diagrams/layout1.xml", &layout)]);
+    let text =
+        |name: &str| String::from_utf8(unzip_all(&deck).into_iter().find(|(at, _)| at == name).unwrap().1).unwrap();
+    let (slide, links) = ("ppt/slides/slide1.xml", "ppt/slides/_rels/slide1.xml.rels");
+    let named = text(slide).replace("r:cs=\"rIdC1\"", "r:cs=\"rIdC1\" r:lo=\"rIdL1\"");
+    let link = format!(
+        "<Relationship Id=\"rIdL1\" Type=\"{REL}/diagramLayout\" Target=\"../diagrams/layout1.xml\"/></Relationships>"
+    );
+    let linked = text(links).replace("</Relationships>", &link);
+    with_part(&with_part(&deck, slide, &named), links, &linked)
+}
+
+/// The boxes with words of the only slide, by their words, and what is marked on it.
+fn boxes_of(deck: &[u8]) -> (Vec<(String, SlideRect)>, Vec<String>) {
+    let read = read(deck, "Plan.pptx", 300, &mut numbered_saver(), &on).unwrap();
+    let texts = read.slides[0].objects.iter().filter(|o| matches!(o.kind, ObjectKind::Text { .. }));
+    let boxes = texts.map(|o| (text_of(o).0.to_owned(), o.frame.unwrap())).collect();
+    (boxes, read.check.into_iter().flat_map(|(_, why)| why).collect())
+}
+
+const IN_BOXES: &str = "a diagram's points came in as boxes, not in its own form";
+const ITS_WORDS: &str = "<dgm:alg type=\"tx\"/><dgm:shape type=\"rect\"/><dgm:presOf axis=\"self\"/>";
+
+/// A row or column of boxes, with gaps a fifth as wide or high.
+fn row(param: &str, side: &str) -> String {
+    format!(
+        "<dgm:layoutNode name=\"all\"><dgm:alg type=\"lin\"><dgm:param type=\"linDir\" val=\"{param}\"/></dgm:alg><dgm:shape/>\
+         <dgm:constrLst><dgm:constr type=\"{side}\" for=\"ch\" forName=\"box\" refType=\"{side}\"/>\
+         <dgm:constr type=\"{side}\" for=\"ch\" forName=\"gap\" refType=\"{side}\" refFor=\"ch\" refForName=\"box\" fact=\"0.2\"/>\
+         <dgm:constr type=\"primFontSz\" for=\"ch\" forName=\"box\" op=\"equ\" val=\"65\"/></dgm:constrLst>\
+         <dgm:forEach axis=\"ch\" ptType=\"node\"><dgm:layoutNode name=\"box\">{ITS_WORDS}</dgm:layoutNode>\
+         <dgm:forEach axis=\"followSib\" ptType=\"sibTrans\" cnt=\"1\"><dgm:layoutNode name=\"gap\"><dgm:alg type=\"sp\"/></dgm:layoutNode></dgm:forEach>\
+         </dgm:forEach></dgm:layoutNode>"
+    )
+}
+
+#[test]
+fn a_row_or_a_column_is_laid_out_as_its_layout_says() {
+    let words = ["One", "Two", "Three"];
+    let unit = 1920.0 / 9_144_000.0;
+    let (x, y, w, h) = (1e6 * unit, 5e5 * unit, 4e6 * unit, 2e6 * unit);
+    let near = |a: f32, b: f32| (a - b).abs() < 0.5;
+    let (across, marked) = boxes_of(&laid_out(&words, &row("fromL", "w")));
+    assert_eq!(marked, ["a diagram may look a little different"]);
+    // Three boxes and two gaps: 3.4 boxes wide, and all of it high.
+    for (nth, (its, at)) in across.iter().enumerate() {
+        assert_eq!(its, words[nth]);
+        assert!(near(at.w, w / 3.4) && near(at.h, h) && near(at.y, y), "{across:?}");
+        assert!(near(at.x, x + nth as f32 * 1.2 * w / 3.4), "{across:?}");
+    }
+    let (down, _) = boxes_of(&laid_out(&words, &row("fromT", "h")));
+    for (nth, (_, at)) in down.iter().enumerate() {
+        assert!(near(at.h, h / 3.4) && near(at.w, w) && near(at.y, y + nth as f32 * 1.2 * h / 3.4), "{down:?}");
+    }
+    let (back, _) = boxes_of(&laid_out(&words, &row("fromR", "w")));
+    assert!(back[0].1.x > back[1].1.x && back[1].1.x > back[2].1.x, "{back:?}");
+}
+
+/// A layout that is damaged, endless or too large is not followed; the deck still comes in, with the
+/// diagram's points in boxes.
+#[test]
+fn a_layout_that_cannot_be_followed_leaves_the_boxes() {
+    let good = row("fromL", "w");
+    let nested = |n: usize, open: &str, close: &str, body: &str| open.repeat(n) + body + &close.repeat(n);
+    let one = format!("<dgm:layoutNode name=\"box\">{ITS_WORDS}</dgm:layoutNode>");
+    let whole = |body: &str| format!("<dgm:layoutNode name=\"all\"><dgm:alg type=\"lin\"/>{body}</dgm:layoutNode>");
+    let deep = nested(200, "<dgm:forEach axis=\"self\">", "</dgm:forEach>", &one);
+    let round = "<dgm:forEach name=\"a\" ref=\"b\"/><dgm:forEach name=\"b\" ref=\"a\"/>";
+    let many = "<dgm:forEach axis=\"des des des des des des\"><dgm:choose><dgm:if axis=\"root des par des par des par des\" func=\"cnt\" op=\"equ\" val=\"-1\"/></dgm:choose></dgm:forEach>".repeat(50);
+    let layouts = [
+        String::new(),
+        "<dgm:layoutNode name=\"all\"/>".to_owned(),
+        good.replace("type=\"lin\"", "type=\"nonsense\""),
+        good.replace("fact=\"0.2\"", "fact=\"-9\""),
+        good.replace(
+            "type=\"w\" for=\"ch\" forName=\"box\" refType=\"w\"",
+            "type=\"w\" for=\"ch\" forName=\"box\" val=\"0\"",
+        ),
+        whole(&deep),
+        whole(round),
+    ];
+    for layout in layouts {
+        let (boxes, marked) = boxes_of(&laid_out(&["One", "Two", "Three"], &layout));
+        assert_eq!((boxes.len(), &marked[..]), (3, &[IN_BOXES.to_owned()][..]), "{}", &layout[..layout.len().min(400)]);
+    }
+    // A shape without words that is drawn over the words, and the same one behind them.
+    let plate = |at: &str| {
+        let box_and_gap = good.replace("type=\"sp\"/>", "type=\"sp\"/><dgm:shape type=\"rect\"/>");
+        let stack = box_and_gap.replace("type=\"lin\"", "type=\"composite\"").replace("fact=\"0.2\"", "fact=\"1\"");
+        let high = "<dgm:constr type=\"h\" for=\"ch\" forName=\"box\" refType=\"h\"/><dgm:constr type=\"h\" for=\"ch\" forName=\"gap\" refType=\"h\"/>";
+        let high = stack.replace("<dgm:constrLst>", &format!("<dgm:constrLst>{high}"));
+        high.replace(
+            "<dgm:shape type=\"rect\"/></dgm:layoutNode></dgm:forEach>",
+            &format!("<dgm:shape type=\"rect\"{at}/></dgm:layoutNode></dgm:forEach>"),
+        )
+    };
+    assert_eq!(boxes_of(&laid_out(&["", "One"], &plate(""))).1, ["a diagram may look a little different"]);
+    assert_eq!(boxes_of(&laid_out(&["", "One"], &plate(" zOrderOff=\"5\""))).1, [IN_BOXES]);
+    // Endless questions about the points end.
+    let (boxes, _) = boxes_of(&laid_out(&["One", "Two", "Three"], &whole(&(many + &one))));
+    assert_eq!(boxes.len(), 3);
+    // More shapes than any diagram has.
+    let plain = laid_out(&["One", "Two", "Three"], &good.replace("fact=\"0.2\"", "fact=\"0\""));
+    let (name, data) = unzip_all(&plain).into_iter().find(|(at, _)| at == "ppt/diagrams/data1.xml").unwrap();
+    let data = String::from_utf8(data).unwrap();
+    let with_more = |count: usize| {
+        let more = (0..count).map(|n| {
+            format!(
+                "<dgm:pt modelId=\"e{n}\" type=\"pres\"><dgm:prSet presAssocID=\"m0\" presName=\"gap\"/><dgm:spPr/></dgm:pt>"
+            )
+        });
+        let links = (0..count)
+            .map(|n| format!("<dgm:cxn type=\"presParOf\" srcId=\"all\" destId=\"e{n}\" srcOrd=\"{}\"/>", n + 10));
+        let data = data.replace("</dgm:ptLst>", &(more.collect::<String>() + "</dgm:ptLst>"));
+        let data = data.replace("</dgm:cxnLst>", &(links.collect::<String>() + "</dgm:cxnLst>"));
+        assert_eq!(data.matches("\"gap\"").count(), count + 2);
+        assert_eq!(data.matches("destId=\"e").count(), count);
+        boxes_of(&with_part(&plain, &name, &data)).1
+    };
+    assert_eq!(with_more(100), ["a diagram may look a little different"]);
+    assert_eq!(with_more(500), [IN_BOXES]);
+    // Shapes that are in each other.
+    let loops = "<dgm:cxn type=\"presParOf\" srcId=\"p1\" destId=\"all\"/><dgm:cxn type=\"presParOf\" srcId=\"all\" destId=\"p1\"/>";
+    let points = "<dgm:pt modelId=\"all\" type=\"pres\"><dgm:prSet presName=\"all\"/></dgm:pt>\
+                  <dgm:pt modelId=\"p1\" type=\"pres\"><dgm:prSet presName=\"box\"/></dgm:pt>";
+    let (boxes, marked) = boxes_of(&with_layout(data_of(&[("One", &[])], points, loops), &good));
+    assert_eq!((boxes.len(), marked), (1, vec![IN_BOXES.to_owned()]));
+}
+
+/// The lines on the only slide: the box each goes through, and how many steps it has.
+fn lines_of(deck: &[u8]) -> Vec<(SlideRect, usize)> {
+    let read = read(deck, "Plan.pptx", 300, &mut numbered_saver(), &on).unwrap();
+    let outlined = read.slides[0].objects.iter().filter_map(|o| Some((o.frame?, o.outline.as_ref()?)));
+    outlined.map(|(frame, outline)| (frame, outline.paths()[0].steps.len())).collect()
+}
+
+/// A tree: each point's box over those of the points under it, with a line to each.
+#[test]
+fn a_tree_has_each_box_over_those_under_it() {
+    let shape = |id: &str, name: &str, of: &str| {
+        format!(
+            "<dgm:pt modelId=\"{id}\" type=\"pres\"><dgm:prSet presAssocID=\"{of}\" presName=\"{name}\" presStyleLbl=\"node1\"/><dgm:spPr/></dgm:pt>"
+        )
+    };
+    let points = [
+        shape("all", "tree", "0"),
+        shape("r0", "top", "m0"),
+        shape("b0", "box", "m0"),
+        shape("u0", "under", "m0"),
+        shape("j1", "line", "m0-0"),
+        shape("r1", "next", "m0-0"),
+        shape("b1", "box", "m0-0"),
+        shape("j2", "line", "m0-1"),
+        shape("r2", "next", "m0-1"),
+        shape("b2", "box", "m0-1"),
+    ];
+    let inside = [
+        ("all", "r0"),
+        ("r0", "b0"),
+        ("r0", "u0"),
+        ("u0", "j1"),
+        ("u0", "r1"),
+        ("r1", "b1"),
+        ("u0", "j2"),
+        ("u0", "r2"),
+        ("r2", "b2"),
+    ];
+    let mut links: String = inside
+        .iter()
+        .enumerate()
+        .map(|(nth, (from, to))| {
+            format!("<dgm:cxn type=\"presParOf\" srcId=\"{from}\" destId=\"{to}\" srcOrd=\"{nth}\"/>")
+        })
+        .collect();
+    for (of, to) in [("m0", "b0"), ("m0-0", "b1"), ("m0-1", "b2")] {
+        links += &format!("<dgm:cxn type=\"presOf\" srcId=\"{of}\" destId=\"{to}\"/>");
+    }
+    let its_box = format!("<dgm:layoutNode name=\"box\">{ITS_WORDS}</dgm:layoutNode>");
+    let size = |name: &str| {
+        format!(
+            "<dgm:constr type=\"w\" for=\"des\" forName=\"{name}\" refType=\"w\"/><dgm:constr type=\"h\" for=\"des\" forName=\"{name}\" refType=\"w\" fact=\"0.5\"/>"
+        )
+    };
+    let layout = format!(
+        "<dgm:layoutNode name=\"tree\"><dgm:alg type=\"hierChild\"/><dgm:shape/><dgm:constrLst>{}\
+         <dgm:constr type=\"sibSp\" for=\"des\" forName=\"under\" refType=\"w\" fact=\"0.2\"/><dgm:constr type=\"sp\" for=\"des\" forName=\"top\" refType=\"w\" fact=\"0.25\"/></dgm:constrLst>\
+         <dgm:forEach axis=\"ch\" ptType=\"node\"><dgm:layoutNode name=\"top\"><dgm:alg type=\"hierRoot\"/>{its_box}\
+         <dgm:layoutNode name=\"under\"><dgm:alg type=\"hierChild\"/><dgm:forEach axis=\"ch\" ptType=\"node\">\
+         <dgm:layoutNode name=\"line\"><dgm:alg type=\"conn\"><dgm:param type=\"connRout\" val=\"bend\"/><dgm:param type=\"begPts\" val=\"bCtr\"/><dgm:param type=\"endPts\" val=\"tCtr\"/></dgm:alg><dgm:shape type=\"conn\"/></dgm:layoutNode>\
+         <dgm:layoutNode name=\"next\"><dgm:alg type=\"hierRoot\"/>{its_box}</dgm:layoutNode>\
+         </dgm:forEach></dgm:layoutNode></dgm:layoutNode></dgm:forEach></dgm:layoutNode>",
+        size("box")
+    );
+    let deck = with_layout(data_of(&[("Top", &["Left", "Right"])], &points.concat(), &links), &layout);
+    let (boxes, marked) = boxes_of(&deck);
+    assert_eq!(marked, ["a diagram may look a little different"]);
+    let at = |words: &str| boxes.iter().find(|(its, _)| its == words).unwrap().1;
+    let (top, left, right) = (at("Top"), at("Left"), at("Right"));
+    let middle = |f: SlideRect| f.x + f.w / 2.0;
+    let near = |a: f32, b: f32| (a - b).abs() < 0.5;
+    assert!(near(middle(top), (middle(left) + middle(right)) / 2.0) && near(left.y, right.y), "{boxes:?}");
+    assert!(
+        near(left.y - (top.y + top.h), top.w * 0.25) && near(right.x - (left.x + left.w), top.w * 0.2),
+        "{boxes:?}"
+    );
+    assert!(near(top.h, top.w * 0.5) && near(top.w, left.w), "{boxes:?}");
+    // From the middle of the box above, down, across and down to the middle of each.
+    let lines = lines_of(&deck);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    for ((frame, steps), under) in lines.iter().zip([left, right]) {
+        assert_eq!(*steps, 4);
+        assert!(near(frame.w, (middle(top) - middle(under)).abs()) && near(frame.h, top.w * 0.25), "{lines:?}");
     }
 }

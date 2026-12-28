@@ -54,7 +54,7 @@ mod word_looks;
 
 pub(crate) use videos::Videos;
 
-use diagrams::diagram_words;
+use diagrams::{DiagramParts, diagram_words};
 use lines::*;
 
 /// The largest `.pptx` read.
@@ -2033,6 +2033,15 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         }
     }
 
+    /// Takes the objects from this place on off the slide, with what is noted of them by their place.
+    fn keep_objects(&mut self, count: usize) {
+        self.objects.truncate(count);
+        self.still.retain(|at| *at < count);
+        self.as_behind.retain(|at| *at < count);
+        self.leaning.retain(|at, _| *at < count);
+        self.unbroken.retain(|at, _| *at < count);
+    }
+
     /// Puts an object on the slide.
     fn put(&mut self, object: Object) {
         // (A place that is no number would be saved as nothing, and the whole file refused for it
@@ -2567,7 +2576,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         }
         if lines.is_empty() {
             if self.objects.len() == from {
-                self.objects.truncate(background);
+                self.keep_objects(background);
             }
             return self.objects.len() > from;
         }
@@ -2582,12 +2591,43 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             return false;
         }
         // (What a drawing without words has is behind them.)
-        self.objects.truncate(from);
+        self.keep_objects(from);
         let colours = colours.and_then(|path| reader.doc(path));
-        if !self.diagram_in_boxes(&data, colours.as_deref(), &points, parts, &name, place.apply(boxed)) {
+        let other = |id: &str, kind| ids.and_then(|ids| r_attr(ids, id)).and_then(|id| part(id, kind));
+        let layout = other("lo", "diagramLayout").and_then(|path| reader.doc(path));
+        let style = other("qs", "diagramQuickStyle").and_then(|path| reader.doc(path));
+        let whole = place.apply(boxed);
+        let laid_out = layout.as_deref().and_then(|layout| {
+            let of = DiagramParts { data: &data, layout, colours: colours.as_deref(), style: style.as_deref() };
+            self.diagram_laid_out(&of, parts, (whole[2], whole[3]))
+        });
+        if let Some((drawing, proven)) = laid_out
+            && let Some(drawing) = parse(&drawing)
+            && let Some(tree) = tree_of(&drawing)
+        {
+            let rels = reader.rels(data_path);
+            let own = Parts { rels: &rels, master_styles: None, layout: None, master: None, ..*parts };
+            let marks = std::mem::take(&mut self.flags);
+            self.in_diagram = true;
+            self.shapes(tree, &own, Place { sx: 1.0, sy: 1.0, tx: whole[0], ty: whole[1] }, false, depth);
+            self.in_diagram = false;
+            let sound = std::mem::replace(&mut self.flags, marks).is_empty();
+            if sound {
+                for object in self.objects.iter_mut().skip(from) {
+                    object.name.clone_from(&name);
+                }
+                if !proven {
+                    self.flag(t("notices.pptx.diagram_form", "a diagram may look a little different"));
+                }
+                return true;
+            }
+            // (A shape of it couldn't be drawn.)
+            self.keep_objects(from);
+        }
+        if !self.diagram_in_boxes(&data, colours.as_deref(), &points, parts, &name, whole) {
             return false;
         }
-        self.flag(t("notices.pptx.diagram_words", "a diagram came in as its words only"));
+        self.flag(t("notices.pptx.diagram_boxes", "a diagram's points came in as boxes, not in its own form"));
         true
     }
 
@@ -4169,7 +4209,7 @@ pub(crate) mod tests {
             let words = ["First & last\nUnder it", "Second"];
             assert_eq!(words_on(&read.slides[0]), words, "in the diagram's order");
             assert_eq!(read.slides[0].objects.len(), 3, "the slide's background and a box for each main point");
-            assert_eq!(read.check, [(1, vec!["a diagram came in as its words only".to_owned()])]);
+            assert_eq!(read.check, [(1, vec!["a diagram's points came in as boxes, not in its own form".to_owned()])]);
         }
         // Neither a drawing nor data: left out, and named.
         let read = read(&diagram_deck(1, vec![]), "None.pptx", 300, &mut numbered_saver(), &on).unwrap();
@@ -4966,7 +5006,10 @@ pub(crate) mod tests {
         let deck = diagram_deck(1, vec![("ppt/diagrams/data1.xml".to_owned(), broken.clone().into_bytes())]);
         let read = read(&deck, "Break.pptx", 300, &mut numbered_saver(), &on).unwrap();
         assert_eq!(words_on(&read.slides[0]), ["First & last\nUnder it", "John 3:16\nFor God"]);
-        assert_eq!(read.check[0].1, ["a diagram came in as its words only", "some words couldn't come in"]);
+        assert_eq!(
+            read.check[0].1,
+            ["a diagram's points came in as boxes, not in its own form", "some words couldn't come in"]
+        );
     }
 
     #[test]

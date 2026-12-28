@@ -9,8 +9,10 @@ const MOST_BOXES: usize = 60;
 
 /// The sizes tried for the words, in points: one for all boxes, the largest at which they all fit. Under
 /// [`SMALLEST_READ`] only where there is no room.
-const SIZES: [f64; 20] =
-    [54.0, 48.0, 40.0, 36.0, 32.0, 28.0, 24.0, 20.0, 18.0, 16.0, 14.0, 12.0, 11.0, 10.0, 9.0, 8.0, 7.0, 6.0, 5.0, 4.0];
+const SIZES: [f64; 21] = [
+    65.0, 54.0, 48.0, 40.0, 36.0, 32.0, 28.0, 24.0, 20.0, 18.0, 16.0, 14.0, 12.0, 11.0, 10.0, 9.0, 8.0, 7.0, 6.0, 5.0,
+    4.0,
+];
 const SMALLEST_READ: f64 = 12.0;
 
 /// How large the words under a main point are against its own.
@@ -28,17 +30,20 @@ struct Row {
     letters: usize,
     longest: usize,
     deep: usize,
+    /// The size somebody gave its letters, in points.
+    given: Option<f64>,
 }
 
 impl Row {
     fn main(&self) -> bool {
         self.deep == 0
     }
-}
 
-/// How large a row's letters are when the main points' are `size`.
-fn size_of(main: bool, size: f64) -> f64 {
-    if main { size } else { (size * UNDER_A_POINT).max(size.min(SMALLEST_READ)) }
+    /// How large its letters are when the main points' are `size`.
+    fn size(&self, size: f64) -> f64 {
+        let usual = if self.main() { size } else { (size * UNDER_A_POINT).max(size.min(SMALLEST_READ)) };
+        self.given.map_or(usual, |given| given.max(SMALLEST_READ).min(size))
+    }
 }
 
 /// The largest of [`SIZES`] at which the rows fit a box this wide and high, in points, going by how wide
@@ -48,7 +53,7 @@ fn guessed(rows: &[Row], wide: f64, high: f64) -> usize {
     let fits = |size: &f64| {
         let mut need = 0.0;
         rows.iter().all(|row| {
-            let size = size_of(row.main(), *size);
+            let size = row.size(*size);
             need += (row.letters as f64 * 0.52 * size / wide).ceil().max(1.0) * size * SINGLE;
             row.longest as f64 * 0.6 * size <= wide && need <= high
         })
@@ -88,15 +93,19 @@ fn grid(boxes: &[Vec<Row>], wide: f64, high: f64, gap: f64) -> Grid {
 /// others under it is bold; what is under those is set in by its depth.
 fn give_sizes(object: &mut Object, rows: &[Row], size: f64, geometry: &Geometry) {
     let ObjectKind::Text { text, style, spans, paragraphs } = &mut object.kind else { return };
-    let units = |main| geometry.points(size_of(main, size)).max(1.0);
+    let units = |row: &Row| geometry.points(row.size(size)).max(1.0);
     let mixed = rows.iter().any(|row| !row.main());
-    style.size = Some(units(!mixed));
+    // (The box has the look of the rows with the most letters.)
+    let Some(most) = rows.iter().max_by_key(|row| (row.main() != mixed, row.letters)) else { return };
+    style.size = Some(units(most));
     spans.clear();
     let mut from = 0;
     for (line, row) in text.split('\n').zip(rows) {
         let long = line.chars().count();
-        if row.main() && mixed && long > 0 {
-            let look = sp_model::SpanStyle { size: Some(units(true)), weight: Some(700), ..Default::default() };
+        let bold = (row.main() && mixed).then_some(700);
+        let own = Some(units(row)).filter(|own| Some(*own) != style.size);
+        if long > 0 && (bold.is_some() || own.is_some()) {
+            let look = sp_model::SpanStyle { size: own, weight: bold, ..Default::default() };
             spans.push(sp_model::TextSpan::new(from, from + long, look));
         }
         from += long + 1;
@@ -108,7 +117,7 @@ fn give_sizes(object: &mut Object, rows: &[Row], size: f64, geometry: &Geometry)
     // These lengths go by the size of the letters. (No `hang` is the room a dot has.)
     for (own, row) in paragraphs.iter_mut().zip(rows) {
         let further = row.deep.saturating_sub(1).min(4) as f32;
-        own.indent = (further > 0.0).then_some(further * units(false));
+        own.indent = (further > 0.0).then_some(further * units(row));
         own.hang = None;
     }
 }
@@ -137,14 +146,17 @@ impl SlideCx<'_, '_> {
         }
         let rows_of = |group: &Vec<&PointWords>| -> Vec<Row> {
             let rows =
-                group.iter().flat_map(|point| point.lines.iter().map(|line| (point.depth.saturating_sub(1), line)));
-            rows.flat_map(|(deep, line)| line.split('\n').map(move |row| (deep, row)))
-                .map(|(deep, row)| Row {
-                    letters: row.chars().count(),
-                    longest: row.split_whitespace().map(|word| word.chars().count()).max().unwrap_or(0),
-                    deep,
-                })
-                .collect()
+                group.iter().flat_map(|point| point.lines.iter().zip(&point.sizes).map(move |line| (point, line)));
+            rows.flat_map(|(point, (line, given))| {
+                line.split('\n').map(move |row| (point.depth.saturating_sub(1), *given, row))
+            })
+            .map(|(deep, given, row)| Row {
+                letters: row.chars().count(),
+                longest: row.split_whitespace().map(|word| word.chars().count()).max().unwrap_or(0),
+                deep,
+                given,
+            })
+            .collect()
         };
         let rows: Vec<Vec<Row>> = groups.iter().map(rows_of).collect();
         let [x, y, wide, high] = boxed;

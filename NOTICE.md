@@ -70,8 +70,10 @@ carry this licence:
 
 How a PowerPoint diagram's colours are spread over its shapes, in
 `crates/sp-app/src/pptx/diagrams/colours.rs`, follows LibreOffice's
-`oox/source/drawingml/diagram/diagram.cxx`. That file is under the Mozilla Public License 2.0
-(<http://mozilla.org/MPL/2.0/>) and incorporates work licensed to the Apache Software Foundation under
+`oox/source/drawingml/diagram/diagram.cxx`; how a diagram without a drawing is laid out, in
+`crates/sp-app/src/pptx/diagrams/layout.rs` and `layout/tree.rs`, was written with
+`diagramlayoutatoms.cxx` and `layoutatomvisitors.cxx` of the same folder at hand. Those
+files are under the Mozilla Public License 2.0 (<http://mozilla.org/MPL/2.0/>) and incorporate work licensed to the Apache Software Foundation under
 the Apache License 2.0 (<http://www.apache.org/licenses/LICENSE-2.0>). LibreOffice's source code is at
 <https://www.libreoffice.org/about-us/source-code/>. It is written anew in Rust here; none of
 LibreOffice's own files is in SoftPresenter.
