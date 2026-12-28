@@ -1827,7 +1827,7 @@ fn input(command: &mut Command, path: &Path, (from, read): (f64, f64), goes_roun
 fn picture_input(
     ffmpeg: &Path,
     path: &Path,
-    (from, goes_round): (f64, bool),
+    ((from, read), goes_round): ((f64, f64), bool),
     info: &Info,
     hardware: Option<&str>,
     light: Light,
@@ -1848,7 +1848,7 @@ fn picture_input(
     if info.codec == Codec::Av1 && no_av1_aid() {
         pictures.args(["-c:v", "av1"]);
     }
-    input(&mut pictures, path, (from, read_from(path, info, from)), goes_round);
+    input(&mut pictures, path, (from, read), goes_round);
     pictures
 }
 
@@ -2303,6 +2303,8 @@ struct Sound {
     drm_attempt: bool,
     /// When the run was started, for how long its sound has waited for that picture.
     began: Instant,
+    /// How long it waits for that picture at most (see [`sound_waits`]).
+    waits: Duration,
     /// The FFmpeg programs decoding a looping video's sound pass by pass (see
     /// [`Sound::read_passes`]): ended with the run.
     passes: Mutex<Vec<Child>>,
@@ -2366,6 +2368,7 @@ impl Sound {
             #[cfg(target_os = "linux")]
             drm_attempt: false,
             began,
+            waits: SOUND_WAITS_FOR_PICTURE,
             passes: Mutex::new(Vec::new()),
             said: Mutex::new(Vec::new()),
         }
@@ -2654,7 +2657,7 @@ impl Sound {
         if self.drm_attempt {
             return picture_out;
         }
-        sound_may_start(picture_out, self.began.elapsed())
+        sound_may_start(picture_out, self.began.elapsed(), self.waits)
     }
 }
 
@@ -2695,20 +2698,31 @@ fn picture_wait(heard_after: Option<Duration>, handed_behind: Option<f64>, shown
     (heard_after.as_secs_f64() + handed_behind.unwrap_or(0.0) - shown_after).clamp(-0.25, 0.25)
 }
 
-/// How long a run's sound waits for its first picture at most (see [`sound_may_start`]).
+/// How long a run's sound waits for its first picture at most (see [`sound_may_start`]), but where its
+/// pictures are read from far back ([`sound_waits`]).
 const SOUND_WAITS_FOR_PICTURE: Duration = Duration::from_secs(2);
+
+/// How long the sound of a run waits for its first picture at most, its pictures read from `back` seconds
+/// before its place (see [`read_from`]). All between is decoded first: 29 s of a 1080p film took a fast
+/// Mac's graphics chip 3.4 s, and the sound began without its picture. So a quarter of what is far back is
+/// added, for a decoder of four times the film's speed.
+fn sound_waits(back: f64) -> Duration {
+    /// Nearer than this (a key picture up to 3 s back, and a little before it) nothing is added.
+    const FAR: f64 = 4.0;
+    SOUND_WAITS_FOR_PICTURE + Duration::from_secs_f64(if back > FAR { back / 4.0 } else { 0.0 })
+}
 
 /// Whether a run of FFmpeg may start playing its sound, and so its clock: once its first
 /// picture is out, so the clock starts with that picture on the screens and the next pictures
 /// each wait for their time. (With the sound first, the clock was 110 to 200 ms on when the
 /// first picture came, on a tester's PC: the pictures due meanwhile went out together, and
-/// most were never shown.) Or, as before, without the picture, once it has waited
-/// [`SOUND_WAITS_FOR_PICTURE`]: for pictures that are slow to come, or never come (a run whose
+/// most were never shown.) Or, as before, without the picture, once it has waited for as long
+/// as it `waits` ([`sound_waits`]): for pictures that are slow to come, or never come (a run whose
 /// pictures fail is replaced, or said to fail, sooner). Long enough for a first picture after a
 /// start or a seek (about 250 ms on that PC), short enough that a video whose pictures don't
 /// come is silent no longer than that.
-fn sound_may_start(picture_out: bool, waited: Duration) -> bool {
-    picture_out || waited >= SOUND_WAITS_FOR_PICTURE
+fn sound_may_start(picture_out: bool, waited: Duration, waits: Duration) -> bool {
+    picture_out || waited >= waits
 }
 
 /// What the sound output plays: the decoded sound, as it comes. It plays silence and takes
@@ -3402,6 +3416,19 @@ impl Pictures {
         hardware: Option<&str>,
         (from, goes_round, limit): (f64, bool, Option<f64>),
     ) -> Command {
+        self.command_read_from(read_from(path, info, from), ffmpeg, path, info, hardware, (from, goes_round, limit))
+    }
+
+    /// [`Pictures::command`], where the file is read from ([`read_from`]) being known.
+    fn command_read_from(
+        &self,
+        read: f64,
+        ffmpeg: &Path,
+        path: &Path,
+        info: &Info,
+        hardware: Option<&str>,
+        (from, goes_round, limit): (f64, bool, Option<f64>),
+    ) -> Command {
         let (w, h) = self.size;
         let (scale, format) = match self.planes {
             Some(_) if self.on_chip => (format!("scale_d3d11={w}:{h}:format=nv12,hwdownload,format=nv12"), "nv12"),
@@ -3430,10 +3457,10 @@ impl Pictures {
             if info.codec == Codec::Av1 && no_av1_aid() {
                 command.args(["-c:v", "av1"]);
             }
-            input(&mut command, path, (from, read_from(path, info, from)), goes_round);
+            input(&mut command, path, (from, read), goes_round);
             command
         } else {
-            picture_input(ffmpeg, path, (from, goes_round), info, hardware, self.light)
+            picture_input(ffmpeg, path, ((from, read), goes_round), info, hardware, self.light)
         };
         #[cfg(test)]
         if hardware.is_some() && path.to_string_lossy().contains(tests::STOPS_ON_THE_CHIP) {
@@ -4214,12 +4241,11 @@ impl Direct {
         let decoded_here = planes.map(|(_, colours)| colours).zip(chip::own(self.hardware));
         // From the very start there is no damage before its first picture that a stop could have met.
         let after_a_stop = went_on && from > 0.0;
+        let read = read_from(&self.path, &self.info, from);
         let mut pictures = match decoded_here {
-            Some((_, own)) => {
-                let read = read_from(&self.path, &self.info, from);
-                chip::command(&ffmpeg, &self.path, (from, read), goes_round, limit, own)
-            }
-            None => Pictures { size: self.size, planes, on_chip, light, after_a_stop }.command(
+            Some((_, own)) => chip::command(&ffmpeg, &self.path, (from, read), goes_round, limit, own),
+            None => Pictures { size: self.size, planes, on_chip, light, after_a_stop }.command_read_from(
+                read,
                 &ffmpeg,
                 &self.path,
                 &self.info,
@@ -4247,12 +4273,11 @@ impl Direct {
         // that can't be started is done without: the run ends at the video's end as before.
         let mut then = None;
         if joins {
+            let read = read_from(&self.path, &self.info, start_point);
             let mut round = match decoded_here {
-                Some((_, own)) => {
-                    let read = read_from(&self.path, &self.info, start_point);
-                    chip::command(&ffmpeg, &self.path, (start_point, read), true, None, own)
-                }
-                None => Pictures { size: self.size, planes, on_chip, light, after_a_stop: false }.command(
+                Some((_, own)) => chip::command(&ffmpeg, &self.path, (start_point, read), true, None, own),
+                None => Pictures { size: self.size, planes, on_chip, light, after_a_stop: false }.command_read_from(
+                    read,
                     &ffmpeg,
                     &self.path,
                     &self.info,
@@ -5002,8 +5027,8 @@ impl Direct {
         // The sound goes directly to the device-rate mixer. A rodio Sink's queue can
         // advertise a different rate before its first sound and trigger resampling.
         if let Some(stream) = self.stream.as_ref().filter(|_| self.info.sound) {
-            #[cfg_attr(not(target_os = "linux"), expect(unused_mut))]
             let mut sound = Sound::new(stream.rate(), clock, began, stop, self.paused, self.volume);
+            sound.waits = sound_waits(from - read);
             #[cfg(target_os = "linux")]
             {
                 sound.drm_attempt = self.hardware == Some(DRM);
@@ -6674,7 +6699,8 @@ pub(crate) mod tests {
             let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata").join(name);
             let info = probe(&path).unwrap();
             let numbers = |from: f64, goes_round: bool| {
-                let out = picture_input(&ffmpeg, &path, (from, goes_round), &info, None, Light::Whole)
+                let place = (from, read_from(&path, &info, from));
+                let out = picture_input(&ffmpeg, &path, (place, goes_round), &info, None, Light::Whole)
                     .args(["-frames:v", "70", "-an", "-vf", "fps=25,scale=1:1", "-pix_fmt", "gray"])
                     .args(["-f", "rawvideo", "pipe:1"])
                     .output()
@@ -6715,7 +6741,8 @@ pub(crate) mod tests {
             let info = probe(&path).unwrap();
             assert!(info.names_no_keys, "{name}");
             for from in [0.0, 0.2, 0.52, 1.52, 2.88, 3.2, 5.0, 7.6] {
-                let out = picture_input(&ffmpeg, &path, (from, false), &info, None, Light::Whole)
+                let place = (from, read_from(&path, &info, from));
+                let out = picture_input(&ffmpeg, &path, (place, false), &info, None, Light::Whole)
                     .args(["-an", "-vf", "fps=25,scale=1:1", "-pix_fmt", "gray", "-f", "rawvideo", "pipe:1"])
                     .output()
                     .expect("FFmpeg runs");
@@ -6822,7 +6849,7 @@ pub(crate) mod tests {
         let hd = Info { width: 1920, height: 1080, stored: (1920, 1080), ..large_h264() };
         let args = |codec, override_value, available| {
             let decoder = drm_decoder(Codec::named(codec), override_value, || available);
-            picture_input(Path::new("ffmpeg"), Path::new("clip.mkv"), (2.5, false), &hd, decoder, Light::Whole)
+            picture_input(Path::new("ffmpeg"), Path::new("clip.mkv"), ((2.5, 2.5), false), &hd, decoder, Light::Whole)
                 .get_args()
                 .map(|arg| arg.to_string_lossy().into_owned())
                 .collect::<Vec<_>>()
@@ -10384,10 +10411,28 @@ pub(crate) mod tests {
 
     #[test]
     fn a_runs_sound_waits_for_its_first_picture_but_not_for_ever() {
-        assert!(!sound_may_start(false, Duration::ZERO));
-        assert!(!sound_may_start(false, SOUND_WAITS_FOR_PICTURE - Duration::from_millis(1)));
-        assert!(sound_may_start(true, Duration::ZERO), "the picture is out");
-        assert!(sound_may_start(false, SOUND_WAITS_FOR_PICTURE), "waited long enough without it");
+        let waits = SOUND_WAITS_FOR_PICTURE;
+        assert!(!sound_may_start(false, Duration::ZERO, waits));
+        assert!(!sound_may_start(false, waits - Duration::from_millis(1), waits));
+        assert!(sound_may_start(true, Duration::ZERO, waits), "the picture is out");
+        assert!(sound_may_start(false, waits, waits), "waited long enough without it");
+    }
+
+    /// Read from far back, the pictures take longer to come, and the sound waits longer; else 2 s.
+    #[test]
+    fn a_runs_sound_waits_longer_for_pictures_read_from_far_back() {
+        for back in [0.0, 0.24, 1.5, 3.5, 4.0] {
+            assert_eq!(sound_waits(back), Duration::from_secs(2), "{back} s back");
+        }
+        assert_eq!(sound_waits(12.0), Duration::from_secs(5));
+        assert_eq!(sound_waits(40.0), Duration::from_secs(12));
+        let mut sound = Sound::new(48_000, Arc::default(), Instant::now(), Arc::default(), false, 1.0);
+        sound.began = Instant::now().checked_sub(Duration::from_secs(4)).expect("the clock goes back that far");
+        assert!(sound.may_start(), "4 s without a picture are long enough");
+        sound.waits = sound_waits(29.0);
+        assert!(!sound.may_start(), "not where 29 s are decoded first");
+        sound.clock.picture_is_out();
+        assert!(sound.may_start());
     }
 
     #[test]
