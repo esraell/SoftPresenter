@@ -618,7 +618,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     behind the slide. Speaker notes come into the slide's notes, and hidden slides come in
     disabled. A diagram (SmartArt) comes in as the words it was last drawn with and those of its
     shapes that SoftPresenter can draw, each an object to edit; when the file keeps no drawing of it, it is laid out
-    as its layout says (rows, columns, arrows, circles, organization charts); a layout SoftPresenter
+    as its layout says (rows, columns, arrows, circles, rings of turned shapes, pyramids, organization charts); a layout SoftPresenter
     can't follow has its main points in even boxes in the diagram's colours, each with what is under it.
     The slide is named, but for the layouts known to come out right. A table comes in as its cells: each cell with words is a
     text box in the cell's place with its fill, margins and look, an empty one its fill alone, and

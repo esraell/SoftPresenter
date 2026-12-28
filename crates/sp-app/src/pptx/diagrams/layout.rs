@@ -1445,7 +1445,8 @@ impl SlideCx<'_, '_> {
         let (steps, counts) = (Cell::new(0), self.reader.counts);
         let before = counts.now.get().laid_out;
         let most = counts.most.laid_out.saturating_sub(before).min(MOST_STEPS);
-        let drawing = self.laid_out_within(of, parts, frame, &steps, most);
+        // (One that used up its steps may have been left half done.)
+        let drawing = self.laid_out_within(of, parts, frame, &steps, most).filter(|_| steps.get() < most);
         counts.now.set(Amounts { laid_out: before.saturating_add(steps.get()), ..counts.now.get() });
         drawing
     }

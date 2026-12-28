@@ -339,6 +339,32 @@ fn diagram_data(tag: &str, drawn: bool) -> String {
     )
 }
 
+/// The words of a diagram without a drawing, with the shapes its layout is to be followed for.
+fn laid_out_data() -> String {
+    let (mut points, mut links) = (
+        String::from(
+            "<dgm:pt modelId=\"all\" type=\"pres\"><dgm:prSet presAssocID=\"1\" presName=\"all\"/><dgm:spPr/></dgm:pt>",
+        ),
+        String::new(),
+    );
+    for (nth, words) in ["LaidFirst", "LaidSecond", "LaidThird"].iter().enumerate() {
+        points += &format!(
+            "<dgm:pt modelId=\"m{nth}\"><dgm:prSet/><dgm:spPr/><dgm:t><a:bodyPr/><a:lstStyle/>{}</dgm:t></dgm:pt>\
+             <dgm:pt modelId=\"p{nth}\" type=\"pres\"><dgm:prSet presAssocID=\"m{nth}\" presName=\"box\" presStyleLbl=\"node1\"/><dgm:spPr/></dgm:pt>",
+            plain(words)
+        );
+        links += &format!(
+            "<dgm:cxn modelId=\"a{nth}\" srcId=\"1\" destId=\"m{nth}\" srcOrd=\"{nth}\" destOrd=\"0\"/>\
+             <dgm:cxn modelId=\"b{nth}\" type=\"presOf\" srcId=\"m{nth}\" destId=\"p{nth}\" srcOrd=\"0\" destOrd=\"0\"/>\
+             <dgm:cxn modelId=\"c{nth}\" type=\"presParOf\" srcId=\"all\" destId=\"p{nth}\" srcOrd=\"{nth}\" destOrd=\"0\"/>"
+        );
+    }
+    format!(
+        "<dgm:dataModel xmlns:dgm=\"{DIAGRAM}\" {FULL_NS}><dgm:ptLst><dgm:pt modelId=\"1\" type=\"doc\"><dgm:prSet/><dgm:spPr/></dgm:pt>{points}</dgm:ptLst>\
+         <dgm:cxnLst>{links}</dgm:cxnLst><dgm:bg/><dgm:whole/></dgm:dataModel>"
+    )
+}
+
 /// The picture a program keeps of a diagram it drew: shapes with words.
 fn diagram_drawing(tag: &str) -> String {
     let shape = |id: u32, x: i64, words: &str| {
@@ -470,6 +496,16 @@ fn their_parts() -> Vec<(String, Vec<u8>)> {
                 "<dgm:layoutDef xmlns:dgm=\"{DIAGRAM}\" {FULL_NS} uniqueId=\"urn:softpresenter/test\"><dgm:title val=\"\"/><dgm:desc val=\"\"/><dgm:catLst/><dgm:layoutNode name=\"all\"/></dgm:layoutDef>"
             ),
         ),
+        part("ppt/diagrams/data4.xml", &laid_out_data()),
+        part(
+            "ppt/diagrams/layout2.xml",
+            &format!(
+                "<dgm:layoutDef xmlns:dgm=\"{DIAGRAM}\" {FULL_NS} uniqueId=\"urn:softpresenter/layout/default\"><dgm:title val=\"\"/><dgm:desc val=\"\"/><dgm:catLst/>\
+                 <dgm:layoutNode name=\"all\"><dgm:alg type=\"lin\"/><dgm:shape/><dgm:constrLst><dgm:constr type=\"w\" for=\"ch\" forName=\"box\" refType=\"w\"/>\
+                 <dgm:constr type=\"primFontSz\" for=\"ch\" forName=\"box\" op=\"equ\" val=\"65\"/></dgm:constrLst><dgm:forEach axis=\"ch\" ptType=\"node\">\
+                 <dgm:layoutNode name=\"box\"><dgm:alg type=\"tx\"/><dgm:shape type=\"rect\"/><dgm:presOf axis=\"self\"/></dgm:layoutNode></dgm:forEach></dgm:layoutNode></dgm:layoutDef>"
+            ),
+        ),
         part(
             "ppt/diagrams/quickStyle1.xml",
             &format!(
@@ -516,6 +552,19 @@ fn left_out() -> Vec<Case> {
             .links(&diagram("../diagrams/data1.xml", Some("../diagrams/drawing1.xml"))),
         Case::new("A1b", "diagram, no drawing kept", &["UndrawnFirst", "UndrawnSecond", "UndrawnUnder"], diagram_frame(), Came::Marked)
             .links(&diagram("../diagrams/data2.xml", None)),
+        Case::new("A1d", "diagram, no drawing kept, with a layout to follow", &["LaidFirst", "LaidSecond", "LaidThird"], diagram_frame(), Came::In)
+            .links(&[
+                ("rId2", "diagramData", "../diagrams/data4.xml"),
+                ("rId3", "diagramLayout", "../diagrams/layout2.xml"),
+                ("rId4", "diagramQuickStyle", "../diagrams/quickStyle1.xml"),
+                ("rId5", "diagramColors", "../diagrams/colors1.xml"),
+            ])
+            .look(|seen| {
+                let place = |word| seen.with(word).and_then(|o| o.frame).unwrap_or(sp_model::WHOLE_SLIDE);
+                let [first, second, third] = ["LaidFirst", "LaidSecond", "LaidThird"].map(place);
+                let beside = |a: sp_model::SlideRect, b: sp_model::SlideRect| near(a.x + a.w, b.x) && near(a.y, b.y);
+                wrong_unless(beside(first, second) && beside(second, third), "the points aren't in a row")
+            }),
         Case::new("A1c", "diagram in a group", &["GroupedFirst", "GroupedSecond", "GroupedUnder"], group("", "", &diagram_frame()), Came::In)
             .links(&diagram("../diagrams/data3.xml", Some("../diagrams/drawing3.xml"))),
         Case::new(
