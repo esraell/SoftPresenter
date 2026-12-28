@@ -708,6 +708,71 @@ fn a_gap_in_stacked_lines_drawn_as_nothing_stays_on_the_line_under_it() {
 }
 
 #[test]
+fn a_date_axis_has_its_numbers_in_the_order_of_the_dates_and_as_far_apart() {
+    let axis =
+        |more: &str| CATEGORY_AXIS.replace("catAx", "dateAx").replace("</c:dateAx>", &format!("{more}</c:dateAx>"));
+    let dated = |days: &[&str], values: &[&str]| {
+        let one = series(0, "Us", &["x"], values, "<c:marker><c:symbol val=\"circle\"/></c:marker>");
+        let (before, after) = one.split_once("<c:cat>").unwrap();
+        let after = after.split_once("</c:cat>").unwrap().1;
+        format!("{before}{}{after}", numbered("cat", days, "m/d/yyyy"))
+    };
+    let plot = |days: &[&str], values: &[&str], more: &str| {
+        let line = line_plot(&dated(days, values)).replace(CATEGORY_AXIS, &axis(more));
+        drawn(&space("", &line, ""))
+    };
+    // 1, 2 and 5 January 2025, the last of them first.
+    let (slide, check) = plot(&["45662", "45658", "45659"], &["3", "1", "2"], "");
+    assert!(check.is_empty(), "{check:?}");
+    let at = |name: &str| named(&slide, name)[0].1;
+    let (first, second, last) = (at("Chart, Us, 1/1/2025"), at("Chart, Us, 1/2/2025"), at("Chart, Us, 1/5/2025"));
+    assert!(close(last.x - first.x, (second.x - first.x) * 4.0) && second.x > first.x, "{first:?} {second:?} {last:?}");
+    assert!(has(&slide, "1/3/2025"), "a day with no number has its place: {:?}", words_on(&slide));
+    // The line goes from the first to the last: every piece upwards.
+    let lines: Vec<&Object> = slide
+        .objects
+        .iter()
+        .filter(|o| o.name == "Chart, Us" && matches!(o.kind, ObjectKind::Shape { shape: Shape::RoundedRect, .. }))
+        .collect();
+    assert!(lines.len() == 2 && lines.iter().all(|line| line.rotation < 0.0));
+    // In months the days don't matter, and years of days stay few words.
+    let (slide, check) = plot(&["45658", "45716", "45717"], &["1", "2", "3"], "<c:baseTimeUnit val=\"months\"/>");
+    assert!(check.is_empty(), "{check:?}");
+    let marks = named(&slide, "Chart, Us, ");
+    let gap = marks[1].1.x - marks[0].1.x;
+    assert!(close(marks[2].1.x - marks[1].1.x, gap), "January, February, March");
+    let (slide, check) = plot(&["36526", "45658", "45659"], &["1", "2", "3"], "<c:baseTimeUnit val=\"days\"/>");
+    assert!(check.is_empty(), "{check:?}");
+    let along = slide.objects.iter().filter(|o| o.name.starts_with("Chart, axis, ") && o.name.contains('/')).count();
+    assert!((2..=12).contains(&along), "{along}");
+    // What is no date is marked.
+    let (_, check) = plot(&["-5", "45658"], &["1", "2"], "");
+    assert_eq!(check, ["a shape couldn't be drawn"]);
+}
+
+#[test]
+fn bars_on_dates_stand_at_their_dates_and_the_year_1904_counts() {
+    let axis = CATEGORY_AXIS.replace("catAx", "dateAx");
+    let one = series(0, "Us", &["x"], &["1", "2"], "");
+    let (before, after) = one.split_once("<c:cat>").unwrap();
+    let one = format!(
+        "{before}{}{}",
+        numbered("cat", &["44196", "44199"], "m/d/yyyy"),
+        after.split_once("</c:cat>").unwrap().1
+    );
+    let chart = space("", &(bars("clustered", &one) + &axis + VALUE_AXIS), "");
+    let chart = chart.replacen("<c:chart>", "<c:date1904 val=\"1\"/><c:chart>", 1);
+    let (slide, check) = drawn(&chart);
+    assert!(check.is_empty(), "{check:?}");
+    let all = named(&slide, "Chart, Us, ");
+    assert_eq!(all.iter().map(|(name, ..)| *name).collect::<Vec<_>>(), ["Chart, Us, 1/1/2025", "Chart, Us, 1/4/2025"]);
+    // Four days, each with a bar and as much room as one between (a gap of 100).
+    assert!(close(all[1].1.x - all[0].1.x, all[0].1.w * 6.0), "{all:?}");
+    let word = slide.objects.iter().find(|o| words_of(o) == Some("1/4/2025")).unwrap().frame.unwrap();
+    assert!(close(word.x + word.w / 2.0, all[1].1.x + all[1].1.w / 2.0));
+}
+
+#[test]
 fn a_series_with_no_name_is_called_so_in_the_apps_language() {
     use crate::i18n::{Language, with_language};
     let nameless = series(1, "Us", &["a"], &["1"], "");

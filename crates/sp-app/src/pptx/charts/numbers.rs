@@ -316,6 +316,63 @@ fn civil(days: i64) -> (i64, usize, i64) {
     (year + age * 400 + i64::from(month <= 2), month as usize, date)
 }
 
+/// The day a year, month and day are, counted from 1 January 1970.
+fn day_of(year: i64, month: usize, day: i64) -> i64 {
+    let month = month as i64;
+    let year = if month <= 2 { year - 1 } else { year };
+    let (age, year) = (year.div_euclid(400), year.rem_euclid(400));
+    let of_year = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1;
+    age * 146_097 + year * 365 + year / 4 - year / 100 + of_year - 719_468
+}
+
+/// What an axis of dates counts in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Unit {
+    Days,
+    Months,
+    Years,
+}
+
+impl Calendar {
+    fn days_to_1970(self) -> i64 {
+        if self.from_1904 { 1_462 - 25_569 } else { -25_569 }
+    }
+
+    /// The day, month or year a file's date is in, counted from some first one. `None` for a number
+    /// that is no date.
+    pub fn place(self, date: f64, unit: Unit) -> Option<i64> {
+        let last = if self.from_1904 { 2_957_003.0 } else { 2_958_465.0 };
+        if !(0.0..=last).contains(&date.floor()) {
+            return None;
+        }
+        let days = date.floor() as i64;
+        let (year, month, _) = civil(days + self.days_to_1970());
+        Some(match unit {
+            Unit::Days => days,
+            Unit::Months => year * 12 + month as i64 - 1,
+            Unit::Years => year,
+        })
+    }
+
+    /// The first day of such a place, as the file writes dates.
+    pub fn starts(self, place: i64, unit: Unit) -> f64 {
+        let days = match unit {
+            Unit::Days => return place as f64,
+            Unit::Months => day_of(place.div_euclid(12), place.rem_euclid(12) as usize + 1, 1),
+            Unit::Years => day_of(place, 1, 1),
+        };
+        (days - self.days_to_1970()) as f64
+    }
+
+    /// The same day so many months later, or the last of that month when it has no such day.
+    pub fn months_later(self, date: f64, months: i64) -> f64 {
+        let (year, month, day) = civil(date.floor() as i64 + self.days_to_1970());
+        let to = year * 12 + month as i64 - 1 + months;
+        let first = |place: i64| day_of(place.div_euclid(12), place.rem_euclid(12) as usize + 1, 1);
+        ((first(to) + day - 1).min(first(to + 1) - 1) - self.days_to_1970()) as f64
+    }
+}
+
 fn date(value: f64, pieces: &[Piece], calendar: Calendar) -> Option<String> {
     let value = value + if calendar.from_1904 { 1_462.0 } else { 0.0 };
     if !(0.0..2_958_466.0).contains(&value) {
@@ -596,6 +653,26 @@ mod tests {
         ] {
             assert_eq!(shown(value, code, ENGLISH), wanted, "{value} as {code}");
         }
+    }
+
+    #[test]
+    fn dates_have_their_place_among_days_months_and_years() {
+        for from_1904 in [false, true] {
+            let calendar = Calendar { from_1904, english: true };
+            for day in [61.0, 1_000.0, 45_657.0, 45_658.0, 45_716.0, 60_000.0] {
+                assert_eq!(calendar.place(day, Unit::Days), Some(day as i64));
+                for unit in [Unit::Months, Unit::Years] {
+                    let place = calendar.place(day, unit).unwrap();
+                    let (start, next) = (calendar.starts(place, unit), calendar.starts(place + 1, unit));
+                    assert!(start <= day && day < next, "{day}: {start} {next}");
+                }
+            }
+        }
+        let calendar = ENGLISH;
+        // From the end of January to the end of February.
+        assert_eq!(calendar.months_later(45_688.0, 1), 45_716.0);
+        assert_eq!(calendar.months_later(45_658.0, 12), 46_023.0);
+        assert_eq!((calendar.place(-1.0, Unit::Days), calendar.place(3e6, Unit::Years)), (None, None));
     }
 
     #[test]

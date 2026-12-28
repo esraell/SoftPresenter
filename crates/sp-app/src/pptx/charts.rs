@@ -9,7 +9,7 @@
 mod numbers;
 mod outline;
 
-use numbers::{Asked, Calendar, Scale, in_percent, shown};
+use numbers::{Asked, Calendar, Scale, Unit, in_percent, shown};
 use outline::{Path, Point, between, on_circle, slice, straight, through};
 
 use super::*;
@@ -231,6 +231,17 @@ enum Along {
     Numbers(Scale),
 }
 
+/// Where the numbers are on an axis of dates, each as far along as its date is.
+struct Dates {
+    unit: Unit,
+    /// The first place on the axis.
+    first: i64,
+    /// The place of each number, from that one.
+    places: Vec<f64>,
+    /// The places with a date written at them.
+    marks: Vec<f64>,
+}
+
 struct Axis<'n, 'p> {
     node: Option<Node<'n, 'p>>,
     id: &'n str,
@@ -246,6 +257,7 @@ struct Axis<'n, 'p> {
     /// What is written along it: where, the words, and whether the file has them.
     labels: Vec<(f64, String, bool)>,
     fit: Fit,
+    dates: Option<Dates>,
 }
 
 impl Axis<'_, '_> {
@@ -259,13 +271,36 @@ impl Axis<'_, '_> {
         if self.turned { 1.0 - share } else { share }
     }
 
+    /// The place of the number with this index: its own, or its date's.
+    fn place(&self, at: usize) -> f64 {
+        self.dates.as_ref().map_or(at as f64, |dates| dates.places.get(at).copied().unwrap_or(f64::NAN))
+    }
+
+    /// How far apart the words along it are, as a share of its length.
+    fn apart(&self) -> f64 {
+        match (&self.dates, &self.along) {
+            (Some(dates), Along::Names { count, ends }) => {
+                let pieces = if *ends { count.saturating_sub(1) } else { *count }.max(1) as f64;
+                let least = dates.marks.windows(2).map(|two| two[1] - two[0]).fold(pieces, f64::min);
+                least / pieces
+            }
+            _ => 1.0 / self.labels.len().max(1) as f64,
+        }
+    }
+
     fn within(&self, value: f64) -> f64 {
         self.at(value).clamp(0.0, 1.0)
     }
 
     /// Where another axis that says this crosses this one.
-    fn crossed_by(&self, other: Option<Node>) -> f64 {
+    fn crossed_by(&self, other: Option<Node>, calendar: Calendar) -> f64 {
         let value = other.and_then(|node| number(node, "crossesAt"));
+        let value = match &self.dates {
+            Some(dates) => {
+                value.and_then(|v| calendar.place(v, dates.unit)).map(|at| (at.saturating_sub(dates.first) + 1) as f64)
+            }
+            None => value,
+        };
         let end = |last: bool| if last != self.turned { 1.0 } else { 0.0 };
         match (value, other.and_then(|node| says(node, "crosses")), &self.along) {
             (Some(value), _, Along::Numbers(_)) => self.within(value),
@@ -559,6 +594,26 @@ fn broken(words: &str, room: f64, size: f64) -> (f64, usize) {
 fn turned_long(wide: f64, size: f64) -> f64 {
     wide * 1.12 + size * 0.3
 }
+
+/// How the words along an axis of dates may be apart: the first of these with which they fit.
+const APART: [(Unit, i64); 16] = [
+    (Unit::Days, 1),
+    (Unit::Days, 2),
+    (Unit::Days, 7),
+    (Unit::Days, 14),
+    (Unit::Months, 1),
+    (Unit::Months, 2),
+    (Unit::Months, 3),
+    (Unit::Months, 6),
+    (Unit::Years, 1),
+    (Unit::Years, 2),
+    (Unit::Years, 5),
+    (Unit::Years, 10),
+    (Unit::Years, 50),
+    (Unit::Years, 100),
+    (Unit::Years, 1_000),
+    (Unit::Years, 10_000),
+];
 
 struct Plot<'x, 'b, 'p> {
     cx: SlideCx<'b, 'p>,
@@ -946,6 +1001,7 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
             crossing: 0.0,
             labels: Vec::new(),
             fit: Fit::default(),
+            dates: None,
         }
     }
 
@@ -1587,7 +1643,8 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
     }
 
     /// Gives each axis what it runs over, and the words along it.
-    fn scaled(&self, groups: &[Group<'n, 'p>], axes: &mut [Axis<'n, 'p>], room: Area) {
+    fn scaled(&mut self, groups: &[Group<'n, 'p>], axes: &mut [Axis<'n, 'p>], room: Area) -> Option<()> {
+        let mut undated = false;
         for at in 0..axes.len() {
             let on_it: Vec<&Group> = groups.iter().filter(|group| group.along == at || group.up == at).collect();
             let Some(first) = on_it.first() else { continue };
@@ -1605,6 +1662,20 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
                 let between = axes[first.up].node.and_then(|node| says(node, "crossBetween"));
                 let area = on_it.iter().all(|group| group.kind == Kind::Area);
                 let ends = !bars && between.map_or(area, |between| between == "midCat");
+                if node.is_some_and(|node| is(node, "dateAx")) {
+                    let cats = categories(on_it.iter().map(|group| group.node));
+                    let long = if axes[at].flat { room.w } else { room.h };
+                    match self.dated(&axes[at], &cats, count, code, long) {
+                        Some((dates, slots, labels)) => {
+                            axes[at].along = Along::Names { count: slots, ends };
+                            (axes[at].dates, axes[at].labels) = (Some(dates), labels);
+                            continue;
+                        }
+                        // Dates that can't be read would stand as if they were all as far apart.
+                        None if cats.are_numbers => undated = true,
+                        None => {}
+                    }
+                }
                 axes[at].along = Along::Names { count, ends };
                 axes[at].labels = (0..count)
                     .map(|n| {
@@ -1673,14 +1744,96 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         }
         for group in groups {
             let (along, up) = (group.along, group.up);
-            axes[along].crossing = axes[up].crossed_by(axes[along].node);
-            axes[up].crossing = axes[along].crossed_by(axes[up].node);
+            axes[along].crossing = axes[up].crossed_by(axes[along].node, self.calendar);
+            axes[up].crossing = axes[along].crossed_by(axes[up].node, self.calendar);
         }
         for axis in axes.iter_mut() {
             if axis.gone || axis.label_place() == "none" {
                 axis.labels.clear();
             }
         }
+        if undated {
+            self.partly(t("notices.pptx.shape_not_drawn", "a shape couldn't be drawn"))?;
+        }
+        Some(())
+    }
+
+    /// Where the numbers are on an axis of dates, how many places it has, and the dates along it.
+    /// `None` when a number has no date.
+    #[allow(clippy::type_complexity)]
+    fn dated(
+        &self,
+        axis: &Axis,
+        cats: &Cache,
+        count: usize,
+        code: Option<&str>,
+        long: f64,
+    ) -> Option<(Dates, usize, Vec<(f64, String, bool)>)> {
+        let node = axis.node?;
+        let of_name = |name: &str| match says(node, name) {
+            Some("days") => Some(Unit::Days),
+            Some("months") => Some(Unit::Months),
+            Some("years") => Some(Unit::Years),
+            _ => None,
+        };
+        let calendar = self.calendar;
+        let days =
+            cats.numbers().into_iter().map(|day| calendar.place(day?, Unit::Days)).collect::<Option<Vec<_>>>()?;
+        if days.len() < count || days.is_empty() {
+            return None;
+        }
+        // It counts in what the nearest two are apart, unless the file says.
+        let mut sorted = days.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        let nearest = sorted.windows(2).map(|two| two[1] - two[0]).min().unwrap_or(1);
+        // (No two of them in the same month or year, however far apart: 1 and 30 January.)
+        let apart = |unit| {
+            let places = sorted.iter().map(|day| calendar.place(*day as f64, unit));
+            places.clone().zip(places.skip(1)).all(|(one, next)| one < next)
+        };
+        let unit = of_name("baseTimeUnit").unwrap_or(match nearest {
+            365.. if apart(Unit::Years) => Unit::Years,
+            28.. if apart(Unit::Months) => Unit::Months,
+            _ => Unit::Days,
+        });
+        let places = days.iter().map(|day| calendar.place(*day as f64, unit)).collect::<Option<Vec<_>>>()?;
+        let end = |name| child(node, "scaling").and_then(|s| number(s, name)).and_then(|v| calendar.place(v, unit));
+        let first = end("min").or(places.iter().copied().min())?;
+        let last = end("max").or(places.iter().copied().max())?;
+        if last < first {
+            return None;
+        }
+        // The first date on it, from which the others along it are counted.
+        let start = match unit {
+            Unit::Days => first as f64,
+            _ => calendar.starts(first, unit),
+        };
+        let code = code.or_else(|| cats.points.first()?.2).unwrap_or(cats.code);
+        let along = |(of, step): (Unit, i64)| -> Vec<(f64, String, bool)> {
+            let dates = (0..=MOST_POINTS as i64).map(|n| match of {
+                Unit::Days => start + (n * step) as f64,
+                Unit::Months => calendar.months_later(start, n * step),
+                Unit::Years => calendar.months_later(start, n * step * 12),
+            });
+            let placed = dates.map_while(|date| Some((calendar.place(date, unit).filter(|at| *at <= last)?, date)));
+            placed.map(|(at, date)| ((at - first) as f64, shown(date, code, calendar), true)).collect()
+        };
+        let asked = number(node, "majorUnit").filter(|step| (1.0..=100_000.0).contains(step));
+        let asked = asked.map(|step| (of_name("majorTimeUnit").unwrap_or(Unit::Days).max(unit), step as i64));
+        let size = self.size(&axis.look);
+        let fits = |labels: &[(f64, String, bool)]| {
+            let widest = labels.iter().map(|(_, words, _)| ems(words) * size).fold(0.0, f64::max);
+            let each = if axis.flat { widest * 1.15 + size * 0.4 } else { self.line_height(&axis.look) };
+            labels.len() as f64 * each <= long
+        };
+        let labels = asked.map(along).filter(|labels| labels.len() <= MOST_POINTS).unwrap_or_else(|| {
+            let mut all = APART.into_iter().filter(|(of, _)| *of >= unit).map(along);
+            all.find(|labels| labels.len() <= 2 || fits(labels)).unwrap_or_default()
+        });
+        let marks = labels.iter().map(|(at, ..)| *at).collect();
+        let places = places.into_iter().map(|at| (at - first) as f64).collect();
+        Some((Dates { unit, first, places, marks }, (last - first + 1) as usize, labels))
     }
 
     /// The plot of bars, lines and the like, with its axes. `None` when its names can't be kept on it.
@@ -1694,7 +1847,7 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
     ) -> Option<()> {
         let place = manual(area);
         let own = place.as_ref().map_or(room, |place| place.over(room, self.space));
-        self.scaled(groups, axes, own);
+        self.scaled(groups, axes, own)?;
         let inner = place.is_some_and(|place| place.inner);
         let used: Vec<usize> =
             (0..axes.len()).filter(|at| groups.iter().any(|group| group.along == *at || group.up == *at)).collect();
@@ -1714,7 +1867,7 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
                     let thick = if flat { self.line_height(&axis.look) } else { widest * 1.08 };
                     Fit { size: points(&axis.look), every: 1, thick, ..Fit::default() }
                 } else {
-                    let band = long / axis.labels.len().max(1) as f64;
+                    let band = long * axis.apart();
                     // Where the file says how large the plot is, there is the room beside it.
                     let left = match (flat, axis.far()) {
                         (true, false) => self.space.bottom() - plot.bottom(),
@@ -1808,6 +1961,11 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
             Along::Numbers(scale) => scale.steps().into_iter().map(|value| axis.at(value)).collect(),
             Along::Names { count, ends } => {
                 let pieces = if ends { count.saturating_sub(1) } else { count };
+                if let Some(dates) = &axis.dates {
+                    let share = |at: &f64| at / pieces.max(1) as f64;
+                    let turned = |at: f64| if axis.turned { 1.0 - at } else { at };
+                    return dates.marks.iter().map(share).chain((!ends).then_some(1.0)).map(turned).collect();
+                }
                 (0..=pieces).map(|n| n as f64 / pieces.max(1) as f64).collect()
             }
         }
@@ -1860,7 +2018,7 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         let gap = self.size(&axis.look) * GAP;
         let out = if far { -1.0 } else { 1.0 };
         let every = axis.fit.every.max(1);
-        let band = every as f64 / axis.labels.len().max(1) as f64;
+        let band = every as f64 * axis.apart();
         let of_names = matches!(axis.along, Along::Names { .. });
         let asked = axis.node.and_then(|node| number(node, "tickLblSkip")).map_or(1, |n| n.max(1.0) as usize);
         for (n, (value, words, made)) in axis.labels.iter().enumerate() {
@@ -1948,10 +2106,16 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         let wide = band / (many - (many - 1.0) * over + share("gapWidth", 150.0, 0.0, 500.0));
         let all = wide * (many - (many - 1.0) * over);
         let nth = if group.stack == Stack::None { nth } else { 0 } as f64;
-        let start = at as f64 * band + (band - all) / 2.0 + nth * wide * (1.0 - over);
+        let start = along.place(at) * band + (band - all) / 2.0 + nth * wide * (1.0 - over);
         let start = if along.turned { 1.0 - start - wide } else { start };
         let foot = if group.stack == Stack::None { along.crossing } else { up.within(from) };
         [start, start + wide, foot, up.within(to)]
+    }
+
+    /// Whether the number with this index is between the ends of an axis of dates.
+    fn on_axis(axis: &Axis, at: usize) -> bool {
+        let Along::Names { count, .. } = axis.along else { return true };
+        axis.dates.is_none() || (0.0..count as f64).contains(&axis.place(at))
     }
 
     fn bars(&mut self, group: &Group<'n, 'p>, axes: &[Axis<'n, 'p>], plot: Area) {
@@ -1959,7 +2123,7 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         let along = &axes[group.along];
         for (nth, (series, spans)) in group.series.iter().zip(spans(group, false)).enumerate() {
             for (at, span) in spans.iter().enumerate() {
-                let Some(span) = *span else { continue };
+                let Some(span) = span.filter(|_| Self::on_axis(along, at)) else { continue };
                 let [a, b, foot, head] = Self::bar(group, axes, at, nth, span);
                 let (one, two) = (Self::point(along, plot, a, foot), Self::point(along, plot, b, head));
                 let area = Area {
@@ -1967,6 +2131,12 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
                     y: one.1.min(two.1),
                     w: (one.0 - two.0).abs(),
                     h: (one.1 - two.1).abs(),
+                };
+                // (On a long axis of dates a bar is thin, but there.)
+                let area = match along.flat {
+                    true if area.w < 0.5 => Area { x: area.x + area.w / 2.0 - 0.25, w: 0.5, ..area },
+                    false if area.h < 0.5 => Area { y: area.y + area.h / 2.0 - 0.25, h: 0.5, ..area },
+                    _ => area,
                 };
                 if area.w < 0.05 || area.h < 0.05 {
                     continue;
@@ -2003,7 +2173,10 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
                     (false, Stack::None) => along.crossing,
                     (false, _) => up.within(span.0),
                 };
-                whole.iter().map(|(at, span)| Self::point(along, plot, along.at(*at as f64), across(*span))).collect()
+                whole
+                    .iter()
+                    .map(|(at, span)| Self::point(along, plot, along.at(along.place(*at)), across(*span)))
+                    .collect()
             };
             let paint = self.paint(&[series.node], self.own_colour(group, series, 0));
             if paint.visible() && !whole.is_empty() {
@@ -2019,7 +2192,7 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         let across = &group.series[nth].across;
         let one = |(at, span): (usize, &Option<(f64, f64)>)| {
             let x = match along.along {
-                _ if group.kind != Kind::Scatter => at as f64,
+                _ if group.kind != Kind::Scatter => along.place(at),
                 // (Points on an axis of names count those from one.)
                 Along::Names { .. } => (*across.get(at)?)? - 1.0,
                 Along::Numbers(_) => (*across.get(at)?)?,
@@ -2035,13 +2208,19 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
     fn lines(&mut self, group: &Group<'n, 'p>, axes: &[Axis<'n, 'p>], plot: Area, blanks: &str) {
         let names = self.names(&[group], None);
         let zero = blanks == "zero" && group.kind == Kind::Lines;
+        // On an axis of dates a line runs from date to date, in whatever order they are.
+        let along = &axes[group.along];
+        let mut order: Vec<usize> = (0..group.series.iter().map(|s| s.values.len()).max().unwrap_or(0)).collect();
+        if along.dates.is_some() {
+            order.sort_by(|a, b| along.place(*a).total_cmp(&along.place(*b)));
+        }
         for (nth, (series, spans)) in group.series.iter().zip(spans(group, zero)).enumerate() {
             let spots = Self::spots(group, axes, plot, nth, &spans);
             let own = self.own_colour(group, series, 0);
             let smooth = on(series.node, "smooth") == Some(true);
             if let Some(stroke) = self.series_line(group, series, own) {
                 let mut runs: Vec<Vec<Spot>> = vec![Vec::new()];
-                for spot in &spots {
+                for spot in order.iter().filter_map(|at| spots.get(*at)) {
                     match spot {
                         Some(spot) => runs.last_mut().into_iter().for_each(|run| run.push(*spot)),
                         None if blanks == "span" => {}
@@ -2075,7 +2254,7 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
     /// The labels at a group's numbers.
     fn labels(&mut self, group: &Group<'n, 'p>, axes: &[Axis<'n, 'p>], plot: Area) {
         let names = self.names(&[group], None);
-        let up = &axes[group.up];
+        let (up, along) = (&axes[group.up], &axes[group.along]);
         for (nth, (series, spans)) in group.series.iter().zip(spans(group, false)).enumerate() {
             let spots = Self::spots(group, axes, plot, nth, &spans);
             for (at, span) in spans.iter().enumerate() {
@@ -2085,8 +2264,10 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
                 let across = across.map(|x| shown(x, series.code_across, self.calendar));
                 let name = across.as_deref().or_else(|| names.get(at).map(|(name, _)| name.as_str())).unwrap_or("");
                 if group.kind == Kind::Bars {
+                    if !Self::on_axis(along, at) {
+                        continue;
+                    }
                     let [a, b, foot, head] = Self::bar(group, axes, at, nth, span);
-                    let along = &axes[group.along];
                     let (foot, head) =
                         (Self::point(along, plot, (a + b) / 2.0, foot), Self::point(along, plot, (a + b) / 2.0, head));
                     let below = (span.1 < span.0) != up.turned;
