@@ -27,6 +27,7 @@
 
 mod bent_words;
 mod charts;
+mod clicks;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -847,6 +848,8 @@ struct Words {
     still: bool,
     /// Their lines don't break where the box ends.
     unbroken: bool,
+    /// Which paragraph of the file each line is of.
+    line_of: Vec<usize>,
 }
 
 /// Makes a box wide enough for the lines the file doesn't break, from the side its words stand at
@@ -1704,6 +1707,12 @@ struct SlideCx<'a, 'p> {
     /// Whether the clicks of the slide, or of its layout or master, are its videos' alone, by where that
     /// part lies in memory: all three are kept as long as this is.
     video_clicks: HashMap<*const (), bool>,
+    /// What the slide's animation does.
+    clicks: Option<clicks::Clicks<'a>>,
+    /// Which objects each of the slide's own shapes became, by the shape's id in the file.
+    made: Vec<(&'a str, std::ops::Range<usize>)>,
+    /// Where each paragraph of the file is in a text object, by the object's place.
+    paragraphs: HashMap<usize, Vec<Option<[u16; 2]>>>,
 }
 
 /// How far words written down or up the side of their box are turned.
@@ -1978,67 +1987,6 @@ fn move_with_group(object: &mut Object, (mx, my): (f32, f32), turn: f32, (flip_h
     object.rotation = (object.rotation + turn) % 360.0;
 }
 
-/// Whether things on a slide take each other's place by animation, which here all show at once:
-/// something goes away, or something comes that covers most of what is under it.
-fn things_replace_each_other(slide: &Document, place_of: impl Fn(Node) -> Option<[f64; 4]>) -> bool {
-    /// Far more than any slide has: past it, no more that come are taken.
-    const MOST: usize = 200;
-    let Some(timing) = slide.descendants().find(|n| is(*n, "timing")) else { return false };
-    let mut coming: HashSet<&str> = HashSet::new();
-    // The last node of the last effect looked into: those within one are looked at with it.
-    let mut seen = None;
-    // Hidden once it has been shown, or at the next click.
-    let mut seeing = timing.descendants().filter(|n| is(*n, "attrName") && n.text() == Some("style.visibility"));
-    if seeing.any(|n| n.ancestors().any(|above| is(above, "subTnLst"))) {
-        return true;
-    }
-    for effect in timing.descendants().filter(|n| is(*n, "cTn")) {
-        match effect.attribute("presetClass") {
-            Some("exit") => return true,
-            Some("entr") if coming.len() <= MOST && seen.is_none_or(|last| effect.id().get() > last) => {
-                seen = effect.descendants().next_back().map(|n| n.id().get());
-                let shown = effect.descendants().filter(|n| is(*n, "spTgt") && child(*n, "txEl").is_none());
-                coming.extend(shown.take(MOST).filter_map(|n| n.attribute("spid")));
-            }
-            _ => {}
-        }
-    }
-    let shapes: Vec<(&str, [f64; 4], bool, bool)> = tree_of(slide)
-        .into_iter()
-        .flat_map(|tree| tree.children())
-        // (A newer chart or an equation has two forms, of which the first says what it is.)
-        .flat_map(|n| {
-            if is(n, "AlternateContent") {
-                child(n, "Choice").into_iter().flat_map(|c| c.children()).collect()
-            } else {
-                vec![n]
-            }
-        })
-        .filter(|n| matches!(n.tag_name().name(), "sp" | "pic" | "grpSp" | "graphicFrame") && !hidden(*n))
-        .filter_map(|n| {
-            let id = n.children().filter(Node::is_element).find_map(|c| child(c, "cNvPr"))?.attribute("id")?;
-            // (A table, a chart or a diagram has both words and a form.)
-            let framed = is(n, "graphicFrame");
-            let words =
-                framed || n.descendants().any(|t| is(t, "t") && t.text().is_some_and(|words| !words.trim().is_empty()));
-            let picture = framed || is(n, "pic") || (is(n, "grpSp") && n.descendants().any(|n| is(n, "pic")));
-            Some((id, place_of(n)?, words, picture))
-        })
-        .take(MOST)
-        .collect();
-    let covers = |[ax, ay, aw, ah]: [f64; 4], [bx, by, bw, bh]: [f64; 4]| {
-        let wide = (ax + aw).min(bx + bw) - ax.max(bx);
-        let high = (ay + ah).min(by + bh) - ay.max(by);
-        wide > 0.0 && high > 0.0 && wide * high > bw * bh / 2.0
-    };
-    shapes.iter().enumerate().any(|(at, (id, place, words, picture))| {
-        coming.contains(id)
-            && shapes[..at].iter().any(|(_, under, had_words, was_picture)| {
-                covers(*place, *under) && ((*words && *had_words) || (*picture && (*had_words || *was_picture)))
-            })
-    })
-}
-
 /// The words of a paragraph, with a new line for each break in it.
 fn paragraph_words(paragraph: Node) -> String {
     let mut words = String::new();
@@ -2114,6 +2062,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         self.as_behind.retain(|at| *at < count);
         self.leaning.retain(|at, _| *at < count);
         self.unbroken.retain(|at, _| *at < count);
+        self.paragraphs.retain(|at, _| *at < count);
     }
 
     /// Puts an object on the slide.
@@ -2124,6 +2073,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             self.leaning.remove(&self.objects.len());
             self.still.remove(&self.objects.len());
             self.unbroken.remove(&self.objects.len());
+            self.paragraphs.remove(&self.objects.len());
             self.flag(&could_not_come_in("something"));
             return;
         }
@@ -2813,7 +2763,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         }
         fills::give_line_look(&mut object, &line);
         if starts == Some(videos::Starts::AtClick) {
-            let clicks = self.clicks_are_videos(shape);
+            let clicks = (self.clicks_are_videos(shape), self.starts_in_order(shape));
             object = self.start_at_a_click(object, still, look.still, clicks);
         }
         self.put_shadowed(object, look.still);
@@ -3182,7 +3132,8 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         let words_turn = (rotation + leaning + if flip_v { 180.0 } else { 0.0 }) % 360.0;
         let words_in = if side == 0.0 { words_in } else { on_its_side(words_in) };
         if let Some(words) = self.text(&chain, key.as_ref(), parts, words_in) {
-            let Words { object: mut text, still: words_still, unbroken } = words;
+            let Words { object: mut text, still: words_still, unbroken, line_of } = words;
+            let above = lines::empty_above(&text);
             let form = words_in_form(&chain, frame);
             if let ObjectKind::Text { style, .. } = &mut text.kind {
                 let more = |margins: [f32; 4]| std::array::from_fn(|at| margins[at] + form[at]);
@@ -3225,6 +3176,9 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                 (object.rotation, object.flip_h, object.flip_v) = (rotation, flip_h, flip_v);
                 self.put_shadowed(object, look.still);
             }
+            let left_out = above - lines::empty_above(&text);
+            let line_of = line_of.get(left_out..).unwrap_or_default();
+            self.paragraphs.insert(self.objects.len(), clicks::paragraphs_here(&text, line_of));
             text.name = name;
             text.rotation = words_turn;
             text.fill = box_fill;
@@ -3575,6 +3529,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             object,
             still: dominant.shadow.flatten().is_some_and(|cast| cast.still),
             unbroken: wrap == Some("none"),
+            line_of,
         })
     }
 }
@@ -3747,6 +3702,9 @@ fn read_slides(reader: &Reader, most: usize, save: &mut Save<'_>) -> Option<Read
             table_looks: tables::Looks::new(),
             letters: Letters::default(),
             video_clicks: HashMap::new(),
+            clicks: clicks::clicks(&slide_doc),
+            made: Vec::new(),
+            paragraphs: HashMap::new(),
         };
 
         let mut backgrounds = vec![(slide_doc.descendants().find(|n| is(*n, "bg")), &slide_rels)];
@@ -3772,7 +3730,16 @@ fn read_slides(reader: &Reader, most: usize, save: &mut Save<'_>) -> Option<Read
         }
         let parts = Parts { rels: &slide_rels, default_style, master_styles, layout, master };
         if let Some(tree) = tree_of(&slide_doc) {
-            cx.shapes(tree, &parts, IDENTITY, true, 0);
+            for shape in tree.children().filter(Node::is_element) {
+                if !reader.counts.goes_on() {
+                    break;
+                }
+                let from = cx.objects.len();
+                cx.one_shape(shape, &parts, IDENTITY, true, 0);
+                if let Some(id) = clicks::id_of(shape).filter(|_| cx.clicks.is_some()) {
+                    cx.made.push((id, from..cx.objects.len()));
+                }
+            }
             count_words(tree, 1, &mut cx.letters);
         }
         cx.keep_shadows_still();
@@ -3791,16 +3758,7 @@ fn read_slides(reader: &Reader, most: usize, save: &mut Save<'_>) -> Option<Read
         if cx.letters.values().any(|missing| *missing > 0) {
             cx.flag(t("notices.pptx.words_missing", "some words couldn't come in"));
         }
-        let place_of = |shape: Node| {
-            let own = child(shape, "xfrm").or_else(|| xfrm_of(shape)).and_then(box_of);
-            // (What it takes from the layout or the master.)
-            own.or_else(|| {
-                cx.inherited(&parts, &placeholder_of(shape)?, true).find_map(|n| xfrm_of(n).and_then(box_of))
-            })
-        };
-        if things_replace_each_other(&slide_doc, place_of) {
-            cx.flag(t("notices.pptx.animated", "what comes and goes by animation shows all at once"));
-        }
+        cx.follow_clicks();
         let flags = std::mem::take(&mut cx.flags);
         let mut slide = Slide::new(std::mem::take(&mut cx.objects));
         slide.enabled = flag(slide_doc.root_element(), "show") != Some(false);
@@ -4604,31 +4562,6 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
-    fn a_slide_whose_things_replace_each_other_by_animation_is_named() {
-        let shape = |id: usize, x: i64, words: &str| {
-            text_shape("T", "", &xfrm(x, 0, 2000000, 800000), &format!("<a:p><a:r><a:t>{words}</a:t></a:r></a:p>"))
-                .replace("id=\"2\"", &format!("id=\"{id}\""))
-        };
-        let effect = |class: &str, id: usize, inside: &str| {
-            format!(
-                "<p:cTn presetClass=\"{class}\"><p:set><p:tgtEl><p:spTgt spid=\"{id}\">{inside}</p:spTgt></p:tgtEl></p:set></p:cTn>"
-            )
-        };
-        let check = |second_at: i64, effect: &str| {
-            let xml = slide("", "", &(shape(4, 0, "One") + &shape(5, second_at, "Two")))
-                .replace("</p:sld>", &format!("<p:timing>{effect}</p:timing></p:sld>"));
-            check_of(&frame(&[(String::new(), xml, vec![])], vec![]))
-        };
-        let named = ["what comes and goes by animation shows all at once"];
-        assert_eq!(check(3000000, &effect("exit", 4, "")), named, "one goes away");
-        assert_eq!(check(100000, &effect("entr", 5, "")), named, "the second comes over the first");
-        let none = Vec::<String>::new();
-        assert_eq!(check(3000000, &effect("entr", 5, "")), none, "the second comes beside the first");
-        assert_eq!(check(100000, &effect("entr", 5, "<p:txEl/>")), none, "lines of a box coming one by one");
-        assert_eq!(check(100000, &effect("emph", 5, "")), none);
-    }
-
     fn grouped(flips: &str, shapes: &str) -> String {
         format!(
             "<p:grpSp><p:nvGrpSpPr><p:cNvPr id=\"30\" name=\"G\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm {flips}>\
@@ -4705,34 +4638,6 @@ pub(crate) mod tests {
         };
         assert_eq!(shape("<a:lnTo><a:pt x=\"0\" y=\"300\"/></a:lnTo>"), Vec::<String>::new());
         assert!(!is_whole_box(parse("<g><pathLst><path w=\"5\" h=\"3\"><moveTo><pt x=\"0\" y=\"0\"/></moveTo><lnTo><pt x=\"5\" y=\"0\"/></lnTo><lnTo><pt x=\"5\" y=\"3\"/></lnTo><close/></path></pathLst></g>").unwrap().root_element()), "a triangle");
-    }
-
-    #[test]
-    fn what_hides_after_it_was_shown_and_what_comes_in_a_group_is_named() {
-        let named = ["what comes and goes by animation shows all at once"];
-        let shape = |id: usize, words: &str| {
-            text_shape("T", "", &xfrm(0, 0, 2000000, 800000), &format!("<a:p><a:r><a:t>{words}</a:t></a:r></a:p>"))
-                .replace("id=\"2\"", &format!("id=\"{id}\""))
-        };
-        let check = |shapes: &str, timing: &str| {
-            let xml = slide("", "", shapes).replace("</p:sld>", &format!("<p:timing>{timing}</p:timing></p:sld>"));
-            check_of(&frame(&[(String::new(), xml, vec![])], vec![]))
-        };
-        let come = |id: usize, more: &str| {
-            format!(
-                "<p:cTn presetClass=\"entr\"><p:set><p:tgtEl><p:spTgt spid=\"{id}\"/></p:tgtEl></p:set>{more}</p:cTn>"
-            )
-        };
-        let hide = "<p:subTnLst><p:set><p:cBhvr><p:attrNameLst><p:attrName>style.visibility</p:attrName></p:attrNameLst></p:cBhvr></p:set></p:subTnLst>";
-        assert_eq!(check(&shape(4, "One"), &come(4, hide)), named);
-        assert_eq!(check(&shape(4, "One"), &come(4, "")), Vec::<String>::new());
-        let over = shape(4, "One") + &grouped("", &shape(5, "Two"));
-        assert_eq!(check(&over, &come(30, "")), named, "a group comes over the words before it");
-        let two = shape(5, "Two");
-        let forms = format!(
-            "<mc:AlternateContent><mc:Choice>{two}</mc:Choice><mc:Fallback>{two}</mc:Fallback></mc:AlternateContent>"
-        );
-        assert_eq!(check(&(shape(4, "One") + &forms), &come(5, "")), named, "so does what is written in two forms");
     }
 
     #[test]
@@ -5983,7 +5888,8 @@ pub(crate) mod tests {
     }
 
     /// Testing aid: `SP_LOOK_AT_PPTX=<deck> SP_LOOK_AT_PPTX_IN=<folder>` reads any deck and leaves
-    /// a picture of each slide as the screens show it, and `slides.json` with all that came in.
+    /// a picture of each slide as the screens show it, also after each press, and `slides.json` with all
+    /// that came in.
     #[test]
     #[ignore = "draws a deck's slides to look at; needs SP_LOOK_AT_PPTX and SP_LOOK_AT_PPTX_IN"]
     fn draw_a_deck_to_look_at() {
@@ -6010,10 +5916,19 @@ pub(crate) mod tests {
         sp_render::set_picture_loader(crate::images::load);
         let (mut fonts, theme, (w, h)) = (sp_render::Fonts::new(), sp_model::Theme::builtin(), (1920, 1080));
         let mut painter = sp_render::ProcessorPainter::new();
-        for (at, slide) in read.slides.iter().enumerate() {
-            let built = sp_render::build_scene(&mut fonts, Some(slide), &theme, w, h);
+        // (Before its first press and after each, where the slide has any.)
+        let states = read.slides.iter().enumerate().flat_map(|(at, slide)| {
+            let presses = slide.clicks().len();
+            let after = move |press: usize| (at, slide, (press <= presses).then_some(press));
+            let first = if presses == 0 && !slide.starts_by_itself() { 1 } else { 0 };
+            (first..=presses).map(after).chain([(at, slide, None)])
+        });
+        for (at, slide, press) in states {
+            let shown = press.map(|press| slide.built(&theme, sp_model::BuildClock::settled(press)).0);
+            let built = sp_render::build_scene(&mut fonts, Some(shown.as_ref().unwrap_or(slide)), &theme, w, h);
             let pixels = painter.paint(&built.scene, w, h, false, &[]).expect("painted").to_vec();
-            let file = std::fs::File::create(folder.join(format!("slide-{:03}.png", at + 1))).unwrap();
+            let press = press.map(|press| format!("-press-{press:02}")).unwrap_or_default();
+            let file = std::fs::File::create(folder.join(format!("slide-{:03}{press}.png", at + 1))).unwrap();
             let mut png = png::Encoder::new(std::io::BufWriter::new(file), w, h);
             png.set_color(png::ColorType::Rgba);
             png.set_depth(png::BitDepth::Eight);

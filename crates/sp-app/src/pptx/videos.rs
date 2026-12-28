@@ -239,7 +239,7 @@ pub(super) fn plays(shape: Node) -> Plays {
     }
 }
 
-fn starts_a_video(step: Node) -> bool {
+pub(super) fn starts_a_video(step: Node) -> bool {
     is(step, "cmd") && step.attribute("cmd").is_some_and(|cmd| cmd.starts_with("playFrom"))
 }
 
@@ -376,6 +376,14 @@ impl SlideCx<'_, '_> {
         alone
     }
 
+    /// Whether a press of the slide's own order starts this shape's video, which then has its place in it
+    /// ([`SlideCx::follow_clicks`]).
+    pub(super) fn starts_in_order(&self, shape: Node) -> bool {
+        let id = clicks::id_of(shape);
+        let starts = |effect: &clicks::Effect| effect.does == clicks::Does::Starts && Some(effect.shape) == id;
+        self.clicks.as_ref().is_some_and(|clicks| !clicks.cut_short && clicks.effects.iter().any(starts))
+    }
+
     /// Lets a video wait for its click: its still picture lies in its place until then, and the
     /// video comes in over it. Without one it starts with the slide, which is marked.
     pub(super) fn start_at_a_click(
@@ -383,13 +391,13 @@ impl SlideCx<'_, '_> {
         mut video: Object,
         still: Option<Kept>,
         still_shadow: bool,
-        alone: bool,
+        (alone, in_order): (bool, bool),
     ) -> Object {
         let Some((picture, _)) = still else {
             self.flag(t("notices.pptx.video_goes_round", "a video starts by itself and repeats"));
             return video;
         };
-        if !alone {
+        if !alone && !in_order {
             self.flag(t("notices.pptx.animated", "what comes and goes by animation shows all at once"));
         }
         let mut under = video.clone();
