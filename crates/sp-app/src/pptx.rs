@@ -46,6 +46,7 @@ mod depth;
 mod diagrams;
 mod fills;
 mod lines;
+mod objects;
 mod overlays;
 mod picture_colours;
 mod table_styles;
@@ -262,6 +263,9 @@ fn wanted(name: &str) -> bool {
         return false;
     }
     let ending = name.rsplit('.').next().unwrap_or("");
+    if ending == "vml" {
+        return rest.starts_with("drawings/");
+    }
     matches!(ending, "xml" | "rels" | "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "tif" | "tiff")
 }
 
@@ -333,8 +337,13 @@ fn open_package(bytes: &[u8], name: &str, stop: &dyn Fn() -> bool) -> Result<Pac
             return Err(ZipRefusal::Damaged);
         }
         let lower = entry.to_ascii_lowercase();
-        if lower.ends_with(".xml") || lower.ends_with(".rels") {
+        let drawing = lower.ends_with(".vml");
+        if drawing || lower.ends_with(".xml") || lower.ends_with(".rels") {
             if read.len() > LARGEST_PART {
+                // (An older drawing only names pictures: the deck comes in without it.)
+                if drawing {
+                    return Ok(());
+                }
                 too_big = true;
                 return Ok(());
             }
@@ -1177,6 +1186,8 @@ struct Reader<'p> {
     /// Those repeated over a box, each kept as one picture.
     repeated: RefCell<HashMap<RepeatedKey, Option<Kept>>>,
     tables: tables::Kept<'p>,
+    /// The pictures older drawings name, by the drawing's part.
+    drawings: RefCell<HashMap<String, Rc<objects::Drawing>>>,
     /// The videos in the file, where they are to come in.
     videos: Option<&'p Videos<'p>>,
 }
@@ -1192,6 +1203,7 @@ impl<'p> Reader<'p> {
             pictures: RefCell::default(),
             repeated: RefCell::default(),
             tables: tables::Kept::default(),
+            drawings: RefCell::default(),
             videos: None,
         }
     }
@@ -2670,6 +2682,10 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         if what == "a chart" && self.chart(frame, boxed, parts, place, embed.is_some()).is_some() {
             return;
         }
+        if what == "an embedded object" && self.kept_picture(frame, boxed, parts, place) {
+            count_words(frame, -1, &mut self.letters);
+            return;
+        }
         let rect = self.geometry.rect(place.apply(boxed));
         match embed.and_then(|path| self.picture_object(what, rect, &path, WHOLE)) {
             Some(object) => {
@@ -3733,6 +3749,7 @@ pub(crate) mod tests {
     mod everything;
     mod forms;
     mod lines;
+    mod objects;
     mod theme_looks;
 
     pub(super) const NS: &str = "xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" \

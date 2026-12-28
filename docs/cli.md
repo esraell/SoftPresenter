@@ -1310,7 +1310,7 @@ the slides instead, drawn by an app on the Mac that opens it, exactly as that ap
 picture slides, made in the background (its slides are there at once and their pictures fill
 in). Without `--as`, a `.pptx` comes in as slides. `--as slides` on a file that can only come in
 as pictures says so. The reply names the
-slides to check (a chart, a table or an embedded object that came in as its picture, or didn't come in; a diagram whose points came in as boxes, or that may look a little different; a shape that couldn't be drawn; words that are missing; an equation that came in as plain letters or a picture; things that come and go by animation) once the import is done; each of
+slides to check (a chart or a table that came in as its picture, or didn't come in; an embedded object whose picture couldn't be read; a diagram whose points came in as boxes, or that may look a little different; a shape that couldn't be drawn; words that are missing; an equation that came in as plain letters or a picture; things that come and go by animation) once the import is done; each of
 them is marked "to check" in `slide list` and `slide show` (and has `check` in their JSON) until
 `slide checked SONG N` takes the mark off. Anything
 else is refused, with the list of what is read.
