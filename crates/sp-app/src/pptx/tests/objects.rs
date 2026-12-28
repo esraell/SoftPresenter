@@ -135,3 +135,44 @@ fn an_older_drawing_is_read_once_and_one_too_large_leaves_the_deck_whole() {
     let (names, why) = came(&deck(&old, "image1.png", &long(LARGEST_PART)));
     assert_eq!((names.len(), why), (0, vec![LEFT_OUT.to_owned()]));
 }
+
+#[test]
+fn a_damaged_older_drawing_costs_its_picture_and_not_the_deck() {
+    let old = object("spid=\"_s7\"", "");
+    let mark = "a drawing that is kept as it is written";
+    let long = drawing("", IMAGE).replace("</xml>", &format!("<!--{mark}--></xml>"));
+    let parts = unzip_all(&deck(&old, "image1.png", &long));
+    // (Not packed, so that a letter of it can be changed, which its checksum then tells.)
+    let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    for (name, bytes) in &parts {
+        writer.start_file(name.as_str(), options).unwrap();
+        writer.write_all(bytes).unwrap();
+    }
+    let mut whole = writer.finish().unwrap().into_inner();
+    assert_eq!(came(&whole), (vec!["Budget".to_owned()], vec![]));
+    let at = whole.windows(mark.len()).position(|at| at == mark.as_bytes()).unwrap();
+    whole[at] ^= 1;
+    assert_eq!(came(&whole), (vec![], vec![LEFT_OUT.to_owned()]));
+}
+
+#[test]
+fn an_object_is_looked_for_in_every_older_drawing_of_its_slide() {
+    let old = object("spid=\"_s7\"", "");
+    let other = drawing("", IMAGE).replace("_s7", "_s8");
+    let mut parts = unzip_all(&deck(&old, "image1.png", &other));
+    let named = "ppt/drawings/vmlDrawing2.vml";
+    parts.push((named.to_owned(), drawing("", IMAGE).into_bytes()));
+    parts.push(rels(named, &[("rId1", "image", "../media/image1.png")]));
+    let links = [
+        ("rId1", "slideLayout", "../slideLayouts/slideLayout1.xml"),
+        ("rId3", "vmlDrawing", "../drawings/vmlDrawing1.vml"),
+        ("rId4", "vmlDrawing", "../drawings/vmlDrawing2.vml"),
+    ];
+    let (name, body) = rels("ppt/slides/slide1.xml", &links);
+    parts.iter_mut().find(|(at, _)| *at == name).unwrap().1 = body;
+    // (Which one a map gives first differs from run to run.)
+    for _ in 0..20 {
+        assert_eq!(came(&zipped(&parts)), (vec!["Budget".to_owned()], vec![]));
+    }
+}
