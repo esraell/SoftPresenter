@@ -55,6 +55,7 @@ mod file_window;
 mod find;
 mod find_songs;
 mod find_songs_cli;
+mod first_picture;
 mod followed;
 mod free_songbooks;
 mod free_songbooks_cli;
@@ -4198,6 +4199,7 @@ fn add_surface(
     // Named as the screens' other lines in the log name a window.
     let whose = format!("the window of \"{}\"", name);
     let format = surface_format(&surface, adapter, ("output", &whose), (size.width, size.height))?;
+    first_picture::set_up_asked();
     output.send(OutputMsg::AddSurface {
         adapter: adapter.clone(),
         id,
@@ -5699,6 +5701,8 @@ impl App {
             return;
         };
         let Some(el) = el.windows() else { return };
+        // No screen's window is set up from here until this one is shown (see `first_picture`).
+        let _turn = first_picture::window_comes_up();
         self.window_told(el, id, WindowEvent::RedrawRequested);
         // In place of the starting window it comes up at once, not white and fading in.
         #[cfg(windows)]

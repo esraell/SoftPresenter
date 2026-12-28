@@ -4874,6 +4874,36 @@ const PICTURES_ASKED: &[&str] = if cfg!(target_os = "macos") {
     &[""]
 };
 
+/// At a start on Windows the operator's window's first picture waits until the audience's window
+/// is set up (the two together could stop Intel's graphics driver for good: `first_picture`),
+/// but no longer than three seconds, and the app comes up and quits either way.
+#[cfg(windows)]
+#[test]
+fn the_first_picture_waits_for_the_audiences_window_three_seconds_at_most() {
+    const WAITED: &str = "the window's first picture waited ";
+    let name = "the_first_picture_waits_for_the_audiences_window_three_seconds_at_most";
+    let Some(run) = Run::new(name) else { return };
+    // What comes between the two in the start is off the wait, so the first is only said to be.
+    for (folder, slow, least, went_on) in [("a", "1500", 1, false), ("b", "6000", 3000, true)] {
+        let run = run.beside_in(folder);
+        let copy = run.start(&[("SOFTPRESENTER_SLOW_SET_UP", slow)]);
+        copy.ok(&["status"]);
+        let quitted = copy.quit();
+        quitted.assert_clean(&run);
+        let log = &quitted.log;
+        let line = log.lines().find(|line| line.contains(WAITED));
+        let Some(line) = line else { panic!("a set-up {slow} ms slow was not waited for{}", run.context()) };
+        let ms: u64 = line
+            .split_once(WAITED)
+            .and_then(|(_, after)| after.split(' ').next()?.parse().ok())
+            .unwrap_or_else(|| panic!("no time in: {line}"));
+        say(&format!("{name}: a set-up {slow} ms slow: {ms} ms"));
+        assert!(ms >= least && line.contains("went on before") == went_on, "{line}{}", run.context());
+        let (waited, drawn) = (log.find(WAITED), log.find("first frame drawn"));
+        assert!(drawn.is_some() && waited < drawn, "the picture came before its turn{}", run.context());
+    }
+}
+
 /// A window resized while its pictures come late is still drawn, at its size, afterwards. Every
 /// picture of the operator's window comes 150 ms late (SOFTPRESENTER_WINDOW_PICTURE_LATE)
 /// while the window is resized there and back twice, forty sizes each way, some of them the

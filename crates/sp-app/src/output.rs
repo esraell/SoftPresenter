@@ -3781,6 +3781,15 @@ fn slow_present(asked: &str, name: &str) -> Option<Duration> {
     (this_one && !slow.is_zero()).then_some(slow)
 }
 
+/// Testing aid: SOFTPRESENTER_SLOW_SET_UP=MS has the set-up of a screen's new window take MS
+/// milliseconds longer, as on a slow graphics driver (see `first_picture`).
+fn slow_set_up() {
+    let asked = crate::testing_aids::var("SOFTPRESENTER_SLOW_SET_UP");
+    if let Some(slow) = asked.and_then(|ms| ms.trim().parse().ok()).filter(|ms: &u64| *ms > 0) {
+        std::thread::sleep(Duration::from_millis(slow));
+    }
+}
+
 /// Sets a window's surface up, saying whether that worked. A failure is caught here, not left to
 /// stop the thread: a screen that can't be drawn this moment is tried again next frame.
 ///
@@ -6981,7 +6990,11 @@ impl Output {
             use crate::reports::drawing;
             drawing::present_mode(drawing::Whose::Screen, config.present_mode, offered);
         }
-        let configured = configure(&self.device, &surface, &config);
+        // (In turn with the operator's window's first picture: see `first_picture`.)
+        let configured = crate::first_picture::set_up(true, || {
+            slow_set_up();
+            configure(&self.device, &surface, &config)
+        });
         // Testing aid: SOFTPRESENTER_SLOW_PRESENT (see `slow_present`).
         let slow = crate::testing_aids::var("SOFTPRESENTER_SLOW_PRESENT").and_then(|asked| slow_present(&asked, &name));
         if let Some(slow) = slow {
@@ -7401,7 +7414,8 @@ impl Output {
         }
         // Not while a picture asked for is still to come: setting the surface up would wait for
         // it. It is set up before the next picture is shown, once that one has come.
-        target.configured = !next.waiting() && configure(&self.device, next.surface(), &target.config);
+        target.configured = !next.waiting()
+            && crate::first_picture::set_up(false, || configure(&self.device, next.surface(), &target.config));
         target.texture = target_texture(&self.device, target.wide(), target.high());
         // Pictures built for the old size cannot be faded at the new one.
         target.shown = None;
@@ -12587,7 +12601,7 @@ fn show_in_window_timed(
             }
         }
         let setting_up = Instant::now();
-        target.configured = configure(device, asked.surface(), &target.config);
+        target.configured = crate::first_picture::set_up(false, || configure(device, asked.surface(), &target.config));
         let pausing = held.since(Part::Setup, window, setting_up);
         if !target.configured {
             std::thread::sleep(Duration::from_millis(8));
@@ -12707,7 +12721,8 @@ fn show_in_window_timed(
                 return Ok(());
             }
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost if attempt == 0 => {
-                target.configured = configure(device, asked.surface(), &target.config);
+                target.configured =
+                    crate::first_picture::set_up(false, || configure(device, asked.surface(), &target.config));
                 held.since(Part::Setup, window, after);
                 if !target.configured {
                     return Err(NotShown::SetUp);
