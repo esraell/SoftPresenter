@@ -1038,8 +1038,12 @@ fn looks() -> Vec<Case> {
             .look(|seen| wrong_unless(seen.style("OutlineWords").and_then(|s| s.outline_width).is_some_and(|w| w > 0.0), "no outline")),
         Case::new("C9c", "shape with a shadow", &[], shape_with(&format!("{RED}{shadow}")), Came::In)
             .look(|seen| wrong_unless(named(seen, "Look").is_some_and(|o| o.shadow.is_some()), "no shadow")),
-        Case::new("C9f", "words in a gradient of three colours", &["ThreeColours"], run("", three, "ThreeColours"), Came::Wrong)
-            .look(|_| wrong_unless(false, "the colour in the middle is gone")),
+        Case::new("C9f", "words in a gradient of three colours", &["ThreeColours"], run("", three, "ThreeColours"), Came::In)
+            .look(|seen| {
+                let middle = Rgba::rgb(0x22, 0xCC, 0x22);
+                let has = |g: &sp_model::Gradient| g.stops.iter().any(|stop| stop.color == middle);
+                wrong_unless(seen.style("ThreeColours").and_then(|s| s.gradient.as_ref()).is_some_and(has), "the colour in the middle is gone")
+            }),
         Case::new("C9d", "words in a gradient", &["GradientWords"], run("", &two_colours, "GradientWords"), Came::In)
             .look(|seen| wrong_unless(seen.style("GradientWords").is_some_and(|s| s.gradient.is_some()), "the words are black")),
         Case::new("C9e", "small capitals", &["SmallCapitals"], run("cap=\"small\"", "", "SmallCapitals"), Came::In)
