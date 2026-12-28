@@ -789,7 +789,7 @@ impl Chosen {
 
     /// The same for a box's gradient, which the first box has as `now`: its kind, or the colour it
     /// runs to.
-    fn give_gradient(&self, now: Option<sp_model::Gradient>, gradient: &mut Option<sp_model::Gradient>) {
+    fn give_gradient(&self, now: Option<&sp_model::Gradient>, gradient: &mut Option<sp_model::Gradient>) {
         let kind = self.used(&["fill gradient kind"]);
         match (now, gradient.as_mut()) {
             (Some(now), Some(gradient)) => {
@@ -1416,9 +1416,9 @@ impl EditDraft {
                 shadow.color = now.color;
             }
             if before.gradient != after.gradient {
-                object.gradient = after.gradient;
+                object.gradient.clone_from(&after.gradient);
             } else {
-                chosen.give_gradient(after.gradient, &mut object.gradient);
+                chosen.give_gradient(after.gradient.as_ref(), &mut object.gradient);
             }
             if before.build_in != after.build_in {
                 object.build_in = after.build_in;
@@ -2972,21 +2972,21 @@ pub(crate) mod tests {
             ids.push(d.selected.expect("added"));
         }
         let (red, blue) = (Rgba::rgb(200, 0, 0), Rgba::rgb(0, 0, 200));
-        let linear = Gradient { kind: GradientKind::Linear, to: red, angle: 45.0 };
-        let radial = Gradient { kind: GradientKind::Radial, to: blue, angle: 10.0 };
+        let linear = Gradient { kind: GradientKind::Linear, to: red, angle: 45.0, ..Default::default() };
+        let radial = Gradient { kind: GradientKind::Radial, to: blue, angle: 10.0, ..Default::default() };
         let click = Build { on_click: true, seconds: 2.0, ..Build::of(BuildEffect::Fly) };
         let other = Build { seconds: 1.0, ..Build::of(BuildEffect::Dissolve) };
         let looks = [
             (
                 Some(StrokeLook { width: 4.0, color: red }),
                 Some(Shadow { color: red, ..Shadow::default() }),
-                linear,
+                linear.clone(),
                 click,
             ),
             (
                 Some(StrokeLook { width: 9.0, color: blue }),
                 Some(Shadow { blur: 3.0, ..Shadow::default() }),
-                radial,
+                radial.clone(),
                 other,
             ),
         ];
@@ -3008,7 +3008,7 @@ pub(crate) mod tests {
         let second = there(&d, ids[1]);
         assert_eq!(second.stroke, Some(StrokeLook { width: 9.0, color: red }));
         assert_eq!(second.shadow, Some(Shadow { color: red, blur: 3.0, ..Shadow::default() }));
-        assert_eq!(second.gradient, Some(Gradient { to: red, ..radial }));
+        assert_eq!(second.gradient, Some(Gradient { to: red, ..radial.clone() }));
         assert_eq!(second.build_in, Some(Build { on_click: true, ..other }));
         assert_eq!(there(&d, ids[2]), bare);
 
@@ -3022,7 +3022,7 @@ pub(crate) mod tests {
         let had = own.clone();
         chosen.give_look(&mut own);
         assert_eq!(own, had);
-        (own.shadow, own.gradient) = (true, radial);
+        (own.shadow, own.gradient) = (true, radial.clone());
         let blur = own.shadow_look.blur;
         chosen.give_look(&mut own);
         assert_eq!((own.shadow_look.color, own.shadow_look.blur), (red, blur));

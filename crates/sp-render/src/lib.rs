@@ -9,6 +9,7 @@ mod edit;
 mod fade_blend;
 mod fonts;
 mod gpu;
+mod gradients;
 mod lost;
 mod media_pass;
 mod picture;

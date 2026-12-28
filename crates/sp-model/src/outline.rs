@@ -274,7 +274,7 @@ impl Serialize for Outline {
             gradient: Option<crate::Gradient>,
         }
         let saved = |path: &OutlinePath| SavedPath { path: write_steps(&path.steps), fill: path.fill, line: path.line };
-        let (fill, gradient) = self.colour.as_deref().copied().unwrap_or_default();
+        let (fill, gradient) = self.colour.as_deref().cloned().unwrap_or_default();
         Saved { paths: self.paths.iter().map(saved).collect(), look: self.look(), fill, gradient }.serialize(into)
     }
 }
@@ -474,9 +474,11 @@ mod tests {
         let mut flag = Object::shape(Shape::Rectangle);
         flag.outline = Outline::new(vec![path(&[Move([0.0, 0.0]), Line([1.0, 0.5]), Line([0.0, 1.0]), Close])]);
         let (red, blue) = (crate::Rgba::rgb(200, 0, 0), crate::Rgba::rgb(0, 0, 200));
-        let gradient = crate::Gradient { kind: crate::GradientKind::Linear, to: blue, angle: 45.0 };
+        let gradient =
+            crate::Gradient { kind: crate::GradientKind::Linear, to: blue, angle: 45.0, ..Default::default() };
         let read = |saved: &serde_json::Value| serde_json::from_value::<Object>(saved.clone()).unwrap();
-        for (fill, gradient) in [(Some(red), Some(gradient)), (Some(red), None), (None, Some(gradient)), (None, None)] {
+        let both = Some(gradient);
+        for (fill, gradient) in [(Some(red), both.clone()), (Some(red), None), (None, both.clone()), (None, None)] {
             (flag.fill, flag.gradient) = (fill, gradient);
             let saved = serde_json::to_value(&flag).unwrap();
             assert!(saved.get("fill").is_none() && saved.get("gradient").is_none(), "{saved}");
@@ -485,7 +487,7 @@ mod tests {
             assert_eq!(back, flag);
             assert_eq!(serde_json::to_string(&back).unwrap(), serde_json::to_string(&flag).unwrap(), "the same text");
         }
-        (flag.fill, flag.gradient) = (Some(red), Some(gradient));
+        (flag.fill, flag.gradient) = (Some(red), both);
         let saved = serde_json::to_value(&flag).unwrap();
         // A fill of its own as well: chosen in the older version, it counts, and alone.
         let mut chosen = saved.clone();

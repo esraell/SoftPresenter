@@ -138,7 +138,7 @@ fn a_diagrams_background_is_behind_it_over_its_whole_box() {
         ),
         shape(),
     ]);
-    assert_eq!((fading[0].fill, fading[0].gradient.map(|g| g.to)), (drawn[0].fill, Some(Rgba::WHITE)));
+    assert_eq!((fading[0].fill, fading[0].gradient.as_ref().map(|g| g.to)), (drawn[0].fill, Some(Rgba::WHITE)));
 }
 
 #[test]

@@ -2185,7 +2185,7 @@ fn fill_row(
     let room = control_room(column);
     let (swatch_room, side) = if ramp { room_before_ramp(room, 10, 18.0) } else { (room, 0.0) };
     let look = Swatches { salt: "fill", room: swatch_room, count: 8, clear_hint: Some(clear_hint), mixed: None };
-    let ends = fill.zip(gradient.filter(sp_model::Gradient::on)).map(|(fill, gradient)| (fill, gradient.to));
+    let ends = fill.zip(gradient.as_ref().filter(|gradient| gradient.on())).map(|(fill, gradient)| (fill, gradient.to));
     let swatches = swatches_row(ui, column, caption, &look, |ui, look| {
         // A colour chosen for a box that had none starts part see-through over what is behind
         // it, as a new fill always has.
@@ -2206,8 +2206,8 @@ fn fill_row(
     let title = t("inspector.row.gradient", "Gradient");
     panel_over(ui, panel, (Panel::BehindGradient, up), swatches, title, |ui| {
         // Drawing changes nothing: the gradient is written back only when a control changed it.
-        let mut look = gradient.unwrap_or_default();
-        let before = look;
+        let mut look = gradient.clone().unwrap_or_default();
+        let before = look.clone();
         gradient_panel(ui, "fill gradient", fill.is_some(), &mut look);
         if look != before {
             *gradient = look.on().then_some(look);
@@ -6024,7 +6024,7 @@ mod tests {
             // the one gradient form, as a shape's Fill and a text box's Behind do, so it can be
             // changed or taken off. No rows of its own.
             let saved = sp_model::Gradient { kind: sp_model::GradientKind::Linear, ..Default::default() };
-            let mut with = editing_picture("cross.png", Some(Some(saved)));
+            let mut with = editing_picture("cross.png", Some(Some(saved.clone())));
             let words = words_drawn(&mut with, &theme);
             assert!(has(&words, "BEHIND") && !has(&words, "GRADIENT") && !has(&words, "TO"), "{words:?}");
             assert_eq!(row_keys(&mut with, &theme, "BEHIND").len(), 11);
@@ -6035,7 +6035,7 @@ mod tests {
             // Its Box tab has no row for the colour, nor has a text box's: a text box's is the
             // Text tab's Behind.
             for mut state in
-                [editing_picture("cross.png", Some(Some(saved))), editing_text(InspectorTab::Own, false, false)]
+                [editing_picture("cross.png", Some(Some(saved.clone()))), editing_text(InspectorTab::Own, false, false)]
             {
                 state.inspector.tab = InspectorTab::Box;
                 let words = words_drawn(&mut state, &theme);
@@ -6144,7 +6144,7 @@ mod tests {
         for language in LANGUAGES {
             crate::i18n::with_language(language, || {
                 let behind = t("inspector.row.behind", "Behind").to_uppercase();
-                let mut state = editing_picture("cross.png", Some(Some(saved)));
+                let mut state = editing_picture("cross.png", Some(Some(saved.clone())));
                 let with = row_keys(&mut state, &theme, &behind);
                 // Gradient set to its plain colour, as its menu does, with the box still picked.
                 if let Some(object) = state.editing.as_mut().and_then(|draft| draft.selected_object_mut()) {
@@ -6568,7 +6568,8 @@ mod tests {
             let field = row_keys(&mut shape, &theme, "ANGLE")[0];
             let (ctx, mut time) = (crate::studio::tests::styled(), 0.0);
             type_into(&ctx, &mut time, &mut shape, &theme, field.center(), "360");
-            let gradient = shape.editing.as_ref().and_then(|draft| draft.selected_object()).and_then(|o| o.gradient);
+            let gradient =
+                shape.editing.as_ref().and_then(|draft| draft.selected_object()).and_then(|o| o.gradient.clone());
             assert_eq!(gradient.map(|gradient| gradient.angle), Some(ANGLE_MOST));
         });
     }
@@ -6797,6 +6798,7 @@ mod tests {
             kind: sp_model::GradientKind::Linear,
             to: Rgba { r: 1, g: 2, b: 3, a: 255 },
             angle: 30.0,
+            ..Default::default()
         };
         crate::i18n::with_language(crate::i18n::Language::English, || {
             // Each with the ramp to its gradient at the end of the row.
@@ -6812,12 +6814,12 @@ mod tests {
                 let draft = state.editing.as_mut().expect("editing");
                 if let Some(object) = draft.selected_object_mut() {
                     object.fill = Some(fill);
-                    object.gradient = Some(gradient);
+                    object.gradient = Some(gradient.clone());
                 }
                 let written = serde_json::to_string(&draft.slide).expect("written");
                 draft.slide = serde_json::from_str(&written).expect("read");
                 let before = draft.selected_object().cloned().expect("picked");
-                assert_eq!((before.fill, before.gradient), (Some(fill), Some(gradient)), "{what}");
+                assert_eq!((before.fill, before.gradient.as_ref()), (Some(fill), Some(&gradient)), "{what}");
                 // Every tab drawn: nothing is changed by drawing, and its own tab has the rows.
                 for tab in [InspectorTab::Own, InspectorTab::Box, InspectorTab::Animation] {
                     state.inspector.tab = tab;

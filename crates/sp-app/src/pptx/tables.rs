@@ -746,7 +746,7 @@ impl SlideCx<'_, '_> {
                 let mut object = base_object(name, frame);
                 object.fill = Some(*colour);
                 if let Fill::Gradient(_, gradient) = fill {
-                    object.gradient = Some(*gradient);
+                    object.gradient = Some(gradient.clone());
                 }
                 Some(object)
             }
@@ -886,7 +886,7 @@ impl SlideCx<'_, '_> {
         let background = own(properties).or_else(|| style.background.as_ref().map(Cow::Borrowed));
         let covers = |fill: &Fill| match fill {
             Fill::Solid(colour) => colour.a == 255,
-            Fill::Gradient(from, gradient) => from.a == 255 && gradient.to.a == 255,
+            Fill::Gradient(from, gradient) => gradient.colours(*from).all(|(_, colour)| colour.a == 255),
             Fill::None | Fill::Picture(..) => false,
         };
         if let Some(fill) = background.filter(|_| !fills.iter().all(|fill| covers(fill))) {
@@ -911,7 +911,7 @@ impl SlideCx<'_, '_> {
             match &**fill {
                 Fill::Solid(colour) => text.fill = Some(*colour),
                 Fill::Gradient(from, gradient) if !turned => {
-                    (text.fill, text.gradient) = (Some(*from), Some(*gradient));
+                    (text.fill, text.gradient) = (Some(*from), Some(gradient.clone()));
                 }
                 other => self.filled_box(&named, frame, other),
             }

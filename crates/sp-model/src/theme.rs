@@ -174,8 +174,9 @@ impl GradientKind {
     }
 }
 
-/// A fill that runs from its colour to another: across, at an angle, or from the middle out.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+/// A fill that runs from its colour to another: across, at an angle, or from the middle out. (More
+/// of it is in `gradient.rs`.)
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Gradient {
     #[serde(default)]
     pub kind: GradientKind,
@@ -185,12 +186,23 @@ pub struct Gradient {
     /// For a linear gradient, the way it runs, in degrees: 0 left to right, 90 top to bottom.
     #[serde(default)]
     pub angle: f32,
+    /// The colours between the first and the last. (Import only: the editor changes the ends.)
+    #[serde(default, skip_serializing_if = "no_stops", deserialize_with = "crate::gradient::lenient_stops")]
+    pub stops: crate::GradientStops,
+    /// For a radial gradient, where it runs from and to: none is the middle of its box out.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::gradient::lenient_path")]
+    pub path: Option<Box<crate::GradientPath>>,
 }
 
 impl Default for Gradient {
     fn default() -> Gradient {
-        Gradient { kind: GradientKind::None, to: Rgba::BLACK, angle: 90.0 }
+        let stops = crate::GradientStops::default();
+        Gradient { kind: GradientKind::None, to: Rgba::BLACK, angle: 90.0, stops, path: None }
     }
+}
+
+fn no_stops(stops: &crate::GradientStops) -> bool {
+    stops.is_empty()
 }
 
 fn black() -> Rgba {
@@ -1089,7 +1101,7 @@ impl ThemeTemplate {
                 object.name = style.label();
                 object.frame = Some(style.rect);
                 object.fill = style.background;
-                object.gradient = style.background_gradient;
+                object.gradient.clone_from(&style.background_gradient);
                 if let ObjectKind::Text { style: own, .. } = &mut object.kind {
                     *own = TextStyle::all(style);
                 }
@@ -1145,7 +1157,7 @@ impl ThemeTemplate {
             look.name = (!name.is_empty() && name != role.label()).then(|| name.to_owned());
             look.role = role;
             look.background = object.fill;
-            look.background_gradient = object.gradient;
+            look.background_gradient.clone_from(&object.gradient);
             boxes.push(look);
         }
         let in_front = front.iter().map(|object| object.id).collect();
@@ -1692,7 +1704,7 @@ impl TextStyle {
             scroll: Some(look.scroll),
             paragraph_spacing: Some(look.paragraph_spacing),
             baseline: Some(look.baseline),
-            gradient: Some(look.gradient),
+            gradient: Some(look.gradient.clone()),
         }
     }
 
@@ -1711,7 +1723,7 @@ impl TextStyle {
             min_size: base.min_size.min(size),
             fill: self.fill.unwrap_or(base.fill),
             background: base.background,
-            background_gradient: base.background_gradient,
+            background_gradient: base.background_gradient.clone(),
             align: self.align.unwrap_or(base.align),
             outline_width: self.outline_width.unwrap_or(base.outline_width),
             outline_color: self.outline_color.unwrap_or(base.outline_color),
@@ -1731,7 +1743,7 @@ impl TextStyle {
             scroll: self.scroll.unwrap_or(base.scroll),
             paragraph_spacing: self.paragraph_spacing.unwrap_or(base.paragraph_spacing),
             baseline: self.baseline.unwrap_or(base.baseline),
-            gradient: self.gradient.unwrap_or(base.gradient),
+            gradient: self.gradient.as_ref().unwrap_or(&base.gradient).clone(),
         }
     }
 
@@ -1762,7 +1774,7 @@ impl TextStyle {
             scroll: (wanted.scroll != base.scroll).then_some(wanted.scroll),
             paragraph_spacing: (wanted.paragraph_spacing != base.paragraph_spacing).then_some(wanted.paragraph_spacing),
             baseline: (wanted.baseline != base.baseline).then_some(wanted.baseline),
-            gradient: (wanted.gradient != base.gradient).then_some(wanted.gradient),
+            gradient: (wanted.gradient != base.gradient).then(|| wanted.gradient.clone()),
         }
     }
 }

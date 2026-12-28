@@ -1125,6 +1125,9 @@ enum Holder {
     /// An object of a slide, a theme's template, a prop or a stage layout. One made another kind
     /// of object meanwhile gets nothing back.
     Object,
+    /// A gradient of an object or of its words. One that runs another way or to another colour now
+    /// gets nothing back.
+    Gradient,
     /// A timer. One set to count another way meanwhile gets nothing back.
     Timer,
     /// The same as [`Holder::Object`], of one kind only: another kind can have a field of that
@@ -1150,7 +1153,7 @@ enum Holder {
 /// `mirror.json`): an older version drops it only as AirPlay's settings are changed there, and off
 /// is then somebody's choice, which stays; that file never goes back. And a video's `fit_by_shape`,
 /// which 1.0.2 added and 1.0.1 drops: `media-scaling.json` keeps what it says (`media.rs`).
-static ADDED: [Added; 25] = [
+static ADDED: [Added; 27] = [
     Added { version: "1.1.0-0", of: Holder::Object, field: "value_links" },
     Added { version: "1.1.0-0", of: Holder::ObjectOf("image"), field: "mask" },
     Added { version: "1.1.0-0", of: Holder::ObjectOf("image"), field: "corner" },
@@ -1165,6 +1168,8 @@ static ADDED: [Added; 25] = [
     Added { version: "1.1.0-0", of: Holder::Preferences, field: "pack_folder" },
     Added { version: "1.2.0-0", of: Holder::Object, field: "outline" },
     Added { version: "1.2.0-0", of: Holder::ObjectOf("text"), field: "paragraphs" },
+    Added { version: "1.2.0-0", of: Holder::Gradient, field: "stops" },
+    Added { version: "1.2.0-0", of: Holder::Gradient, field: "path" },
     Added { version: "1.2.0-0", of: Holder::Preferences, field: "slow_screens_closed" },
     Added { version: "1.2.0-0", of: Holder::Screen, field: "last_row" },
     Added { version: "1.2.0-0", of: Holder::Screen, field: "seen" },
@@ -1201,6 +1206,9 @@ impl Added {
             // (An outline stands in for the shape it was given: not for one chosen since.)
             Holder::Object if self.field == "outline" => {
                 list == "objects" && ["kind", "shape", "corner"].into_iter().all(same)
+            }
+            Holder::Gradient => {
+                matches!(list, "gradient" | "background_gradient") && ["kind", "to", "angle"].into_iter().all(same)
             }
             Holder::Object => list == "objects" && same("kind"),
             // (The looks of single lines are for the words they were given to, and for the box's look.)

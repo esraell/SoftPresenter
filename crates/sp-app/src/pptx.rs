@@ -41,6 +41,7 @@ use sp_model::{
 
 mod diagrams;
 use diagrams::diagram_words;
+mod fills;
 mod table_styles;
 mod tables;
 
@@ -792,36 +793,6 @@ fn repeat(
     image::RgbaImage::from_raw(wide, high, all).unwrap_or_default()
 }
 
-/// The part of the whole slide's gradient that is behind an object, as the object's own, which turns
-/// and is mirrored with it.
-fn part_of_gradient(from: Rgba, gradient: Gradient, object: &Object, frame: SlideRect) -> Fill {
-    let whole = sp_model::WHOLE_SLIDE;
-    let away = [frame.x + frame.w / 2.0 - whole.x - whole.w / 2.0, frame.y + frame.h / 2.0 - whole.y - whole.h / 2.0];
-    let at = |share: f32| {
-        let mix = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * share.clamp(0.0, 1.0)).round() as u8;
-        let to = gradient.to;
-        Rgba { r: mix(from.r, to.r), g: mix(from.g, to.g), b: mix(from.b, to.b), a: mix(from.a, to.a) }
-    };
-    if gradient.kind == GradientKind::Radial {
-        // The colour at its middle, unless it is about the whole slide.
-        let most = frame.w * frame.h >= whole.w * whole.h * 0.8;
-        let share = away[0].hypot(away[1]) / (whole.w.max(whole.h) / 2.0);
-        return if most { Fill::Gradient(from, gradient) } else { Fill::Solid(at(share)) };
-    }
-    let angle = gradient.angle - object.rotation;
-    let angle = if object.flip_h { 180.0 - angle } else { angle };
-    let angle = if object.flip_v { -angle } else { angle }.rem_euclid(360.0);
-    let half = |angle: f32, w: f32, h: f32| {
-        let (down, across) = angle.to_radians().sin_cos();
-        (w * across.abs() + h * down.abs()) / 2.0
-    };
-    let (down, across) = gradient.angle.to_radians().sin_cos();
-    let all = half(gradient.angle, whole.w, whole.h);
-    let (middle, own) = (away[0] * across + away[1] * down, half(angle, frame.w, frame.h));
-    let share = |place: f32| (place + all) / (2.0 * all);
-    Fill::Gradient(at(share(middle - own)), Gradient { to: at(share(middle + own)), angle, ..gradient })
-}
-
 /// A dot before a line, as [`ListStyle::Bullets`] draws it.
 const DOT: &str = "\u{2022}  ";
 
@@ -905,22 +876,7 @@ fn read_fill_element(element: Node, colours: &Colours) -> Option<Fill> {
         "noFill" => Some(Fill::None),
         "solidFill" => Some(colours.inside(element).map_or(Fill::None, Fill::Solid)),
         "pattFill" => Some(child(element, "fgClr").and_then(|c| colours.inside(c)).map_or(Fill::None, Fill::Solid)),
-        "gradFill" => {
-            let mut stops: Vec<(f64, Rgba)> = child(element, "gsLst")
-                .map(|list| children(list, "gs").filter_map(|g| Some((num(g, "pos")?, colours.inside(g)?))).collect())
-                .unwrap_or_default();
-            stops.sort_by(|a, b| a.0.total_cmp(&b.0));
-            let (Some(first), Some(last)) = (stops.first().copied(), stops.last().copied()) else {
-                return Some(Fill::None);
-            };
-            let angle = child(element, "lin").and_then(|l| num(l, "ang")).unwrap_or(5_400_000.0) / 60_000.0;
-            let kind = if child(element, "path").is_some() { GradientKind::Radial } else { GradientKind::Linear };
-            // Both ends one colour: no gradient.
-            if first.1 == last.1 {
-                return Some(Fill::Solid(first.1));
-            }
-            Some(Fill::Gradient(first.1, Gradient { kind, to: last.1, angle: angle as f32 }))
-        }
+        "gradFill" => Some(fills::gradient(element, colours)),
         // (A picture kept in another form only, which isn't read, has no id here.)
         "blipFill" => {
             // (Kept for each shape of a group it fills, so one longer than any real one is none.)
@@ -1639,7 +1595,7 @@ impl Look {
     fn shadow_of_fill(&self) -> Option<Shadow> {
         let solid = match self.fill.as_ref()? {
             Fill::Solid(colour) => colour.a,
-            Fill::Gradient(from, to) => from.a.min(to.to.a),
+            Fill::Gradient(from, to) => to.colours(*from).map(|(_, colour)| colour.a).min().unwrap_or(from.a),
             _ => return None,
         };
         self.shadow_of(solid)
@@ -1968,11 +1924,12 @@ impl<'a, 'p> SlideCx<'a, 'p> {
     /// Gives what is filled with the background the part of its gradient behind it, now that
     /// everything stands as it will.
     fn take_parts_of_background(&mut self) {
-        let Some(Fill::Gradient(from, gradient)) = self.behind else { return };
+        let Some(Fill::Gradient(from, gradient)) = &self.behind else { return };
         for at in self.as_behind.drain() {
             let Some(object) = self.objects.get_mut(at) else { continue };
             let Some(frame) = object.frame else { continue };
-            (object.fill, object.gradient) = match part_of_gradient(from, gradient, object, frame) {
+            (object.fill, object.gradient) = match fills::part_of(*from, gradient, sp_model::WHOLE_SLIDE, object, frame)
+            {
                 Fill::Gradient(from, gradient) => (Some(from), Some(gradient)),
                 Fill::Solid(colour) => (Some(colour), None),
                 _ => continue,
@@ -2131,7 +2088,9 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         for (bg, rels) in sources {
             let Some(bg) = *bg else { continue };
             let fill = if let Some(properties) = child(bg, "bgPr") {
-                read_fill(properties, &self.colours())
+                let mut fill = read_fill(properties, &self.colours());
+                fill.iter_mut().for_each(|fill| fills::turn_to_box(fill, properties, sp_model::WHOLE_SLIDE));
+                fill
             } else if let Some(reference) = child(bg, "bgRef") {
                 self.background_style(reference)
             } else {
@@ -2744,11 +2703,18 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                 other => other.clone(),
             };
         }
+        let filled_by = chain
+            .iter()
+            .filter_map(|n| child(*n, "spPr"))
+            .find(|own| child(*own, "grpFill").is_some() || read_fill(*own, &self.colours()).is_some());
+        if let (Some(fill), Some(own)) = (&mut look.fill, filled_by.filter(|_| as_behind != Some(true))) {
+            fills::turn_to_box(fill, own, frame);
+        }
         let first = self.objects.len();
         let name = name_of(shape);
         let split = |look: &Look| match &look.fill {
             Some(Fill::Solid(c)) => (Some(*c), None),
-            Some(Fill::Gradient(from, g)) => (Some(*from), Some(*g)),
+            Some(Fill::Gradient(from, g)) => (Some(*from), Some(g.clone())),
             _ => (None, None),
         };
         let visible = split(&look).0.is_some() || look.stroke.is_some();
@@ -3170,7 +3136,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             outline_color: dominant.outline.flatten().map(|(_, colour)| colour),
             shadow: Some(dominant.shadow.flatten().is_some()),
             shadow_look: dominant.shadow.flatten().map(|cast| g.shadow(cast)),
-            gradient: dominant.gradient,
+            gradient: dominant.gradient.clone(),
             valign: Some(match anchor {
                 Some("ctr") => VAlign::Middle,
                 Some("b") => VAlign::Bottom,
@@ -4818,7 +4784,10 @@ pub(crate) mod tests {
         let style = text_of(rich).1;
         assert!(near(style.letter_spacing, 3.0) && near(style.outline_width, 0.5), "{style:?}");
         assert_eq!((style.outline_color, style.caps), (Some(Rgba::rgb(0, 255, 0)), Some(Caps::AllCaps)));
-        assert_eq!((style.fill, style.gradient.unwrap().to), (Some(Rgba::rgb(255, 0, 0)), Rgba::rgb(0, 0, 255)));
+        assert_eq!(
+            (style.fill, style.gradient.as_ref().unwrap().to),
+            (Some(Rgba::rgb(255, 0, 0)), Rgba::rgb(0, 0, 255))
+        );
         let cast = style.shadow_look.unwrap();
         assert_eq!(
             (style.shadow, cast.color, cast.angle),
@@ -5024,6 +4993,89 @@ pub(crate) mod tests {
         assert_eq!(ends(&upper, None), (0, 100, 90.0));
         assert_eq!(ends(&upper, Some("flipV=\"1\"")), (100, 200, 270.0));
         assert_eq!(ends(&upper, Some("rot=\"10800000\"")), (100, 200, 270.0));
+    }
+
+    /// A shape with this fill, first on its slide.
+    fn filled_with(fill: &str) -> Object {
+        let shape = text_shape(
+            "Filled",
+            "",
+            &format!("{}<a:prstGeom prst=\"rect\"/>{fill}", xfrm(0, 0, 2000000, 1000000)),
+            "<a:p/>",
+        );
+        let read = read(&one_slide(&shape), "F.pptx", 300, &mut numbered_saver(), &on).unwrap();
+        read.slides[0].objects.iter().find(|object| object.name == "Filled").unwrap().clone()
+    }
+
+    /// The colours of a gradient, each with its place and how solid it is.
+    fn stops_of(stops: &[(u32, &str)]) -> String {
+        let one = |(at, colour): &(u32, &str)| {
+            let (colour, solid) = colour.split_once(' ').unwrap_or((colour, "100000"));
+            format!("<a:gs pos=\"{at}\"><a:srgbClr val=\"{colour}\"><a:alpha val=\"{solid}\"/></a:srgbClr></a:gs>")
+        };
+        format!("<a:gsLst>{}</a:gsLst>", stops.iter().map(one).collect::<String>())
+    }
+
+    #[test]
+    fn a_gradient_keeps_each_colour_its_place_and_where_it_runs_from() {
+        let stops = stops_of(&[(100_000, "0000FF"), (0, "FF0000"), (30_000, "00FF00 50000")]);
+        let line = filled_with(&format!("<a:gradFill>{stops}<a:lin ang=\"2700000\" scaled=\"1\"/></a:gradFill>"));
+        let gradient = line.gradient.unwrap();
+        assert_eq!((line.fill, gradient.to), (Some(Rgba::rgb(255, 0, 0)), Rgba::rgb(0, 0, 255)));
+        let middle = sp_model::GradientStop { at: 0.3, color: Rgba { r: 0, g: 255, b: 0, a: 128 } };
+        assert_eq!(gradient.stops.to_vec(), [middle]);
+        assert_eq!((gradient.kind, &gradient.path), (GradientKind::Linear, &None));
+        // (The box is twice as wide as high.)
+        assert!((gradient.angle - 63.435).abs() < 0.01, "{}", gradient.angle);
+
+        let path = |path: &str| {
+            let object = filled_with(&format!("<a:gradFill>{stops}{path}</a:gradFill>"));
+            let gradient = object.gradient.unwrap();
+            assert_eq!((gradient.kind, gradient.stops.len()), (GradientKind::Radial, 1));
+            (gradient.path.as_ref().unwrap().form, gradient.path.unwrap().from)
+        };
+        use sp_model::GradientForm::{Circle, Rectangle};
+        let above =
+            "<a:path path=\"circle\"><a:fillToRect l=\"50000\" t=\"-80000\" r=\"50000\" b=\"180000\"/></a:path>";
+        assert_eq!(path(above), (Circle, [0.5, -0.8, 0.5, -0.8]));
+        let middle = "<a:path path=\"rect\"><a:fillToRect l=\"20000\" t=\"50000\" r=\"20000\" b=\"50000\"/></a:path>";
+        assert_eq!(path(middle), (Rectangle, [0.2, 0.5, 0.8, 0.5]));
+        assert_eq!(path("<a:path path=\"shape\"/>"), (Rectangle, [0.0; 4]));
+        // One colour all along is no gradient, however often it is said.
+        let same = stops_of(&[(0, "FF0000"), (50_000, "FF0000"), (100_000, "FF0000")]);
+        let plain = filled_with(&format!("<a:gradFill>{same}</a:gradFill>"));
+        assert_eq!((plain.fill, plain.gradient), (Some(Rgba::rgb(255, 0, 0)), None));
+        // The ends alike, another between them.
+        let ends = stops_of(&[(0, "FF0000"), (50_000, "FFFFFF"), (100_000, "FF0000")]);
+        assert_eq!(filled_with(&format!("<a:gradFill>{ends}</a:gradFill>")).gradient.unwrap().stops.len(), 1);
+    }
+
+    /// A part of a gradient that runs out from a place runs out from the same place on the slide.
+    #[test]
+    fn a_part_of_a_round_gradient_runs_from_the_same_place() {
+        let whole = SlideRect { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 };
+        let round = |form| {
+            let path = sp_model::GradientPath::new(form, [0.5; 4], [0.0, 0.0, 1.0, 1.0]).map(Box::new);
+            Gradient { kind: GradientKind::Radial, to: Rgba::WHITE, path, ..Gradient::default() }
+        };
+        let seen = |form, turn: f32, flip: bool| {
+            let mut object = base_object("Part", SlideRect { x: 960.0, y: 540.0, w: 200.0, h: 100.0 });
+            (object.rotation, object.flip_h) = (turn, flip);
+            let frame = object.frame.unwrap();
+            let Fill::Gradient(_, part) = fills::part_of(Rgba::BLACK, &round(form), whole, &object, frame) else {
+                panic!("no gradient");
+            };
+            let path = *part.path.unwrap();
+            [path.from, path.to].map(|sides| sides.map(|side| (side * 100.0).round() / 100.0))
+        };
+        use sp_model::GradientForm::{Circle, Rectangle};
+        assert_eq!(seen(Rectangle, 0.0, false), [[0.0; 4], [-4.8, -5.4, 4.8, 5.4]]);
+        assert_eq!(seen(Rectangle, 0.0, true), [[1.0, 0.0, 1.0, 0.0], [-3.8, -5.4, 5.8, 5.4]]);
+        // Turned a quarter, the slide's left is the object's lower side.
+        assert_eq!(seen(Rectangle, 90.0, false)[0], [0.25, 1.5, 0.25, 1.5]);
+        let [from, to] = seen(Circle, 0.0, false);
+        let reach = ((to[2] - from[2]) * 200.0).hypot((to[3] - from[3]) * 100.0);
+        assert_eq!((from, reach.round()), ([0.0; 4], 960.0_f32.hypot(540.0).round()));
     }
 
     #[test]
@@ -5356,7 +5408,10 @@ pub(crate) mod tests {
         let [_, usual, set, rounded, circle] = &read.slides[0].objects[..] else {
             panic!("{:?}", read.slides[0].objects)
         };
-        assert_eq!((usual.fill, usual.gradient.unwrap().to), (Some(Rgba::rgb(128, 0, 0)), Rgba::rgb(64, 0, 0)));
+        assert_eq!(
+            (usual.fill, usual.gradient.as_ref().unwrap().to),
+            (Some(Rgba::rgb(128, 0, 0)), Rgba::rgb(64, 0, 0))
+        );
         assert!(
             (usual.stroke.unwrap().width - 25_400.0 * 1920.0 / 9_144_000.0).abs() < 0.01,
             "the theme's second line"
@@ -6140,7 +6195,7 @@ pub(crate) mod tests {
         for shape in [outlined(&place, &look, ""), named("hexagon", &look)] {
             let [flag] = &theirs(&shape)[..] else { panic!("one shape") };
             assert!(flag.outline.is_some() && flag.stroke.is_some());
-            assert_eq!(flag.gradient.unwrap().to, Rgba::rgb(0, 0, 255));
+            assert_eq!(flag.gradient.as_ref().unwrap().to, Rgba::rgb(0, 0, 255));
             assert_eq!(flag.shadow.map(|cast| (cast.angle, cast.opacity)), Some((315.0, 1.0)));
         }
         // Without a fill a box casts none, as ours would be the whole box's; an outline casts its line's.

@@ -1040,7 +1040,7 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
                 match other {
                     Some(Fill::Solid(colour)) => object.fill = Some(*colour),
                     Some(Fill::Gradient(from, gradient)) => {
-                        (object.fill, object.gradient) = (Some(*from), Some(*gradient));
+                        (object.fill, object.gradient) = (Some(*from), Some(gradient.clone()));
                     }
                     _ => {}
                 }

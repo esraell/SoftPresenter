@@ -2152,7 +2152,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(object.as_text(), Some("Words"));
-        assert_eq!((object.fill, object.gradient), (None, None));
+        assert_eq!((object.fill, &object.gradient), (None, &None));
         let filled = Object { fill: Some(Rgba::rgb(20, 40, 60)), ..object };
         assert_eq!(serde_json::from_str::<Object>(&serde_json::to_string(&filled).unwrap()).unwrap(), filled);
     }

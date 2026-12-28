@@ -7,6 +7,7 @@ mod build;
 pub mod carried;
 mod chorus_after;
 mod format;
+mod gradient;
 mod html_references;
 mod import;
 mod json_project;
@@ -43,6 +44,7 @@ pub use action::{Announced, ClearWhat, ShowAction, TimerDo};
 pub use build::{Build, BuildClock, BuildEffect};
 pub use chorus_after::{AS_SUNG, CHORUS_AFTER_EACH_VERSE, Part, part_of, sung_order};
 pub use format::{FORMAT_VERSION, from_json, from_library_json, library_json_fits, to_json, to_library_json};
+pub use gradient::{GradientForm, GradientPath, GradientStop, GradientStops};
 pub use html_references::decode_html_references;
 pub use import::{
     MOST_LINES, SongTextMode, decode_text, import_song_text, section_name, share_out, without_chords,

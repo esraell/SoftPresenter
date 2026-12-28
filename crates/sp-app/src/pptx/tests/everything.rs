@@ -1036,10 +1036,10 @@ fn looks() -> Vec<Case> {
             .look(|seen| {
                 wrong_unless(seen.pictures().iter().any(|(o, _)| o.outline.is_some()), "the picture has its corners")
             }),
-        Case::new("C11", "gradient of three colours", &[], shape_with(three), Came::Wrong)
+        Case::new("C11", "gradient of three colours", &[], shape_with(three), Came::In)
             .look(|seen| {
                 let middle = Rgba::rgb(0x22, 0xCC, 0x22);
-                let has = |o: &Object| o.fill == Some(middle) || o.gradient.is_some_and(|g| g.to == middle);
+                let has = |o: &Object| o.fill == Some(middle) || o.gradient.as_ref().is_some_and(|g| g.stops.iter().any(|stop| stop.color == middle));
                 wrong_unless(seen.slide.objects.iter().any(has), "the colour in the middle is gone")
             }),
         Case::new(

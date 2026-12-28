@@ -880,11 +880,11 @@ pub fn set(object: &mut Object, place: SlideRect, settings: &[String]) -> Result
                     _ => return Err(format!("gradient is none, linear or radial, not {value}.")),
                 };
                 object.gradient = (kind != sp_model::GradientKind::None)
-                    .then(|| sp_model::Gradient { kind, ..object.gradient.unwrap_or_default() });
+                    .then(|| sp_model::Gradient { kind, ..object.gradient.clone().unwrap_or_default() });
                 said.push(format!("gradient {}", plain(value)));
             }
             ("gradient_to" | "gradient_angle", _) => {
-                let mut gradient = object.gradient.unwrap_or(sp_model::Gradient {
+                let mut gradient = object.gradient.clone().unwrap_or(sp_model::Gradient {
                     kind: sp_model::GradientKind::Linear,
                     ..sp_model::Gradient::default()
                 });

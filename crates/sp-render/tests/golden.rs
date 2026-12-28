@@ -1560,12 +1560,56 @@ fn a_gradient_fill_runs_from_one_colour_to_the_other() {
     let mut object = Object::shape(Shape::Rectangle);
     object.frame = Some(SlideRect { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 });
     object.fill = Some(Rgba { r: 255, g: 0, b: 0, a: 255 });
-    object.gradient =
-        Some(Gradient { kind: GradientKind::Linear, to: Rgba { r: 0, g: 0, b: 255, a: 255 }, angle: 0.0 });
+    object.gradient = Some(Gradient {
+        kind: GradientKind::Linear,
+        to: Rgba { r: 0, g: 0, b: 255, a: 255 },
+        angle: 0.0,
+        ..Default::default()
+    });
     let px = render(Some(&Slide::new(vec![object])), w, h);
     let (left, right) = (pixel(&px, w, 4, h / 2), pixel(&px, w, w - 5, h / 2));
     assert!(left[0] > 200 && left[2] < 60, "the left is red: {left:?}");
     assert!(right[2] > 200 && right[0] < 60, "the right is blue: {right:?}");
+}
+
+/// A gradient with a colour in the middle, and those that run out from a place: from a corner as
+/// circles, from the middle as rectangles, also where they are half see-through.
+#[test]
+fn a_gradient_goes_through_all_its_colours_and_out_from_where_it_starts() {
+    use sp_model::{Gradient, GradientForm, GradientKind, GradientPath, Rgba, Shape, SlideRect};
+    let (w, h) = (192, 108);
+    let (red, green, blue) = (Rgba::rgb(255, 0, 0), Rgba::rgb(0, 255, 0), Rgba::rgb(0, 0, 255));
+    let drawn = |kind, stops: &[(f32, Rgba)], path: Option<GradientPath>| {
+        let (from, gradient) = Gradient::through(kind, 0.0, stops).unwrap();
+        let mut object = Object::shape(Shape::Rectangle);
+        object.frame = Some(SlideRect { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 });
+        (object.fill, object.gradient) = (Some(from), Some(Gradient { path: path.map(Box::new), ..gradient }));
+        render(Some(&Slide::new(vec![object])), w, h)
+    };
+    let three = [(0.0, red), (0.5, green), (1.0, blue)];
+    let px = drawn(GradientKind::Linear, &three, None);
+    assert!(is_about(pixel(&px, w, w / 2, h / 2), [0, 255, 0]), "{:?}", pixel(&px, w, w / 2, h / 2));
+    assert!(is_about(pixel(&px, w, w / 4, h / 2), [128, 128, 0]), "{:?}", pixel(&px, w, w / 4, h / 2));
+
+    // From the top left corner: the last colour only in the corner across.
+    let corner = GradientPath::new(GradientForm::Circle, [0.0; 4], [0.0, 0.0, 1.0, 1.0]);
+    let px = drawn(GradientKind::Radial, &three, corner);
+    assert!(is_about(pixel(&px, w, 1, 1), [252, 3, 0]) && is_about(pixel(&px, w, w - 2, h - 2), [0, 3, 252]));
+    assert!(is_about(pixel(&px, w, w / 2, h / 2), [0, 255, 0]));
+
+    // Rectangles round the middle: a side is one colour along all its length, a quarter of the way
+    // in from the left as from the top.
+    let middle = GradientPath::new(GradientForm::Rectangle, [0.5; 4], [0.0, 0.0, 1.0, 1.0]);
+    let px = drawn(GradientKind::Radial, &three, middle);
+    for (x, y) in [(48, 54), (48, 40), (96, 27), (70, 27), (143, 54), (96, 80), (120, 80)] {
+        assert!(is_about(pixel(&px, w, x, y), [0, 255, 0]), "{x}, {y}: {:?}", pixel(&px, w, x, y));
+    }
+    assert!(is_about(pixel(&px, w, 96, 0), [0, 0, 255]) && is_about(pixel(&px, w, 0, 54), [0, 0, 255]));
+    let faint = three.map(|(at, colour)| (at, Rgba { a: 128, ..colour }));
+    let px = drawn(GradientKind::Radial, &faint, middle);
+    for (x, y) in [(48, 54), (96, 27), (143, 54), (96, 80)] {
+        assert!(is_about(pixel(&px, w, x, y), [0, 128, 0]), "{x}, {y}: {:?}", pixel(&px, w, x, y));
+    }
 }
 
 /// A blank drawing between two drawings of the same picture must not lose the picture (vello
@@ -4866,18 +4910,40 @@ fn the_processor_paints_every_gradient_as_the_gpu_does() {
     let mut linear = Object::shape(Shape::RoundedRect);
     linear.frame = Some(SlideRect { x: 80.0, y: 80.0, w: 800.0, h: 400.0 });
     linear.fill = Some(Rgba::rgb(255, 200, 0));
-    linear.gradient = Some(Gradient { kind: GradientKind::Linear, to: Rgba::rgb(160, 0, 90), angle: 30.0 });
+    linear.gradient =
+        Some(Gradient { kind: GradientKind::Linear, to: Rgba::rgb(160, 0, 90), angle: 30.0, ..Default::default() });
     let mut radial = Object::shape(Shape::Ellipse);
     radial.frame = Some(SlideRect { x: 1000.0, y: 100.0, w: 800.0, h: 500.0 });
     radial.fill = Some(Rgba::rgb(255, 255, 255));
-    radial.gradient =
-        Some(Gradient { kind: GradientKind::Radial, to: Rgba { r: 0, g: 80, b: 200, a: 120 }, angle: 0.0 });
+    radial.gradient = Some(Gradient {
+        kind: GradientKind::Radial,
+        to: Rgba { r: 0, g: 80, b: 200, a: 120 },
+        angle: 0.0,
+        ..Default::default()
+    });
     let mut theme = Theme::builtin();
     for style in theme.templates.iter_mut().flat_map(|template| &mut template.boxes) {
-        style.gradient = Gradient { kind: GradientKind::Linear, to: Rgba::rgb(255, 60, 60), angle: 90.0 };
+        style.gradient =
+            Gradient { kind: GradientKind::Linear, to: Rgba::rgb(255, 60, 60), angle: 90.0, ..Default::default() };
         style.shadow = false;
     }
+    // Three colours out from a corner, and out as rectangles. (Where two lie at one place the GPU is a
+    // pixel off: its gradients are 512 colours.)
+    let (red, white, blue) = (Rgba::rgb(200, 30, 30), Rgba::rgb(255, 255, 255), Rgba::rgb(30, 60, 200));
+    let run = |form, from| {
+        let stops = [(0.0, red), (0.4, white), (0.6, blue), (1.0, red)];
+        let (first, made) = Gradient::through(GradientKind::Radial, 0.0, &stops).unwrap();
+        let path = sp_model::GradientPath::new(form, from, [0.0, 0.0, 1.0, 1.0]).map(Box::new);
+        (Some(first), Some(Gradient { path, ..made }))
+    };
+    let mut round = Object::shape(Shape::Rectangle);
+    round.frame = Some(SlideRect { x: 80.0, y: 600.0, w: 700.0, h: 300.0 });
+    (round.fill, round.gradient) = run(sp_model::GradientForm::Circle, [1.0, -0.5, 1.0, -0.5]);
+    let mut square = Object::shape(Shape::Ellipse);
+    square.frame = Some(SlideRect { x: 850.0, y: 650.0, w: 500.0, h: 350.0 });
+    (square.fill, square.gradient) = run(sp_model::GradientForm::Rectangle, [0.3, 0.4, 0.6, 0.6]);
     let mut slide = slide("GRADIENT WORDS", None);
+    slide.objects.extend([round, square]);
     slide.objects.insert(0, linear);
     slide.objects.insert(1, radial);
     let mut scene = build_scene(&mut Fonts::bundled_only(), Some(&slide), &theme, w, h).scene;

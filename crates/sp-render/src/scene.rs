@@ -11,7 +11,7 @@ use vello::kurbo::{
 use vello::peniko::{Color, Fill, Mix};
 use vello::{Glyph, Scene};
 
-use crate::{Fonts, LoneMedia, Picture};
+use crate::{Fonts, LoneMedia, Picture, gradients};
 
 /// The colour a span gives its words, carried through the text layout as its brush; none where
 /// the words are the box's own colour (or gradient).
@@ -1326,13 +1326,13 @@ fn draw_objects(
         }
         // A box's own fill and gradient replace the template's together.
         let (fill, gradient) = match (&text_look, object.fill) {
-            (Some(look), None) => (look.background, look.background_gradient),
-            _ => (object.fill, object.gradient),
+            (Some(look), None) => (look.background, look.background_gradient.as_ref()),
+            _ => (object.fill, object.gradient.as_ref()),
         };
         if let Some(fill) = fill.filter(|_| own.is_none()) {
-            match gradient.filter(sp_model::Gradient::on) {
+            match gradient.filter(|gradient| gradient.on()) {
                 Some(gradient) => {
-                    scene.fill(Fill::NonZero, placed, &gradient_brush(&gradient, fill, bounds), None, &outline);
+                    gradients::fill(scene, Fill::NonZero, placed, (gradient, fill), bounds, &outline);
                 }
                 None => scene.fill(Fill::NonZero, placed, color(fill), None, &outline),
             }
@@ -1537,10 +1537,10 @@ fn draw_own_outline(scene: &mut Scene, placed: Affine, object: &Object, outline:
     for (path, drawn, lined) in &paths {
         if let Some(fill) = object.fill.filter(|_| filled(path)) {
             let fill = shaded(fill, path.fill);
-            match object.gradient.filter(sp_model::Gradient::on) {
+            match object.gradient.as_ref().filter(|gradient| gradient.on()) {
                 Some(gradient) => {
-                    let gradient = sp_model::Gradient { to: shaded(gradient.to, path.fill), ..gradient };
-                    scene.fill(Fill::EvenOdd, placed, &gradient_brush(&gradient, fill, bounds), None, drawn);
+                    let gradient = gradient.coloured(|colour| shaded(colour, path.fill));
+                    gradients::fill(scene, Fill::EvenOdd, placed, (&gradient, fill), bounds, drawn);
                 }
                 None => scene.fill(Fill::EvenOdd, placed, color(fill), None, drawn),
             }
@@ -2998,29 +2998,6 @@ fn paragraph_of(text: &str, line_start: usize) -> usize {
     text.get(..line_start).map_or(0, |before| before.matches('\n').count())
 }
 
-/// A gradient over a box, as a brush, from `from` to the gradient's own colour.
-fn gradient_brush(gradient: &sp_model::Gradient, from: Rgba, area: Rect) -> vello::peniko::Brush {
-    let (from, to) = (color(from), color(gradient.to));
-    let centre = area.center();
-    let made = match gradient.kind {
-        sp_model::GradientKind::Radial => {
-            let radius = (area.width().max(area.height()) / 2.0) as f32;
-            vello::peniko::Gradient::new_radial(centre, radius.max(1.0))
-        }
-        _ => {
-            let angle = f64::from(gradient.angle).to_radians();
-            let (dx, dy) = (angle.cos(), angle.sin());
-            // Half the box's extent along the way the gradient runs.
-            let half = (area.width() * dx.abs() + area.height() * dy.abs()) / 2.0;
-            vello::peniko::Gradient::new_linear(
-                (centre.x - dx * half, centre.y - dy * half),
-                (centre.x + dx * half, centre.y + dy * half),
-            )
-        }
-    };
-    vello::peniko::Brush::Gradient(made.with_stops([from, to]))
-}
-
 /// Text made bigger to fill its box stops growing here, in slide units.
 const LARGEST_GROWN: f32 = 1200.0;
 
@@ -3392,8 +3369,11 @@ fn text_box(
     let outline = Stroke::new(outline_width * 2.0).with_join(Join::Round);
     // The text's colour, or a gradient over the whole block of text.
     let block = Rect::new(0.0, 0.0, f64::from(rect.w), f64::from(block_height));
-    let fill: vello::peniko::Brush =
-        if style.gradient.on() { gradient_brush(&style.gradient, style.fill, block) } else { color(style.fill).into() };
+    let fill: vello::peniko::Brush = if style.gradient.on() {
+        gradients::brush(&style.gradient, style.fill, block)
+    } else {
+        color(style.fill).into()
+    };
     let outline_color = color(style.outline_color);
     let look = style.shadow_look;
     let alpha = shadow_alpha(look);

@@ -1088,6 +1088,7 @@ fn every_field_added_since_1_0_2_is_on_the_list() {
                 Holder::Preferences => "Prefs".to_owned(),
                 Holder::Screen => "Screen".to_owned(),
                 Holder::Object => "Object".to_owned(),
+                Holder::Gradient => "Gradient".to_owned(),
                 Holder::Timer => "Timer".to_owned(),
                 Holder::ObjectOf(kind) => kind_named(kind),
                 Holder::MediaPlaylist => "Playlist".to_owned(),
@@ -1121,7 +1122,11 @@ fn all_filled() -> Vec<(&'static str, Value)> {
             "outline": {"paths": [{"path": "M0 0L1 0.5L0 1Z", "fill": "darker"}]},
             "value_links": {"fill": {"value": "fund.raised", "out_of": "fund.goal"}}},
         {"id": id(3), "name": "Phone", "kind": "mirror", "sound": true},
-        {"id": id(4), "name": "Camera", "kind": "ndi", "source": "PC (Camera)", "sound": true},
+        {"id": id(4), "name": "Camera", "kind": "ndi", "source": "PC (Camera)", "sound": true,
+            "fill": {"r": 200, "g": 0, "b": 0, "a": 255}, "gradient": {
+                "kind": "radial", "to": {"r": 0, "g": 0, "b": 200, "a": 255}, "angle": 0.0,
+                "stops": [{"at": 0.5, "color": {"r": 0, "g": 200, "b": 0, "a": 255}}],
+                "path": {"form": "circle", "from": [0.5, 0.0, 0.5, 0.0], "to": [0.0, 0.0, 1.0, 1.0]}}},
         {"id": id(6), "name": "Points", "kind": "text", "text": "Hope\nin him\nПесня", "style": {"align": "left"},
             "paragraphs": [{"list": "bullets", "indent": 40.0, "hang": 40.0}, {"continued": true},
                 {"align": "right", "before": 12.0}]},
@@ -1208,6 +1213,7 @@ fn saved_by_1_0_2(file: &str, list: &str, value: &mut Value, lost: &mut BTreeSet
                     Some(known("SavedPassage").into_iter().chain(["kind"]).collect())
                 }
                 (BIBLE_HISTORY, "") => Some(known("HistoryEntry")),
+                (_, "gradient") => Some(known("Gradient")),
                 (_, "objects") => {
                     let kind = known(&kind_named(fields["kind"].as_str().unwrap()));
                     Some(known("Object").into_iter().chain(kind).collect())
@@ -1276,6 +1282,7 @@ fn what_1_0_2_drops_comes_back_with_the_newer_version() {
                 Holder::Preferences | Holder::Timer | Holder::HistoryEntry => "",
                 Holder::Screen => "screens",
                 Holder::Object | Holder::ObjectOf(_) => "objects",
+                Holder::Gradient => "gradient",
                 Holder::MediaPlaylist => "playlists",
                 Holder::MediaItem => "entries",
                 Holder::Passage => "items",
