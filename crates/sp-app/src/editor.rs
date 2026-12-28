@@ -1407,8 +1407,12 @@ impl EditDraft {
             }
             // Of a line, a shadow, a gradient and a build, what was chosen though the first box had it
             // goes alone, and only to a box that has one.
+            let colour = |object: &Object| object.stroke.map(|line| line.color);
+            if object.stroke.is_some() && (chosen.used(&["box outline"]) || colour(before) != colour(&after)) {
+                object.set_line_to_one_colour();
+            }
             if before.stroke != after.stroke {
-                object.stroke = after.stroke;
+                object.set_stroke(after.stroke);
             } else if chosen.used(&["box outline"])
                 && let (Some(line), Some(now)) = (object.stroke.as_mut(), after.stroke)
             {
@@ -2963,6 +2967,41 @@ pub(crate) mod tests {
         assert_ne!(fill(&d), red);
         d.share_change(&theme, &before, &super::Chosen { controls: vec!["fill".to_owned()], ..Default::default() });
         assert_eq!(fill(&d), red);
+    }
+
+    /// A line's colour chosen for several boxes leaves none of them a line that runs on to another,
+    /// also one that had that colour first. A width leaves each its colours.
+    #[test]
+    fn a_line_colour_chosen_for_several_takes_the_gradients_of_all_their_lines() {
+        use sp_model::{Gradient, GradientKind, LineLook, Rgba, StrokeLook};
+        let theme = Theme::builtin();
+        let (red, blue) = (Rgba::rgb(200, 0, 0), Rgba::rgb(0, 0, 200));
+        let runs = Gradient { kind: GradientKind::Linear, to: Rgba::BLACK, ..Gradient::default() };
+        let look = LineLook { gradient: Some(runs), ..LineLook::default() };
+        let after = |second: Rgba, now: StrokeLook, controls: &[&str]| {
+            let mut d = draft();
+            let mut ids = Vec::new();
+            for color in [red, second] {
+                d.add_shape(sp_model::Shape::Ellipse);
+                ids.push(d.selected.expect("added"));
+                let object = d.selected_object_mut().expect("added");
+                object.stroke = Some(StrokeLook { width: 4.0, color });
+                object.set_line_look(look.clone());
+            }
+            d.select_only(Some(ids[0]));
+            d.toggle_selected(ids[1]);
+            let before = d.selected_object().cloned().expect("picked");
+            d.selected_object_mut().expect("picked").stroke = Some(now);
+            let controls = controls.iter().map(|name| (*name).to_owned()).collect();
+            d.share_change(&theme, &before, &super::Chosen { controls, ..Default::default() });
+            let other = d.slide.objects.iter().find(|object| object.id == ids[1]).expect("there");
+            (other.stroke.map(|line| line.color), other.line_look.is_some())
+        };
+        let line = |color, width| StrokeLook { width, color };
+        assert_eq!(after(red, line(blue, 4.0), &["box outline"]), (Some(blue), false));
+        assert_eq!(after(blue, line(blue, 4.0), &["box outline"]), (Some(blue), false), "its first colour already");
+        assert_eq!(after(blue, line(red, 4.0), &["box outline"]), (Some(red), false), "the first had it already");
+        assert_eq!(after(red, line(red, 9.0), &[]), (Some(red), true), "only wider");
     }
 
     /// Of an outline, a shadow, a gradient and a build, a click on what the first box has already gives

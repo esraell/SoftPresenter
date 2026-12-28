@@ -69,9 +69,13 @@ fn a_solid_shape_drawn_flat_is_named() {
     for flat in [String::new(), camera("prst=\"orthographicFront\"/>")] {
         assert!(said(&flat).is_empty(), "{flat}");
     }
-    for solid in [
+    for turned in [
         camera("prst=\"isometricRightUp\"/>"),
         camera("prst=\"orthographicFront\"><a:rot lat=\"0\" lon=\"0\" rev=\"5400000\"/></a:camera>"),
+    ] {
+        assert_eq!(said(&turned), ["a 3-D shape came in flat"], "{turned}");
+    }
+    for solid in [
         "<a:sp3d extrusionH=\"457200\"/>".to_owned(),
         "<a:effectLst><a:innerShdw blurRad=\"114300\"/></a:effectLst>".to_owned(),
     ] {

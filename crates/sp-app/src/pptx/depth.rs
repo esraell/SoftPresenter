@@ -11,7 +11,7 @@ pub(super) fn contour(chain: &[Node], colours: &Colours) -> Option<(f64, Rgba)> 
 }
 
 /// Whether what holds a scene (`scene3d`) is seen from a side, and so looks otherwise than flat.
-fn seen_from_a_side(holder: Node) -> bool {
+pub(super) fn seen_from_a_side(holder: Node) -> bool {
     let Some(camera) = child(holder, "scene3d").and_then(|scene| child(scene, "camera")) else { return false };
     let front = ["orthographicFront", "perspectiveFront", "legacyObliqueFront", "legacyPerspectiveFront"];
     let turned = |turn: Node| {

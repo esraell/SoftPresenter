@@ -860,6 +860,26 @@ impl Object {
         self.line_look = (look != crate::LineLook::default()).then(|| Box::new(look));
     }
 
+    /// Gives the object this line, or none. One of a new colour is that colour all along.
+    pub fn set_stroke(&mut self, stroke: Option<StrokeLook>) {
+        if stroke.is_some_and(|new| self.stroke.is_none_or(|old| old.color != new.color)) {
+            self.set_line_to_one_colour();
+        }
+        self.stroke = stroke;
+    }
+
+    /// Takes the gradient of its line away, which leaves the line's own colour. Its dashes and ends stay.
+    pub fn set_line_to_one_colour(&mut self) {
+        let plain = |look: &crate::LineLook| crate::LineLook { gradient: None, ..look.clone() };
+        if let Some(look) = self.line_look.as_deref().filter(|look| look.gradient.is_some()).map(plain) {
+            self.set_line_look(look);
+        }
+        let look = self.outline.as_ref().and_then(|outline| outline.look());
+        if let Some(look) = look.filter(|look| look.gradient.is_some()).map(plain) {
+            self.outline = self.outline.take().map(|outline| outline.with_look(look));
+        }
+    }
+
     pub fn is_clock(&self) -> bool {
         matches!(self.link, Some(crate::TextLink::Clock { .. })) && matches!(self.kind, ObjectKind::Text { .. })
     }

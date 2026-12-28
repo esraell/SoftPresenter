@@ -903,12 +903,13 @@ pub fn set(object: &mut Object, place: SlideRect, settings: &[String]) -> Result
                     number(&key, value, 0.0, 100.0)?
                 };
                 let color = object.stroke.map_or(sp_model::Rgba::WHITE, |stroke| stroke.color);
-                object.stroke = (width > 0.0).then_some(sp_model::StrokeLook { width, color });
+                object.set_stroke((width > 0.0).then_some(sp_model::StrokeLook { width, color }));
                 said.push(if width > 0.0 { format!("stroke {width}") } else { "no stroke".to_owned() });
             }
             ("stroke_color" | "stroke_colour", _) => {
                 let width = object.stroke.map_or(BOX_OUTLINE, |stroke| stroke.width);
-                object.stroke = Some(sp_model::StrokeLook { width, color: colour(&key, value)? });
+                object.set_stroke(Some(sp_model::StrokeLook { width, color: colour(&key, value)? }));
+                object.set_line_to_one_colour();
                 said.push(format!("stroke colour {}", value.trim()));
             }
             ("box_shadow", _) => {
@@ -1239,6 +1240,34 @@ mod tests {
         assert_eq!(text, "Good\nmorning");
         assert_eq!(style.size, Some(90.0));
         assert!(set(&mut title, place, &words(&["size=nine"])).is_err());
+    }
+
+    /// A line that runs through several colours has the one set for it, its dashes as they were.
+    #[test]
+    fn a_colour_set_for_a_line_takes_its_gradient_away() {
+        let place = SlideRect { x: 0.0, y: 0.0, w: 100.0, h: 100.0 };
+        let gradient = sp_model::Gradient {
+            kind: sp_model::GradientKind::Linear,
+            to: sp_model::Rgba::BLACK,
+            ..sp_model::Gradient::default()
+        };
+        let look = sp_model::LineLook { dashes: vec![4.0, 3.0], gradient: Some(gradient), ..Default::default() };
+        let left = |settings: &[&str]| {
+            let mut bar = Object::shape(Shape::Rectangle);
+            bar.stroke = Some(sp_model::StrokeLook { width: 4.0, color: sp_model::Rgba::WHITE });
+            bar.set_line_look(look.clone());
+            let step = sp_model::OutlineStep::Move([0.0, 0.0]);
+            let steps = vec![step, sp_model::OutlineStep::Line([1.0, 1.0])];
+            let path = sp_model::OutlinePath { steps, fill: sp_model::PathFill::None, line: true };
+            bar.outline = Some(sp_model::Outline::new(vec![path]).unwrap().with_look(look.clone()));
+            set(&mut bar, place, &words(settings)).expect("settings of a line");
+            let both = [bar.line_look.as_deref(), bar.outline.as_ref().and_then(|outline| outline.look())];
+            both.map(|look| look.map(|look| (look.dashes.len(), look.gradient.is_some())))
+        };
+        assert_eq!(left(&["stroke_color=#00ff00"]), [Some((2, false)); 2]);
+        assert_eq!(left(&["stroke_color=#ffffff"]), [Some((2, false)); 2], "the first colour it had");
+        assert_eq!(left(&["stroke=0", "stroke=6"]), [Some((2, false)); 2], "a new line");
+        assert_eq!(left(&["stroke=6"]), [Some((2, true)); 2], "only wider");
     }
 
     /// What is set for a box is so for each of its lines; what isn't leaves them their own.

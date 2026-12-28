@@ -31,7 +31,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::i18n::{t, tf};
-use crate::picture_reading::{Bounds, stored_size};
+use crate::picture_reading::{Bounds, Way, stored_size};
 use crate::pptx_outline::forms;
 use roxmltree::{Document, Node, NodeId};
 use sp_model::bounded_zip::{ZipLimits, ZipRefusal};
@@ -696,6 +696,12 @@ struct Repeated {
     corner: [f64; 2],
     /// Whether every second one is mirrored, across and down.
     mirrored: [bool; 2],
+}
+
+/// Which way up a picture we change is read: as its camera held it, as one shown unchanged. (A part is
+/// cut in the file's own measures.)
+fn way_of(crop: Option<[f32; 4]>) -> Way {
+    if crop.is_some() { Way::Stored } else { Way::Up }
 }
 
 fn repeated(tile: Node) -> Repeated {
@@ -2044,7 +2050,8 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         let saved = if bytes.is_empty() {
             None
         } else if changed {
-            picture_colours::changed(bytes, changes).and_then(|(file, ending)| (self.save)(&file, ending, crop).ok())
+            picture_colours::changed(bytes, way_of(crop), changes)
+                .and_then(|(file, ending)| (self.save)(&file, ending, crop).ok())
         } else {
             let ending = path.rsplit('.').next().unwrap_or("png").to_ascii_lowercase();
             (self.save)(bytes, &ending, crop).ok()
@@ -2108,8 +2115,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             return None;
         }
         let mut made = || {
-            let way = crate::picture_reading::Way::Stored;
-            let picture = crate::picture_reading::pixels(std::io::Cursor::new(bytes), 0, way, &bounds).ok()?;
+            let picture = crate::picture_reading::pixels(std::io::Cursor::new(bytes), 0, way_of(crop), &bounds).ok()?;
             let [left, top, right, bottom] = crop.unwrap_or([0.0; 4]);
             let part = |from: f32, to: f32, dots: u32| {
                 let first = ((from * dots as f32).round() as u32).min(dots - 1);
@@ -2681,7 +2687,9 @@ impl<'a, 'p> SlideCx<'a, 'p> {
     /// The same, and a form that may look a little different from the real one is marked.
     fn outline_or_guess(&mut self, form: Node, size: (f64, f64)) -> Option<sp_model::Outline> {
         let outline = self.own_outline(form, size)?;
-        if forms::is_a_guess(form, size) || forms::has_depth(form) {
+        // (One seen from a side is marked as that.)
+        let solid = forms::has_depth(form) && !form.parent().is_some_and(depth::seen_from_a_side);
+        if forms::is_a_guess(form, size) || solid {
             self.flag(t("notices.pptx.shape_nearly", "a shape may look a little different"));
         }
         Some(outline)
@@ -2718,6 +2726,8 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             angle = -angle;
         }
         let gradient = look.gradient.take();
+        // (Its corners, however drawn, are none.)
+        look.join = sp_model::LineJoin::default();
         // Plain, it is the same from either end.
         let plain = look == sp_model::LineLook::default();
         if flip_h && !(plain && gradient.is_none()) {
@@ -4563,6 +4573,43 @@ pub(crate) mod tests {
         assert_eq!(kept[0].dimensions(), (1920, 1080));
     }
 
+    /// A photo its camera held on its side: changed or repeated, it stands as it does by itself.
+    #[test]
+    fn a_photo_turned_by_its_camera_stands_upright_when_it_is_changed_or_repeated() {
+        // 40 wide and 20 high in the file, dark on its left; upright 20 by 40, dark at the top.
+        let photo = image::RgbImage::from_fn(40, 20, |x, _| image::Rgb([if x < 20 { 0 } else { 255 }; 3]));
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        photo.write_to(&mut bytes, image::ImageFormat::Jpeg).unwrap();
+        let mut bytes = bytes.into_inner();
+        let note = b"\xff\xe1\0\x22Exif\0\0MM\0\x2a\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0";
+        bytes.splice(2..2, note.iter().copied());
+        let tile = "<a:tile sx=\"100000\" sy=\"100000\" algn=\"tl\"/>";
+        let background = format!(
+            "<p:bg><p:bgPr><a:blipFill><a:blip r:embed=\"rId2\"/>{tile}</a:blipFill><a:effectLst/></p:bgPr></p:bg>"
+        );
+        let grey = format!(
+            "<p:pic><p:nvPicPr><p:cNvPr id=\"3\" name=\"P\"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed=\"rId2\"><a:grayscl/></a:blip><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>{}</p:spPr></p:pic>",
+            xfrm(0, 0, 1000000, 2000000)
+        );
+        let deck = frame(
+            &[(String::new(), slide("", &background, &grey), vec![("rId2", "image", "../media/image1.jpg")])],
+            vec![("ppt/media/image1.jpg".to_owned(), bytes)],
+        );
+        let mut kept = Vec::new();
+        let mut save = |bytes: &[u8], ending: &str, _: Option<[f32; 4]>| {
+            kept.push(image::load_from_memory(bytes).unwrap().into_rgb8());
+            Ok((format!("p{}.{ending}", kept.len()), bytes.len() as u64))
+        };
+        let read = read(&deck, "T.pptx", 300, &mut save, &on).unwrap();
+        assert!(read.check.is_empty(), "{:?}", read.check);
+        let [repeated, changed] = &kept[..] else { panic!("{} pictures", kept.len()) };
+        assert_eq!(changed.dimensions(), (20, 40));
+        assert!(changed.get_pixel(10, 5)[0] < 60 && changed.get_pixel(10, 35)[0] > 200);
+        // (Each of its dots is two units, so one is 40 wide and 80 high.)
+        let across = [5, 35, 45, 75].map(|x| repeated.get_pixel(x, 10)[0]);
+        assert!(across.iter().all(|dot| *dot < 60) && repeated.get_pixel(5, 70)[0] > 200, "{across:?}");
+    }
+
     #[test]
     fn a_picture_repeated_over_the_slide_is_drawn_repeated() {
         // Four dots, black and white by turns, at 96 to the inch on a slide of 10 inches, 1920 units.
@@ -6134,6 +6181,9 @@ pub(crate) mod tests {
         assert_eq!((plain.fill, plain.stroke, plain.outline.is_none()), (Some(red), None, true));
         let back = line("flipH=\"1\" flipV=\"1\"", "straightConnector1", "");
         assert_eq!((back.frame, back.rotation, back.fill), (plain.frame, plain.rotation, plain.fill));
+        // How its corners are drawn, as the lines of many themes say, changes nothing: it has none.
+        let sharp = line("", "straightConnector1", "<a:miter lim=\"800000\"/>");
+        assert_eq!((sharp.frame, sharp.fill, sharp.outline.is_none()), (plain.frame, plain.fill, true));
         // With an arrowhead it points where it ends: down to the right, or the other way.
         let arrow = "<a:tailEnd type=\"triangle\"/>";
         let turned = |flips: &str| {

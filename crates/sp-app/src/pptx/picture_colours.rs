@@ -106,9 +106,8 @@ pub(super) fn change_all(picture: &mut RgbaImage, changes: &Changes) {
 
 /// A picture with its colours changed, as a file and its ending. `None` when it can't be read or
 /// is too large.
-pub(super) fn changed(bytes: &[u8], changes: &Changes) -> Option<(Vec<u8>, &'static str)> {
+pub(super) fn changed(bytes: &[u8], way: Way, changes: &Changes) -> Option<(Vec<u8>, &'static str)> {
     let bounds = Bounds { pixels: crate::deck::MOST_PIXELS, ..Bounds::default() };
-    let way = crate::picture_reading::Way::Stored;
     let picture = crate::picture_reading::pixels(std::io::Cursor::new(bytes), 0, way, &bounds).ok()?;
     let mut picture = picture.into_rgba8();
     change_all(&mut picture, changes);

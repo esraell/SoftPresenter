@@ -2238,29 +2238,26 @@ pub(crate) fn follow_shape_name(object: &mut sp_model::Object, was: sp_model::Sh
 /// switch that draws a white line [`BOX_OUTLINE`] points wide, or takes it away, with the dots
 /// joined to it, which open [`outline_panel`]. A shape has the same on its own tab, on a row
 /// that names it ([`outline_switch_named_by_its_row`]).
-fn outline_switch(ui: &mut egui::Ui, panel: &mut Option<Panel>, stroke: &mut Option<sp_model::StrokeLook>) {
-    let outlined = stroke.is_some();
+fn outline_switch(ui: &mut egui::Ui, panel: &mut Option<Panel>, object: &mut sp_model::Object) {
+    let outlined = object.stroke.is_some();
     let outline = (t("inspector.row.outline", "Outline"), outlined);
     let hint = t("inspector.outline.more", "Outline: width and colour");
     if switch_with_more(ui, panel, Panel::BoxOutline, outline, hint) {
-        switch_outline(stroke);
+        switch_outline(object);
     }
 }
 
 /// Draws the line [`outline_switch`] switches on, or takes away the one there is.
-fn switch_outline(stroke: &mut Option<sp_model::StrokeLook>) {
-    *stroke = stroke.is_none().then_some(sp_model::StrokeLook { width: BOX_OUTLINE, color: Rgba::WHITE });
+fn switch_outline(object: &mut sp_model::Object) {
+    let line = sp_model::StrokeLook { width: BOX_OUTLINE, color: Rgba::WHITE };
+    object.set_stroke(object.stroke.is_none().then_some(line));
 }
 
 /// [`outline_switch`] on a row captioned Outline (a shape's own tab): the same line, the same
 /// dots and the same panel, but the row's caption names it, so the switch says On or Off, as a
 /// clock's Seconds does, and Outline is said once. The dots stay where they are whichever it says.
-fn outline_switch_named_by_its_row(
-    ui: &mut egui::Ui,
-    panel: &mut Option<Panel>,
-    stroke: &mut Option<sp_model::StrokeLook>,
-) {
-    let outlined = stroke.is_some();
+fn outline_switch_named_by_its_row(ui: &mut egui::Ui, panel: &mut Option<Panel>, object: &mut sp_model::Object) {
+    let outlined = object.stroke.is_some();
     let (yes, no) = (t("settings.on", "On"), t("settings.off", "Off"));
     let most = switch_with_words_width(ui, yes).max(switch_with_words_width(ui, no));
     let words = (t("inspector.row.outline", "Outline"), if outlined { yes } else { no });
@@ -2269,37 +2266,38 @@ fn outline_switch_named_by_its_row(
     ui.add_space((most - switch.rect.width()).max(0.0));
     more_key(ui, panel, Panel::BoxOutline, t("inspector.outline.more", "Outline: width and colour"), false);
     if switch.clicked() {
-        switch_outline(stroke);
+        switch_outline(object);
     }
 }
 
 /// The panel [`outline_switch`] opens, over the rows under `against` (the row the switch is on):
 /// Width, from 0 (no line) to 100 in steps of 0.2, and Colour, the eight swatches and any colour.
 /// A colour chosen while there is no line draws one, as wide as the switch makes it.
-fn outline_panel(
-    ui: &mut egui::Ui,
-    panel: &mut Option<Panel>,
-    against: Rect,
-    stroke: &mut Option<sp_model::StrokeLook>,
-) {
+fn outline_panel(ui: &mut egui::Ui, panel: &mut Option<Panel>, against: Rect, object: &mut sp_model::Object) {
     let title = t("inspector.row.outline", "Outline");
     panel_over(ui, panel, (Panel::BoxOutline, false), against, title, |ui| {
         let captions = [t("inspector.stroke.width", "Width"), t("inspector.row.colour", "Colour")];
         let column = caption_column(ui, &captions);
         let room = panel_room(column);
-        let mut line = stroke.unwrap_or(sp_model::StrokeLook { width: 0.0, color: Rgba::WHITE });
+        let mut line = object.stroke.unwrap_or(sp_model::StrokeLook { width: 0.0, color: Rgba::WHITE });
         let before = line;
         row(ui, column, captions[0], |ui| {
             number(ui, &mut line.width, (NUMBER, ""), |d| d.speed(0.2).range(0.0..=100.0).max_decimals(1))
                 .hint(t("inspector.shape.stroke.hint", "Draw a line round the box or shape"));
         });
         let colours = Swatches { salt: "box outline", room, count: 8, clear_hint: None, mixed: None };
-        swatches_row(ui, column, captions[1], &colours, |ui, look| swatches(ui, look, &mut line.color));
+        let mut picked = false;
+        swatches_row(ui, column, captions[1], &colours, |ui, look| {
+            picked = swatches_picked(ui, look, &mut line.color);
+        });
         if line != before {
             if before.width == 0.0 && line.width == 0.0 {
                 line.width = BOX_OUTLINE;
             }
-            *stroke = (line.width > 0.0).then_some(line);
+            object.set_stroke((line.width > 0.0).then_some(line));
+        }
+        if picked {
+            object.set_line_to_one_colour();
         }
     });
 }
@@ -2478,8 +2476,8 @@ fn kind_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme, media: &[Me
         fill_rows(ui, column, object, FillRows { behind: false, gradient: true }, panel);
         // Outline: the Box tab's own control and panel, which a shape has here on a row that
         // names it.
-        let outline = row(ui, column, captions[2], |ui| outline_switch_named_by_its_row(ui, panel, &mut object.stroke));
-        outline_panel(ui, panel, outline, &mut object.stroke);
+        let outline = row(ui, column, captions[2], |ui| outline_switch_named_by_its_row(ui, panel, object));
+        outline_panel(ui, panel, outline, object);
         return;
     }
     let mut video = false;
@@ -2742,7 +2740,7 @@ fn box_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
     let shadowed = object.shadow.is_some();
     let effects = row(ui, column, effects, |ui| {
         if !any_shape {
-            outline_switch(ui, panel, &mut object.stroke);
+            outline_switch(ui, panel, object);
         }
         let shadow = (t("inspector.shadow", "Shadow"), shadowed);
         let hint = t("inspector.shadow.more", "Shadow: angle, offset, blur, opacity and colour");
@@ -2750,7 +2748,7 @@ fn box_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
             object.shadow = (!shadowed).then_some(BOX_SHADOW);
         }
     });
-    outline_panel(ui, panel, effects, &mut object.stroke);
+    outline_panel(ui, panel, effects, object);
     let title = t("inspector.shadow", "Shadow");
     panel_over(ui, panel, (Panel::BoxShadow, false), effects, title, |ui| {
         // Without a shadow its rows are there, greyed: a box keeps no look for one it hasn't got.
@@ -6813,6 +6811,34 @@ mod tests {
                 let [r, g, b] = ROW_SWATCHES[3];
                 let drawn = sp_model::StrokeLook { width: 4.0, color: Rgba { r, g, b, a: 255 } };
                 assert_eq!(stroke(&state), Some(drawn), "{what}");
+            }
+        });
+    }
+
+    /// Any colour clicked is the whole line's, also the first of those it ran through.
+    #[test]
+    fn a_line_colour_clicked_takes_the_lines_gradient_away() {
+        let theme = Theme::builtin();
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            for swatch in [3, 4] {
+                let mut state = editing_shape(InspectorTab::Own, false);
+                let [r, g, b] = ROW_SWATCHES[3];
+                let object = state.editing.as_mut().and_then(|draft| draft.selected_object_mut()).expect("a shape");
+                object.stroke = Some(sp_model::StrokeLook { width: 4.0, color: Rgba { r, g, b, a: 255 } });
+                let to = Rgba { r: 1, g: 2, b: 3, a: 255 };
+                let gradient = sp_model::Gradient { kind: sp_model::GradientKind::Linear, to, ..Default::default() };
+                object.set_line_look(sp_model::LineLook { gradient: Some(gradient), ..Default::default() });
+                let (ctx, mut time) = (crate::studio::tests::styled(), 0.0);
+                let runs = |state: &HomeState| {
+                    let object = state.editing.as_ref().and_then(|draft| draft.selected_object()).expect("a shape");
+                    object.line_look.is_some()
+                };
+                let dots = row_keys(&mut state, &theme, "OUTLINE")[1];
+                click_point(&ctx, &mut time, &mut state, &theme, dots.center());
+                assert!(runs(&state), "opened, it is as it was");
+                let colours = row_keys(&mut state, &theme, "COLOUR");
+                click_point(&ctx, &mut time, &mut state, &theme, colours[swatch].center());
+                assert!(!runs(&state), "swatch {swatch}");
             }
         });
     }
