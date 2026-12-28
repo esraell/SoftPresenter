@@ -269,6 +269,8 @@ enum Way {
     /// The boxes under a point of a tree, and a point's own box with those.
     Under,
     Root,
+    /// Layers over each other, each as wide as the triangle around them is there.
+    Layers,
     Nothing,
 }
 
@@ -322,6 +324,8 @@ struct Shape<'a> {
     made: (f64, f64),
     moved: (f64, f64),
     words: Option<Object>,
+    /// How slanted a layer's sides are, against its shorter side.
+    slant: Option<f64>,
     /// Through where a line of a tree goes.
     line: Vec<(f64, f64)>,
 }
@@ -356,6 +360,7 @@ fn way_of(name: &str) -> Option<Way> {
         "conn" => Way::Joint,
         "hierChild" => Way::Under,
         "hierRoot" => Way::Root,
+        "pyra" => Way::Layers,
         "sp" => Way::Nothing,
         _ => return None,
     })
@@ -542,6 +547,7 @@ impl<'a> Layout<'a> {
             made: (custom("custScaleX", 1.0), custom("custScaleY", 1.0)),
             moved: (custom("custLinFactNeighborX", 0.0), custom("custLinFactNeighborY", 0.0)),
             words: None,
+            slant: None,
             line: vec![],
         });
         for inner in self.points.inside.get(&point).cloned().unwrap_or_default() {
@@ -756,6 +762,9 @@ impl<'a> Layout<'a> {
         self.follow(shape, false);
         let (w, h) = self.shapes[shape].size();
         let kids = self.shapes[shape].kids.clone();
+        if self.shapes[shape].way == Way::Layers && !self.in_layers(shape, &kids) {
+            return false;
+        }
         let in_a_row = self.shapes[shape].way == Way::Row;
         let mut sized: HashSet<(usize, &str)> = HashSet::new();
         for kid in &kids {
@@ -802,7 +811,7 @@ impl<'a> Layout<'a> {
             }
             Way::Root => self.box_and_under(shape),
             // (What is in a joint has its place with it.)
-            Way::Joint => true,
+            Way::Joint | Way::Layers => true,
             Way::Words | Way::Nothing => kids.is_empty(),
         };
         let tree = |shape: &Shape| matches!(shape.way, Way::Under | Way::Root);
@@ -844,6 +853,38 @@ impl<'a> Layout<'a> {
         self.shapes[shape].loose = (false, false);
         self.resize(shape, w, h);
         self.place(shape, depth + 1)
+    }
+
+    /// Gives the layers of a pyramid their sizes and places. (Those with more beside them are left to the
+    /// boxes.)
+    fn in_layers(&mut self, shape: usize, kids: &[usize]) -> bool {
+        let param = |name: &str| self.shapes[shape].params.get(name).copied().unwrap_or("");
+        let (layer, beside) = (param("pyraLvlNode"), param("pyraAcctTxNode"));
+        // (The first is always at the top: where the layout says otherwise we can't tell.)
+        let standing = match (param("linDir"), param("txDir")) {
+            ("fromB", "fromT") => true,
+            ("fromT", "fromT" | "") => false,
+            _ => return false,
+        };
+        let (w, h) = self.shapes[shape].size();
+        let (count, high) = (kids.len() as f64, h / kids.len().max(1) as f64);
+        let inset = w / 2.0 / count;
+        for (nth, kid) in kids.iter().enumerate() {
+            let from_tip = if standing { nth + 1 } else { kids.len() - nth };
+            let wide = w * from_tip as f64 / count;
+            let inner = self.shapes[*kid].kids.clone();
+            let named = |name: &str| inner.iter().copied().find(|at| self.shapes[*at].name == name);
+            let (Some(own), None) = (named(layer), named(beside)) else { return false };
+            // (What the layout says of the layer itself only stands for these.)
+            self.shapes[*kid].rules.retain(|rule| rule.named != layer);
+            self.resize(*kid, wide, high);
+            self.resize(own, wide, high);
+            self.shapes[own].slant = Some(inset / wide.min(high));
+            self.shapes[own].known.extend([("ctrX", wide / 2.0), ("ctrY", high / 2.0)]);
+            let its = &mut self.shapes[*kid];
+            (its.x, its.y) = ((w - wide) / 2.0, nth as f64 * high);
+        }
+        true
     }
 
     fn each_in_its_place(&mut self, kids: &[usize]) {
@@ -1654,6 +1695,9 @@ impl SlideCx<'_, '_> {
                     adjusted.into_iter().flat_map(|list| children(list, "adj")).take(16).collect();
                 if shape.way == Way::Joint {
                     out += "<gd name=\"adj1\" fmla=\"val 60000\"/><gd name=\"adj2\" fmla=\"val 50000\"/>";
+                }
+                if let Some(slant) = shape.slant {
+                    out += &format!("<gd name=\"adj\" fmla=\"val {}\"/>", (slant * 100_000.0).round());
                 }
                 for adjust in &adjusted {
                     let (Some(nth), Some(value)) = (num(*adjust, "idx"), num(*adjust, "val")) else { continue };

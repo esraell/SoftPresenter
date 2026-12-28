@@ -549,6 +549,59 @@ fn a_layout_known_to_come_out_right_leaves_no_mark() {
     assert_eq!(with("ppt/diagrams/data1.xml", all, back), [IN_BOXES]);
 }
 
+/// A pyramid: layers as high as each other, each as wide as the triangle is at its foot, with the first
+/// at the top. With points beside a layer it is left to the boxes.
+#[test]
+fn a_pyramid_has_its_layers_over_each_other() {
+    let shape = |id: &str, name: &str, of: &str| {
+        format!(
+            "<dgm:pt modelId=\"{id}\" type=\"pres\"><dgm:prSet presAssocID=\"{of}\" presName=\"{name}\" presStyleLbl=\"node1\"/><dgm:spPr/></dgm:pt>"
+        )
+    };
+    let inside = |of: &str, id: &str, nth: usize| {
+        format!("<dgm:cxn type=\"presParOf\" srcId=\"{of}\" destId=\"{id}\" srcOrd=\"{nth}\"/>")
+    };
+    let words = ["One", "Two", "Three"];
+    let (mut points, mut links) = (shape("all", "all", "0"), String::new());
+    for nth in 0..3 {
+        let [row, layer, its] = ["r", "l", "w"].map(|kind| format!("{kind}{nth}"));
+        let of = format!("m{nth}");
+        points += &(shape(&row, "row", &of) + &shape(&layer, "level", &of) + &shape(&its, "words", &of));
+        links += &(inside("all", &row, nth) + &inside(&row, &layer, 0) + &inside(&row, &its, 1));
+        links += &format!("<dgm:cxn type=\"presOf\" srcId=\"{of}\" destId=\"{its}\"/>");
+    }
+    let layout = |to: &str, beside: &str| {
+        let own = ["ctrX", "ctrY", "w", "h"];
+        let first =
+            own.map(|what| format!("<dgm:constr type=\"{what}\" for=\"ch\" forName=\"level\" val=\"1\"/>")).concat();
+        let as_that = own.map(|what| {
+            format!("<dgm:constr type=\"{what}\" for=\"ch\" forName=\"words\" refType=\"{what}\" refFor=\"ch\" refForName=\"level\"/>")
+        });
+        format!(
+            "<dgm:layoutNode name=\"all\"><dgm:alg type=\"pyra\"><dgm:param type=\"linDir\" val=\"{to}\"/><dgm:param type=\"txDir\" val=\"fromT\"/>\
+             <dgm:param type=\"pyraLvlNode\" val=\"level\"/><dgm:param type=\"pyraAcctTxNode\" val=\"{beside}\"/></dgm:alg>\
+             <dgm:layoutNode name=\"row\"><dgm:alg type=\"composite\"/><dgm:constrLst>{first}{}</dgm:constrLst>\
+             <dgm:layoutNode name=\"level\"><dgm:alg type=\"sp\"/><dgm:shape type=\"trapezoid\"/></dgm:layoutNode>\
+             <dgm:layoutNode name=\"words\">{ITS_WORDS}</dgm:layoutNode></dgm:layoutNode></dgm:layoutNode>",
+            as_that.concat()
+        )
+    };
+    let data = || data_of(&words.map(|words| (words, &[][..])), &points, &links);
+    let unit = 1920.0 / 9_144_000.0;
+    let (x, y, w, h) = (1e6 * unit, 5e5 * unit, 4e6 * unit, 2e6 * unit);
+    for (to, parts) in [("fromB", [1.0, 2.0, 3.0]), ("fromT", [3.0, 2.0, 1.0])] {
+        let (boxes, marked) = boxes_of(&with_layout(data(), &layout(to, "beside")));
+        assert_eq!(marked, ["a diagram may look a little different"]);
+        for (nth, (its, at)) in boxes.iter().enumerate() {
+            let near = |a: f32, b: f32| (a - b).abs() < 0.5;
+            assert_eq!(its, words[nth]);
+            assert!(near(at.w, w * parts[nth] / 3.0) && near(at.h, h / 3.0), "{to} {boxes:?}");
+            assert!(near(at.x + at.w / 2.0, x + w / 2.0) && near(at.y, y + h / 3.0 * nth as f32), "{to} {boxes:?}");
+        }
+    }
+    assert_eq!(boxes_of(&with_layout(data(), &layout("fromB", "words"))).1, [IN_BOXES]);
+}
+
 /// Rows in rows, as deep as a layout may go and each too long for the one around it, are laid out again
 /// at each depth. All that work is counted, for the diagram and for the whole file.
 #[test]
