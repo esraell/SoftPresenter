@@ -413,6 +413,10 @@ pub struct Info {
     /// order. FFmpeg takes such a film round by itself with the first pass's times again, and drops
     /// every picture after the first pass, for ever.
     keeps_no_times: bool,
+    /// The file is a transport stream (.ts, .m2ts, .mts). Taken round by FFmpeg itself, every pass after the
+    /// first began at the second key picture: the screens stood on the last picture as long as what was
+    /// left out lasts, 2 s in one film (FFmpeg 7.1 to 9.0.2, on any computer).
+    later_passes_lack_a_start: bool,
     /// The file doesn't say how long its pictures last by themselves (an .flv never does), and it has
     /// sound: [`Info::pictures`] is then the whole file's length, which may be a few pictures longer, or a
     /// whole song. Only for a file too large to read for it ([`READ_FOR_LENGTHS`]).
@@ -466,7 +470,8 @@ impl Info {
 
     /// Whether FFmpeg may take a looping video round by itself (`-stream_loop`) on a run from
     /// `from` seconds: only from its very start, only while its sound doesn't outlast its
-    /// pictures, only if its file [keeps their times](Self::keeps_no_times), and, with sound, only if
+    /// pictures, only if its file [keeps their times](Self::keeps_no_times) and
+    /// [begins whole again](Self::later_passes_lack_a_start), and, with sound, only if
     /// it says how long its pictures last: FFmpeg takes them round at their own end, and the sound went
     /// round at the whole file's (67 ms apart in an .flv of 10 s, and 67 ms more every time round). From
     /// anywhere later, FFmpeg's later passes keep the first pass's times, and
@@ -476,7 +481,8 @@ impl Info {
     /// the start.
     fn loops_itself_from(&self, from: f64) -> bool {
         let unsaid = self.pictures_length_unsaid && self.pictures.is_none_or(|length| length >= SHORTEST_PASS);
-        from <= 0.0 && !self.sound_outlasts_pictures() && !self.keeps_no_times && !unsaid
+        let kept = !self.keeps_no_times && !self.later_passes_lack_a_start;
+        from <= 0.0 && !self.sound_outlasts_pictures() && kept && !unsaid
     }
 
     /// Whether a looping video that FFmpeg takes round by itself has its sound taken round
@@ -1094,12 +1100,18 @@ fn rate(text: &str) -> Option<f64> {
 }
 
 /// A stream's own length, as ffprobe says it: its `duration` (MP4, MOV), or the `DURATION` tag
-/// Matroska and WebM files give each stream instead ("00:00:03.000000000").
+/// Matroska and WebM files give each stream instead ("00:00:03.000000000"). FFmpeg writes there when the
+/// stream ends, so what it begins later than the file isn't of its length: taken for it, the sound of a
+/// looping .mkv whose pictures begin 21 ms in came 21 ms later every time round. (mkvmerge, which says
+/// that it wrote the tags, writes the length.)
 fn stream_length(stream: &serde_json::Value) -> Option<f64> {
     let tagged = || {
         let mut parts = stream["tags"]["DURATION"].as_str()?.split(':').map(|part| part.trim().parse::<f64>().ok());
         let (hours, minutes, seconds) = (parts.next()??, parts.next()??, parts.next()??);
-        parts.next().is_none().then_some(hours * 3600.0 + minutes * 60.0 + seconds)
+        let said = parts.next().is_none().then_some(hours * 3600.0 + minutes * 60.0 + seconds)?;
+        let begins = stream["start_time"].as_str().and_then(|text| text.parse::<f64>().ok()).unwrap_or(0.0);
+        let is_the_end = stream["tags"]["_STATISTICS_WRITING_APP"].is_null();
+        Some(if is_the_end { said - begins } else { said })
     };
     stream["duration"]
         .as_str()
@@ -1177,6 +1189,7 @@ fn info_from(json: &serde_json::Value) -> Option<Info> {
         unnamed_hd,
         names_no_keys: json["format"]["format_name"].as_str().is_some_and(names_no_keys),
         keeps_no_times: json["format"]["format_name"] == "avi" && matches!(codec, Codec::H264 | Codec::Hevc),
+        later_passes_lack_a_start: json["format"]["format_name"] == "mpegts",
         pictures_length_unsaid: sound && stream_length(video).is_none(),
     })
 }
@@ -6472,6 +6485,7 @@ pub(crate) mod tests {
                 unnamed_hd: true,
                 names_no_keys: false,
                 keeps_no_times: false,
+                later_passes_lack_a_start: false,
                 pictures_length_unsaid: true,
             }
         );
@@ -6624,6 +6638,13 @@ pub(crate) mod tests {
             Some(serde_json::json!({"codec_type": "audio", "tags": {"DURATION": "00:01:05.500000000"}})),
         );
         assert_eq!((mkv.pictures, mkv.sound_length), (Some(3.0), Some(65.5)));
+        // The tag is where the stream ends, as FFmpeg writes it, and its length as mkvmerge does.
+        let late = |app: serde_json::Value| {
+            let tags = serde_json::json!({"DURATION": "00:00:12.021000000", "_STATISTICS_WRITING_APP": app});
+            let pictures = video(picture(serde_json::json!({"start_time": "0.021000", "tags": tags})), None).pictures;
+            (pictures.unwrap() * 1000.0).round()
+        };
+        assert_eq!((late(serde_json::Value::Null), late("mkvmerge v90".into())), (12_000.0, 12_021.0));
         let untimed = video(picture(serde_json::json!({"tags": {"DURATION": "soon"}})), None);
         assert_eq!((untimed.pictures, untimed.sound_length, untimed.sound), (Some(5.0), None, false));
         // A file that doesn't say how long its pictures last (.flv) is taken round by FFmpeg only without
@@ -6757,6 +6778,30 @@ pub(crate) mod tests {
                 assert!(numbers.first().is_some_and(|number| near(*number)), "{name} from {from} s: {numbers:?}");
                 assert!(numbers.len().abs_diff(200 - asked) <= 2, "{name} from {from} s: {} pictures", numbers.len());
             }
+        }
+    }
+
+    /// Where FFmpeg takes such a film round by itself, every pass has all its pictures.
+    #[test]
+    fn a_film_whose_later_passes_would_lack_their_start_is_started_again() {
+        let Some(ffmpeg) = tool("ffmpeg").filter(|_| tool("ffprobe").is_some()) else {
+            crate::skipped("FFmpeg isn't on this computer: looping .ts and .vob films weren't checked");
+            return;
+        };
+        for name in ["keys-far-apart.ts", "keys-far-apart.vob"] {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata").join(name);
+            let info = probe(&path).unwrap();
+            let round = info.loops_itself_from(0.0);
+            assert_eq!(round, name.ends_with(".vob"), "{name}");
+            let place = (0.0, read_from(&path, &info, 0.0));
+            let out = picture_input(&ffmpeg, &path, (place, round), &info, None, Light::Whole)
+                .args(["-frames:v", "400", "-an", "-vf", "scale=1:1", "-pix_fmt", "gray", "-f", "rawvideo", "pipe:1"])
+                .output()
+                .expect("FFmpeg runs");
+            let number = |light: &u8| (f32::from(*light) * 219.0 / 255.0 / 4.0).round() as i32;
+            let numbers: Vec<i32> = out.stdout.iter().map(number).collect();
+            assert_eq!(numbers.len(), if round { 400 } else { 200 }, "{name}");
+            assert!(!round || numbers[200..205].iter().zip(0..).all(|(came, at)| *came == at), "{name}: {numbers:?}");
         }
     }
 
@@ -7643,6 +7688,7 @@ pub(crate) mod tests {
             unnamed_hd: false,
             names_no_keys: false,
             keeps_no_times: false,
+            later_passes_lack_a_start: false,
             pictures_length_unsaid: false,
         };
         let hd = DecoderKind::of("d3d11va", &info(1920, 1080, "h264"));
