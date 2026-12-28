@@ -12,6 +12,7 @@ mod gpu;
 mod gradients;
 mod lost;
 mod media_pass;
+mod old_pictures;
 mod picture;
 mod pictures;
 mod readers;
@@ -33,6 +34,7 @@ pub use gpu::{
 };
 pub use lost::{device_lost, drawing, lost_from_now_on, panic_is_the_loss, set_device_lost, unless_lost};
 pub use media_pass::{LoneMedia, MediaPass};
+pub use old_pictures::draw_old_picture;
 pub use picture::{Picture, PixelOrder};
 pub use pictures::{MIRROR_SOURCE, forget_mirror, keep_mirror, mirror_quiet, set_mirror_receiving, show_mirror};
 pub use pictures::{

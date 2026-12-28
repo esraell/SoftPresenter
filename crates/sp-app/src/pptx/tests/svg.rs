@@ -127,8 +127,8 @@ fn an_icon_has_an_end_to_its_lines_and_a_deck_to_the_icons_it_keeps() {
     );
     assert!(drawn(two.into_bytes()).is_none(), "its forms together");
 
-    let mut kept = crate::pptx::svg::Icons::default();
-    let large = || Some(Rc::new(vec![0; 40 * 1024 * 1024]));
+    let mut kept = crate::pptx::drawn::Pictures::default();
+    let large = || Some((Rc::new(vec![0; 40 * 1024 * 1024]), "png"));
     kept.keep("not drawn", None);
     kept.keep("a", large());
     assert!(kept.of("a").flatten().is_some());
