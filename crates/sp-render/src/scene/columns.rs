@@ -28,6 +28,12 @@ pub(crate) fn width_of(style: &BoxStyle, whole: f32) -> f32 {
     style.columns.map_or(whole, |columns| columns.width(whole))
 }
 
+/// How high words may come out in a box this high. (A line may pass a column's foot by a hair, so that
+/// one that just fits doesn't begin the next, and the words are not too high for the box by it either.)
+pub(crate) fn height_of(style: &BoxStyle, high: f32) -> f32 {
+    if style.columns.is_some() { high + 0.5 } else { high }
+}
+
 /// Shares the lines of words laid out as wide as one column out over the box's, each as high as `rect`;
 /// what the last has no room for runs on below it. `gap` is how much lower than the layout says a line
 /// lies for each line break above it. A box without columns has its words back as they are.
@@ -40,7 +46,7 @@ pub(super) fn share_out(mut block: Block, text: &str, gap: f32, style: &BoxStyle
         let (start, metrics) = (line.text_range().start, line.metrics());
         let down = gap * super::paragraph_of(text, start) as f32;
         let (top, bottom) = (metrics.block_min_coord + down, metrics.block_max_coord + down);
-        if bottom - up > rect.h + 0.5 && start > from && columns.len() < usize::from(look.count()) {
+        if bottom - up > height_of(style, rect.h) && start > from && columns.len() < usize::from(look.count()) {
             (across, up, from) = (step * columns.len() as f32, top, start);
             columns.push(Column { from, across, up });
         }
@@ -86,6 +92,19 @@ mod tests {
             (placed.text[range.clone()].trim().to_owned(), placed.across(range.start), top - f64::from(PLACE.y))
         });
         lines.collect()
+    }
+
+    #[test]
+    fn words_that_fill_a_column_to_its_foot_fit() {
+        // (Three lines of 100, a hair higher than the box.)
+        let place = SlideRect { h: 299.7, ..PLACE };
+        let look = BoxStyle { scaling: Scaling::TextDown, ..look() };
+        let placed = |text| place_text(&mut Fonts::bundled_only(), (text, &[], &[]), &look, place, 0.0);
+        let (full, one_more) = (placed("a\nb\nc\nd"), placed("a\nb\nc\nd\ne\nf\ng\nh\ni\nj"));
+        assert!(!full.overflow);
+        let top = |placed: &Placed, line: usize| lines(placed)[line].2;
+        assert!((top(&full, 2) - 200.0).abs() < 1.0, "as large as the file says: {}", top(&full, 2));
+        assert!(top(&one_more, 2) < 199.0, "smaller where there are too many");
     }
 
     #[test]

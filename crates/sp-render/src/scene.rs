@@ -2979,7 +2979,8 @@ pub fn scrolls_in_layout(slide: &Slide, theme: &Theme) -> bool {
 /// overflows.
 fn fit(fonts: &mut Fonts, (text, spans, own): Wording, style: &BoxStyle, rect: SlideRect) -> (Block, bool, f32) {
     let width = columns::width_of(style, rect.w);
-    let too_big = |block: &Block| block.height > rect.h || block.width > width + 0.5;
+    let high = columns::height_of(style, rect.h);
+    let too_big = |block: &Block| block.height > high || block.width > width + 0.5;
     let lines = Lines::new(fonts, (text, spans, own), style);
     let lay_out = |fonts: &mut Fonts, size: f32| {
         let block = lines.lay_out(fonts, (text, spans), style, size, Some(width));
