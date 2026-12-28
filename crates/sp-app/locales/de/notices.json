@@ -243,6 +243,7 @@
   "notices.pptx.kind.table": "eine Tabelle",
   "notices.pptx.kind.chart": "ein Diagramm",
   "notices.pptx.chart_title": "Diagrammtitel",
+  "notices.pptx.chart_series": "Reihe {number}",
   "notices.pptx.kind.diagram": "ein Schaubild",
   "notices.pptx.kind.embedded": "ein eingebettetes Objekt",
   "notices.pptx.kind.something": "etwas",

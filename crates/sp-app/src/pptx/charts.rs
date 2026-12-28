@@ -94,6 +94,8 @@ struct Cache<'n> {
     /// Names over the names: a year over its months.
     outer: Vec<Vec<(usize, &'n str, Option<&'n str>)>>,
     are_numbers: bool,
+    /// Whether there is a list at all, even one with nothing in it.
+    kept: bool,
 }
 
 fn listed<'n>(list: Node<'n, '_>) -> Vec<(usize, &'n str, Option<&'n str>)> {
@@ -113,6 +115,7 @@ fn cache<'n>(holder: Option<Node<'n, '_>>) -> Cache<'n> {
         _ => None,
     });
     let Some(list) = list else { return found };
+    found.kept = true;
     found.are_numbers = matches!(list.tag_name().name(), "numCache" | "numLit");
     if let Some(code) = child(list, "formatCode").and_then(|code| code.text()) {
         found.code = code;
@@ -146,6 +149,26 @@ impl Cache<'_> {
     }
 }
 
+/// The series of a group in the order they are drawn in, which is that of its legend too.
+fn in_order<'n, 'p>(group: Node<'n, 'p>) -> Vec<Node<'n, 'p>> {
+    let mut all: Vec<Node> = children(group, "ser").take(MOST_SERIES + 1).collect();
+    let last = all.len();
+    all.sort_by_key(|ser| number(*ser, "order").filter(|v| *v >= 0.0).map_or(last, |v| v as usize));
+    all
+}
+
+/// The names under the numbers of some groups: the longest list any series has, and of those as long
+/// the first.
+fn categories<'n, 'p: 'n>(groups: impl Iterator<Item = Node<'n, 'p>>) -> Cache<'n> {
+    let mut most = Cache::default();
+    for names in groups.flat_map(in_order).map(|ser| cache(child(ser, "cat"))) {
+        if names.count > most.count {
+            most = names;
+        }
+    }
+    most
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Kind {
     Bars,
@@ -174,8 +197,9 @@ struct Series<'n, 'p> {
     values: Vec<Option<f64>>,
     code: &'n str,
     codes: HashMap<usize, &'n str>,
-    /// Across, for a chart of points.
+    /// Across, for a chart of points, and how the file writes those.
     across: Vec<Option<f64>>,
+    code_across: &'n str,
     /// What one number says of itself, and its label's.
     points: HashMap<usize, Node<'n, 'p>>,
     labels: HashMap<usize, Node<'n, 'p>>,
@@ -337,7 +361,7 @@ fn own_words(rich: Node, letters: &mut Letters, times: i64) {
 
 /// A field in a label, which stands for the number, the name or a cell.
 fn stands_for(node: Node) -> bool {
-    const KINDS: [&str; 5] = ["VALUE", "CATEGORYNAME", "SERIESNAME", "PERCENTAGE", "CELLRANGE"];
+    const KINDS: [&str; 7] = ["VALUE", "YVALUE", "XVALUE", "CATEGORYNAME", "SERIESNAME", "PERCENTAGE", "CELLRANGE"];
     is(node, "fld") && node.attribute("type").is_some_and(|kind| KINDS.contains(&kind))
 }
 
@@ -345,6 +369,14 @@ const SHOWS: [&str; 4] = ["showVal", "showCatName", "showSerName", "showPercent"
 
 fn shows_something(label: Node) -> bool {
     on(label, "delete") != Some(true) && SHOWS.iter().any(|name| on(label, name) == Some(true))
+}
+
+/// Which names somebody took out of a legend, by their place in it.
+fn left_out(legend: Node) -> HashSet<usize> {
+    children(legend, "legendEntry")
+        .filter(|entry| on(*entry, "delete") == Some(true))
+        .filter_map(|entry| says(entry, "idx")?.trim().parse().ok())
+        .collect()
 }
 
 /// The letters of the words a chart shows, counted in its part apart from the drawing: its titles,
@@ -371,33 +403,31 @@ fn shown_words(space: Node, drawn_on: Option<Node>) -> Letters {
         let kind = group.tag_name().name();
         kind.contains("pie") || kind.contains("doughnut") || kind.contains("Pie")
     };
-    let names_of = |group: Node, skip: usize, letters: &mut Letters| {
-        let all = children(group, "ser").take(MOST_SERIES).map(|ser| cache(child(ser, "cat")));
-        let Some(most) = all.filter(|names| !names.are_numbers).max_by_key(|names| names.points.len()) else { return };
-        for (_, words, _) in most.points.iter().filter(|(at, ..)| at % skip == 0).chain(most.outer.iter().flatten()) {
+    let names_of = |groups: &[Node], shown: &dyn Fn(usize) -> bool, letters: &mut Letters| {
+        let most = categories(groups.iter().copied());
+        if most.are_numbers {
+            return;
+        }
+        for (_, words, _) in most.points.iter().filter(|(at, ..)| shown(*at)).chain(most.outer.iter().flatten()) {
             count_letters(words, 1, letters);
         }
     };
     if let Some(legend) = child(chart, "legend") {
-        let out: HashSet<usize> = children(legend, "legendEntry")
-            .filter(|entry| on(*entry, "delete") == Some(true))
-            .filter_map(|entry| says(entry, "idx")?.parse().ok())
-            .collect();
+        let out = left_out(legend);
         let count: usize = groups.iter().map(|group| children(*group, "ser").count()).sum();
-        let mut at = 0;
+        let mut start = 0;
         for group in &groups {
             let varied = on(*group, "varyColors").unwrap_or(round(*group));
             if varied && (round(*group) || count == 1) {
-                if out.is_empty() {
-                    names_of(*group, 1, &mut letters);
-                }
+                names_of(&[*group], &|at| !out.contains(&(start + at)), &mut letters);
+                start += categories(std::iter::once(*group)).count;
                 continue;
             }
-            for ser in children(*group, "ser").take(MOST_SERIES) {
-                if !out.contains(&at) {
+            for ser in in_order(*group).into_iter().take(MOST_SERIES) {
+                if !out.contains(&start) {
                     words_in(Some(ser), &mut letters);
                 }
-                at += 1;
+                start += 1;
             }
         }
     }
@@ -408,12 +438,9 @@ fn shown_words(space: Node, drawn_on: Option<Node>) -> Letters {
         }
         let skip = number(axis, "tickLblSkip").filter(|n| *n >= 1.0).map_or(1, |n| n as usize);
         let id = says(axis, "axId").unwrap_or("");
-        let on_it = |group: &&Node| children(**group, "axId").any(|own| own.attribute("val") == Some(id));
-        if let Some(group) = groups.iter().filter(on_it).max_by_key(|group| {
-            children(**group, "ser").take(MOST_SERIES).map(|ser| cache(child(ser, "cat")).points.len()).max()
-        }) {
-            names_of(*group, skip, &mut letters);
-        }
+        let on_it = |group: &Node| children(*group, "axId").any(|own| own.attribute("val") == Some(id));
+        let on_it: Vec<Node> = groups.iter().copied().filter(on_it).collect();
+        names_of(&on_it, &|at| at.is_multiple_of(skip), &mut letters);
     }
     for ser in groups.iter().flat_map(|group| children(*group, "ser")).take(MOST_SERIES) {
         let labels = child(ser, "dLbls").into_iter().flat_map(|all| children(all, "dLbl"));
@@ -548,6 +575,8 @@ struct Plot<'x, 'b, 'p> {
     items: Vec<Item>,
     /// The letters of words made here, less those of names left out for want of room.
     made: Letters,
+    /// The file has a picture of the chart, to be taken where this can't draw all of it.
+    pictured: bool,
 }
 
 #[cfg(test)]
@@ -823,6 +852,16 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         Some(StrokeLook { width: wide.unwrap_or(width), color: look.map_or(own, |look| look.color) })
     }
 
+    /// Something of the chart isn't drawn: the file's own picture of the chart is taken if there is
+    /// one, else the slide says what is missing.
+    fn partly(&mut self, what: &str) -> Option<()> {
+        if self.pictured {
+            return None;
+        }
+        self.cx.flag(what);
+        Some(())
+    }
+
     fn named(parts: &[&str]) -> String {
         let words = std::iter::once("Chart").chain(parts.iter().copied().filter(|part| !part.is_empty()));
         let name = words.collect::<Vec<_>>().join(", ").replace('\n', " ");
@@ -838,6 +877,17 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         let area = child(chart, "plotArea")?;
         let mut axes = self.axes(area);
         let groups = self.groups(area, &mut axes)?;
+        let extra = |name: &str| {
+            matches!(name, "trendline" | "errBars" | "hiLowLines" | "upDownBars" | "dropLines" | "serLines")
+        };
+        let mut drawn =
+            groups.iter().flat_map(|g| g.node.children().chain(g.series.iter().flat_map(|s| s.node.children())));
+        if drawn.any(|n| extra(n.tag_name().name())) {
+            self.partly(t("notices.pptx.shape_not_drawn", "a shape couldn't be drawn"))?;
+        }
+        if child(area, "dTable").is_some() {
+            self.partly(t("notices.pptx.words_missing", "some words couldn't come in"))?;
+        }
         self.boxed("Chart background", root, self.space);
         let margin = self.space.w.min(self.space.h) * 0.025;
         let mut room = Area {
@@ -862,16 +912,6 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         }
         if let Some((node, keys, area, look)) = legend {
             self.legend_drawn(node, &keys, area, &look);
-        }
-        // What isn't drawn is said.
-        if child(area, "dTable").is_some() {
-            self.cx.flag(t("notices.pptx.words_missing", "some words couldn't come in"));
-        }
-        let extra = |name: &str| matches!(name, "trendline" | "errBars" | "hiLowLines" | "upDownBars" | "dropLines");
-        let mut drawn =
-            groups.iter().flat_map(|g| g.node.children().chain(g.series.iter().flat_map(|s| s.node.children())));
-        if drawn.any(|n| extra(n.tag_name().name())) {
-            self.cx.flag(t("notices.pptx.shape_not_drawn", "a shape couldn't be drawn"));
         }
         Some(())
     }
@@ -914,6 +954,7 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
     fn groups(&mut self, area: Node<'n, 'p>, axes: &mut Vec<Axis<'n, 'p>>) -> Option<Vec<Group<'n, 'p>>> {
         let mut groups = Vec::new();
         let (mut numbers, mut count) = (0, 0);
+        let (mut unread, mut nameless) = (false, false);
         for node in area.children().filter(|n| n.tag_name().name().ends_with("Chart")) {
             let kind = match node.tag_name().name() {
                 "barChart" | "bar3DChart" => Kind::Bars,
@@ -935,7 +976,20 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
                 if numbers > MOST_POINTS || !self.cx.reader.counts.add(|now| &mut now.shapes, values.count) {
                     return None;
                 }
-                series.push(self.series(ser, &values, count - 1)?);
+                // (A list with nothing in it is a column nobody filled in; none at all is one that
+                // wasn't kept. Points whose places across weren't kept would stand anywhere.)
+                unread |= !values.kept;
+                let refers = |name| child(ser, name).filter(|list| !cache(Some(*list)).kept).is_some();
+                nameless |= refers("cat");
+                if kind == Kind::Scatter && refers("xVal") {
+                    return None;
+                }
+                let read = self.series(ser, &values, count - 1)?;
+                // (Nor is there a place for a point whose number across isn't there.)
+                let across = |at: usize| read.across.get(at).is_some_and(Option::is_some);
+                unread |= read.values.iter().enumerate().any(|(at, value)| value.is_some() && !across(at))
+                    && kind == Kind::Scatter;
+                series.push(read);
             }
             series.sort_by_key(|ser| ser.order);
             let round = matches!(kind, Kind::Pie | Kind::Ring);
@@ -957,8 +1011,15 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
                 up,
             });
         }
-        if count == 0 {
+        if !groups.iter().flat_map(|group: &Group| &group.series).any(|s| s.values.iter().any(Option::is_some)) {
             return None;
+        }
+        if unread {
+            self.partly(t("notices.pptx.shape_not_drawn", "a shape couldn't be drawn"))?;
+        }
+        // (One series' names are enough for all.)
+        if nameless && categories(groups.iter().map(|group: &Group| group.node)).count == 0 {
+            self.partly(t("notices.pptx.words_missing", "some words couldn't come in"))?;
         }
         self.many = count;
         if count > 1 {
@@ -996,11 +1057,15 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
             index,
             order: place("order").unwrap_or(last),
             named: name.is_some(),
-            name: name.unwrap_or_else(|| format!("Series {}", index.saturating_add(1))),
+            name: name.unwrap_or_else(|| {
+                let number = index.saturating_add(1).to_string();
+                tf("notices.pptx.chart_series", "Series {number}", &[("number", &number)])
+            }),
             values: values.numbers(),
             code: values.code,
             codes: values.points.iter().filter_map(|(at, _, code)| Some((*at, (*code)?))).collect(),
             across: xs,
+            code_across: if across.are_numbers { across.code } else { "General" },
             points: by_place(Some(node), "dPt"),
             labels: by_place(child(node, "dLbls"), "dLbl"),
             cells: cells.map(listed).unwrap_or_default().into_iter().map(|(at, words, _)| (at, words)).collect(),
@@ -1099,11 +1164,11 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         let mut keys = Vec::new();
         let place = says(node, "legendPos").unwrap_or("r");
         let beside = !matches!(place, "t" | "b");
+        let (out, mut passed) = (left_out(node), 0);
         for group in groups {
             let start = keys.len();
-            let round = matches!(group.kind, Kind::Pie | Kind::Ring);
             if group.varied {
-                let names = self.names(std::slice::from_ref(&group));
+                let names = self.names(std::slice::from_ref(&group), None);
                 let series = group.series.first();
                 let many = names.len().max(series.map_or(0, |s| s.values.len()));
                 for at in 0..many {
@@ -1115,9 +1180,6 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
                     let of = series.map_or(many, |s| s.values.len());
                     let paint = Some(self.paint(&chain, self.colour(at, of)));
                     keys.push(Key { name, made, paint, line: None, marker: None });
-                }
-                if round {
-                    continue;
                 }
             } else {
                 for series in &group.series {
@@ -1132,20 +1194,20 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
                     });
                 }
             }
+            // (Those taken out are counted in the order of the series.)
+            let mut at = passed;
+            passed += keys.len() - start;
+            let mut kept = keys.split_off(start);
+            kept.retain(|_| {
+                at += 1;
+                !out.contains(&(at - 1))
+            });
+            keys.append(&mut kept);
             // Beside the plot, a stack's names are in the order of the stack.
             if beside && group.kind == Kind::Bars && !group.lying && group.stack != Stack::None {
                 keys[start..].reverse();
             }
         }
-        let out: HashSet<usize> = children(node, "legendEntry")
-            .filter(|entry| on(*entry, "delete") == Some(true))
-            .filter_map(|entry| says(entry, "idx")?.trim().parse().ok())
-            .collect();
-        let mut at = 0;
-        keys.retain(|_| {
-            at += 1;
-            !out.contains(&(at - 1))
-        });
         let (size, line) = (self.size(&look), self.line_height(&look) * 1.15);
         let widest = keys.iter().map(|key| ems(&key.name) * size).fold(0.0, f64::max);
         let one = widest * 1.1 + size * 2.4;
@@ -1221,16 +1283,21 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
 
     // ---- names, numbers and labels -----------------------------------------------------------
 
-    /// The names under a group's numbers, and whether each is made here from a number.
-    fn names(&self, groups: &[&Group<'n, 'p>]) -> Vec<(String, bool)> {
-        let all = groups.iter().flat_map(|group| &group.series).map(|series| cache(child(series.node, "cat")));
-        let Some(most) = all.max_by_key(|names| names.count) else { return Vec::new() };
+    /// The names under the numbers of some groups, and whether each is made here from a number, which
+    /// is written as `code` says, or as the file writes it there.
+    fn names(&self, groups: &[&Group<'n, 'p>], code: Option<&str>) -> Vec<(String, bool)> {
+        if let [group] = groups
+            && group.kind == Kind::Scatter
+        {
+            return Vec::new();
+        }
+        let most = categories(groups.iter().map(|group| group.node));
         let mut names = vec![(String::new(), false); most.count.min(MOST_POINTS)];
-        for (at, words, code) in &most.points {
+        for (at, words, own) in &most.points {
             let Some(name) = names.get_mut(*at) else { continue };
             let number = words.trim().parse::<f64>().ok().filter(|v| v.is_finite() && most.are_numbers);
             *name = match number {
-                Some(number) => (shown(number, code.unwrap_or(most.code), self.calendar), true),
+                Some(number) => (shown(number, code.or(*own).unwrap_or(most.code), self.calendar), true),
                 None => (words.chars().take(LONGEST_NAME).collect(), most.are_numbers),
             };
         }
@@ -1288,8 +1355,8 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
                     let runs =
                         paragraph_parts(paragraph).into_iter().filter(|n| matches!(n.tag_name().name(), "r" | "fld"));
                     runs.map(|run| match run.attribute("type").filter(|_| stands_for(run)) {
-                        Some("VALUE") => number.clone(),
-                        Some("CATEGORYNAME") => name.to_owned(),
+                        Some("VALUE" | "YVALUE") => number.clone(),
+                        Some("CATEGORYNAME" | "XVALUE") => name.to_owned(),
                         Some("SERIESNAME") => series.name.clone(),
                         Some("PERCENTAGE") => percent.clone(),
                         Some(_) => cell.unwrap_or("").chars().take(LONGEST_NAME).collect(),
@@ -1528,7 +1595,10 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
             axes[at].flat = along != first.lying;
             let node = axes[at].node;
             if along && first.kind != Kind::Scatter {
-                let names = self.names(&on_it);
+                let said = node.and_then(|node| child(node, "numFmt"));
+                let said = said.filter(|f| flag(*f, "sourceLinked") != Some(true));
+                let code = said.and_then(|f| f.attribute("formatCode"));
+                let names = self.names(&on_it, code);
                 let numbers = on_it.iter().flat_map(|group| &group.series).map(|series| series.values.len()).max();
                 let count = names.len().max(numbers.unwrap_or(0));
                 let bars = on_it.iter().any(|group| group.kind == Kind::Bars);
@@ -1553,7 +1623,7 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
                 if along {
                     group.series.iter().flat_map(|series| &series.across).flatten().for_each(|x| take(*x));
                 } else {
-                    for (_, to) in spans(group).into_iter().flatten().flatten() {
+                    for (_, to) in spans(group, false).into_iter().flatten().flatten() {
                         take(to);
                     }
                 }
@@ -1568,7 +1638,7 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
             let shares = !along && on_it.iter().any(|group| group.stack == Stack::Shares);
             let source = on_it.iter().flat_map(|group| &group.series).next();
             let source = if along {
-                source.map_or("General", |series| cache(child(series.node, "xVal")).code)
+                source.map_or("General", |series| series.code_across)
             } else {
                 source.map_or("General", |series| series.code)
             };
@@ -1885,9 +1955,9 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
     }
 
     fn bars(&mut self, group: &Group<'n, 'p>, axes: &[Axis<'n, 'p>], plot: Area) {
-        let names = &self.names(&[group]);
+        let names = &self.names(&[group], None);
         let along = &axes[group.along];
-        for (nth, (series, spans)) in group.series.iter().zip(spans(group)).enumerate() {
+        for (nth, (series, spans)) in group.series.iter().zip(spans(group, false)).enumerate() {
             for (at, span) in spans.iter().enumerate() {
                 let Some(span) = *span else { continue };
                 let [a, b, foot, head] = Self::bar(group, axes, at, nth, span);
@@ -1924,7 +1994,7 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
     /// The areas under lines.
     fn bands(&mut self, group: &Group<'n, 'p>, axes: &[Axis<'n, 'p>], plot: Area) {
         let (along, up) = (&axes[group.along], &axes[group.up]);
-        for (series, spans) in group.series.iter().zip(spans(group)) {
+        for (series, spans) in group.series.iter().zip(spans(group, true)) {
             let whole: Vec<(usize, (f64, f64))> =
                 spans.iter().enumerate().map(|(at, span)| (at, span.unwrap_or((0.0, 0.0)))).collect();
             let row = |upper: bool| -> Vec<Point> {
@@ -1948,7 +2018,12 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         let (along, up) = (&axes[group.along], &axes[group.up]);
         let across = &group.series[nth].across;
         let one = |(at, span): (usize, &Option<(f64, f64)>)| {
-            let x = if group.kind == Kind::Scatter { (*across.get(at)?)? } else { at as f64 };
+            let x = match along.along {
+                _ if group.kind != Kind::Scatter => at as f64,
+                // (Points on an axis of names count those from one.)
+                Along::Names { .. } => (*across.get(at)?)? - 1.0,
+                Along::Numbers(_) => (*across.get(at)?)?,
+            };
             let (a, u) = (along.at(x), up.at((*span)?.1));
             let near = |share: f64| (-1e-6..=1.0 + 1e-6).contains(&share);
             Some(Spot { at: Self::point(along, plot, a, u), inside: near(a) && near(u) })
@@ -1958,11 +2033,9 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
 
     /// A series' line and its marks.
     fn lines(&mut self, group: &Group<'n, 'p>, axes: &[Axis<'n, 'p>], plot: Area, blanks: &str) {
-        let names = self.names(&[group]);
-        for (nth, (series, mut spans)) in group.series.iter().zip(spans(group)).enumerate() {
-            if blanks == "zero" && group.kind == Kind::Lines {
-                spans.iter_mut().for_each(|span| *span = span.or(Some((0.0, 0.0))));
-            }
+        let names = self.names(&[group], None);
+        let zero = blanks == "zero" && group.kind == Kind::Lines;
+        for (nth, (series, spans)) in group.series.iter().zip(spans(group, zero)).enumerate() {
             let spots = Self::spots(group, axes, plot, nth, &spans);
             let own = self.own_colour(group, series, 0);
             let smooth = on(series.node, "smooth") == Some(true);
@@ -2001,13 +2074,16 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
 
     /// The labels at a group's numbers.
     fn labels(&mut self, group: &Group<'n, 'p>, axes: &[Axis<'n, 'p>], plot: Area) {
-        let names = self.names(&[group]);
+        let names = self.names(&[group], None);
         let up = &axes[group.up];
-        for (nth, (series, spans)) in group.series.iter().zip(spans(group)).enumerate() {
+        for (nth, (series, spans)) in group.series.iter().zip(spans(group, false)).enumerate() {
             let spots = Self::spots(group, axes, plot, nth, &spans);
             for (at, span) in spans.iter().enumerate() {
                 let (Some(span), Some(Some(value))) = (*span, series.values.get(at)) else { continue };
-                let name = names.get(at).map_or("", |(name, _)| name.as_str());
+                let across = series.across.get(at).copied().flatten().filter(|_| group.kind == Kind::Scatter);
+                // What a chart of points calls the name is the number across.
+                let across = across.map(|x| shown(x, series.code_across, self.calendar));
+                let name = across.as_deref().or_else(|| names.get(at).map(|(name, _)| name.as_str())).unwrap_or("");
                 if group.kind == Kind::Bars {
                     let [a, b, foot, head] = Self::bar(group, axes, at, nth, span);
                     let along = &axes[group.along];
@@ -2051,7 +2127,7 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         let room = manual(area).map_or(room, |place| place.over(room, self.space));
         self.boxed("Chart plot background", area, room);
         for group in groups {
-            let names = self.names(&[group]);
+            let names = self.names(&[group], None);
             let middle = room.middle();
             let ring = group.kind == Kind::Ring;
             // A pie shows its first series only, a ring each inside the next.
@@ -2148,10 +2224,10 @@ fn cut(from: Point, to: Point, area: Area) -> Option<(Point, Point)> {
 }
 
 /// From where to where each number of each series reaches: from nothing, or from the top of the
-/// one under it.
-fn spans(group: &Group) -> Vec<Vec<Option<(f64, f64)>>> {
+/// one under it. `zero`: a number that isn't there is nothing, and not left out.
+fn spans(group: &Group, zero: bool) -> Vec<Vec<Option<(f64, f64)>>> {
     let count = group.series.iter().map(|series| series.values.len()).max().unwrap_or(0);
-    let value = |series: &Series, at: usize| series.values.get(at).copied().flatten();
+    let value = |series: &Series, at: usize| series.values.get(at).copied().flatten().or(zero.then_some(0.0));
     if group.stack == Stack::None {
         let one = |series: &Series| (0..count).map(|at| value(series, at).map(|v| (0.0, v))).collect();
         return group.series.iter().map(one).collect();
@@ -2178,7 +2254,16 @@ fn spans(group: &Group) -> Vec<Vec<Option<(f64, f64)>>> {
 impl SlideCx<'_, '_> {
     /// A chart, drawn from its own part. Otherwise the letters of the words it shows, none of
     /// which came in.
-    pub(super) fn chart(&mut self, frame: Node, boxed: [f64; 4], parts: &Parts, place: Place) -> Result<(), Letters> {
+    ///
+    /// `pictured`: the file keeps a picture of it, which is taken where a part of it can't be drawn.
+    pub(super) fn chart(
+        &mut self,
+        frame: Node,
+        boxed: [f64; 4],
+        parts: &Parts,
+        place: Place,
+        pictured: bool,
+    ) -> Result<(), Letters> {
         let reader = self.reader;
         let link = frame.descendants().find(|n| is(*n, "chart")).and_then(|chart| r_attr(chart, "id"));
         let path = link.and_then(|id| parts.rels.get(id)).filter(|(kind, _)| kind == "chart").map(|(_, path)| path);
@@ -2258,6 +2343,7 @@ impl SlideCx<'_, '_> {
             many: 1,
             items: Vec::new(),
             made: Letters::new(),
+            pictured,
         };
         plot.base = Level { size: Some(10.0), colour: Some(plot.dark()), ..Level::default() };
         plot.base = plot.look(Some(root), &plot.base);
@@ -2332,13 +2418,13 @@ impl SlideCx<'_, '_> {
     }
 
     /// A chart in the newer of two forms of a thing, drawn; else false, and the older form is used.
-    pub(super) fn chart_in(&mut self, choice: Node, parts: &Parts, place: Place) -> bool {
+    pub(super) fn chart_in(&mut self, choice: Node, parts: &Parts, place: Place, pictured: bool) -> bool {
         let mut inside = choice.children().filter(Node::is_element);
         let (Some(frame), None) = (inside.next(), inside.next()) else { return false };
         if !is(frame, "graphicFrame") || hidden(frame) || frame_kind(frame) != "a chart" {
             return false;
         }
         let boxed = child(frame, "xfrm").and_then(box_of);
-        boxed.is_some_and(|boxed| self.chart(frame, boxed, parts, place).is_ok())
+        boxed.is_some_and(|boxed| self.chart(frame, boxed, parts, place, pictured).is_ok())
     }
 }

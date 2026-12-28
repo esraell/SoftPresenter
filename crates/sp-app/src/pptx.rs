@@ -1674,6 +1674,13 @@ fn kind_shown(kind: &str) -> String {
     }
 }
 
+/// The picture a file keeps of an object, in a `p:pic` somewhere under this.
+fn picture_in(of: Node, parts: &Parts) -> Option<String> {
+    let pictures = of.descendants().filter(|n| is(*n, "pic"));
+    let mut blips = pictures.flat_map(|picture| picture.descendants().filter(|n| is(*n, "blip")));
+    blips.find_map(|blip| r_attr(blip, "embed").and_then(|id| parts.rels.get(id)).map(|(_, path)| path.clone()))
+}
+
 /// A reason to check a slide: an object came in as its picture.
 fn came_in_as_picture(kind: &str) -> String {
     tf("notices.pptx.as_picture", "{what} came in as its picture", &[("what", &kind_shown(kind))])
@@ -2356,8 +2363,10 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                 && child(content, "Fallback").is_some_and(|older| holds_table(older) || !holds_table(n))
         };
         let use_choice = choice.filter(|c| c.children().filter(Node::is_element).all(simple)).filter(|c| !equation(*c));
-        // A chart is drawn from its numbers sooner than taken as the picture kept of it.
-        if use_choice.is_none() && choice.is_some_and(|choice| self.chart_in(choice, parts, place)) {
+        // A chart is drawn from its numbers sooner than taken as the picture kept of it, if all of it
+        // can be.
+        let pictured = || child(content, "Fallback").and_then(|older| picture_in(older, parts)).is_some();
+        if use_choice.is_none() && choice.is_some_and(|choice| self.chart_in(choice, parts, place, pictured())) {
             return;
         }
         match (use_choice, child(content, "Fallback")) {
@@ -2512,19 +2521,15 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         if what == "a diagram" && self.diagram(frame, boxed, parts, place, depth) {
             return;
         }
+        // (The picture kept of an embedded object. One in a table's cell isn't the table's.)
+        let embed = if what == "a table" { None } else { picture_in(frame, parts) };
         let mut left_out = Letters::new();
         if what == "a chart" {
-            match self.chart(frame, boxed, parts, place) {
+            match self.chart(frame, boxed, parts, place, embed.is_some()) {
                 Ok(()) => return,
                 Err(words) => left_out = words,
             }
         }
-        // (The picture kept of an embedded object. One in a table's cell isn't the table's.)
-        let embed = frame
-            .descendants()
-            .filter(|n| is(*n, "pic") && what != "a table")
-            .flat_map(|picture| picture.descendants().filter(|n| is(*n, "blip")))
-            .find_map(|b| r_attr(b, "embed").and_then(|id| parts.rels.get(id)).map(|(_, p)| p.clone()));
         let rect = self.geometry.rect(place.apply(boxed));
         match embed.and_then(|path| self.picture_object(what, rect, &path, WHOLE)) {
             Some(object) => {

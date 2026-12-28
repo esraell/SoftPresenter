@@ -628,7 +628,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     half their size. A table of more than 10,000 cells is left out. A chart of columns, bars,
     lines or points is drawn from the numbers the file keeps for it: each bar, line, axis, title,
     name and number is an object to edit (they no longer follow a spreadsheet, and a 3-D chart comes
-    in flat). A pie, doughnut, area or rarer chart, one with more than 600 numbers or an embedded
+    in flat). A pie, doughnut, area or rarer chart, one with more than 600 numbers, one with a trend
+    line, error bars or a data table (drawn without them, and named, if there is no picture) or an embedded
     object is drawn from the picture the file keeps for it if it keeps one (often beside the object),
     otherwise left out; embedded sound
     and video aren't brought in (a video's poster picture is). A box that mixes looks takes
