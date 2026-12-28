@@ -8175,31 +8175,32 @@ impl App {
     fn box_videos_up(&self) -> Vec<video_sound::Wanted> {
         // Every video in a box on the slide on screen, and in its theme's layout behind it: each
         // plays, looping unless it is to play once, while the slide is on screen.
-        let videos_in = |objects: &[sp_model::Object], away: &[usize], into: &mut Vec<(String, bool)>| {
-            let up = objects.iter().enumerate().filter(|(at, object)| !object.hidden && !away.contains(at));
-            for (_, object) in up {
-                if let sp_model::ObjectKind::Image { file, plays_once, .. } = &object.kind
-                    && media::is_video(std::path::Path::new(file))
-                    && !into.iter().any(|(there, _)| there == file)
-                {
-                    into.push((file.clone(), *plays_once));
+        let videos_in =
+            |objects: &[sp_model::Object], away: &[usize], on: Uuid, into: &mut Vec<(String, Option<Uuid>)>| {
+                let up = objects.iter().enumerate().filter(|(at, object)| !object.hidden && !away.contains(at));
+                for (_, object) in up {
+                    if let sp_model::ObjectKind::Image { file, plays_once, .. } = &object.kind
+                        && media::is_video(std::path::Path::new(file))
+                        && !into.iter().any(|(there, _)| there == file)
+                    {
+                        into.push((file.clone(), plays_once.then_some(on)));
+                    }
                 }
-            }
-        };
-        let mut on_slide: Vec<(String, bool)> = Vec::new();
+            };
+        let mut on_slide = Vec::new();
         // Behind the gate of a box that follows a main computer, its own slide's videos don't
         // play (nor are heard): they start again with its own show (`room::follow`).
         if let Some((_, slide)) = self.show.live_slide().filter(|_| !self.room_following()) {
             // (One whose box comes in, or leaves, at a click starts, or stops, with that click.)
-            videos_in(&slide.objects, &slide.away_at(self.show.build_step()), &mut on_slide);
+            videos_in(&slide.objects, &slide.away_at(self.show.build_step()), slide.id, &mut on_slide);
             if let Some(behind) = self.live_layout_objects() {
-                videos_in(&behind.objects, &[], &mut on_slide);
+                videos_in(&behind.objects, &[], slide.id, &mut on_slide);
             }
         }
         // A video on a stage screen's layout plays too.
-        let mut on_stage: Vec<(String, bool)> = Vec::new();
+        let mut on_stage = Vec::new();
         let layouts = self.running.as_ref().map(|running| stage::shown_objects(&running.home_state));
-        videos_in(&layouts.unwrap_or_default(), &[], &mut on_stage);
+        videos_in(&layouts.unwrap_or_default(), &[], Uuid::nil(), &mut on_stage);
         video_sound::boxes(on_slide, on_stage)
     }
 

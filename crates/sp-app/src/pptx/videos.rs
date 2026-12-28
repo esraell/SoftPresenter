@@ -218,9 +218,12 @@ pub(super) fn plays(shape: Node) -> Plays {
         }
         _ => Ends::Otherwise,
     };
-    // (A step of the show that pauses or stops it.)
-    let halted = within("cmd")
-        .any(|step| !step.attribute("cmd").is_some_and(|cmd| cmd.starts_with("playFrom")) && !by_the_video(step));
+    // (A step of the show that pauses or stops it, or starts it again.)
+    let mut starts_it = 0;
+    let halted = within("cmd").filter(|step| !by_the_video(*step)).any(|step| {
+        starts_it += usize::from(starts_a_video(step));
+        !starts_a_video(step) || starts_it > 1
+    });
     let loud =
         node.and_then(|node| node.attribute("vol")).is_none_or(|vol| matches!(vol, "50000" | "80000" | "100000"));
     let quiet = node.is_some_and(|node| flag(node, "mute") == Some(true));
@@ -236,10 +239,14 @@ pub(super) fn plays(shape: Node) -> Plays {
     }
 }
 
+fn starts_a_video(step: Node) -> bool {
+    is(step, "cmd") && step.attribute("cmd").is_some_and(|cmd| cmd.starts_with("playFrom"))
+}
+
 /// When a step of the timing starts a video; `None` for a step that does something else. The first
 /// of the slide's steps can begin with the slide; every other waits for a click.
 fn start_of(step: Node) -> Option<Starts> {
-    if !step.attribute("cmd").is_some_and(|cmd| cmd.starts_with("playFrom")) {
+    if !starts_a_video(step) {
         return None;
     }
     let (mut with_slide, mut later) = (false, false);
@@ -269,14 +276,13 @@ fn by_the_video(step: Node) -> bool {
     step.ancestors().any(|n| is(n, "cTn") && n.attribute("nodeType") == Some("interactiveSeq"))
 }
 
-/// Whether the clicks this slide waits for are its videos' alone, and come in the order the videos
-/// lie on it, which is the order ours come in.
+/// Whether the clicks this slide waits for are its videos' alone, one for each, and come in the order
+/// the videos lie on it, which is the order ours come in.
 pub(super) fn clicks_are_the_videos(slide: &Document) -> bool {
     let effects = slide.descendants().filter(|n| is(*n, "cTn") && n.attribute("nodeType") == Some("clickEffect"));
     let mut started = Vec::new();
     for effect in effects {
-        let starts = |n: &Node| is(*n, "cmd") && n.attribute("cmd").is_some_and(|cmd| cmd.starts_with("playFrom"));
-        let Some(step) = effect.descendants().find(starts) else {
+        let Some(step) = effect.descendants().find(|n| starts_a_video(*n)) else {
             // (Nearly every video in a file stands still and goes on at a click on it.)
             let pauses = |n: Node| is(n, "cmd") && n.attribute("cmd") == Some("togglePause");
             if by_the_video(effect) && effect.descendants().any(pauses) {
@@ -289,7 +295,9 @@ pub(super) fn clicks_are_the_videos(slide: &Document) -> bool {
     let on_slide: Vec<Option<&str>> =
         slide.descendants().filter(|n| is(*n, "cNvPr")).map(|n| n.attribute("id")).collect();
     let places: Option<Vec<usize>> = started.iter().map(|id| on_slide.iter().position(|at| at == id)).collect();
-    places.is_some_and(|places| places.is_sorted())
+    // (Every start that waits for a click has one of its own, and no video has two.)
+    let waiting = slide.descendants().filter(|n| start_of(*n) == Some(Starts::AtClick)).count();
+    waiting == started.len() && places.is_some_and(|places| places.is_sorted_by(|a, b| a < b))
 }
 
 impl SlideCx<'_, '_> {

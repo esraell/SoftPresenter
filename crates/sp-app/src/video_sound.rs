@@ -71,8 +71,8 @@ pub struct Wanted {
     /// The file, as the box names it.
     pub file: String,
     pub place: Place,
-    /// Once, and it stays on its last picture; the others go round.
-    pub once: bool,
+    /// Once, on the slide of this id, and it stays on its last picture; the others go round.
+    pub once: Option<Uuid>,
 }
 
 /// A video playing in a box, on the slide on screen or on a stage screen's layout.
@@ -81,14 +81,22 @@ pub struct BoxVideo {
     pub file: String,
     pub player: sp_video::Player,
     place: Place,
+    /// As it was wanted: see [`Wanted::once`].
+    once: Option<Uuid>,
 }
 
 impl BoxVideo {
     /// Opens it and plays it.
     pub fn play(wanted: Wanted, path: &Path, quiet: bool) -> Result<BoxVideo, String> {
         let Wanted { file, place, once } = wanted;
-        let player = open_box(path, volume(None, quiet, place), once)?;
-        Ok(BoxVideo { file, player, place })
+        let player = open_box(path, volume(None, quiet, place), once.is_some())?;
+        Ok(BoxVideo { file, player, place, once })
+    }
+
+    /// Whether it is the one wanted, and only plays on. One that plays once begins anew on another
+    /// slide, where it would else stand on its last picture.
+    fn is(&self, wanted: &Wanted) -> bool {
+        self.file == wanted.file && (wanted.once.is_none() || self.once == wanted.once)
     }
 
     /// It plays on, now in `place`: heard, or not, as that says.
@@ -108,8 +116,8 @@ fn open_box(path: &Path, volume: f32, once: bool) -> Result<sp_video::Player, St
 }
 
 /// Every video to play in a box, each one time: those of the slide on screen, then those only on a
-/// stage screen's layout. Each comes with whether it plays once.
-pub fn boxes(on_slide: Vec<(String, bool)>, on_stage: Vec<(String, bool)>) -> Vec<Wanted> {
+/// stage screen's layout. Each comes with the slide it plays once on, if it does.
+pub fn boxes(on_slide: Vec<(String, Option<Uuid>)>, on_stage: Vec<(String, Option<Uuid>)>) -> Vec<Wanted> {
     let mut wanted: Vec<Wanted> = Vec::new();
     let slide = on_slide.into_iter().map(|video| (video, Place::SlideBox));
     for ((file, once), place) in slide.chain(on_stage.into_iter().map(|video| (video, Place::StageBox))) {
@@ -132,15 +140,16 @@ pub fn bring_to(
     let mut kept = std::mem::take(playing);
     // The rest stop before any other is opened.
     let before = kept.len();
-    kept.retain(|video| wanted.iter().any(|wanted| wanted.file == video.file));
+    kept.retain(|video| wanted.iter().any(|wanted| video.is(wanted)));
     let stopped = kept.len() < before;
     for wanted in wanted {
-        let video = match kept.iter().position(|video| video.file == wanted.file) {
+        let video = match kept.iter().position(|video| video.is(&wanted)) {
             Some(at) => {
                 let mut video = kept.remove(at);
                 video.move_to(wanted.place, quiet);
-                if video.player.looping() == wanted.once {
-                    video.player.set_looping(!wanted.once);
+                video.once = wanted.once;
+                if video.player.looping() == wanted.once.is_some() {
+                    video.player.set_looping(wanted.once.is_none());
                 }
                 Some(video)
             }
@@ -162,7 +171,7 @@ mod tests {
             crate::tests::skipped("how loud a box's video is: this computer has no FFmpeg");
             return None;
         };
-        Some(BoxVideo { file: "none.mkv".to_owned(), player, place })
+        Some(BoxVideo { file: "none.mkv".to_owned(), player, place, once: None })
     }
 
     /// The room heard a video that only a stage screen's layout shows, once the system's player had
@@ -180,6 +189,31 @@ mod tests {
         assert_eq!(slide.player.volume(), 1.0, "the slide's is heard");
     }
 
+    /// A video that plays once stood on its last picture on the next slide that had it too. It begins
+    /// anew there, and not when its own slide is only sent again; one that goes round plays on.
+    #[test]
+    fn a_video_that_plays_once_begins_anew_on_another_slide_only() {
+        let Some(video) = playing_in(Place::SlideBox) else { return };
+        let file = video.file.clone();
+        let [first, second] = [1, 2].map(|id| Some(Uuid::from_u128(id)));
+        let mut playing = vec![BoxVideo { once: first, ..video }];
+        let mut bring = |once: Option<Uuid>| {
+            let mut opened = false;
+            let stopped = bring_to(&mut playing, boxes(vec![(file.clone(), once)], Vec::new()), false, |wanted| {
+                opened = true;
+                playing_in(wanted.place).map(|video| BoxVideo { once: wanted.once, ..video })
+            });
+            assert_eq!(playing.len(), 1);
+            (stopped, opened)
+        };
+        assert_eq!(bring(first), (false, false), "the same slide, sent again");
+        assert_eq!(bring(second), (true, true), "the next slide");
+        assert_eq!(bring(second), (false, false));
+        assert_eq!(bring(None), (false, false), "it goes round from here");
+        assert_eq!(bring(None), (false, false), "and on, over the slides");
+        assert_eq!(bring(first), (true, true), "once again, from its start");
+    }
+
     /// The slide with the video goes, and a stage screen's layout has the same one: it plays on
     /// there, and the room no longer hears it. It is heard again once a slide shows it.
     #[test]
@@ -188,7 +222,7 @@ mod tests {
         let file = slide.file.clone();
         let mut playing = vec![slide];
         let mut bring = |on_slide: &[&String], on_stage: &[&String]| {
-            let named = |files: &[&String]| files.iter().map(|file| ((*file).clone(), false)).collect();
+            let named = |files: &[&String]| files.iter().map(|file| ((*file).clone(), None)).collect();
             let wanted = boxes(named(on_slide), named(on_stage));
             let stopped = bring_to(&mut playing, wanted, false, |_| panic!("it is playing already"));
             (stopped, playing.first().map(|video| video.player.volume()))

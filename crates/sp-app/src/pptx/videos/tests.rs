@@ -128,6 +128,15 @@ fn a_video_that_plays_otherwise_in_the_file_is_marked() {
             ),
             vec![round],
         ),
+        // Started with its slide, and again by a click.
+        (
+            String::new(),
+            timing(STARTS, "afterEffect", "0", "", "").replace(
+                "<p:video ",
+                "<p:par><p:cTn nodeType=\"clickEffect\"><p:cmd cmd=\"playFrom(0.0)\"><p:cBhvr><p:tgtEl><p:spTgt spid=\"4\"/></p:tgtEl></p:cBhvr></p:cmd></p:cTn></p:par><p:video ",
+            ),
+            vec![round],
+        ),
         // Back to its start at the end, and gone at the end.
         (String::new(), timing(STARTS, "afterEffect", "0", "", "fill=\"remove\""), vec![round]),
         (
@@ -218,6 +227,32 @@ fn videos_started_in_another_order_than_they_lie_in_are_marked() {
             let alone = clicks_are_the_videos(&Document::parse(&slide).unwrap());
             assert_eq!(alone, same && !counted, "{order:?} {nodes}");
         }
+    }
+}
+
+/// Ours takes one click for each video that waits for one: where the file has fewer or more, Next would
+/// leave the slide too late or too early.
+#[test]
+fn clicks_that_start_two_videos_or_one_again_are_marked() {
+    let step = |kind: &str, id: u32| {
+        format!("<p:cTn nodeType=\"{kind}\"><p:cmd cmd=\"playFrom(0.0)\"><p:spTgt spid=\"{id}\"/></p:cmd></p:cTn>")
+    };
+    let click = |steps: &[String]| {
+        format!("<p:cTn><p:stCondLst><p:cond delay=\"indefinite\"/></p:stCondLst>{}</p:cTn>", steps.concat())
+    };
+    let [own, second, with, after, again] =
+        [("clickEffect", 4), ("clickEffect", 5), ("withEffect", 5), ("afterEffect", 5), ("clickEffect", 4)]
+            .map(|(kind, id)| step(kind, id));
+    for (clicks, alone) in [
+        (vec![vec![own.clone()], vec![second]], true),
+        (vec![vec![own.clone(), with]], false),
+        (vec![vec![own.clone(), after]], false),
+        (vec![vec![own], vec![again]], false),
+    ] {
+        let clicks: String = clicks.iter().map(|steps| click(steps)).collect();
+        let shapes = "<p:cNvPr id=\"4\"/><p:cNvPr id=\"5\"/>";
+        let slide = format!("<p:sld xmlns:p=\"p\">{shapes}<p:cTn nodeType=\"mainSeq\">{clicks}</p:cTn></p:sld>");
+        assert_eq!(clicks_are_the_videos(&Document::parse(&slide).unwrap()), alone, "{clicks}");
     }
 }
 
