@@ -3243,11 +3243,12 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             pos += 1;
             let worded = lined.iter().any(|l| !l.trim().is_empty());
             let begins_empty = lined[0].split('\n').next().is_none_or(|row| row.trim().is_empty());
-            let size = if worded {
+            let (size, least) = if worded {
                 first.get_or_insert_with(|| level.clone());
                 // The paragraph's rows are as high as its largest letters.
                 let own = runs.iter().rev().take_while(|(from, ..)| *from >= start);
-                own.map(|(.., run)| run.size.unwrap_or(18.0)).fold(0.0, f64::max)
+                own.map(|(.., run)| run.size.unwrap_or(18.0))
+                    .fold((0.0, f64::MAX), |(most, least), size| (size.max(most), size.min(least)))
             } else {
                 let mut empty = level.clone();
                 if let Some(end) = child(paragraph, "endParaRPr") {
@@ -3255,7 +3256,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                 }
                 let size = empty.size.unwrap_or(18.0);
                 empties.push((start..pos, size));
-                size
+                (size, size)
             };
             // (A run may have a line break in it.)
             let nth = line_of.last().map_or(0, |last| last + 1);
@@ -3263,7 +3264,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             // (Past so many, lines have no looks of their own.)
             if laid.len() < MOST_PARAGRAPHS {
                 level.unlinked = runs.iter().find(|(from, ..)| *from >= start).and_then(|(.., run)| run.unlinked);
-                laid.push(Laid { level, depth: at, size, worded, begins_empty });
+                laid.push(Laid { level, depth: at, size, least, worded, begins_empty });
             }
             lines.extend(lined);
         }
@@ -3319,7 +3320,8 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             .or_else(|| Some(theme.minor.clone()).filter(|f| !f.is_empty()));
         let g = self.geometry;
         let align = first.align.unwrap_or(Align::Left);
-        let (list, paragraph_spacing, paragraphs) = looks_of_lines(&laid, &line_of, (align, line_height), scale, g);
+        let (list, paragraph_spacing, paragraphs) =
+            looks_of_lines(&laid, &line_of, (align, line_height, size), scale, g);
         let all_caps = runs.iter().all(|(_, _, run)| run.caps.flatten() == Some(sp_model::Capitals::All));
         let style = TextStyle {
             font_family: font,

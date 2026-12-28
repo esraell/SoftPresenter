@@ -438,3 +438,20 @@ fn a_mark_has_its_own_colour_and_no_line_along_it() {
     assert_eq!(mark(Some(red), &blue_word), Some(red));
     assert_eq!(mark(Some(red), &[]), Some(red));
 }
+
+/// Where a line of the box has a look of its own, each line is as high as its own letters: an empty one
+/// among large words can be low.
+#[test]
+fn an_empty_line_can_be_lower_than_the_words_around_it() {
+    let theme = themed(|_| {});
+    let heights = |own: &[ParagraphStyle]| {
+        let mut slide = slide_of("One\n\n\nTwo", own);
+        let ObjectKind::Text { spans, .. } = &mut slide.objects[0].kind else { panic!("no words") };
+        *spans = vec![TextSpan::new(4, 6, SpanStyle { size: Some(10.0), ..SpanStyle::default() })];
+        let place = text_place(&mut Fonts::bundled_only(), &slide, &theme, slide.objects[0].id).expect("placed");
+        place.lines().iter().map(|row| row.bottom - row.top).collect::<Vec<_>>()
+    };
+    let low = ParagraphStyle { line_height: Some(1.0), ..plain() };
+    assert_eq!(heights(&[plain(), low.clone(), low, plain()]), [50.0, 10.0, 10.0, 50.0]);
+    assert_eq!(heights(&[]), [50.0; 4], "as it has been for boxes without");
+}

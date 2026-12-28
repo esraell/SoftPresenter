@@ -195,13 +195,13 @@ fn every_line_has_the_number_its_level_gives_it() {
             Some(way) => (Some(Bullet::Numbers), (first_number(ways[way].0), ways[way].1)),
             None => (Some(Bullet::None), (None, 1)),
         };
-        Laid { level: own, depth: level, size: 18.0, worded: true, begins_empty: false }
+        Laid { level: own, depth: level, size: 18.0, least: 18.0, worded: true, begins_empty: false }
     };
     let shown_as = |lines: &[(usize, usize, Option<usize>)]| {
         let laid: Vec<Laid> = lines.iter().map(|(level, indent, way)| line(*level, *indent, *way)).collect();
         let line_of: Vec<usize> = (0..lines.len()).collect();
         let (list, _, own) =
-            looks_of_lines(&laid, &line_of, (Align::Left, 1.2), 1.0, Geometry::new(9_144_000.0, 5_143_500.0));
+            looks_of_lines(&laid, &line_of, (Align::Left, 1.2, 18.0), 1.0, Geometry::new(9_144_000.0, 5_143_500.0));
         let own = if own.is_empty() { vec![ParagraphStyle::default(); lines.len()] } else { own };
         let text = vec!["x"; lines.len()].join("\n");
         let shown: Vec<_> = sp_model::paragraphs::marks(&own, &text, list);
@@ -229,4 +229,22 @@ fn every_line_has_the_number_its_level_gives_it() {
         let lines: Vec<_> = (0..8).map(|_| (any(3), any(3), Some(any(6)).filter(|way| *way < 4))).collect();
         shown_as(&lines);
     }
+}
+
+/// A line with smaller letters, or an empty one, is as low as those: the box's own are no floor for it.
+#[test]
+fn a_line_with_smaller_letters_is_lower() {
+    let line = |size: u32, words: &str| format!("<a:r><a:rPr sz=\"{size}\"/><a:t>{words}</a:t></a:r>");
+    let heights = |body: &str| lines_of(body).2.iter().map(|own| own.line_height.is_some()).collect::<Vec<_>>();
+    let of = |inside: &str| format!("<a:p>{inside}</a:p>");
+    let (large, small) = (of(&line(3200, "Faith in the Lord")), of(&line(1000, "Hope")));
+    let empty = |size: u32| of(&format!("<a:r><a:t></a:t></a:r><a:endParaRPr sz=\"{size}\"/>"));
+    assert_eq!(heights(&format!("{large}{large}")), [false; 0], "nothing to say");
+    assert_eq!(heights(&format!("{large}{}{large}", empty(3200))), [false; 0], "as high as the rest");
+    assert_eq!(heights(&format!("{large}{}{large}", empty(1000))), [false, true, false]);
+    assert_eq!(heights(&format!("{large}{small}{large}")), [false, true, false]);
+    let broken = of(&format!("{}<a:br/>{}", line(3200, "Faith in the Lord"), line(1000, "Hope")));
+    assert_eq!(heights(&broken), [true, true], "a row of a paragraph can be lower too");
+    let larger = of(&line(5400, "Love"));
+    assert_eq!(heights(&format!("{large}{larger}{large}")), [false; 0], "larger ones are higher anyway");
 }

@@ -91,6 +91,8 @@ pub(super) struct Laid {
     /// How deep it is among the others.
     pub(super) depth: usize,
     pub(super) size: f64,
+    /// How large its smallest letters are.
+    pub(super) least: f64,
     pub(super) worded: bool,
     /// Its first row has none: no dot or number shows there, but it is counted.
     pub(super) begins_empty: bool,
@@ -117,11 +119,11 @@ impl Laid {
 
 /// The list a box has, the room between its paragraphs, and what each of its lines sets over the box:
 /// nothing at all where they are alike. `line_of` says which paragraph each line is of, and `box_look`
-/// how the box itself stands and how high its lines are.
+/// how the box itself stands, how high its lines are, and how large its letters, in points.
 pub(super) fn looks_of_lines(
     laid: &[Laid],
     line_of: &[usize],
-    (align, line_height): (Align, f32),
+    (align, line_height, letters): (Align, f32, f64),
     scale: f64,
     g: Geometry,
 ) -> (ListStyle, f32, Vec<ParagraphStyle>) {
@@ -149,7 +151,7 @@ pub(super) fn looks_of_lines(
     let mut before = None;
     let paragraphs = line_of.iter().map(|at| {
         let continued = before.replace(*at) == Some(*at);
-        let Laid { level, size, .. } = &laid[*at];
+        let Laid { level, size, least, .. } = &laid[*at];
         let own_list = laid[*at].list();
         let within = |emu: Option<f64>| g.units(emu.unwrap_or(0.0));
         let indent = within(level.margin).clamp(0.0, LONGEST);
@@ -178,7 +180,10 @@ pub(super) fn looks_of_lines(
             hang: (hang.abs() >= 0.5).then_some(hang),
             before: (!even).then_some(rooms[*at][0]),
             after: (!even).then_some(rooms[*at][1]),
-            line_height: ((own_height - line_height).abs() > 0.005).then_some(own_height),
+            // (Where no line has a look of its own, each is at least as high as the box's letters: a line
+            // with smaller ones, or an empty one, says how high it is to be lower.)
+            line_height: ((own_height - line_height).abs() > 0.005 || letters - least * scale > 0.05)
+                .then_some(own_height),
             anew: false,
             continued,
         }
