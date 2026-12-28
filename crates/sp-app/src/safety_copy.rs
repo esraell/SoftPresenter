@@ -1334,6 +1334,12 @@ fn bring_in(was: &Value, now: &mut Value, file: &str, list: &str, lost: &[&Added
     match (was, now) {
         (Value::Object(was), Value::Object(now)) => {
             let mut added = 0;
+            // (What is inside first: some fields only come back where another is as it was.)
+            for (name, inside) in now.iter_mut() {
+                if let Some(was) = was.get(name) {
+                    added += bring_in(was, inside, file, name, lost);
+                }
+            }
             for lost in lost {
                 if let Some(value) = was.get(lost.field)
                     && !now.contains_key(lost.field)
@@ -1341,11 +1347,6 @@ fn bring_in(was: &Value, now: &mut Value, file: &str, list: &str, lost: &[&Added
                 {
                     now.insert(lost.field.to_owned(), value.clone());
                     added += 1;
-                }
-            }
-            for (name, inside) in now.iter_mut() {
-                if let Some(was) = was.get(name) {
-                    added += bring_in(was, inside, file, name, lost);
                 }
             }
             added

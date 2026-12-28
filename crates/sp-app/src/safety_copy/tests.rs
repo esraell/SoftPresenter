@@ -1127,7 +1127,9 @@ fn all_filled() -> Vec<(&'static str, Value)> {
                 "kind": "radial", "to": {"r": 0, "g": 0, "b": 200, "a": 255}, "angle": 0.0,
                 "stops": [{"at": 0.5, "color": {"r": 0, "g": 200, "b": 0, "a": 255}}],
                 "path": {"form": "circle", "from": [0.5, 0.0, 0.5, 0.0], "to": [0.0, 0.0, 1.0, 1.0]}}},
-        {"id": id(6), "name": "Points", "kind": "text", "text": "Hope\nin him\nПесня", "style": {"align": "left"},
+        {"id": id(6), "name": "Points", "kind": "text", "text": "Hope\nin him\nПесня",
+            "style": {"align": "left", "gradient": {"kind": "linear", "to": {"r": 0, "g": 0, "b": 200, "a": 255},
+                "angle": 90.0, "stops": [{"at": 0.3, "color": {"r": 0, "g": 200, "b": 0, "a": 255}}]}},
             "paragraphs": [{"list": "bullets", "indent": 40.0, "hang": 40.0}, {"continued": true},
                 {"align": "right", "before": 12.0}]},
     ]))
