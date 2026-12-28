@@ -14,8 +14,8 @@
 //! A text box takes the look most of its letters have, and words whose run differs (bold,
 //! italic, underline, strike, size, colour or Latin typeface) keep their own look as spans.
 //! A diagram (SmartArt) is a list of words and a way to lay them out, and the file keeps the
-//! shapes it was last drawn as: those come in like the slide's own, or, without them, its words
-//! in one box. A table comes in as a box for each of its cells and its borders as lines
+//! shapes it was last drawn as: those come in like the slide's own, or, without them, its main
+//! points each in a box. A table comes in as a box for each of its cells and its borders as lines
 //! ([`tables`]), and a chart is drawn from the numbers its own part keeps ([`charts`]). What can't
 //! be mapped (the rarer charts, 3D, embedded video and OLE objects) is
 //! drawn from the picture the file carries for it, when it carries one (as a fallback beside the
@@ -40,6 +40,7 @@ use sp_model::{
 };
 
 mod diagrams;
+use diagrams::diagram_words;
 mod table_styles;
 mod tables;
 
@@ -657,7 +658,7 @@ enum Fill {
 /// The longest name a link may have to be followed for a fill: real ones are like "rId12".
 const LONGEST_ID: usize = 256;
 
-/// The most lines a diagram's words may have to come in as one box.
+/// The most lines a diagram's words may have to come in without its drawing.
 const MOST_DIAGRAM_LINES: usize = 20_000;
 
 /// How a picture is shown in its box.
@@ -1922,46 +1923,6 @@ fn paragraph_words(paragraph: Node) -> String {
     words
 }
 
-/// The words of a diagram's data, a line for each paragraph: each point's after those of the one
-/// it is under, in their order.
-fn diagram_words(data: &Document) -> Vec<String> {
-    let mut points: Vec<(&str, Node)> = Vec::new();
-    let mut under: HashMap<&str, Vec<(f64, &str)>> = HashMap::new();
-    let listed = data.root_element().children().filter(|n| matches!(n.tag_name().name(), "ptLst" | "cxnLst"));
-    for node in listed.flat_map(|list| list.children()) {
-        if is(node, "pt") && matches!(node.attribute("type"), None | Some("node" | "asst" | "doc")) {
-            points.extend(node.attribute("modelId").map(|id| (id, node)));
-        } else if is(node, "cxn")
-            && matches!(node.attribute("type"), None | Some("parOf"))
-            && let (Some(from), Some(to)) = (node.attribute("srcId"), node.attribute("destId"))
-        {
-            under.entry(from).or_default().push((num(node, "srcOrd").unwrap_or(0.0), to));
-        }
-    }
-    for below in under.values_mut() {
-        below.sort_by(|a, b| a.0.total_cmp(&b.0));
-    }
-    let by_id: HashMap<&str, Node> = points.iter().copied().collect();
-    let mut lines = Vec::new();
-    let mut seen: HashSet<&str> = HashSet::new();
-    // From the whole diagram down, then any point that hangs on nothing.
-    let (tops, others): (Vec<_>, Vec<_>) = points.iter().partition(|(_, node)| node.attribute("type") == Some("doc"));
-    for (top, _) in tops.into_iter().chain(others) {
-        let mut next = vec![top];
-        while let Some(id) = next.pop() {
-            let Some(point) = by_id.get(id).filter(|_| seen.insert(id)) else { continue };
-            for paragraph in child(*point, "t").into_iter().flat_map(|words| children(words, "p")) {
-                let line = paragraph_words(paragraph);
-                if !line.trim().is_empty() {
-                    lines.push(line);
-                }
-            }
-            next.extend(under.get(id).into_iter().flatten().rev().map(|(_, below)| *below));
-        }
-    }
-    lines
-}
-
 impl<'a, 'p> SlideCx<'a, 'p> {
     fn colours(&self) -> Colours<'_> {
         Colours { theme: self.theme, map: &self.map, placeholder: None }
@@ -2420,8 +2381,8 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         }
     }
 
-    /// A diagram, from the shapes the file keeps of how it was last drawn, or else from its words
-    /// in one box. False when the file has neither.
+    /// A diagram, from the shapes the file keeps of how it was last drawn, or else its points
+    /// in boxes. False when the file has neither.
     fn diagram(&mut self, frame: Node, boxed: [f64; 4], parts: &Parts, place: Place, depth: usize) -> bool {
         if self.in_diagram {
             return false;
@@ -2433,7 +2394,8 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         let Some((data_path, data)) = data_path.and_then(|path| Some((path, reader.doc(path)?))) else {
             return false;
         };
-        let lines = diagram_words(&data);
+        let points = diagram_words(&data);
+        let lines: Vec<&String> = points.iter().flat_map(|point| &point.lines).collect();
         lines.iter().for_each(|line| count_letters(line, 1, &mut self.letters));
         // Words on what joins the points, such as an arrow, which only the drawing shows.
         let joints = children(data.root_element(), "ptLst")
@@ -2446,6 +2408,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         let background = self.objects.len();
         self.diagram_background(&data, data_path, &name_of(frame), self.geometry.rect(place.apply(boxed)));
         let from = self.objects.len();
+        let colours = ids.and_then(|ids| r_attr(ids, "cs")).and_then(|id| part(id, "diagramColors"));
         // The data says which of the slide's drawings is this diagram's.
         let drawn = data
             .descendants()
@@ -2466,7 +2429,6 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             };
             // The drawing starts at the frame's corner.
             let [x, y, ..] = place.apply(boxed);
-            let colours = ids.and_then(|ids| r_attr(ids, "cs")).and_then(|id| part(id, "diagramColors"));
             if let Some(colours) = colours.and_then(|path| reader.doc(path)) {
                 self.diagram_words = self.diagram_word_colours(&data, &colours);
             }
@@ -2492,30 +2454,19 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         // Each line and break is written out below, far longer than it is here: they are counted
         // first.
         let breaks: usize = lines.iter().map(|line| 1 + line.matches('\n').count()).sum();
-        let bytes: usize = lines.iter().map(String::len).sum();
+        let bytes: usize = lines.iter().map(|line| line.len()).sum();
         if breaks > MOST_DIAGRAM_LINES
             || !reader.counts.add(|now| &mut now.runs, breaks)
             || !reader.counts.add(|now| &mut now.text, bytes)
         {
             return false;
         }
-        // Read like a slide's own box, in the plain colour of the deck's text and made to fit.
-        let paragraphs: String = lines
-            .iter()
-            .map(|line| {
-                let line = line.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
-                let line = line.replace('\n', "</t></r><br/><r><rPr><solidFill><schemeClr val=\"tx1\"/></solidFill></rPr><t>");
-                format!(
-                    "<p><pPr><buChar/></pPr><r><rPr><solidFill><schemeClr val=\"tx1\"/></solidFill></rPr><t>{line}</t></r></p>"
-                )
-            })
-            .collect();
-        let shape = format!("<sp><txBody><bodyPr><normAutofit/></bodyPr>{paragraphs}</txBody></sp>");
-        let rect = self.geometry.rect(place.apply(boxed));
-        let text = parse(&shape).and_then(|shape| self.text(&[shape.root_element()], None, parts, rect));
-        let Some(Words { object: mut text, .. }) = text else { return false };
-        text.name = name;
-        self.put(text);
+        // (What a drawing without words has is behind them.)
+        self.objects.truncate(from);
+        let colours = colours.and_then(|path| reader.doc(path));
+        if !self.diagram_in_boxes(&data, colours.as_deref(), &points, parts, &name, place.apply(boxed)) {
+            return false;
+        }
         self.flag(t("notices.pptx.diagram_words", "a diagram came in as its words only"));
         true
     }
@@ -4011,17 +3962,16 @@ pub(crate) mod tests {
         // No drawing, one that can't be read, one with no words in it, and a link to another part.
         let hostile = |n| part(&format!("ppt/diagrams/drawing{n}.xml"), "<!DOCTYPE x []><x/>");
         let empty = drawing(1, &drawn(&xfrm(0, 0, 2000000, 800000), ROUND, "", ""));
-        for (parts, shapes) in [
-            (vec![diagram_data(1, "rIdS1")], 0),
-            (vec![diagram_data(1, "rIdS1"), hostile(1)], 0),
-            (vec![diagram_data(1, "rIdS1"), empty], 1),
-            (vec![diagram_data(1, "rIdL")], 0),
+        for parts in [
+            vec![diagram_data(1, "rIdS1")],
+            vec![diagram_data(1, "rIdS1"), hostile(1)],
+            vec![diagram_data(1, "rIdS1"), empty],
+            vec![diagram_data(1, "rIdL")],
         ] {
             let read = read(&diagram_deck(1, parts), "Words.pptx", 300, &mut numbered_saver(), &on).unwrap();
-            assert_eq!(words_on(&read.slides[0]), ["First & last\nUnder it\nSecond"], "in the diagram's order");
-            assert_eq!(read.slides[0].objects.len(), 2 + shapes);
-            let (_, style) = text_of(read.slides[0].objects.last().unwrap());
-            assert_eq!((style.list, style.scaling), (Some(ListStyle::Bullets), Some(Scaling::TextDown)));
+            let words = ["First & last\n\u{2022}  Under it", "Second"];
+            assert_eq!(words_on(&read.slides[0]), words, "in the diagram's order");
+            assert_eq!(read.slides[0].objects.len(), 3, "the slide's background and a box for each main point");
             assert_eq!(read.check, [(1, vec!["a diagram came in as its words only".to_owned()])]);
         }
         // Neither a drawing nor data: left out, and named.
@@ -4720,7 +4670,7 @@ pub(crate) mod tests {
             vec![("ppt/diagrams/data1.xml".to_owned(), padded.clone().into_bytes())],
         );
         let (all, held) = read_counted(&deck, MOST, &on);
-        assert_eq!(all.unwrap().slides[0].objects.len(), 21);
+        assert_eq!(all.unwrap().slides[0].objects.len(), 41);
         assert!(held.bytes > 2_000_000, "{held:?}");
         assert_eq!(read_counted(&deck, Amounts { bytes: 1_000_000, ..MOST }, &on).0.unwrap_err(), TOO_MUCH);
     }
@@ -4733,18 +4683,14 @@ pub(crate) mod tests {
             format!("<dgm:pt modelId=\"n{n}\"><dgm:t><a:p><a:r>{inside}</a:r></a:p></dgm:t></dgm:pt>")
         });
         let nested = data.replace("<dgm:ptLst>", &format!("<dgm:ptLst>{nested}"));
-        assert!(!diagram_words(&parse(&nested).unwrap()).iter().any(|line| line.contains("deep")));
+        assert!(!diagram_words(&parse(&nested).unwrap()).iter().any(|point| point.lines.concat().contains("deep")));
         // A break is a new line, and words on the arrow between two points are missed.
         let broken = data
             .replace("<a:t>Second</a:t></a:r>", "<a:t>John 3:16</a:t></a:r><a:br/><a:r><a:t>For God</a:t></a:r>")
             .replace("<dgm:ptLst>", "<dgm:ptLst><dgm:pt modelId=\"s\" type=\"sibTrans\"><dgm:t><a:p><a:r><a:t>then</a:t></a:r></a:p></dgm:t></dgm:pt>");
         let deck = diagram_deck(1, vec![("ppt/diagrams/data1.xml".to_owned(), broken.clone().into_bytes())]);
         let read = read(&deck, "Break.pptx", 300, &mut numbered_saver(), &on).unwrap();
-        let [words] = words_on(&read.slides[0])[..] else { panic!() };
-        assert_eq!(
-            words.split(['\n', '\u{2028}', '\u{b}']).collect::<Vec<_>>(),
-            ["\u{2022}  First & last", "\u{2022}  Under it", "\u{2022}  John 3:16", "For God"]
-        );
+        assert_eq!(words_on(&read.slides[0]), ["First & last\n\u{2022}  Under it", "John 3:16\nFor God"]);
         assert_eq!(read.check[0].1, ["a diagram came in as its words only", "some words couldn't come in"]);
     }
 

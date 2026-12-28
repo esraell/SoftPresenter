@@ -125,8 +125,8 @@ fn a_diagrams_background_is_behind_it_over_its_whole_box() {
     assert!(matches!(drawn[0].kind, ObjectKind::Shape { shape: Shape::Rectangle, .. }));
     // Behind the words too, when there is no drawing.
     let (words, _) = objects_of(vec![data_on(green)]);
-    assert_eq!(words.len(), 2);
-    assert_eq!((words[0].fill, text_of(&words[1]).0), (drawn[0].fill, "First & last\nUnder it\nSecond"));
+    assert_eq!(words.len(), 3, "the background and two boxes");
+    assert_eq!((words[0].fill, text_of(&words[2]).0), (drawn[0].fill, "Second"));
     // One without a fill has none, whatever else it says.
     for none in ["", "<a:noFill/>", "<a:effectLst><a:glow rad=\"9\"><a:srgbClr val=\"339933\"/></a:glow></a:effectLst>"]
     {
@@ -166,4 +166,170 @@ fn a_background_does_not_stand_for_a_diagram_that_is_missing() {
     );
     let (objects, marked) = objects_of(vec![part("ppt/diagrams/data1.xml", &data)]);
     assert_eq!((objects.len(), &marked[..]), (0, &["a diagram couldn't come in".to_owned()][..]));
+}
+
+/// A diagram's data with these main points, each with those under it, and `more` in its lists.
+fn data_of(points: &[(&str, &[&str])], more_points: &str, more_links: &str) -> (String, Vec<u8>) {
+    let point = |id: &str, words: &str| {
+        format!("<dgm:pt modelId=\"{id}\"><dgm:t><a:bodyPr/><a:p><a:r><a:t>{words}</a:t></a:r></a:p></dgm:t></dgm:pt>")
+    };
+    let link =
+        |from: &str, to: &str, nth: usize| format!("<dgm:cxn srcId=\"{from}\" destId=\"{to}\" srcOrd=\"{nth}\"/>");
+    let (mut list, mut links) = (String::new(), String::new());
+    for (nth, (main, under)) in points.iter().enumerate() {
+        let id = format!("m{nth}");
+        list += &point(&id, main);
+        links += &link("0", &id, nth);
+        for (at, words) in under.iter().enumerate() {
+            let its = format!("{id}-{at}");
+            list += &point(&its, words);
+            links += &link(&id, &its, at);
+        }
+    }
+    let data = format!(
+        "<dgm:dataModel {NS} xmlns:dgm=\"d\"><dgm:ptLst><dgm:pt modelId=\"0\" type=\"doc\"/>{list}{more_points}</dgm:ptLst>\
+         <dgm:cxnLst>{links}{more_links}</dgm:cxnLst></dgm:dataModel>"
+    );
+    part("ppt/diagrams/data1.xml", &data)
+}
+
+/// The shape the diagram has for a point, and the link between them.
+fn shape_for(point: &str, more: &str, look: &str) -> (String, String) {
+    (
+        format!("<dgm:pt modelId=\"s{point}\" type=\"pres\"><dgm:prSet {more}/><dgm:spPr>{look}</dgm:spPr></dgm:pt>"),
+        format!("<dgm:cxn type=\"presOf\" srcId=\"{point}\" destId=\"s{point}\"/>"),
+    )
+}
+
+/// The sizes of the letters in points, the box's own and those of its spans.
+fn sizes(object: &Object) -> Vec<i32> {
+    let ObjectKind::Text { style, spans, .. } = &object.kind else { panic!("{object:?}") };
+    let point = 1920.0 / 720.0;
+    let all = style.size.into_iter().chain(spans.iter().filter_map(|span| span.style.size));
+    all.map(|size| (size / point).round() as i32).collect()
+}
+
+#[test]
+fn a_diagram_without_a_drawing_has_its_points_in_boxes_that_can_be_read() {
+    let points: [(&str, &[&str]); 5] = [("A", &[]), ("B", &[]), ("C", &[]), ("D", &[]), ("E", &[])];
+    let (boxes, marked) = objects_of(vec![data_of(&points, "", "")]);
+    assert_eq!(marked, ["a diagram came in as its words only"]);
+    assert_eq!(boxes.iter().map(|o| text_of(o).0).collect::<Vec<_>>(), points.map(|(words, _)| words));
+    let unit = 1920.0 / 9_144_000.0;
+    let (left, top) = (1_000_000.0 * unit, 500_000.0 * unit);
+    let (right, bottom) = (left + 4_000_000.0 * unit, top + 2_000_000.0 * unit);
+    let frames: Vec<SlideRect> = boxes.iter().map(|o| o.frame.unwrap()).collect();
+    for (nth, f) in frames.iter().enumerate() {
+        assert!(f.x >= left - 0.1 && f.x + f.w <= right + 0.1 && f.y >= top - 0.1 && f.y + f.h <= bottom + 0.1);
+        assert!((f.w - frames[0].w).abs() < 0.1 && (f.h - frames[0].h).abs() < 0.1, "all as large");
+        for other in &frames[..nth] {
+            let apart = f.x >= other.x + other.w || other.x >= f.x + f.w || f.y >= other.y + other.h;
+            assert!(apart, "none over another: {frames:?}");
+        }
+    }
+    // Three beside each other and two in the middle under them, which leaves the largest boxes.
+    assert!((frames[0].y - frames[2].y).abs() < 0.1 && frames[3].y > frames[0].y + frames[0].h);
+    let middle = (frames[3].x + frames[4].x + frames[4].w) / 2.0;
+    assert!((middle - (left + right) / 2.0).abs() < 0.1, "{frames:?}");
+    for one in &boxes {
+        assert_eq!(sizes(one), sizes(&boxes[0]), "one size for all");
+        let letters = text_of(one).1.fill.unwrap();
+        assert!(super::colours::contrast(letters, one.fill.unwrap()) >= 3.0, "{one:?}");
+    }
+    assert!(sizes(&boxes[0])[0] >= 12, "{:?}", sizes(&boxes[0]));
+    // One that is read from right to left has the first on the right.
+    let backwards = "<dgm:pt modelId=\"p\" type=\"pres\"><dgm:prSet><dgm:presLayoutVars><dgm:dir val=\"rev\"/></dgm:presLayoutVars></dgm:prSet></dgm:pt>";
+    let (turned, _) = objects_of(vec![data_of(&points, backwards, "")]);
+    assert_eq!(turned[0].frame, boxes[2].frame);
+    assert_eq!((turned[2].frame, text_of(&turned[2]).0), (boxes[0].frame, "C"));
+}
+
+#[test]
+fn what_is_under_a_point_is_in_its_box_and_no_word_is_lost() {
+    let long = "so we have the word confirmed";
+    let points: [(&str, &[&str]); 3] = [("Word", &["Read it", long]), ("Prayer", &[]), ("", &["Without a head"])];
+    let (boxes, marked) = objects_of(vec![data_of(&points, "", "")]);
+    assert_eq!(marked, ["a diagram came in as its words only"], "nothing is missing");
+    let words: Vec<&str> = boxes.iter().map(|o| text_of(o).0).collect();
+    assert_eq!(words, [&format!("Word\n\u{2022}  Read it\n\u{2022}  {long}"), "Prayer", "Without a head"]);
+    let weights = |o: &Object| match &o.kind {
+        ObjectKind::Text { style, spans, .. } => {
+            (style.weight, spans.iter().map(|s| s.style.weight).collect::<Vec<_>>())
+        }
+        _ => panic!(),
+    };
+    assert_eq!(weights(&boxes[0]), (Some(400), vec![Some(700)]));
+    assert_eq!(weights(&boxes[1]), (Some(700), vec![]), "a point alone looks as the others' heads");
+    let (under, main) = (sizes(&boxes[0])[0], sizes(&boxes[0])[1]);
+    assert_eq!(sizes(&boxes[1]), [main]);
+    assert!(under <= main && main >= 12, "{under} {main}");
+}
+
+#[test]
+fn a_box_has_the_colour_of_the_diagrams_shape_and_letters_that_show_on_it() {
+    let points: [(&str, &[&str]); 5] = [("A", &[]), ("B", &[]), ("C", &[]), ("D", &[]), ("E", &[])];
+    let own = "<a:solidFill><a:srgbClr val=\"FFE000\"/></a:solidFill>";
+    let shapes = [
+        shape_for("m0", "presStyleLbl=\"some\" presStyleIdx=\"0\" presStyleCnt=\"3\"", ""),
+        shape_for("m1", "presStyleLbl=\"some\" presStyleIdx=\"1\" presStyleCnt=\"3\"", ""),
+        shape_for("m2", "presStyleLbl=\"some\" presStyleIdx=\"2\" presStyleCnt=\"3\"", own),
+        shape_for("m3", "presStyleLbl=\"clear\"", ""),
+        shape_for("m4", "presStyleLbl=\"white\"", ""),
+    ];
+    let (more, links): (String, String) = shapes.into_iter().unzip();
+    let part_of = |name: &str, fills: &str, line: &str| {
+        format!(
+            "<dgm:styleLbl name=\"{name}\"><dgm:fillClrLst meth=\"repeat\">{fills}</dgm:fillClrLst>\
+             <dgm:linClrLst meth=\"repeat\"><a:srgbClr val=\"{line}\"/></dgm:linClrLst></dgm:styleLbl>"
+        )
+    };
+    let body = [
+        part_of("some", "<a:srgbClr val=\"203040\"/><a:srgbClr val=\"C0FFC0\"/>", "FFFFFF"),
+        part_of("clear", "<a:srgbClr val=\"FFFFFF\"><a:alpha val=\"0\"/></a:srgbClr>", "FFFFFF"),
+        part_of("white", "<a:srgbClr val=\"FFFFFF\"/>", "FFFFFF"),
+        part_of("node1", "<a:srgbClr val=\"800000\"/>", "00FF00"),
+    ];
+    let colours = part(
+        "ppt/diagrams/colors1.xml",
+        &format!("<dgm:colorsDef {NS} xmlns:dgm=\"d\">{}</dgm:colorsDef>", body.concat()),
+    );
+    let (boxes, _) = objects_of(vec![data_of(&points, &more, &links), colours]);
+    let looks: Vec<_> =
+        boxes.iter().map(|o| (o.fill.unwrap(), o.stroke.unwrap().color, text_of(o).1.fill.unwrap())).collect();
+    let (white, black) = (Rgba::WHITE, Rgba::BLACK);
+    assert_eq!(looks[0], (Rgba::rgb(0x20, 0x30, 0x40), white, white));
+    assert_eq!(looks[1], (Rgba::rgb(0xC0, 0xFF, 0xC0), black, black), "hardly seen on white: a line");
+    assert_eq!(looks[2], (Rgba::rgb(0xFF, 0xE0, 0), white, black), "its own");
+    assert_eq!(looks[3], (Rgba::rgb(0x80, 0, 0), Rgba::rgb(0, 0xFF, 0), white), "one that shows nothing: the usual");
+    assert_eq!(looks[4], (white, black, black), "white on white has a line");
+}
+
+#[test]
+fn a_diagram_of_very_many_points_comes_in_one_box() {
+    let many: Vec<String> = (0..500).map(|n| format!("Point {n}")).collect();
+    let points: Vec<(&str, &[&str])> = many.iter().map(|words| (words.as_str(), &[][..])).collect();
+    let (boxes, marked) = objects_of(vec![data_of(&points, "", "")]);
+    assert_eq!((boxes.len(), text_of(&boxes[0]).0), (1, many.join("\n").as_str()));
+    assert_eq!(marked, ["a diagram came in as its words only"]);
+}
+
+#[test]
+fn colours_are_spread_over_the_shapes_as_their_list_says() {
+    let of = |meth: &str, count: usize| -> Vec<String> {
+        let list = format!(
+            "<c {NS}><styleLbl name=\"a\"><fillClrLst {meth}><a:srgbClr val=\"FF0000\"/><a:srgbClr val=\"00FF00\"/></fillClrLst></styleLbl></c>"
+        );
+        let (theme, map) = (Theme::default(), HashMap::new());
+        let given = Colours { theme: &theme, map: &map, placeholder: None };
+        let parts = super::colours::PartColours::read(Some(&parse(&list).unwrap()), &given);
+        assert_eq!((parts.fill("b", 0, 1), parts.line("a", 0, 1)), (None, None));
+        (0..count)
+            .map(|nth| parts.fill("a", nth, count).unwrap())
+            .map(|c| format!("{:02X}{:02X}{:02X}", c.r, c.g, c.b))
+            .collect()
+    };
+    assert_eq!(of("", 3), ["FF0000", "FFFF00", "00FF00"]);
+    assert_eq!(of("meth=\"span\"", 1), ["FF0000"]);
+    assert_eq!(of("meth=\"cycle\"", 4), ["FF0000", "FFFF00", "00FF00", "FFFF00"]);
+    assert_eq!(of("meth=\"repeat\"", 3), ["FF0000", "00FF00", "FF0000"]);
 }

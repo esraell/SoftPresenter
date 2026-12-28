@@ -1,7 +1,60 @@
 //! What a diagram's drawing leaves out of its look: the colour of the words, which the diagram's colours
-//! give, and the background, which its data has.
+//! give, and the background, which its data has. And a diagram without a drawing ([`boxes`]).
 
 use super::*;
+
+mod boxes;
+mod colours;
+
+/// The words of a point of a diagram.
+pub(super) struct PointWords<'a> {
+    pub(super) id: &'a str,
+    /// How far under the whole diagram it is: 1 for a main point.
+    pub(super) depth: usize,
+    /// Which of the main points it is, or is under.
+    pub(super) main: usize,
+    /// One for each paragraph with words.
+    pub(super) lines: Vec<String>,
+}
+
+/// The points of a diagram's data with their words, each after the one it is under, in their order.
+pub(super) fn diagram_words<'a>(data: &'a Document) -> Vec<PointWords<'a>> {
+    let mut points: Vec<(&str, Node)> = Vec::new();
+    let mut under: HashMap<&str, Vec<(f64, &str)>> = HashMap::new();
+    let listed = data.root_element().children().filter(|n| matches!(n.tag_name().name(), "ptLst" | "cxnLst"));
+    for node in listed.flat_map(|list| list.children()) {
+        if is(node, "pt") && matches!(node.attribute("type"), None | Some("node" | "asst" | "doc")) {
+            points.extend(node.attribute("modelId").map(|id| (id, node)));
+        } else if is(node, "cxn")
+            && matches!(node.attribute("type"), None | Some("parOf"))
+            && let (Some(from), Some(to)) = (node.attribute("srcId"), node.attribute("destId"))
+        {
+            under.entry(from).or_default().push((num(node, "srcOrd").unwrap_or(0.0), to));
+        }
+    }
+    for below in under.values_mut() {
+        below.sort_by(|a, b| a.0.total_cmp(&b.0));
+    }
+    let by_id: HashMap<&str, Node> = points.iter().copied().collect();
+    let mut words = Vec::new();
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut main = 0;
+    // From the whole diagram down, then any point that hangs on nothing.
+    let (tops, others): (Vec<_>, Vec<_>) = points.iter().partition(|(_, node)| node.attribute("type") == Some("doc"));
+    let tops = tops.into_iter().map(|(id, _)| (id, 0)).chain(others.into_iter().map(|(id, _)| (id, 1)));
+    for top in tops {
+        let mut next = vec![top];
+        while let Some((id, depth)) = next.pop() {
+            let Some(point) = by_id.get(id).filter(|_| seen.insert(id)) else { continue };
+            main += usize::from(depth <= 1);
+            let paragraphs = child(*point, "t").into_iter().flat_map(|words| children(words, "p"));
+            let lines = paragraphs.map(paragraph_words).filter(|line| !line.trim().is_empty()).collect();
+            words.push(PointWords { id, depth, main, lines });
+            next.extend(under.get(id).into_iter().flatten().rev().map(|(_, below)| (*below, depth + 1)));
+        }
+    }
+    words
+}
 
 impl SlideCx<'_, '_> {
     /// The colour of the words in each shape of a diagram's drawing, by the shape's id. The drawing's own

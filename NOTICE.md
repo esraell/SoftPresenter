@@ -66,6 +66,16 @@ carry this licence:
 > DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 > OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
+### LibreOffice
+
+How a PowerPoint diagram's colours are spread over its shapes, in
+`crates/sp-app/src/pptx/diagrams/colours.rs`, follows LibreOffice's
+`oox/source/drawingml/diagram/diagram.cxx`. That file is under the Mozilla Public License 2.0
+(<http://mozilla.org/MPL/2.0/>) and incorporates work licensed to the Apache Software Foundation under
+the Apache License 2.0 (<http://www.apache.org/licenses/LICENSE-2.0>). LibreOffice's source code is at
+<https://www.libreoffice.org/about-us/source-code/>. It is written anew in Rust here; none of
+LibreOffice's own files is in SoftPresenter.
+
 ### Blackmagic Design DeckLink
 
 SoftPresenter can play its screens out of Blackmagic Design DeckLink cards (SoftPresenter for

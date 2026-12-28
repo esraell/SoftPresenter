@@ -604,7 +604,7 @@ impl<'p> Reader<'p> {
 
     /// The share of their size, `lowest` or more, at which words fit their box. `Some(None)` when they
     /// don't even then, and `None` when no more can be measured.
-    fn share_that_fits(&self, object: &Object, lowest: f32) -> Option<Option<f32>> {
+    pub(super) fn share_that_fits(&self, object: &Object, lowest: f32) -> Option<Option<f32>> {
         let fits = self.measured(object, Scaling::None, |fonts, words| {
             let ObjectKind::Text { text, .. } = &words.object.kind else { return None };
             let mut share = 1.0;
