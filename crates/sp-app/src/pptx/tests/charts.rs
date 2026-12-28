@@ -1147,6 +1147,26 @@ fn a_gap_drawn_as_nothing_is_on_the_axis() {
 }
 
 #[test]
+fn a_label_linked_to_a_cell_says_what_the_cell_does() {
+    let plot = |tx: &str| {
+        let labels = format!(
+            "<c:dLbls><c:dLbl><c:idx val=\"1\"/><c:tx>{tx}</c:tx><c:showVal val=\"1\"/></c:dLbl><c:showVal val=\"1\"/></c:dLbls>"
+        );
+        let one = series(0, "Us", &["a", "b"], &["512", "731"], &labels);
+        space("", &(bars("clustered", &one) + CATEGORY_AXIS + VALUE_AXIS), "")
+    };
+    let (slide, check) = drawn(&plot(&format!(
+        "<c:strRef><c:f>S!$C$2</c:f><c:strCache>{}</c:strCache></c:strRef>",
+        points(&["Goal reached"])
+    )));
+    assert!(check.is_empty(), "{check:?}");
+    assert!(has(&slide, "Goal reached") && has(&slide, "512") && !has(&slide, "731"), "{:?}", words_on(&slide));
+    // Its words weren't kept, or only what stands for them.
+    left_out(&plot("<c:strRef><c:f>S!$C$2</c:f></c:strRef>"));
+    left_out(&plot("<c:rich><a:p><a:fld type=\"CELLREF\"><a:t>[CELLREF]</a:t></a:fld></a:p></c:rich>"));
+}
+
+#[test]
 fn an_axis_starts_where_the_file_says_even_above_all_the_numbers() {
     let one = series(0, "Us", &["a", "b"], &["60", "90"], "");
     let axis = |ends: &str| VALUE_AXIS.replace("<c:delete", &format!("<c:scaling>{ends}</c:scaling><c:delete"));

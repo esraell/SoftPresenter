@@ -437,6 +437,17 @@ fn stands_for(node: Node) -> bool {
 
 const SHOWS: [&str; 4] = ["showVal", "showCatName", "showSerName", "showPercent"];
 
+/// Whether a label shows a cell whose words the file doesn't keep where they can be read.
+fn unsaid(label: Node) -> bool {
+    let Some(tx) = child(label, "tx").filter(|_| on(label, "delete") != Some(true)) else { return false };
+    let of_cell = |n: Node| is(n, "fld") && n.attribute("type") == Some("CELLREF");
+    let stand_in = |n: Node| children(n, "t").any(|t| t.text().is_some_and(|words| words.starts_with('[')));
+    match child(tx, "rich") {
+        Some(rich) => rich.descendants().any(|n| of_cell(n) && stand_in(n)),
+        None => !cache(Some(tx)).kept,
+    }
+}
+
 fn shows_something(label: Node) -> bool {
     on(label, "delete") != Some(true) && SHOWS.iter().any(|name| on(label, name) == Some(true))
 }
@@ -515,8 +526,11 @@ fn shown_words(space: Node, drawn_on: Option<Node>) -> Letters {
     }
     for ser in groups.iter().flat_map(|group| children(*group, "ser")).take(MOST_SERIES) {
         let labels = child(ser, "dLbls").into_iter().flat_map(|all| children(all, "dLbl"));
-        for rich in labels.filter(|l| shows_something(*l)).filter_map(|l| child(child(l, "tx")?, "rich")) {
-            own_words(rich, &mut letters, 1);
+        for tx in labels.filter(|l| shows_something(*l)).filter_map(|l| child(l, "tx")) {
+            match child(tx, "rich") {
+                Some(rich) => own_words(rich, &mut letters, 1),
+                None => cache(Some(tx)).points.iter().for_each(|(_, words, _)| count_letters(words, 1, &mut letters)),
+            }
         }
     }
     if let Some(drawn_on) = drawn_on {
@@ -1209,6 +1223,9 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
                 if kind == Kind::Scatter && (refers("xVal") || unread_across(ser)) {
                     return None;
                 }
+                if child(ser, "dLbls").into_iter().flat_map(|all| children(all, "dLbl")).any(unsaid) {
+                    return None;
+                }
                 let read = self.series(ser, &values, count - 1)?;
                 // (Nor is there a place for a point whose number across isn't there.)
                 let across = |at: usize| read.across.get(at).is_some_and(Option::is_some);
@@ -1568,7 +1585,8 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         let number = shown(value / group.unit, of_number, self.calendar);
         let percent = shown(share, code.filter(|c| in_percent(c)).unwrap_or("0%"), self.calendar);
         let mut look = self.look(own, &self.look(Some(all), &self.base));
-        let rich = own.and_then(|own| child(own, "tx")).filter(|tx| child(*tx, "rich").is_some());
+        // (Typed there, or those of a cell it is linked to.)
+        let rich = own.and_then(|own| child(own, "tx"));
         let stand = Stand { made: true, ..MIDDLE };
         let (said, stand) = match rich {
             Some(tx) if !tx.descendants().any(stands_for) => {
