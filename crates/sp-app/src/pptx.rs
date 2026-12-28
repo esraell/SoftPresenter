@@ -1217,8 +1217,7 @@ struct Reader<'p> {
     drawings: RefCell<HashMap<String, Rc<objects::Drawing>>>,
     /// The pictures that stand before lines, by the picture's part.
     signs: RefCell<HashMap<String, Option<sp_model::MarkPicture>>>,
-    /// The icons drawn, by the part of each; `None` for one that isn't.
-    icons: RefCell<HashMap<String, Option<Rc<Vec<u8>>>>>,
+    icons: RefCell<svg::Icons>,
     /// The videos in the file, where they are to come in.
     videos: Option<&'p Videos<'p>>,
 }
