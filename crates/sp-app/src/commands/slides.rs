@@ -37,8 +37,8 @@ use crate::service_cli::{
     slides_deleted, slides_moved, slides_moving, transition_words,
 };
 use crate::slide_cli::{
-    LINK_WORDS, Link, apply_settings, find_object, find_object_if_there, follows, link_words, object_name, set_frame,
-    slide_by_id, slide_number, style_words, take_chars,
+    LINK_WORDS, Link, apply_settings_to_box, find_object, find_object_if_there, follows, link_words, object_name,
+    set_frame, slide_by_id, slide_number, style_words, take_chars,
 };
 
 /// The slide rows' two halves.
@@ -750,12 +750,7 @@ fn build(desk: &impl Desk, at: usize, song: &Arc<Presentation>, edit: &Edit) -> 
                 };
                 said = match chars {
                     Some((from, to)) => style_words(text.chars().count(), spans, *from, *to, settings)?,
-                    None => {
-                        let before = style.clone();
-                        let said = apply_settings(style, settings)?;
-                        sp_model::paragraphs::follow_box(paragraphs, &before, style);
-                        said
-                    }
+                    None => apply_settings_to_box(style, paragraphs, settings)?,
                 };
                 name = object_name(&changed.objects[which]);
                 changed_song = changed_song.with_slide(*index, changed).ok_or("No such slide.")?;

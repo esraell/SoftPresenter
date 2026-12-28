@@ -11,7 +11,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Align, BoxStyle, LineTransform, ListStyle, TextStyle};
+use crate::{Align, BoxStyle, LineTransform, ListStyle};
 
 /// The most lines a box may have entries for.
 pub const MOST_PARAGRAPHS: usize = 512;
@@ -120,6 +120,8 @@ pub fn normalize(mut paragraphs: Vec<ParagraphStyle>, text: &str) -> Vec<Paragra
             *own = ParagraphStyle::default();
         }
     }
+    // (The first line of all goes on from nothing.)
+    paragraphs[0].continued = false;
     if paragraphs.iter().all(|own| *own == ParagraphStyle::default()) {
         return Vec::new();
     }
@@ -174,13 +176,28 @@ pub(crate) fn edit(paragraphs: &mut Vec<ParagraphStyle>, text: &str, start: usiz
     };
     let ((first, whole), (last, fresh)) = (place(start), place(end));
     let added = with.matches('\n').count();
+    // The first line of the paragraph a line is in.
+    let head = |line: usize| (0..=line).rev().find(|at| !paragraphs[*at].continued).unwrap_or(0);
     let mut new = vec![paragraphs[first].clone(); added + 1];
     // The words after the change keep the look they had where they are still a line of their own.
     let more = fresh || text.chars().nth(end).is_some_and(|c| c != '\n');
-    if last > first && (added > 0 || (whole && with.is_empty() && more)) {
-        new[added] = paragraphs[last].clone();
+    let keeps = last > first && (added > 0 || (whole && with.is_empty() && more));
+    if keeps {
+        // (A paragraph whose first line goes begins with the next: it is still that paragraph.)
+        let gone = head(last) > first || (head(last) == first && added == 0);
+        new[added] = paragraphs[if gone { head(last) } else { last }].clone();
     } else if added > 0 {
         new[added].continued = false;
+    }
+    // The same where the lines above go with the break before them, and nothing of them is left.
+    let left = text.chars().nth(end).is_some_and(|c| c != '\n');
+    if !keeps
+        && !left
+        && last > first
+        && paragraphs.get(last + 1).is_some_and(|own| own.continued)
+        && head(last) > first
+    {
+        paragraphs[last + 1] = paragraphs[head(last)].clone();
     }
     // Each line put in is a paragraph of its own, and the first line of all goes on from nothing.
     new[..added].iter_mut().skip(1).for_each(|own| own.continued = false);
@@ -200,23 +217,73 @@ pub fn scale(paragraphs: &mut [ParagraphStyle], share: f32) {
     }
 }
 
-/// A look given to the whole box: what it changed is no longer set line by line.
-pub fn follow_box(paragraphs: &mut Vec<ParagraphStyle>, before: &TextStyle, after: &TextStyle) {
-    let align = before.align != after.align;
-    let list = before.list != after.list;
-    let height = before.line_height != after.line_height;
-    let spacing = before.paragraph_spacing != after.paragraph_spacing;
+/// The settings of a box that its lines may have for themselves: which of them were set for all of it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WholeBox {
+    pub align: bool,
+    pub list: bool,
+    pub line_height: bool,
+    pub spacing: bool,
+}
+
+impl WholeBox {
+    /// Another look altogether, pasted or the theme's.
+    pub const ALL: WholeBox = WholeBox { align: true, list: true, line_height: true, spacing: true };
+
+    /// What differs between two looks **as the box comes to have them**, over its theme's: a setting
+    /// said as the theme has it is no other than one left to the theme.
+    pub fn changed(before: &BoxStyle, after: &BoxStyle) -> WholeBox {
+        WholeBox {
+            align: before.align != after.align,
+            list: before.list != after.list,
+            line_height: before.line_height != after.line_height,
+            spacing: before.paragraph_spacing != after.paragraph_spacing,
+        }
+    }
+
+    /// What a change of a look sets, also where the box has it already: "right" for a box that stands
+    /// right is still said of every line.
+    pub fn set_by(look: &BoxStyle, change: impl Fn(&mut BoxStyle)) -> WholeBox {
+        let said = |align, list, line_height, paragraph_spacing| {
+            let before = BoxStyle { align, list, line_height, paragraph_spacing, ..look.clone() };
+            let mut after = before.clone();
+            change(&mut after);
+            WholeBox::changed(&before, &after)
+        };
+        // (Two looks that differ in all four: what is set to one of them isn't the other.)
+        said(Align::Left, ListStyle::None, 0.75, 1.0).or(said(Align::Right, ListStyle::Bullets, 3.75, 3.0))
+    }
+
+    pub fn or(self, other: WholeBox) -> WholeBox {
+        WholeBox {
+            align: self.align || other.align,
+            list: self.list || other.list,
+            line_height: self.line_height || other.line_height,
+            spacing: self.spacing || other.spacing,
+        }
+    }
+}
+
+/// A look given to the whole box, whose list is now `list`: what was set for all of it is no longer
+/// set line by line. With its marks gone, the lines aren't set in for them either.
+pub fn follow_box(paragraphs: &mut Vec<ParagraphStyle>, set: WholeBox, list: ListStyle) {
+    if paragraphs.is_empty() || set == WholeBox::default() {
+        return;
+    }
     for own in paragraphs.iter_mut() {
-        if align {
+        if set.align {
             own.align = None;
         }
-        if list {
+        if set.list {
             (own.list, own.marker, own.start) = (None, None, None);
+            if list == ListStyle::None {
+                (own.indent, own.hang) = (None, None);
+            }
         }
-        if height {
+        if set.line_height {
             own.line_height = None;
         }
-        if spacing {
+        if set.spacing {
             (own.before, own.after) = (None, None);
         }
     }
@@ -309,7 +376,7 @@ mod tests {
         assert_eq!(after(99, 200, "?"), [1, 2, 3], "past the end");
         // A line broken inside a paragraph goes on from it; a new one under it doesn't.
         let continued = |start, end, with: &str| {
-            let mut own = vec![ParagraphStyle::default(), ParagraphStyle { continued: true, ..at(&[2])[0].clone() }];
+            let mut own = vec![at(&[1])[0].clone(), ParagraphStyle { continued: true, ..at(&[2])[0].clone() }];
             crate::edit_text(&mut "ab\ncd".to_owned(), &mut Vec::new(), &mut own, start, end, with);
             own.iter().map(|own| own.continued).collect::<Vec<_>>()
         };
@@ -347,30 +414,82 @@ mod tests {
             line_height: Some(2.0),
             ..Default::default()
         };
-        let after = |change: fn(&mut TextStyle)| {
+        let theme = crate::Theme::builtin();
+        let look = theme.templates[0].style_for(&Role::primary()).unwrap().clone();
+        let after = |change: fn(&mut BoxStyle)| {
             let mut own = vec![own.clone(), ParagraphStyle::default()];
-            let mut style = TextStyle::default();
-            change(&mut style);
-            follow_box(&mut own, &TextStyle::default(), &style);
+            let mut now = look.clone();
+            change(&mut now);
+            follow_box(&mut own, WholeBox::changed(&look, &now), now.list);
             own
         };
-        assert_eq!(after(|style| style.size = Some(50.0))[0], own);
-        assert_eq!(after(|style| style.align = Some(Align::Center))[0], ParagraphStyle { align: None, ..own.clone() });
+        assert_eq!(after(|look| look.size = 50.0)[0], own);
+        assert_eq!(after(|look| look.align = Align::Left)[0], ParagraphStyle { align: None, ..own.clone() });
         let without = ParagraphStyle { list: None, start: None, ..own.clone() };
-        assert_eq!(after(|style| style.list = Some(ListStyle::Bullets))[0], without);
-        assert_eq!(
-            after(|style| style.paragraph_spacing = Some(5.0))[0],
-            ParagraphStyle { before: None, ..own.clone() }
-        );
-        assert_eq!(
-            after(|style| style.line_height = Some(1.0))[0],
-            ParagraphStyle { line_height: None, ..own.clone() }
-        );
-        let all = after(|style| {
-            (style.align, style.list) = (Some(Align::Left), Some(ListStyle::Bullets));
-            (style.line_height, style.paragraph_spacing) = (Some(1.0), Some(1.0));
-        });
+        assert_eq!(after(|look| look.list = ListStyle::Bullets)[0], without);
+        assert_eq!(after(|look| look.paragraph_spacing = 5.0)[0], ParagraphStyle { before: None, ..own.clone() });
+        assert_eq!(after(|look| look.line_height = 1.0)[0], ParagraphStyle { line_height: None, ..own.clone() });
+        let mut all = vec![own.clone(), ParagraphStyle::default()];
+        follow_box(&mut all, WholeBox::ALL, ListStyle::Bullets);
         assert!(all.is_empty(), "nothing left of them");
+        // Without a list nothing is set in for its marks; with another kind of list it still is.
+        let set_in = ParagraphStyle { indent: Some(40.0), hang: Some(40.0), ..own.clone() };
+        for (list, left) in [(ListStyle::Numbers, Some(40.0)), (ListStyle::None, None)] {
+            let mut own = vec![set_in.clone()];
+            follow_box(&mut own, WholeBox { list: true, ..WholeBox::default() }, list);
+            assert_eq!((own[0].indent, own[0].hang, own[0].align), (left, left, set_in.align), "{list:?}");
+        }
+        // A look pasted over the box is all its lines have.
+        let mut object = Object::text(Role::primary(), "x\ny");
+        let ObjectKind::Text { paragraphs, .. } = &mut object.kind else { panic!("text") };
+        *paragraphs = vec![set_in.clone(), own.clone()];
+        let pasted = crate::TextStyle { weight: Some(400), ..Default::default() };
+        object.wear(pasted.clone());
+        assert_eq!((object.text_style(), object.paragraphs().len()), (Some(&pasted), 0));
+        // What a change sets, whether or not the box has it already.
+        let set = |change: fn(&mut BoxStyle)| WholeBox::set_by(&look, change);
+        assert_eq!(set(|look| look.weight = 400), WholeBox::default());
+        for align in [Align::Left, Align::Center, Align::Right] {
+            let set = WholeBox::set_by(&look, |look| look.align = align);
+            assert_eq!(set, WholeBox { align: true, ..WholeBox::default() });
+        }
+        assert!(set(|look| look.list = ListStyle::None).list && set(|look| look.list = ListStyle::Bullets).list);
+        assert!(set(|look| look.line_height = 0.75).line_height && set(|look| look.line_height += 0.5).line_height);
+        assert!(set(|look| look.paragraph_spacing = 1.0).spacing && set(|look| look.paragraph_spacing = 3.0).spacing);
+    }
+
+    #[test]
+    fn a_paragraph_whose_first_line_goes_begins_with_the_next() {
+        // A / B, which goes on over C and D / E.
+        let own = |indent: f32, continued| ParagraphStyle { indent: Some(indent), continued, ..Default::default() };
+        let all = [own(1.0, false), own(2.0, false), own(2.0, true), own(2.0, true), own(5.0, false)];
+        let after = |start, end, with: &str| {
+            let (mut text, mut own) = ("A\nB\nC\nD\nE".to_owned(), all.to_vec());
+            crate::edit_text(&mut text, &mut Vec::new(), &mut own, start, end, with);
+            (text, told(&own), own.iter().map(|own| own.continued).collect::<Vec<_>>())
+        };
+        let is = |text: &str, told: &[u16], on: &[bool]| (text.to_owned(), told.to_vec(), on.to_vec());
+        let without_b = is("A\nC\nD\nE", &[1, 2, 2, 5], &[false, false, true, false]);
+        assert_eq!(after(2, 4, ""), without_b, "with the break after it");
+        assert_eq!(after(1, 3, ""), without_b, "with the break before it");
+        let without_c = is("A\nD\nE", &[1, 2, 5], &[false, false, false]);
+        assert_eq!(after(2, 6, ""), without_c, "and the next");
+        assert_eq!(after(1, 5, ""), without_c);
+        assert_eq!(after(0, 4, ""), is("C\nD\nE", &[2, 2, 5], &[false, true, false]), "and the one above");
+        assert_eq!(after(0, 4, "x\n"), is("x\nC\nD\nE", &[1, 2, 2, 5], &[false, false, true, false]));
+        assert_eq!(after(1, 7, ""), is("A\nE", &[1, 5], &[false, false]), "all of it");
+        // Where some of it is left, the rest still goes on from there.
+        assert_eq!(after(4, 6, ""), is("A\nB\nD\nE", &[1, 2, 2, 5], &[false, false, true, false]));
+        assert_eq!(after(1, 2, ""), is("AB\nC\nD\nE", &[1, 2, 2, 5], &[false, true, true, false]), "joined");
+        assert_eq!(after(2, 3, "x"), is("A\nx\nC\nD\nE", &[1, 2, 2, 2, 5], &[false, false, true, true, false]));
+        // The whole text set anew.
+        let mut object = Object::text(Role::primary(), "A\nB\nC");
+        let ObjectKind::Text { paragraphs, .. } = &mut object.kind else { panic!("text") };
+        *paragraphs = all[..3].to_vec();
+        object.set_text("A\nC");
+        assert_eq!(object.paragraphs(), [own(1.0, false), own(2.0, false)]);
+        // From a file, the first line goes on from nothing.
+        assert_eq!(normalize(vec![own(1.0, true), own(1.0, true)], "x\ny"), [own(1.0, false), own(1.0, true)]);
     }
 
     #[test]
@@ -484,9 +603,9 @@ mod tests {
         let mut object = Object::text(Role::primary(), "a\nb");
         assert!(!serde_json::to_string(&object).unwrap().contains("paragraphs"));
         let ObjectKind::Text { paragraphs, .. } = &mut object.kind else { panic!("text") };
-        *paragraphs = vec![ParagraphStyle { continued: true, ..at(&[40])[0].clone() }, Default::default()];
+        *paragraphs = vec![Default::default(), ParagraphStyle { continued: true, ..at(&[40])[0].clone() }];
         let saved = serde_json::to_string(&object).unwrap();
-        assert!(saved.contains(r#""paragraphs":[{"indent":40.0,"continued":true},{}]"#), "{saved}");
+        assert!(saved.contains(r#""paragraphs":[{},{"indent":40.0,"continued":true}]"#), "{saved}");
         assert_eq!(serde_json::from_str::<Object>(&saved).unwrap(), object);
     }
 

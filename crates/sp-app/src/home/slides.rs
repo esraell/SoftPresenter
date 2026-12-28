@@ -3987,9 +3987,7 @@ fn slide_menu(
         state.slide_request = edited(&|one| {
             let mut styled = one.clone();
             for object in &mut styled.objects {
-                if let Some(style) = object.text_style_mut() {
-                    *style = copied.clone();
-                }
+                object.wear(copied.clone());
             }
             styled
         });

@@ -1014,6 +1014,16 @@ impl Object {
         }
     }
 
+    /// Gives a text object another look altogether, as one pasted: its lines keep nothing of their own
+    /// that a box's look says. Any other object is left as it is.
+    pub fn wear(&mut self, look: crate::TextStyle) {
+        if let ObjectKind::Text { style, paragraphs, .. } = &mut self.kind {
+            let list = look.list.unwrap_or_default();
+            crate::paragraphs::follow_box(paragraphs, crate::paragraphs::WholeBox::ALL, list);
+            *style = look;
+        }
+    }
+
     /// The object's own text settings, to change; `None` for an object that is not text.
     pub fn text_style_mut(&mut self) -> Option<&mut crate::TextStyle> {
         match &mut self.kind {

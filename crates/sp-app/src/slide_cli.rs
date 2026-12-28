@@ -707,6 +707,27 @@ pub fn apply_settings(style: &mut TextStyle, settings: &[String]) -> Result<Vec<
     settings_applied(style, settings).inspect_err(|said| bad_setting(said))
 }
 
+/// The same for a whole box: what it sets is so for each of its lines, also where the box had it.
+pub fn apply_settings_to_box(
+    style: &mut TextStyle,
+    paragraphs: &mut Vec<sp_model::ParagraphStyle>,
+    settings: &[String],
+) -> Result<Vec<String>, String> {
+    let said = apply_settings(style, settings)?;
+    if !paragraphs.is_empty() {
+        // (What is left to the theme is another look too, whichever that is.)
+        let theme = sp_model::Theme::builtin().templates[0].boxes[0].clone();
+        let set = sp_model::paragraphs::WholeBox::set_by(&theme, |look| {
+            let mut own = TextStyle::all(look);
+            if settings_applied(&mut own, settings).is_ok() {
+                *look = own.over(&theme);
+            }
+        });
+        sp_model::paragraphs::follow_box(paragraphs, set, style.over(&theme).list);
+    }
+    Ok(said)
+}
+
 /// What is wrong with a look's settings is in what was sent: `bad_request`, not `failed`.
 fn bad_setting(said: &str) {
     crate::control::note_refusal(said, crate::commands::codes::Code::BadRequest, serde_json::json!({}));

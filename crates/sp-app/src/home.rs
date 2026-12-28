@@ -6505,9 +6505,7 @@ fn edit_view(
                 if let Some(copied) = state.inspector.copied_style.clone() {
                     let ids = draft.selection();
                     for object in draft.slide.objects.iter_mut().filter(|object| ids.contains(&object.id)) {
-                        if let Some(style) = object.text_style_mut() {
-                            *style = copied.clone();
-                        }
+                        object.wear(copied.clone());
                     }
                 }
             }

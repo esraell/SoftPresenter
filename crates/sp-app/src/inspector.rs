@@ -4,6 +4,7 @@
 //! same tab stays while the switch is off, greyed, so nothing moves on a click.
 
 use egui::{Align, Align2, Color32, FontId, Frame, Layout, Rect, Sense, Stroke, pos2, vec2};
+use sp_model::paragraphs::WholeBox;
 use sp_model::{
     Align as TextAlign, BoxStyle, Caps, ClockFormat, ClockHours, LineTransform, MediaItem, ObjectKind, Rgba,
     SLIDE_HEIGHT, SLIDE_WIDTH, Scaling, StageWords, TextStyle, Theme, TimerFormat, VAlign,
@@ -3280,7 +3281,6 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
     }
     if wanted != shown || recoloured {
         let length = text.chars().count();
-        let before = style.clone();
         match picked {
             Some((_, from, to)) => {
                 sp_model::restyle_range(spans, from, to, length, &box_look, |look| {
@@ -3309,7 +3309,6 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
                 *style = TextStyle::between(&base, &whole);
             }
         }
-        sp_model::paragraphs::follow_box(paragraphs, &before, style);
         // A switch or a choice is a step of its own; dragging a size or a colour is one run.
         inspector.new_step = wanted.weight != shown.weight
             || wanted.italic != shown.italic
@@ -3317,6 +3316,13 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
             || wanted.strike != shown.strike
             || wanted.font_family != shown.font_family;
     }
+
+    // What was chosen for the box is so for each of its lines, also where the box had it already.
+    let used = ui.data(|data| data.get_temp::<Vec<String>>(controls_used_id())).unwrap_or_default();
+    let used = |control: &str| used.iter().any(|name| name == control);
+    let chosen = WholeBox { align: used("align"), list: used("list"), ..WholeBox::default() };
+    let now = style.over(&base);
+    sp_model::paragraphs::follow_box(paragraphs, WholeBox::changed(&box_look, &now).or(chosen), now.list);
 
     // A− and A+: every size moves by the same step, so the differences stay. With words
     // picked only those words move; with none the box's size and every word's together.
@@ -3543,6 +3549,7 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
             .clicked()
             && let Some(copied) = &inspector.copied_style
         {
+            sp_model::paragraphs::follow_box(paragraphs, WholeBox::ALL, copied.over(&base).list);
             *style = copied.clone();
         }
         // More: let the theme decide the look again (on a slide), or give a stage layout's box
@@ -3593,6 +3600,7 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
                 let back = ui.add_enabled(!plain, egui::Button::new(words)).hint(hint).reason(hint);
                 if back.clicked() {
                     *style = stage_look.unwrap_or_default();
+                    sp_model::paragraphs::follow_box(paragraphs, WholeBox::ALL, style.over(&base).list);
                     inspector.new_step = true;
                     ui.close();
                 }
@@ -6581,6 +6589,38 @@ mod tests {
         let (look, mix) = sp_model::look_of_range(spans, from, to, &box_look);
         assert!(!mix.fill, "every one of the words has that colour");
         look.fill
+    }
+
+    /// A colour for a box or for one word of it leaves its lines their marks, sides and room; a side
+    /// chosen for the box is each line's, also the one the box shows already.
+    #[test]
+    fn a_colour_leaves_the_lines_their_looks_and_a_side_is_for_them_all() {
+        let theme = Theme::builtin();
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            for select in [false, true] {
+                let (ctx, mut time) = (crate::studio::tests::styled(), 0.0);
+                let mut state = editing_text(InspectorTab::Own, false, select);
+                let draft = state.editing.as_mut().expect("editing");
+                draft.typing_range = select.then_some((0, 2));
+                let object = draft.selected_object_mut().expect("the words");
+                let own = crate::editor::tests::with_looks_of_lines(&theme, object);
+                let now = |state: &HomeState| {
+                    let object = state.editing.as_ref().and_then(|draft| draft.selected_object()).expect("the words");
+                    object.paragraphs().to_vec()
+                };
+                let before = text_colour(&state, &theme);
+                let keys = row_keys(&mut state, &theme, "COLOUR");
+                click_point(&ctx, &mut time, &mut state, &theme, keys[4].center());
+                assert_ne!(text_colour(&state, &theme), before, "words {select}");
+                assert_eq!(now(&state), own, "words {select}");
+                // The seven keys of the Align row: the second is the middle, which the box has.
+                let keys: Vec<Rect> = row_keys(&mut state, &theme, "ALIGN");
+                click_point(&ctx, &mut time, &mut state, &theme, keys[1].center());
+                let sides: Vec<_> = now(&state).iter().map(|own| own.align).collect();
+                assert_eq!(sides, [None, None], "words {select}");
+                assert!(now(&state).iter().all(|own| own.list.is_some() && own.indent.is_some()));
+            }
+        });
     }
 
     #[test]

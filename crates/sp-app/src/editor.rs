@@ -2,6 +2,7 @@
 //! under the pointer, moving and resizing it, adding and deleting objects, and undo.
 
 use sp_engine::{Show, SlideRef};
+use sp_model::paragraphs::WholeBox;
 use sp_model::{Object, ObjectKind, SLIDE_HEIGHT, SLIDE_WIDTH, Slide, SlideRect, TextStyle, Theme, Uuid};
 use sp_render::object_frame;
 
@@ -829,6 +830,11 @@ impl Chosen {
         }
     }
 
+    /// What was chosen of the settings a box's lines may have for themselves.
+    fn whole_box(&self) -> WholeBox {
+        WholeBox { align: self.used(&["align"]), list: self.used(&["list"]), ..WholeBox::default() }
+    }
+
     /// Whether one of these controls was used.
     fn used(&self, controls: &[&str]) -> bool {
         self.controls.iter().any(|control| controls.contains(&control.as_str()))
@@ -1511,7 +1517,7 @@ impl EditDraft {
                 && (look_before != look_after || chosen.look.is_some())
             {
                 let role = object.role.clone();
-                if let ObjectKind::Text { style, .. } = &mut object.kind
+                if let ObjectKind::Text { style, paragraphs, .. } = &mut object.kind
                     && let Some(base) =
                         template.and_then(|template| template.text_style(role.as_ref(), &TextStyle::default()))
                 {
@@ -1519,6 +1525,8 @@ impl EditDraft {
                     let mut look = had.clone();
                     look.follow_change(look_before, look_after);
                     chosen.give_look(&mut look);
+                    let whole = WholeBox::changed(look_before, look_after).or(chosen.whole_box());
+                    sp_model::paragraphs::follow_box(paragraphs, whole, look.list);
                     if look != had {
                         *style = TextStyle::between(&base, &look);
                     }
@@ -1643,8 +1651,9 @@ impl EditDraft {
                 }
             }
             let own = TextStyle::between(&base, &look);
-            if own != *style || *spans != before_spans {
-                sp_model::paragraphs::follow_box(paragraphs, style, &own);
+            let before_lines = paragraphs.clone();
+            sp_model::paragraphs::follow_box(paragraphs, WholeBox::set_by(&box_look, &change), look.list);
+            if own != *style || *spans != before_spans || *paragraphs != before_lines {
                 *style = own;
                 changed = true;
             }
@@ -2008,7 +2017,7 @@ impl EditDraft {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::Arc;
 
     use sp_model::parse_song_text;
@@ -2840,6 +2849,69 @@ mod tests {
         d.press(&theme, (10.0, 10.0), 5.0, false);
         d.release();
         assert!(d.selection().is_empty());
+    }
+
+    /// A box as one from a file that says everything of its look itself, as the theme has it where it
+    /// is alike, with looks of their own on both its lines.
+    pub(crate) fn with_looks_of_lines(theme: &Theme, object: &mut Object) -> Vec<sp_model::ParagraphStyle> {
+        let box_look = theme.templates[0].style_for(&sp_model::Role::primary()).expect("the Main box").clone();
+        let ObjectKind::Text { text, style, spans, paragraphs } = &mut object.kind else { panic!("words") };
+        spans.clear();
+        (*text, *style) = ("One\nTwo".to_owned(), TextStyle::all(&box_look));
+        let own = |list, align| sp_model::ParagraphStyle {
+            list: Some(list),
+            align: Some(align),
+            indent: Some(40.0),
+            hang: Some(40.0),
+            before: Some(12.0),
+            line_height: Some(1.5),
+            ..Default::default()
+        };
+        *paragraphs = vec![
+            own(sp_model::ListStyle::Bullets, sp_model::Align::Left),
+            own(sp_model::ListStyle::Numbers, sp_model::Align::Right),
+        ];
+        paragraphs.clone()
+    }
+
+    /// A change of a whole box leaves its lines what it doesn't say, and sets what it says on them all,
+    /// also where the box has it already.
+    #[test]
+    fn a_look_for_the_box_is_for_its_lines_only_where_it_says_so() {
+        let theme = Theme::builtin();
+        let mut d = draft();
+        let id = d.slide.objects[0].id;
+        d.select_only(Some(id));
+        let own = with_looks_of_lines(&theme, &mut d.slide.objects[0]);
+        let aligned =
+            |align| own.iter().map(|own| sp_model::ParagraphStyle { align, ..own.clone() }).collect::<Vec<_>>();
+        assert!(d.restyle(&theme, |look| look.weight = 400));
+        assert_eq!(d.slide.objects[0].paragraphs(), own);
+        (d.typing, d.typing_range) = (Some(id), Some((0, 2)));
+        assert!(d.restyle(&theme, |look| look.italic = true));
+        assert_eq!(d.slide.objects[0].paragraphs(), own, "one word of it");
+        (d.typing, d.typing_range) = (None, None);
+        // The box stands in the middle: said again, its lines do too.
+        assert!(d.restyle(&theme, |look| look.align = sp_model::Align::Center));
+        assert_eq!(d.slide.objects[0].paragraphs(), aligned(None));
+        assert!(!d.restyle(&theme, |look| look.align = sp_model::Align::Center), "nothing is left to change");
+        // With several picked, the others keep and take the same.
+        with_looks_of_lines(&theme, &mut d.slide.objects[1]);
+        d.select_all();
+        let change = |d: &mut EditDraft, change: &dyn Fn(&mut TextStyle), chosen: super::Chosen| {
+            let before = d.selected_object().cloned().expect("picked");
+            change(d.selected_object_mut().and_then(Object::text_style_mut).expect("words"));
+            d.share_change(&theme, &before, &chosen);
+            d.slide.objects[1].paragraphs().to_vec()
+        };
+        let none = super::Chosen::default;
+        assert_eq!(change(&mut d, &|style| style.weight = Some(500), none()), own);
+        assert_eq!(change(&mut d, &|style| style.align = None, none()), own, "as the theme has it is no change");
+        assert_eq!(change(&mut d, &|style| style.align = Some(sp_model::Align::Right), none()), aligned(None));
+        with_looks_of_lines(&theme, &mut d.slide.objects[1]);
+        let look = d.slide.objects[0].text_style().map(|style| style.over(&theme.templates[0].boxes[0]));
+        let chosen = super::Chosen { look, controls: vec!["align".to_owned()] };
+        assert_eq!(change(&mut d, &|_| {}, chosen), aligned(None), "chosen though the first box had it");
     }
 
     #[test]

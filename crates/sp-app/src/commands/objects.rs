@@ -366,7 +366,7 @@ Settings for object set and object add (key=value):
             box_shadow_angle=0-360   box_shadow_offset=0-200   box_shadow_blur=0-200
             name=NAME   hidden=on|off   locked=on|off
   text      text=WORDS (\\n starts a new line; words that stay keep their looks), and every
-            slide style key (sp slide style keys)
+            slide style key (sp slide style keys), for all of its lines
   shape     shape=rectangle|rounded_rect|ellipse|triangle|right_triangle|rhombus|polygon|star|
             double_arrow|arrow   corners=0-100 (a rectangle's)
   media     fit=fit|fill|stretch
@@ -1018,8 +1018,10 @@ pub fn set(object: &mut Object, place: SlideRect, settings: &[String]) -> Result
         if object.link.is_some() && style.iter().any(|setting| plain(setting).starts_with("text=")) {
             return Err("A linked box shows what it is linked to: it has no words of its own to set.".to_owned());
         }
-        let ObjectKind::Text { style: look, .. } = &mut object.kind else { unreachable!("only text objects") };
-        said.extend(crate::slide_cli::apply_settings(look, &style)?);
+        let ObjectKind::Text { style: look, paragraphs, .. } = &mut object.kind else {
+            unreachable!("only text objects")
+        };
+        said.extend(crate::slide_cli::apply_settings_to_box(look, paragraphs, &style)?);
     }
     Ok(said)
 }
@@ -1241,6 +1243,33 @@ mod tests {
 
     /// `object build`'s words are the Animation tab's settings, as `set` takes them; and builds are
     /// refused where the tab isn't shown (a template's and a stage layout's objects).
+    #[test]
+    fn a_side_set_for_a_box_is_each_lines_and_a_weight_leaves_them_theirs() {
+        let own = |align| sp_model::ParagraphStyle {
+            align: Some(align),
+            list: Some(sp_model::ListStyle::Bullets),
+            before: Some(12.0),
+            ..Default::default()
+        };
+        let after = |setting: &str| {
+            let mut object = Object::text(Role::primary(), "One\nTwo");
+            let ObjectKind::Text { style, paragraphs, .. } = &mut object.kind else { panic!("words") };
+            style.align = Some(sp_model::Align::Right);
+            *paragraphs = vec![own(sp_model::Align::Left), own(sp_model::Align::Center)];
+            let place = SlideRect { x: 0.0, y: 0.0, w: 100.0, h: 100.0 };
+            set(&mut object, place, &words(&[setting])).unwrap();
+            object.paragraphs().to_vec()
+        };
+        let was = vec![own(sp_model::Align::Left), own(sp_model::Align::Center)];
+        assert_eq!(after("weight=bold"), was);
+        let sided = vec![sp_model::ParagraphStyle { align: None, ..own(sp_model::Align::Left) }; 2];
+        for align in ["align=left", "align=right", "align=justify", "align=reset"] {
+            assert_eq!(after(align), sided, "{align}");
+        }
+        assert!(after("paragraph_spacing=0").iter().all(|own| own.before.is_none() && own.align.is_some()));
+        assert!(after("reset").is_empty());
+    }
+
     #[test]
     fn a_build_is_set_as_the_animation_tab_sets_it_on_slides_and_props_only() {
         let settings = build_settings(&words(&["in", "fly", "side=left", "Seconds=1", "start=click"])).expect("words");
