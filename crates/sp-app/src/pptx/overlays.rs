@@ -72,7 +72,7 @@ impl SlideCx<'_, '_> {
                 _ => return None,
             };
             // (Where the picture is clear, whether the colours show isn't known.)
-            let full = self.reader.package.media.get(path).is_some_and(|b| has_no_clear_dots(b));
+            let full = self.reader.media(path).is_some_and(|(b, _)| has_no_clear_dots(&b));
             (full && !picture_colours::clears(&shown.colours)).then_some(Over {
                 opacity: shown.opacity,
                 from,
