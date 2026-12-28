@@ -112,6 +112,12 @@ pub fn paragraph_of(paragraphs: &[ParagraphStyle], line: usize) -> usize {
     line - paragraphs.iter().take(line + 1).skip(1).filter(|own| own.continued).count()
 }
 
+/// Whether a paragraph shows, of those that show so much each ([`crate::Object::shown_paragraphs`]). One
+/// past them all, of words that grew since, goes with the last.
+pub fn is_shown(shown: Option<&[f32]>, paragraph: usize) -> bool {
+    shown.is_none_or(|shown| shown.get(paragraph).or(shown.last()).is_none_or(|amount| *amount > 0.0))
+}
+
 /// The look to change the words with as they are drawn ([`BoxStyle::drawn`]): with entries, their
 /// marks aren't put into the words.
 pub fn look_of_words<'a>(own: &[ParagraphStyle], look: &'a BoxStyle) -> std::borrow::Cow<'a, BoxStyle> {

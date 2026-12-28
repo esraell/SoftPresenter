@@ -454,15 +454,22 @@ pub(crate) fn drawn_slide(
     Arc::new(drawn)
 }
 
+/// From when the builds that start with a slide just going on count, and those of its last click. They
+/// wait for its transition, so many seconds. One with clicks done is gone back to, or shown again: it is
+/// as it was left, and nothing on it moves once more.
+fn clocks_of_a_new_slide(clicks: usize, transition: f32, now: Instant) -> (Instant, Instant) {
+    if clicks > 0 {
+        let long_ago = now.checked_sub(Duration::from_secs(3600)).unwrap_or(now);
+        return (long_ago, long_ago);
+    }
+    (now + Duration::from_secs_f32(transition), now)
+}
+
 /// Whether every build on a slide has been set going: each click it waits for has come, and
 /// the slide is fully on, which is when the builds that start with it do. (Whether one is still
 /// under way is `Slide::built`'s to say.)
 fn builds_played(slide: &Slide, clock: sp_model::BuildClock) -> bool {
-    let clicked =
-        |object: &sp_model::Object| object.build_in.is_some_and(|build| build.on_click) || object.build_out.is_some();
-    let timed = |object: &sp_model::Object| object.build_in.is_some_and(|build| !build.on_click);
-    (!slide.objects.iter().any(clicked) || clock.step >= slide.click_steps().len())
-        && (clock.since_on.is_some() || !slide.objects.iter().any(timed))
+    clock.step >= slide.click_steps().len() && (clock.since_on.is_some() || !slide.starts_by_itself())
 }
 
 /// Whether an audience screen with this look shows the slide of `frame`: when it shows the
@@ -5535,8 +5542,7 @@ impl Output {
             (self.waits_wasted, self.no_waiting) = (0, false);
             // Builds that start with the slide wait for its transition to end.
             let seconds = if self.only_cuts() { 0.0 } else { frame.transition.duration() };
-            self.slide_on = now + Duration::from_secs_f32(seconds);
-            self.step_at = now;
+            (self.slide_on, self.step_at) = clocks_of_a_new_slide(frame.build_step, seconds, now);
             new = true;
             // Testing aid: SOFTPRESENTER_OUTPUT_PANIC (see `PretendPanic`).
             self.pretend_panic.iter_mut().for_each(PretendPanic::new_slide);
@@ -7785,8 +7791,7 @@ impl Output {
             && self.frame.slide.as_ref().is_some_and(|slide| {
                 let clock = self.build_clock();
                 // During the transition, builds wait for it to end: keep drawing until they're done.
-                clock.since_on.is_none() && slide.objects.iter().any(|o| o.build_in.is_some_and(|b| !b.on_click))
-                    || slide.built(&self.frame.theme, clock).1
+                clock.since_on.is_none() && slide.starts_by_itself() || slide.built(&self.frame.theme, clock).1
             })
     }
 
@@ -14799,6 +14804,25 @@ mod tests {
         // No builds: at once.
         assert!(drawn(&last(), BuildClock::settled(0)));
         assert!(drawn(&last(), BuildClock { step: 0, since_on: Some(0.0), since_step: 0.0 }));
+    }
+
+    #[test]
+    fn a_slide_gone_back_to_does_not_move_again() {
+        use sp_model::{Build, BuildClock, BuildEffect, Object, Shape};
+        let build = Build { seconds: 5.0, ..Build::of(BuildEffect::Dissolve) };
+        let shape = |build_in| Object { build_in: Some(build_in), ..Object::shape(Shape::Rectangle) };
+        let slide = Slide::new(vec![shape(build), shape(Build { on_click: true, ..build })]);
+        let now = Instant::now() + Duration::from_secs(7200);
+        // As the screens show it as it comes on with so many clicks done, fading in over a second.
+        let comes_on = |step| {
+            let (on, step_at) = clocks_of_a_new_slide(step, 1.0, now);
+            let since_on = now.checked_duration_since(on).map(|since| since.as_secs_f32());
+            let clock = BuildClock { step, since_on, since_step: now.duration_since(step_at).as_secs_f32() };
+            let (built, moving) = slide.built(&Theme::builtin(), clock);
+            (built.objects.iter().map(|object| object.hidden).collect::<Vec<_>>(), moving, clock.since_on.is_some())
+        };
+        assert_eq!(comes_on(0), (vec![true, true], false, false), "its start: all still to come");
+        assert_eq!(comes_on(1), (vec![false, false], false, true), "as it was left");
     }
 
     #[test]

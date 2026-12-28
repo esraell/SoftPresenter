@@ -733,7 +733,17 @@ impl Show {
                 self.build_step -= 1;
                 Changes { builds: true, slides: std::mem::take(&mut self.words_hidden), ..Changes::default() }
             }
-            Command::Previous => self.step_to(self.previous_target()),
+            // The slide before comes back as it was left, with all its clicks done.
+            Command::Previous => {
+                let was = self.live;
+                // (Cleared at the start of a song, that slide itself goes back on, and isn't one before.)
+                let itself = self.cursor.filter(|_| was.is_none() && !self.after_a_deleted_slide());
+                let changes = self.step_to(self.previous_target());
+                if self.live != was && self.live != itself {
+                    self.build_step = self.build_steps();
+                }
+                changes
+            }
             Command::First => self.go_to(self.edge_of_selected(false)),
             Command::Last => self.go_to(self.edge_of_selected(true)),
             Command::ShowMedia(index) => {
@@ -837,14 +847,19 @@ impl Show {
     }
 
     /// Puts back the slide the last clear took off, at the cursor's place, if that place still
-    /// holds it and it can be shown; otherwise nothing, and it is forgotten either way. Next then
-    /// carries on from it.
+    /// holds it and it can be shown, at the click it was at; otherwise nothing, and it is forgotten
+    /// either way. Next then carries on from it.
     fn show_again(&mut self) -> Changes {
         let back = self.shown_again();
         if self.taken_off.take().is_none() {
             return Changes::default();
         }
-        self.go_to(back.map(|at| (at, None)))
+        let clicks = self.build_step;
+        let changes = self.go_to(back.map(|at| (at, None)));
+        if changes.slides {
+            self.build_step = clicks.min(self.build_steps());
+        }
+        changes
     }
 
     /// The slide Show Again would put on now, nothing changed: the one on screen, its words

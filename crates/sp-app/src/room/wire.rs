@@ -238,7 +238,8 @@ fn skip_unknown_objects(objects: &mut Vec<Value>, skipped: &mut SkippedObjects) 
             skipped.objects += 1;
             // Removing a click build shifts later steps on the follower. The transmitted
             // build_step still comes from the original slide. Count affected objects for Status.
-            if ["build_in", "build_out"].iter().any(|field| object.get(*field).is_some_and(|build| !build.is_null())) {
+            let has = |field| object.get(field).is_some_and(|build| !build.is_null());
+            if ["build_in", "build_out", "moments"].into_iter().any(has) {
                 skipped.with_builds += 1;
             }
             false
@@ -1011,7 +1012,7 @@ pub(crate) mod tests {
             panic!("expected a state");
         };
         assert_eq!(received.frame.build_step, 1);
-        assert_eq!(received.frame.slide.unwrap().click_steps(), [(0, true)]);
+        assert_eq!(received.frame.slide.unwrap().click_steps(), [[(0, true)]]);
         let status = RoomMsg::Status {
             applied: None,
             shown_seq: None,

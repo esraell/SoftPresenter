@@ -317,8 +317,8 @@ fn a_build_brings_a_paragraph_in_with_its_mark_and_its_lines() {
         slide.objects[0].shown_paragraphs = count;
         drawn(&slide, &themed(|_| {}))
     };
-    assert_eq!(shown("One\ngoes on\nTwo", &own, Some(1)), shown("One\ngoes on", &own[..2], None));
-    assert_eq!(shown("One\ngoes on\nTwo", &own, Some(2)), shown("One\ngoes on\nTwo", &own, None));
+    assert_eq!(shown("One\ngoes on\nTwo", &own, Some(vec![1.0, 0.0])), shown("One\ngoes on", &own[..2], None));
+    assert_eq!(shown("One\ngoes on\nTwo", &own, Some(vec![1.0, 1.0])), shown("One\ngoes on\nTwo", &own, None));
 }
 
 /// Hostile or odd numbers never leave a row without a place.

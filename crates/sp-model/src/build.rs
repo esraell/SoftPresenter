@@ -1,5 +1,11 @@
 //! Builds: an object that comes onto its slide, or leaves it, with a movement of its own,
 //! when the slide goes on screen or when the operator clicks Next.
+//!
+//! A slide has one order of clicks. An object that came from a presentation keeps its own
+//! [`Moment`]s: at which click it, its ground or some of its paragraphs come or leave. One made here
+//! has a [`Build`] in and out, which are worked out as moments too: first all that come, in the order
+//! the objects lie, then all that leave. Everything else asks [`Slide::click_steps`] and
+//! [`Slide::built`].
 
 use serde::{Deserialize, Serialize};
 
@@ -56,20 +62,101 @@ impl Build {
     pub fn of(effect: BuildEffect) -> Build {
         Build { effect, direction: Direction::FromLeft, seconds: 0.6, delay: 0.0, on_click: false, by_paragraph: false }
     }
+}
 
-    /// How far along it is, from 0 to 1, this long after it was set going; eased to start and
-    /// end gently.
+/// What of an object a moment is about.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MomentPart {
+    /// All of it.
+    #[default]
+    Whole,
+    /// A text object's own fill, line and shadow, without its words.
+    Ground,
+    /// Some of a text object's paragraphs, the first and the last, counted from 0 as its text has them
+    /// (a line that goes on with the one above it isn't one of its own).
+    Paragraphs(u16, u16),
+    /// None of it: the presentation did something at this click that isn't shown here. It stays a click,
+    /// so that whoever counts theirs is never one off.
+    Nothing,
+}
+
+/// Something an object does at a click: it comes, or leaves, or a part of it does. What no moment
+/// names is there from the start, and so is what leaves before it ever comes.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Moment {
+    /// At which click, from 1; 0 is with the slide. The numbers only give the order: one that nothing
+    /// on the slide has is no click.
+    #[serde(default)]
+    pub click: u16,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub leaves: bool,
+    #[serde(default)]
+    pub part: MomentPart,
+    pub effect: BuildEffect,
+    /// For Fly: the side it comes from, or goes to.
+    #[serde(default)]
+    pub direction: Direction,
+    /// How long it takes; 0 is at once.
+    #[serde(default)]
+    pub seconds: f32,
+    /// Seconds from the click until it starts.
+    #[serde(default)]
+    pub after: f32,
+}
+
+/// Reads an object's moments from a file. One that only a newer version knows is left out, so what it
+/// brings is there from the start, and the rest of the song opens.
+pub(crate) fn lenient<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<Moment>, D::Error> {
+    let raw = serde_json::Value::deserialize(from)?;
+    let sound = |moment: &Moment| moment.seconds.is_finite() && moment.after.is_finite();
+    let read = |raw: &serde_json::Value| Moment::deserialize(raw).ok().filter(sound);
+    Ok(raw.as_array().map(|all| all.iter().filter_map(read).collect()).unwrap_or_default())
+}
+
+/// The most moments of one object that are followed, far more than any has.
+const MOST_MOMENTS: usize = 500;
+
+impl Moment {
+    fn of(build: Build, click: u16, leaves: bool) -> Moment {
+        let Build { effect, direction, seconds, delay, .. } = build;
+        Moment { click, leaves, part: MomentPart::Whole, effect, direction, seconds, after: delay }
+    }
+
+    /// How far along it is, from 0 to 1, this long after its click; eased to start and end gently.
     fn progress(&self, elapsed: f32) -> f32 {
-        let t = if self.seconds <= 0.0 { 1.0 } else { ((elapsed - self.delay) / self.seconds).clamp(0.0, 1.0) };
-        if elapsed < self.delay {
+        if elapsed < self.after {
             return 0.0;
         }
+        let t = if self.seconds <= 0.0 { 1.0 } else { ((elapsed - self.after) / self.seconds).clamp(0.0, 1.0) };
         t * t * (3.0 - 2.0 * t)
     }
 
-    /// True while it is still waiting or moving, this long after it was set going.
+    /// True while it is still waiting or moving, this long after its click.
     fn under_way(&self, elapsed: f32) -> bool {
-        elapsed < self.delay + self.seconds.max(0.0)
+        elapsed < self.after + self.seconds.max(0.0)
+    }
+}
+
+/// How much of a part of an object shows, from 0 (none) to 1 (all), and the moment doing it.
+#[derive(Clone, Copy)]
+struct Showing {
+    amount: f32,
+    by: Option<Moment>,
+}
+
+impl Showing {
+    /// As it is before the first of its moments: away if that brings it.
+    fn before(first: Option<&Moment>) -> Showing {
+        Showing { amount: if first.is_some_and(|first| !first.leaves) { 0.0 } else { 1.0 }, by: None }
+    }
+
+    /// Takes it on through a moment of it, `elapsed` after its click (`None` before that).
+    fn pass(&mut self, moment: &Moment, elapsed: Option<f32>) {
+        let Some(elapsed) = elapsed.filter(|elapsed| *elapsed >= moment.after) else { return };
+        let progress = moment.progress(elapsed);
+        self.amount = if moment.leaves { self.amount.min(1.0 - progress) } else { self.amount.max(progress) };
+        self.by = Some(*moment);
     }
 }
 
@@ -90,106 +177,193 @@ impl BuildClock {
     }
 }
 
+impl Object {
+    /// Whether it comes and leaves by its builds, having no moments that say when.
+    fn goes_by_its_builds(&self) -> bool {
+        self.moments.iter().all(|moment| moment.part == MomentPart::Nothing)
+    }
+}
+
 impl Slide {
-    /// The builds that wait for a click on this slide, in the order clicks set them going: each
-    /// object's build in, in the objects' order, then each build out. Each is the object's
-    /// place among the objects, and true for a build in.
-    /// A text build delivered paragraph by paragraph takes a click for each paragraph.
-    pub fn click_steps(&self) -> Vec<(usize, bool)> {
-        let ins = self.objects.iter().enumerate().filter(|(_, o)| o.build_in.is_some_and(|b| b.on_click));
-        let outs = self.objects.iter().enumerate().filter(|(_, o)| o.build_out.is_some());
-        ins.flat_map(|(at, object)| std::iter::repeat_n((at, true), clicks_to_build(object)))
-            .chain(outs.map(|(at, _)| (at, false)))
-            .collect()
+    /// Each object's moments in the order they go, with the clicks numbered from 1 without a gap; and
+    /// how many clicks there are.
+    fn moments(&self) -> (Vec<Vec<Moment>>, usize) {
+        let own = |object: &Object| object.moments.iter().take(MOST_MOMENTS).copied().collect::<Vec<_>>();
+        let mut all: Vec<Vec<Moment>> = self.objects.iter().map(own).collect();
+        let mut numbers: Vec<u16> =
+            all.iter().flatten().map(|moment| moment.click).filter(|click| *click > 0).collect();
+        numbers.sort_unstable();
+        numbers.dedup();
+        for moments in &mut all {
+            for moment in moments.iter_mut().filter(|moment| moment.click > 0) {
+                moment.click = numbers.partition_point(|click| *click < moment.click) as u16 + 1;
+            }
+            moments.sort_by(|a, b| a.click.cmp(&b.click).then(a.after.total_cmp(&b.after)));
+        }
+        // Then the builds of the objects that have no moments: all that come, and all that leave.
+        let mut clicks = numbers.len();
+        let mut click = || {
+            clicks += 1;
+            u16::try_from(clicks).unwrap_or(u16::MAX)
+        };
+        for (object, moments) in self.objects.iter().zip(&mut all).filter(|(object, _)| object.goes_by_its_builds()) {
+            let Some(build) = object.build_in else { continue };
+            let whole = |click: u16| Moment::of(build, click, false);
+            let Some(count) = paragraphs(object).filter(|_| build.by_paragraph) else {
+                moments.push(whole(if build.on_click { click() } else { 0 }));
+                continue;
+            };
+            // Its box comes with the first paragraph, and each paragraph is there at once.
+            for at in 0..count.min(usize::from(u16::MAX)) {
+                let (number, after) =
+                    if build.on_click { (click(), 0.0) } else { (0, build.delay + at as f32 * build.seconds.max(0.1)) };
+                let at_once = Moment { seconds: 0.0, after, ..whole(number) };
+                if at == 0 {
+                    moments.push(at_once);
+                }
+                moments.push(Moment { part: MomentPart::Paragraphs(at as u16, at as u16), ..at_once });
+            }
+        }
+        for (object, moments) in self.objects.iter().zip(&mut all).filter(|(object, _)| object.goes_by_its_builds()) {
+            if let Some(build) = object.build_out {
+                moments.push(Moment::of(build, click(), true));
+            }
+        }
+        (all, clicks)
+    }
+
+    /// What each click on this slide sets going, in order: the objects' places among the objects, each
+    /// with what it does. An object of which several parts come at one click is there once.
+    pub fn clicks(&self) -> Vec<Vec<(usize, Moment)>> {
+        let (all, clicks) = self.moments();
+        let mut steps: Vec<Vec<(usize, Moment)>> = vec![Vec::new(); clicks];
+        for (at, moments) in all.iter().enumerate() {
+            for moment in moments.iter().filter(|moment| moment.click > 0) {
+                let Some(step) = steps.get_mut(usize::from(moment.click) - 1) else { continue };
+                if !step.last().is_some_and(|(last, did)| *last == at && did.leaves == moment.leaves) {
+                    step.push((at, *moment));
+                }
+            }
+        }
+        steps
+    }
+
+    /// [`Slide::clicks`], only saying of each object whether it (or some of it) comes.
+    pub fn click_steps(&self) -> Vec<Vec<(usize, bool)>> {
+        let step = |step: Vec<(usize, Moment)>| step.into_iter().map(|(at, moment)| (at, !moment.leaves)).collect();
+        self.clicks().into_iter().map(step).collect()
+    }
+
+    /// Whether anything comes, or leaves, with the slide and no click.
+    pub fn starts_by_itself(&self) -> bool {
+        let itself = |moment: &Moment| moment.click == 0 && moment.part != MomentPart::Nothing;
+        self.objects.iter().any(|object| {
+            object.moments.iter().take(MOST_MOMENTS).any(itself)
+                || object.goes_by_its_builds() && object.build_in.is_some_and(|build| !build.on_click)
+        })
     }
 
     /// The places among the objects of those not on the slide after this many clicks: they come in at a
     /// later one, or left at one of these.
     pub fn away_at(&self, clicks: usize) -> Vec<usize> {
-        let steps = self.click_steps();
-        let (reached, left) = steps.split_at(clicks.min(steps.len()));
-        let to_come = left.iter().filter(|step| step.1 && !reached.contains(step));
-        to_come.chain(reached.iter().filter(|step| !step.1)).map(|(at, _)| *at).collect()
+        let clock = BuildClock::settled(clicks);
+        let away = |moments: &Vec<Moment>| track(moments, MomentPart::Whole, clock).0.amount <= 0.0;
+        self.moments().0.iter().enumerate().filter(|(_, moments)| away(moments)).map(|(at, _)| at).collect()
     }
 
     /// The slide as it looks at this point in its builds: objects not yet built in are hidden,
     /// ones built out are gone, and ones on their way are faded, moved or sized part-way.
     /// Also says whether anything is still moving (or waiting to), so it is drawn again.
     pub fn built(&self, theme: &Theme, clock: BuildClock) -> (Slide, bool) {
-        let steps = self.click_steps();
-        let has_builds = self.objects.iter().any(|o| o.build_in.is_some() || o.build_out.is_some());
-        if !has_builds {
+        let has_builds = |o: &Object| o.build_in.is_some() || o.build_out.is_some() || !o.moments.is_empty();
+        if !self.objects.iter().any(has_builds) {
             return (self.clone(), false);
         }
         let template = theme.template_for(self);
         let mut moving = false;
         let mut slide = self.clone();
-        for (at, object) in slide.objects.iter_mut().enumerate() {
-            // How much of the object shows, from 0 (none) to 1 (all), and the build doing it.
-            let mut shown: Option<(f32, Build)> = None;
-            // Text delivered paragraph by paragraph: as many paragraphs show as clicks (or
-            // turns of its time, with the slide) have reached.
-            if let Some(build) = object.build_in.filter(|build| build.by_paragraph)
-                && let Some(count) = paragraphs(object)
-            {
-                let reached = if build.on_click {
-                    steps.iter().take(clock.step).filter(|step| **step == (at, true)).count()
-                } else {
-                    clock.since_on.map_or(0, |since| {
-                        let each = build.seconds.max(0.1);
-                        if since < build.delay { 0 } else { ((since - build.delay) / each) as usize + 1 }
-                    })
-                };
-                let reached = reached.min(count);
-                moving |= !build.on_click && clock.since_on.is_some() && reached < count;
-                moving |= !build.on_click && clock.since_on.is_none();
-                if reached == 0 {
-                    object.hidden = true;
-                } else if reached < count {
-                    object.shown_paragraphs = Some(reached);
-                }
+        for (object, moments) in slide.objects.iter_mut().zip(self.moments().0) {
+            if moments.is_empty() {
                 continue;
             }
-            if let Some(build) = object.build_in {
-                let elapsed = if build.on_click {
-                    let place = steps.iter().position(|step| *step == (at, true));
-                    match place {
-                        Some(place) if place + 1 < clock.step => Some(f32::MAX),
-                        Some(place) if place + 1 == clock.step => Some(clock.since_step),
-                        _ => None,
-                    }
-                } else {
-                    clock.since_on
-                };
-                let amount = elapsed.map_or(0.0, |elapsed| build.progress(elapsed));
-                moving |= elapsed.is_some_and(|elapsed| build.under_way(elapsed));
-                shown = Some((amount, build));
+            let (whole, whole_moves) = track(&moments, MomentPart::Whole, clock);
+            let (ground, ground_moves) = track(&moments, MomentPart::Ground, clock);
+            moving |= whole_moves || ground_moves;
+            if let Some(count) = paragraphs(object) {
+                let (shown, words_move) = paragraphs_shown(&moments, count, clock);
+                moving |= words_move;
+                object.shown_paragraphs = shown.iter().any(|shown| *shown < 1.0).then_some(shown);
             }
-            if let Some(build) = object.build_out {
-                let place = steps.iter().position(|step| *step == (at, false));
-                let elapsed = match place {
-                    Some(place) if place + 1 < clock.step => Some(f32::MAX),
-                    Some(place) if place + 1 == clock.step => Some(clock.since_step),
-                    _ => None,
-                };
-                if let Some(elapsed) = elapsed {
-                    moving |= build.under_way(elapsed);
-                    let left = 1.0 - build.progress(elapsed);
-                    let before = shown.map_or(1.0, |(amount, _)| amount);
-                    shown = Some((left.min(before), build));
-                }
+            fade_ground(object, ground.amount);
+            if let Some(by) = whole.by {
+                // A build must not give a role-based object a place on a blank template.
+                let rect = object.frame.or_else(|| {
+                    template
+                        .filter(|t| !t.free_form || !t.boxes.is_empty() || object.role.is_none())
+                        .map(|t| t.place_for(object.role.as_ref()))
+                });
+                apply(object, by, whole.amount, rect);
+            } else if whole.amount <= 0.0 {
+                object.hidden = true;
             }
-            let Some((amount, build)) = shown else { continue };
-            // A build must not give a role-based object a place on a blank template.
-            let rect = object.frame.or_else(|| {
-                template
-                    .filter(|t| !t.free_form || !t.boxes.is_empty() || object.role.is_none())
-                    .map(|t| t.place_for(object.role.as_ref()))
-            });
-            apply(object, build, amount, rect);
         }
         (slide, moving)
     }
+}
+
+/// How long ago a moment's click came; `None` while it is yet to.
+fn since(moment: &Moment, clock: BuildClock) -> Option<f32> {
+    match usize::from(moment.click) {
+        0 => clock.since_on,
+        click if click < clock.step => Some(f32::MAX),
+        click if click == clock.step => Some(clock.since_step),
+        _ => None,
+    }
+}
+
+/// How much of an object, or of its ground, shows, and whether that is still moving or waits to.
+fn track(moments: &[Moment], part: MomentPart, clock: BuildClock) -> (Showing, bool) {
+    let of_it = || moments.iter().filter(|moment| moment.part == part);
+    let mut showing = Showing::before(of_it().next());
+    let mut moving = false;
+    for moment in of_it() {
+        let elapsed = since(moment, clock);
+        showing.pass(moment, elapsed);
+        moving |= elapsed.is_some_and(|elapsed| moment.under_way(elapsed));
+    }
+    (showing, moving)
+}
+
+/// How much of each of so many paragraphs shows, and whether any is still moving or waits to.
+fn paragraphs_shown(moments: &[Moment], count: usize, clock: BuildClock) -> (Vec<f32>, bool) {
+    let mut shown: Vec<Option<Showing>> = vec![None; count];
+    let mut moving = false;
+    for moment in moments {
+        let MomentPart::Paragraphs(first, last) = moment.part else { continue };
+        let range = usize::from(first).min(count)..(usize::from(last) + 1).min(count);
+        let elapsed = since(moment, clock);
+        moving |= !range.is_empty() && elapsed.is_some_and(|elapsed| moment.under_way(elapsed));
+        for shown in shown.get_mut(range).into_iter().flatten() {
+            shown.get_or_insert_with(|| Showing::before(Some(moment))).pass(moment, elapsed);
+        }
+    }
+    (shown.into_iter().map(|shown| shown.map_or(1.0, |shown| shown.amount)).collect(), moving)
+}
+
+/// Shows so much of a text object's own fill, line and shadow, its words left as they are.
+fn fade_ground(object: &mut Object, amount: f32) {
+    if amount >= 1.0 {
+        return;
+    }
+    if amount <= 0.0 {
+        (object.fill, object.gradient, object.stroke, object.shadow) = (None, None, None, None);
+        return;
+    }
+    let fade = |color: crate::Rgba| crate::Rgba { a: (f32::from(color.a) * amount).round() as u8, ..color };
+    object.fill = object.fill.map(fade);
+    object.gradient = object.gradient.as_ref().map(|gradient| gradient.coloured(fade));
+    object.stroke.iter_mut().for_each(|stroke| stroke.color = fade(stroke.color));
+    object.shadow.iter_mut().for_each(|shadow| shadow.color = fade(shadow.color));
 }
 
 /// How many paragraphs a text object built paragraph by paragraph has: one more than its line
@@ -200,16 +374,8 @@ fn paragraphs(object: &Object) -> Option<usize> {
     Some(crate::paragraphs::paragraph_of(object.paragraphs(), last) + 1)
 }
 
-/// How many clicks an object's build in takes: one, or one for each paragraph.
-fn clicks_to_build(object: &Object) -> usize {
-    match object.build_in {
-        Some(build) if build.by_paragraph => paragraphs(object).unwrap_or(1),
-        _ => 1,
-    }
-}
-
 /// Shows an object part-way through a build: `amount` 1 is all there, 0 is gone.
-fn apply(object: &mut Object, build: Build, amount: f32, rect: Option<SlideRect>) {
+fn apply(object: &mut Object, build: Moment, amount: f32, rect: Option<SlideRect>) {
     if amount <= 0.0 {
         object.hidden = true;
         return;
@@ -273,13 +439,13 @@ mod tests {
         let mut text = Object::text(Role::primary(), "One\nTwo\nThree");
         text.build_in = Some(Build { on_click: true, by_paragraph: true, ..Build::of(BuildEffect::Dissolve) });
         let slide = Slide::new(vec![text]);
-        assert_eq!(slide.click_steps(), [(0, true), (0, true), (0, true)]);
+        assert_eq!(slide.click_steps(), [[(0, true)], [(0, true)], [(0, true)]]);
         assert!(slide.away_at(1).is_empty(), "its first paragraph is there");
         let theme = Theme::builtin();
         let at = |step| slide.built(&theme, BuildClock::settled(step)).0.objects[0].clone();
         assert!(at(0).hidden);
-        assert_eq!((at(1).hidden, at(1).shown_paragraphs), (false, Some(1)));
-        assert_eq!(at(2).shown_paragraphs, Some(2));
+        assert_eq!((at(1).hidden, at(1).shown_paragraphs), (false, Some(vec![1.0, 0.0, 0.0])));
+        assert_eq!(at(2).shown_paragraphs, Some(vec![1.0, 1.0, 0.0]));
         assert_eq!((at(3).hidden, at(3).shown_paragraphs), (false, None), "all three: shown whole");
         // A line that goes on with the paragraph above it comes in with that one.
         let mut on = slide.clone();
@@ -293,9 +459,9 @@ mod tests {
         timed.build_in = Some(Build { seconds: 1.0, by_paragraph: true, ..Build::of(BuildEffect::Dissolve) });
         let slide = Slide::new(vec![timed]);
         let after = |since| slide.built(&theme, BuildClock { step: 0, since_on: Some(since), since_step: 0.0 });
-        assert_eq!(after(0.5).0.objects[0].shown_paragraphs, Some(1));
+        assert_eq!(after(0.5).0.objects[0].shown_paragraphs, Some(vec![1.0, 0.0]));
         assert!(after(0.5).1, "still to come");
-        assert_eq!((after(1.5).0.objects[0].shown_paragraphs, after(1.5).1), (None, false));
+        assert_eq!((after(1.5).0.objects[0].shown_paragraphs.clone(), after(1.5).1), (None, false));
     }
 
     #[test]
@@ -305,7 +471,7 @@ mod tests {
             shape_with(Some(click_in), Some(Build::of(BuildEffect::Dissolve))),
             shape_with(Some(click_in), None),
         ]);
-        assert_eq!(slide.click_steps(), [(0, true), (1, true), (0, false)]);
+        assert_eq!(slide.click_steps(), [[(0, true)], [(1, true)], [(0, false)]]);
         assert_eq!(
             [0, 1, 2, 3, 9].map(|clicks| slide.away_at(clicks)),
             [vec![0, 1], vec![1], vec![], vec![0], vec![0]]
@@ -330,5 +496,157 @@ mod tests {
         assert!(moving);
         let frame = flying.objects[0].frame.unwrap();
         assert!(frame.x < 100.0 && frame.x > -200.0, "{frame:?}");
+    }
+    fn comes(click: u16, part: MomentPart) -> Moment {
+        Moment { part, ..Moment::of(Build { seconds: 0.0, ..Build::of(BuildEffect::Dissolve) }, click, false) }
+    }
+
+    fn leaves(click: u16) -> Moment {
+        Moment { leaves: true, ..comes(click, MomentPart::Whole) }
+    }
+
+    fn words(text: &str, moments: &[Moment]) -> Object {
+        Object {
+            moments: moments.to_vec(),
+            fill: Some(crate::Rgba::rgb(9, 9, 9)),
+            ..Object::text(Role::primary(), text)
+        }
+    }
+
+    /// What is on the slide after so many clicks: each object's words, "[" before those on a ground.
+    fn seen(slide: &Slide, clicks: usize) -> String {
+        let (built, moving) = slide.built(&Theme::builtin(), BuildClock::settled(clicks));
+        assert!(!moving);
+        let of = |object: &Object| {
+            if object.hidden {
+                return "-".to_owned();
+            }
+            let shown = |at: usize| object.shown_paragraphs.as_ref().is_none_or(|shown| shown[at] > 0.0);
+            let lines = object.as_text().unwrap_or("#").lines().enumerate();
+            let lines: Vec<&str> = lines.filter(|(at, _)| shown(*at)).map(|(_, line)| line).collect();
+            format!("{}{}", if object.fill.is_some() { "[" } else { "" }, lines.join(" "))
+        };
+        built.objects.iter().map(of).collect::<Vec<_>>().join(" / ")
+    }
+
+    fn all_seen(slide: &Slide) -> Vec<String> {
+        (0..=slide.click_steps().len()).map(|clicks| seen(slide, clicks)).collect()
+    }
+
+    /// Two boxes in two languages, whose paragraphs take turns, each on a ground that comes first.
+    #[test]
+    fn two_boxes_take_turns_a_paragraph_at_a_time() {
+        let line = |click, at| comes(click, MomentPart::Paragraphs(at, at));
+        let slide = Slide::new(vec![
+            words("a\nb", &[comes(1, MomentPart::Ground), line(2, 0), line(5, 1)]),
+            words("x\ny", &[line(6, 1), line(4, 0), comes(3, MomentPart::Ground)]),
+        ]);
+        let expected = [" / ", "[ / ", "[a / ", "[a / [", "[a / [x", "[a b / [x", "[a b / [x y"];
+        assert_eq!(all_seen(&slide), expected);
+        assert_eq!(slide.click_steps()[4], [(0, true)]);
+        assert!(!slide.starts_by_itself());
+    }
+
+    #[test]
+    fn things_come_and_leave_in_the_order_of_their_clicks() {
+        let slide = Slide::new(vec![
+            words("a", &[leaves(2)]),
+            words("b", &[comes(2, MomentPart::Whole), leaves(3)]),
+            words("c", &[comes(1, MomentPart::Whole), leaves(2), comes(3, MomentPart::Whole)]),
+            words("d", &[]),
+        ]);
+        assert_eq!(all_seen(&slide), ["[a / - / - / [d", "[a / - / [c / [d", "- / [b / - / [d", "- / - / [c / [d"]);
+        assert_eq!(
+            [0, 1, 2, 3, 9].map(|clicks| slide.away_at(clicks)),
+            [vec![1, 2], vec![1], vec![0, 2], vec![0, 1], vec![0, 1]]
+        );
+        assert_eq!(slide.click_steps()[1], [(0, false), (1, true), (2, false)]);
+    }
+
+    /// What nothing names is there: a paragraph without a click, one added later, the ground of a box
+    /// whose words have clicks, and what is asked of paragraphs that are gone.
+    #[test]
+    fn what_no_moment_names_is_there_from_the_start() {
+        let at = |first, last| comes(1, MomentPart::Paragraphs(first, last));
+        let slide = Slide::new(vec![words("a\nb\nc", &[at(1, 1)]), words("x", &[at(0, 0)]), words("y", &[at(4, 9)])]);
+        assert_eq!(all_seen(&slide), ["[a c / [ / [y", "[a b c / [x / [y"]);
+        let odd = Slide::new(vec![words("a\nb", &[at(1, 0), at(u16::MAX, u16::MAX)])]);
+        assert_eq!(all_seen(&odd), ["[a b"; 2], "still a click: it is in the order");
+    }
+
+    /// The numbers only give the order: with an object gone no press is left over, and what is made
+    /// here comes after all of them.
+    #[test]
+    fn a_number_nothing_has_is_no_click_and_builds_made_here_come_last() {
+        let click = Build { on_click: true, ..Build::of(BuildEffect::Dissolve) };
+        let mut made_here = words("m", &[]);
+        (made_here.build_in, made_here.build_out) = (Some(click), Some(click));
+        let mut slide = Slide::new(vec![
+            made_here,
+            words("a", &[comes(10, MomentPart::Whole)]),
+            words("b", &[comes(20, MomentPart::Whole)]),
+            words("c", &[comes(u16::MAX, MomentPart::Whole)]),
+        ]);
+        assert_eq!(slide.click_steps(), [[(1, true)], [(2, true)], [(3, true)], [(0, true)], [(0, false)]]);
+        slide.objects.remove(2);
+        assert_eq!(all_seen(&slide), ["- / - / -", "- / [a / -", "- / [a / [c", "[m / [a / [c", "- / [a / [c"]);
+        // An object with moments of its own goes by those alone.
+        slide.objects[0].moments = vec![comes(10, MomentPart::Whole)];
+        assert_eq!(all_seen(&slide), ["- / - / -", "[m / [a / -", "[m / [a / [c"]);
+    }
+
+    /// What a presentation does at a click and we don't show stays a click.
+    #[test]
+    fn a_click_that_shows_nothing_is_still_a_click() {
+        let nothing = |click| comes(click, MomentPart::Nothing);
+        let mut slide = Slide::new(vec![
+            words("a", &[nothing(2), nothing(4)]),
+            words("b", &[comes(1, MomentPart::Whole), comes(3, MomentPart::Ground)]),
+            words("c", &[comes(3, MomentPart::Whole)]),
+        ]);
+        assert_eq!(all_seen(&slide), ["[a / - / -", "[a / b / -", "[a / b / -", "[a / [b / [c", "[a / [b / [c"]);
+        assert!(!Slide::new(vec![words("a", &[nothing(0)])]).starts_by_itself());
+        // A build made here for the object it is noted on still goes.
+        slide.objects[0].build_out = Some(Build::of(BuildEffect::Dissolve));
+        assert_eq!((slide.click_steps().len(), seen(&slide, 5).as_str()), (5, "- / [b / [c"));
+    }
+
+    #[test]
+    fn a_moment_waits_moves_and_ends() {
+        let slow = Moment { seconds: 1.0, after: 2.0, ..comes(1, MomentPart::Whole) };
+        let ground = Moment { part: MomentPart::Ground, ..slow };
+        let slide = Slide::new(vec![words("a", &[slow]), words("b", &[ground])]);
+        let at = |since_step| slide.built(&Theme::builtin(), BuildClock { step: 1, since_on: Some(9.0), since_step });
+        let look = |since| {
+            let (built, moving) = at(since);
+            (built.objects[0].hidden, built.objects[0].opacity, built.objects[1].fill.map(|fill| fill.a), moving)
+        };
+        assert_eq!(look(1.9), (true, 1.0, None, true));
+        assert_eq!(look(2.5), (false, 0.5, Some(128), true));
+        assert_eq!(look(3.0), (false, 1.0, Some(255), false));
+        let with = Slide::new(vec![words("a", &[Moment { click: 0, ..slow }])]);
+        assert!(with.starts_by_itself() && with.click_steps().is_empty());
+        let on = |since_on| with.built(&Theme::builtin(), BuildClock { step: 0, since_on, since_step: 0.0 }).0;
+        assert!(on(None).objects[0].hidden && !on(Some(9.0)).objects[0].hidden);
+    }
+
+    #[test]
+    fn moments_are_saved_and_an_object_without_any_says_nothing_of_them() {
+        let all =
+            [comes(0, MomentPart::Ground), comes(1, MomentPart::Paragraphs(2, 3)), Moment { after: 1.5, ..leaves(2) }];
+        let object = words("a", &all);
+        let saved = serde_json::to_value(&object).unwrap();
+        assert_eq!(saved["moments"][1]["part"], serde_json::json!({"paragraphs": [2, 3]}));
+        assert_eq!(serde_json::from_value::<Object>(saved).unwrap(), object);
+        assert!(!serde_json::to_string(&words("a", &[])).unwrap().contains("moments"));
+        let least: Moment = serde_json::from_str(r#"{"effect": "dissolve"}"#).unwrap();
+        assert_eq!(least, Moment { direction: Direction::default(), ..comes(0, MomentPart::Whole) });
+        // What a newer version may say is left out, and the object opens.
+        let mut newer = serde_json::to_value(&object).unwrap();
+        newer["moments"][1]["effect"] = "spin".into();
+        newer["moments"][2]["part"] = serde_json::json!({"letters": 3});
+        assert_eq!(serde_json::from_value::<Object>(newer.clone()).unwrap().moments, all[..1]);
+        newer["moments"] = "later".into();
+        assert!(serde_json::from_value::<Object>(newer).unwrap().moments.is_empty());
     }
 }

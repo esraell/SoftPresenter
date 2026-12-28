@@ -817,6 +817,10 @@ pub struct Object {
     /// How the object leaves its slide on a click, if it does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub build_out: Option<crate::Build>,
+    /// When it, or parts of it, come and leave, for an object from a presentation: it goes by these, and
+    /// not by its builds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "crate::build::lenient")]
+    pub moments: Vec<crate::Moment>,
     /// For a text object: what it shows instead of its words, if it is linked to something.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<crate::TextLink>,
@@ -827,10 +831,10 @@ pub struct Object {
     /// On a stage layout, for an item such as the clock or a timer: how it shows what it shows.
     #[serde(default, skip_serializing_if = "StageShows::is_default")]
     pub shows: StageShows,
-    /// While a build delivers a text object bullet by bullet: how many of its paragraphs show.
-    /// Worked out as the slide is drawn, never saved.
+    /// While a text object's paragraphs come one by one: how much of each shows, from 0 to 1. `None` is
+    /// all of them. Worked out as the slide is drawn, never saved.
     #[serde(skip)]
-    pub shown_paragraphs: Option<usize>,
+    pub shown_paragraphs: Option<Vec<f32>>,
     #[serde(flatten)]
     pub kind: ObjectKind,
 }
@@ -925,6 +929,7 @@ impl Object {
             flip_v: false,
             build_in: None,
             build_out: None,
+            moments: Vec::new(),
             link: None,
             value_links: None,
             shows: StageShows::default(),
@@ -960,6 +965,7 @@ impl Object {
             flip_v: false,
             build_in: None,
             build_out: None,
+            moments: Vec::new(),
             link: None,
             value_links: None,
             shows: StageShows::default(),

@@ -4280,18 +4280,18 @@ fn build_tab(ui: &mut egui::Ui, state: &mut HomeState) {
     let Some(draft) = state.editing.as_mut() else { return };
     let order: Vec<String> = draft
         .slide
-        .click_steps()
+        .clicks()
         .into_iter()
-        .filter_map(|(at, coming_in)| {
+        .flatten()
+        .filter_map(|(at, moment)| {
             let object = draft.slide.objects.get(at)?;
-            let build = if coming_in { object.build_in } else { object.build_out }?;
             let name = object
                 .as_text()
                 .map_or_else(|| object.name.clone(), |text| text.lines().next().unwrap_or("").to_owned());
             Some(tf(
                 "inspector.build.step",
                 "{name}: {effect}",
-                &[("name", &name), ("effect", effect_name(build.effect, coming_in))],
+                &[("name", &name), ("effect", effect_name(moment.effect, !moment.leaves))],
             ))
         })
         .collect();

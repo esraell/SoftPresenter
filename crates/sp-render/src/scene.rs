@@ -857,7 +857,8 @@ fn song_words_box<'a>(
     let style = template.text_style(object.role.as_ref(), style)?;
     let rect = object.frame.unwrap_or_else(|| template.place_for(object.role.as_ref()));
     let main = object.role.as_ref() == Some(&sp_model::Role::primary());
-    Some(crate::fonts::WordsBox { at, main, text, spans, own, style, rect, paragraphs: object.shown_paragraphs })
+    let paragraphs = object.shown_paragraphs.as_deref();
+    Some(crate::fonts::WordsBox { at, main, text, spans, own, style, rect, paragraphs })
 }
 
 /// The place a box of words is drawn in: its own, or for a box set to fit its text, that place
@@ -1396,16 +1397,17 @@ fn draw_objects(
                 None => rect,
             };
             let shown = (text.as_str(), spans.as_slice(), object.paragraphs());
+            let paragraphs = object.shown_paragraphs.as_deref();
             // Words bent along lines fill their box by themselves: never too large for it, and no place
             // for a mark under them.
             let bent = bent::wanted(object.words_along.as_ref(), text, &style)
                 .and_then(|along| bent::bent(fonts, shown, &style, (rect.w, rect.h), along));
             let (spilt, laid) = match bent {
                 Some(bent) => {
-                    bent::draw(scene, placed, &bent, shown, &style, rect, object.shown_paragraphs);
+                    bent::draw(scene, placed, &bent, shown, &style, rect, paragraphs);
                     (false, None)
                 }
-                None => draw_text_box(scene, fonts, placed, shown, &style, words_rect, time, object.shown_paragraphs),
+                None => draw_text_box(scene, fonts, placed, shown, &style, words_rect, time, paragraphs),
             };
             overflow |= spilt;
             // The mark goes under the song's own words (the main language's and the
@@ -3180,7 +3182,7 @@ pub(crate) fn draw_text_box(
     style: &BoxStyle,
     rect: SlideRect,
     time: f32,
-    paragraphs: Option<usize>,
+    paragraphs: Option<&[f32]>,
 ) -> (bool, Option<Laid>) {
     text_box(Some(scene), fonts, to_target, words, style, rect, time, paragraphs)
 }
@@ -3193,7 +3195,7 @@ fn measure_text_box(
     style: &BoxStyle,
     rect: SlideRect,
     time: f32,
-    paragraphs: Option<usize>,
+    paragraphs: Option<&[f32]>,
 ) -> (bool, Option<Laid>) {
     text_box(None, fonts, Affine::IDENTITY, words, style, rect, time, paragraphs)
 }
@@ -3473,16 +3475,16 @@ fn text_box(
     style: &BoxStyle,
     rect: SlideRect,
     time: f32,
-    paragraphs: Option<usize>,
+    paragraphs: Option<&[f32]>,
 ) -> (bool, Option<Laid>) {
     let placed = place_text(fonts, words, style, rect, time);
     let Placed { ref text, ref layout, ref marks, overflow, size, rect, left, top, block_height, .. } = placed;
     let scroll = style.scroll;
     let text = text.as_str();
     let gap_before = |line_start: usize| placed.gap_before(line_start);
-    // A build delivered bullet by bullet shows only the paragraphs it has reached.
+    // Of paragraphs that come one by one only those that have come show, each in its place.
     let own = sp_model::paragraphs::drawn(words.2, words.0, style);
-    let reached = |line| paragraphs.is_none_or(|shown| sp_model::paragraphs::paragraph_of(own, line) < shown);
+    let reached = |line| sp_model::paragraphs::is_shown(paragraphs, sp_model::paragraphs::paragraph_of(own, line));
     let shows = |line_start: usize| paragraphs.is_none() || reached(paragraph_of(text, line_start));
     // Where the words lie: from the first line shown to the last, each with the gaps above it.
     let mut laid: Option<Laid> = None;
@@ -5427,7 +5429,7 @@ mod tests {
         assert!(drawn_with_mark(&moving, &theme, Some(FLOOR)).end_mark.is_none());
         // A build that has shown one paragraph of two: under that one.
         let mut building = song.clone();
-        building.objects[0].shown_paragraphs = Some(1);
+        building.objects[0].shown_paragraphs = Some(vec![1.0, 0.0]);
         let whole = drawn_with_mark(&song, &theme, Some(FLOOR)).end_mark.expect("room");
         let part = drawn_with_mark(&building, &theme, Some(FLOOR)).end_mark.expect("room");
         assert!(part.top < whole.top, "{part:?} above {whole:?}");

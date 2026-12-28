@@ -1206,3 +1206,37 @@ fn two_slides_of_one_id_stay_apart_when_their_song_changes() {
     s.put_presentation(0, Arc::new(song));
     assert_eq!((s.live(), s.cursor()), (at(0, 2), at(0, 2)));
 }
+
+/// Going back shows a slide as it was left, and Show Again at the click it was at; picked, or come to
+/// by Next, it is at its start.
+#[test]
+fn a_slide_gone_back_to_is_finished_and_one_shown_again_keeps_its_click() {
+    let mut song = parse_song_text("Song", "A\n\nB\n\nC\n");
+    let click = sp_model::Build { on_click: true, ..sp_model::Build::of(sp_model::BuildEffect::Dissolve) };
+    for slide in &mut song.groups[0].slides[..2] {
+        let words = &mut slide.objects[0];
+        (words.build_in, words.build_out) = (Some(click), Some(click));
+    }
+    let mut s = Show::new(vec![Arc::new(song)]);
+    let now = |s: &Show| (s.live(), s.build_step());
+    s.apply(Command::GoTo(SlideRef { presentation: 0, slide: 2 }));
+    s.apply(Command::Previous);
+    assert_eq!(now(&s), (at(0, 1), 2), "finished");
+    s.apply(Command::Previous);
+    assert_eq!(now(&s), (at(0, 1), 1), "then a click at a time");
+    for clear in [Command::ClearAll, Command::Clear(Layer::Slides)] {
+        s.apply(clear);
+        s.apply(Command::ShowAgain);
+        assert_eq!(now(&s), (at(0, 1), 1), "the same click");
+    }
+    s.apply(Command::GoTo(SlideRef { presentation: 0, slide: 0 }));
+    assert_eq!(now(&s), (at(0, 0), 0), "picked: its start");
+    s.apply(Command::Next);
+    s.apply(Command::Next);
+    s.apply(Command::Next);
+    assert_eq!(now(&s), (at(0, 1), 0), "come to by Next: its start");
+    s.apply(Command::Next);
+    s.apply(Command::ClearAll);
+    s.apply(Command::Previous);
+    assert_eq!(now(&s), (at(0, 0), 2), "cleared, the slide before is finished too");
+}

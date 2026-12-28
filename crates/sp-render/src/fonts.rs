@@ -151,7 +151,7 @@ pub(crate) struct WordsBox<'a> {
     pub own: &'a [sp_model::ParagraphStyle],
     pub style: sp_model::BoxStyle,
     pub rect: sp_model::SlideRect,
-    pub paragraphs: Option<usize>,
+    pub paragraphs: Option<&'a [f32]>,
 }
 
 /// A [`WordsBox`] kept.
@@ -163,7 +163,7 @@ struct KeptBox {
     own: Vec<sp_model::ParagraphStyle>,
     style: sp_model::BoxStyle,
     rect: sp_model::SlideRect,
-    paragraphs: Option<usize>,
+    paragraphs: Option<Vec<f32>>,
 }
 
 impl KeptBox {
@@ -171,7 +171,7 @@ impl KeptBox {
         self.at == other.at
             && self.main == other.main
             && self.rect == other.rect
-            && self.paragraphs == other.paragraphs
+            && self.paragraphs.as_deref() == other.paragraphs
             && self.text == other.text
             && self.spans == other.spans
             && self.own == other.own
@@ -702,7 +702,7 @@ impl Fonts {
                 own: b.own.to_vec(),
                 style: b.style.clone(),
                 rect: b.rect,
-                paragraphs: b.paragraphs,
+                paragraphs: b.paragraphs.map(<[f32]>::to_vec),
             })
             .collect();
         self.mark_rooms.push(MarkRoom { boxes, floor, look: placing(look), plan });
