@@ -609,7 +609,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   smaller ones to bring in the rest."), and so does the import's job for `sp` (`sp job N`, or
   `--wait` on the import).
   - **As Slides** maps each slide's text boxes (the font, size, bold, italic, underline, colour,
-    alignment, line spacing and bullets most of a box's letters have), pictures (cropped as the
+    alignment, line spacing and bullets most of a box's letters have; a small picture that stands
+    before a line in place of its dot comes in too), pictures (cropped as the
     slide crops them), solid, gradient and picture backgrounds, rectangles, rounded rectangles,
     ellipses and a few other simple shapes with their fill and outline, and lines, in their
     places, scaled from the deck's slide to SoftPresenter's (a 4:3 deck is centred, not

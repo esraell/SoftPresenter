@@ -11,7 +11,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Align, BoxStyle, LineTransform, ListStyle, Rgba};
+use crate::{Align, BoxStyle, LineTransform, ListStyle, MarkPicture, Rgba};
 
 /// The most lines a box may have entries for.
 pub const MOST_PARAGRAPHS: usize = 512;
@@ -31,6 +31,9 @@ pub struct ParagraphStyle {
     /// how a list's first one is written in place of "1.": "1)", "(1)", "a.", "A)", "i.", "I".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub marker: Option<String>,
+    /// The small picture in place of its dot, where it has a dot: as high as the dot's letters would be.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::mark_picture::read")]
+    pub marker_picture: Option<MarkPicture>,
     /// The mark's colour, where it isn't the one of the first word after it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub marker_color: Option<Rgba>,
@@ -130,6 +133,11 @@ pub fn normalize(mut paragraphs: Vec<ParagraphStyle>, text: &str) -> Vec<Paragra
         if !own.is_sound() {
             *own = ParagraphStyle::default();
         }
+    }
+    // (Too many pictures are none: the lines have their dots.)
+    let letters = |own: &ParagraphStyle| own.marker_picture.as_ref().map_or(0, |picture| picture.saved().len());
+    if paragraphs.iter().map(letters).sum::<usize>() > crate::mark_picture::MOST_LETTERS_TOGETHER {
+        paragraphs.iter_mut().for_each(|own| own.marker_picture = None);
     }
     // (The first line of all goes on from nothing.)
     paragraphs[0].continued = false;
@@ -305,7 +313,7 @@ pub fn follow_box(paragraphs: &mut Vec<ParagraphStyle>, set: WholeBox, list: Lis
         }
         if set.list {
             (own.list, own.marker, own.start, own.anew) = (None, None, None, false);
-            own.marker_size = None;
+            (own.marker_size, own.marker_picture) = (None, None);
             if list == ListStyle::None {
                 (own.indent, own.hang) = (None, None);
             }
@@ -444,6 +452,17 @@ pub fn marks(paragraphs: &[ParagraphStyle], text: &str, list: ListStyle) -> Vec<
 mod tests {
     use super::*;
     use crate::{Object, ObjectKind, Role};
+
+    #[test]
+    fn a_box_with_too_many_pictures_before_its_lines_has_dots() {
+        let picture = MarkPicture::new(30, 30, (0..3600_u32).map(|at| ((at * at * 7) >> 3) as u8).collect()).unwrap();
+        let most = crate::mark_picture::MOST_LETTERS_TOGETHER / picture.saved().len();
+        assert!(most + 1 < MOST_PARAGRAPHS, "{most}");
+        let own = ParagraphStyle { marker_picture: Some(picture), indent: Some(5.0), ..Default::default() };
+        let kept = |count: usize| normalize(vec![own.clone(); count], &"\n".repeat(count - 1));
+        assert!(kept(most).iter().all(|line| *line == own));
+        assert!(kept(most + 1).iter().all(|line| line.marker_picture.is_none() && line.indent == own.indent));
+    }
 
     /// Entries told apart by their indent.
     fn at(indents: &[u16]) -> Vec<ParagraphStyle> {

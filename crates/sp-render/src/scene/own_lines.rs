@@ -484,3 +484,44 @@ fn a_mark_has_its_own_colour_and_size() {
     let family = lines.marks[0].as_ref().and_then(|sign| sign.look[0].style.font_family.clone());
     assert_eq!(family.as_deref(), Some(sp_model::DEFAULT_FONT_FAMILY));
 }
+
+/// A picture in place of a dot: 0.7 of the letters' size high, on their baseline, as wide as its own shape
+/// says, and the words after it where they would be after a dot, or right after a wider picture.
+#[test]
+fn a_picture_stands_on_the_line_in_place_of_the_dot() {
+    let theme = themed(|_| {});
+    let picture = |wide: u32, high: u32| {
+        let dots = [255, 0, 0, 255].repeat((wide * high) as usize);
+        Some(sp_model::MarkPicture::new(wide, high, dots).unwrap())
+    };
+    let placed = |own: &ParagraphStyle| {
+        let slide = slide_of("Rock\nHill", &[own.clone(), plain()]);
+        place_object_words(&mut Fonts::bundled_only(), &slide, &theme, slide.objects[0].id, 0.0).expect("words").0
+    };
+    let dot = ParagraphStyle { list: Some(ListStyle::Bullets), indent: Some(60.0), hang: Some(60.0), ..plain() };
+    let own = ParagraphStyle { marker_picture: picture(10, 20), marker_size: Some(2.0), ..dot.clone() };
+    let (with, without) = (placed(&own), placed(&dot));
+    let [wide, high] = with.marks[0].picture.as_ref().expect("a picture").1;
+    near(high, 0.7 * 2.0 * 50.0, "high");
+    near(wide, high / 2.0, "wide");
+    near(with.marks[0].x, without.marks[0].x, "where the dot starts");
+    let starts = |own: &ParagraphStyle| laid(&theme, "Rock\nHill", &[own.clone(), plain()]).lines()[0].left;
+    near(starts(&own), starts(&dot), "the words after it");
+    let broad = ParagraphStyle { marker_picture: picture(40, 10), ..dot.clone() };
+    near(starts(&broad) - starts(&dot), 0.7 * 50.0 * 4.0 - 60.0, "right after a broad one");
+    // Drawn as a picture, and the dot isn't.
+    use vello::low_level::vello_encoding::Patch;
+    let scene = |own: &ParagraphStyle| {
+        let slide = slide_of("Rock\nHill", &[own.clone(), plain()]);
+        let built = build_scene(&mut Fonts::bundled_only(), Some(&slide), &theme, 1920, 1080);
+        let resources = &built.scene.encoding().resources;
+        let picture = |patch: &&Patch| matches!(patch, Patch::Image { .. });
+        (resources.patches.iter().filter(picture).count(), resources.glyphs.len())
+    };
+    let ((pictures, letters), (none, all)) = (scene(&own), scene(&dot));
+    assert_eq!((pictures, none), (1, 0));
+    assert!(letters < all, "{letters} glyphs, {all} with the dot");
+    // A number keeps its number.
+    let number = ParagraphStyle { list: Some(ListStyle::Numbers), marker_picture: picture(9, 9), ..dot };
+    assert!(placed(&number).marks[0].picture.is_none());
+}
