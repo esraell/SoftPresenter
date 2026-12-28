@@ -1820,7 +1820,8 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
             None if shown => TURN[series.index % TURN.len()],
             None => return None,
         };
-        let points = first("size").and_then(|size| size.trim().parse::<f64>().ok()).unwrap_or(5.0).clamp(2.0, 72.0);
+        // (PowerPoint draws one of no said size larger than the 5 points the format has for it.)
+        let points = first("size").and_then(|size| size.trim().parse::<f64>().ok()).unwrap_or(7.0).clamp(2.0, 72.0);
         // Its own look, else the colour of the number's or the series' line.
         let line = point.into_iter().chain([series.node]).collect::<Vec<_>>();
         let colour = self.stroke(&line, own, 1.0).map_or(own, |line| line.stroke.color);

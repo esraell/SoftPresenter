@@ -1166,6 +1166,26 @@ fn points_without_numbers_across_count_from_one_on_any_axis() {
 }
 
 #[test]
+fn a_point_of_no_said_size_is_as_large_as_powerpoint_draws_it() {
+    let ser = numbered("xVal", &["1", "2"], "General") + &numbered("yVal", &["5", "5"], "General");
+    let plain = scatter(&ser, ACROSS);
+    let square = "<c:marker><c:symbol val=\"square\"/></c:marker>";
+    assert!(plain.contains(square));
+    for (said, points) in [
+        (String::new(), 7.0),
+        (square.to_owned(), 7.0),
+        (square.replace("</c:marker>", "<c:size val=\"10\"/></c:marker>"), 10.0),
+    ] {
+        let (slide, check) = drawn(&space("", &plain.replace(square, &said), LEGEND));
+        assert!(check.is_empty(), "{check:?}");
+        for start in ["Chart, Series 1", "Chart, legend, Series 1"] {
+            let mark = named(&slide, start)[0].1;
+            assert!(close(mark.w, points * 12_700.0 * 1920.0 / 9_144_000.0) && close(mark.w, mark.h), "{mark:?}");
+        }
+    }
+}
+
+#[test]
 fn a_name_taken_out_of_the_legend_is_the_one_that_goes() {
     let names = ["a"];
     let three = series(0, "One", &names, &["1"], "")
