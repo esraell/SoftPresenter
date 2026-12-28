@@ -557,8 +557,33 @@ fn has(slide: &Slide, words: &str) -> bool {
     words_on(slide).contains(&words)
 }
 
+const VALUES: &str = "<c:dLbls><c:showVal val=\"1\"/></c:dLbls>";
+
 fn columns(all: &str, category: &str, value: &str) -> (Slide, Vec<String>) {
     drawn(&space("", &(bars("clustered", all) + category + value), LEGEND))
+}
+
+#[test]
+fn an_axis_that_counts_in_thousands_says_its_numbers_in_them() {
+    let one = series(0, "Giving", &["a", "b"], &["12000", "30000"], VALUES);
+    let axis = |units: &str| VALUE_AXIS.replace("</c:valAx>", &format!("<c:dispUnits>{units}</c:dispUnits></c:valAx>"));
+    let (slide, check) = columns(
+        &one,
+        CATEGORY_AXIS,
+        &axis("<c:builtInUnit val=\"thousands\"/><c:dispUnitsLbl><c:layout/></c:dispUnitsLbl>"),
+    );
+    assert!(check.is_empty(), "{check:?}");
+    for word in ["Thousands", "12", "30", "0"] {
+        assert!(has(&slide, word), "{word}: {:?}", words_on(&slide));
+    }
+    assert!(!words_on(&slide).iter().any(|word| word.contains("000")), "{:?}", words_on(&slide));
+    let unit = slide.objects.iter().find(|o| words_of(o) == Some("Thousands")).unwrap();
+    let first = named(&slide, "Chart, Giving, a")[0].1;
+    assert!(unit.rotation == -90.0 && unit.frame.unwrap().x + unit.frame.unwrap().w / 2.0 < first.x);
+    // Words of its own, counted like all others, and a unit of its own.
+    let own = "<c:custUnit val=\"500\"/><c:dispUnitsLbl><c:tx><c:rich><a:p><a:r><a:t>Half thousands</a:t></a:r></a:p></c:rich></c:tx></c:dispUnitsLbl>";
+    let (slide, check) = columns(&one, CATEGORY_AXIS, &axis(own));
+    assert!(check.is_empty() && has(&slide, "Half thousands") && has(&slide, "24"), "{check:?} {:?}", words_on(&slide));
 }
 
 #[test]

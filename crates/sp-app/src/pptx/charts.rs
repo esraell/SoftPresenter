@@ -219,6 +219,9 @@ struct Group<'n, 'p> {
     /// Its axes: the one its names (or its numbers across) are on, and the one its numbers are on.
     along: usize,
     up: usize,
+    /// What its numbers, and those across, are counted in: thousands, say.
+    unit: f64,
+    unit_across: f64,
 }
 
 /// What an axis runs over.
@@ -258,6 +261,8 @@ struct Axis<'n, 'p> {
     labels: Vec<(f64, String, bool)>,
     fit: Fit,
     dates: Option<Dates>,
+    /// What its numbers are counted in: thousands, say.
+    unit: f64,
 }
 
 impl Axis<'_, '_> {
@@ -431,6 +436,7 @@ fn shown_words(space: Node, drawn_on: Option<Node>) -> Letters {
     let gone = |axis: Node| on(axis, "delete") == Some(true);
     for axis in plot.children().filter(|n| n.tag_name().name().ends_with("Ax") && !gone(*n)) {
         words_in(child(axis, "title"), &mut letters);
+        words_in(child(axis, "dispUnits").and_then(|units| child(units, "dispUnitsLbl")), &mut letters);
     }
     let groups: Vec<Node> =
         plot.children().filter(|n| n.tag_name().name().ends_with("Chart")).take(MOST_GROUPS).collect();
@@ -983,9 +989,30 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
                 gone: on(node, "delete") == Some(true),
                 look: self.look(Some(node), &self.base),
                 node: Some(node),
+                unit: child(node, "dispUnits").and_then(Self::counted_in).unwrap_or(1.0),
                 ..self.no_axis()
             })
             .collect()
+    }
+
+    /// What an axis counts in, as a number.
+    fn counted_in(units: Node) -> Option<f64> {
+        let own = number(units, "custUnit").filter(|unit| *unit > 0.0);
+        own.or_else(|| {
+            const UNITS: [(&str, f64); 9] = [
+                ("hundreds", 1e2),
+                ("thousands", 1e3),
+                ("tenThousands", 1e4),
+                ("hundredThousands", 1e5),
+                ("millions", 1e6),
+                ("tenMillions", 1e7),
+                ("hundredMillions", 1e8),
+                ("billions", 1e9),
+                ("trillions", 1e12),
+            ];
+            let said = says(units, "builtInUnit")?;
+            UNITS.iter().find(|(name, _)| *name == said).map(|(_, unit)| *unit)
+        })
     }
 
     fn no_axis(&self) -> Axis<'n, 'p> {
@@ -1002,6 +1029,7 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
             labels: Vec::new(),
             fit: Fit::default(),
             dates: None,
+            unit: 1.0,
         }
     }
 
@@ -1065,6 +1093,8 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
                 series,
                 along,
                 up,
+                unit: axes.get(up).map_or(1.0, |axis| axis.unit),
+                unit_across: axes.get(along).map_or(1.0, |axis| axis.unit),
             });
         }
         if !groups.iter().flat_map(|group: &Group| &group.series).any(|s| s.values.iter().any(Option::is_some)) {
@@ -1396,7 +1426,7 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         let code = code.and_then(|f| f.attribute("formatCode"));
         let source = series.codes.get(&at).copied().unwrap_or(series.code);
         let of_number = code.filter(|c| share.is_nan() || !in_percent(c)).unwrap_or(source);
-        let number = shown(value, of_number, self.calendar);
+        let number = shown(value / group.unit, of_number, self.calendar);
         let percent = shown(share, code.filter(|c| in_percent(c)).unwrap_or("0%"), self.calendar);
         let mut look = self.look(own, &self.look(Some(all), &self.base));
         let rich = own.and_then(|own| child(own, "tx")).filter(|tx| child(*tx, "rich").is_some());
@@ -1642,6 +1672,40 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         Some((said, look, turn, room + self.size(&Level::default()) * GAP))
     }
 
+    /// What says that an axis counts in thousands, or the like, where the file has that shown: its
+    /// words, whether they are made here, their look and turn, and how large they are.
+    #[allow(clippy::type_complexity)]
+    fn unit_said(&self, axis: &Axis<'n, 'p>) -> Option<(Said<'n, 'p>, bool, Level, f64, (f64, f64))> {
+        let units = child(axis.node.filter(|_| !axis.gone)?, "dispUnits")?;
+        let node = child(units, "dispUnitsLbl")?;
+        let own = child(node, "tx").and_then(Self::said);
+        let made = own.is_none();
+        let said = own.unwrap_or_else(|| {
+            Said::Plain(match says(units, "builtInUnit").filter(|_| child(units, "custUnit").is_none()) {
+                Some("hundreds") => t("notices.pptx.chart_hundreds", "Hundreds").to_owned(),
+                Some("thousands") => t("notices.pptx.chart_thousands", "Thousands").to_owned(),
+                Some("millions") => t("notices.pptx.chart_millions", "Millions").to_owned(),
+                Some("billions") => t("notices.pptx.chart_billions", "Billions").to_owned(),
+                Some("trillions") => t("notices.pptx.chart_trillions", "Trillions").to_owned(),
+                _ => format!("x {}", shown(axis.unit, "#,##0.######", self.calendar)),
+            })
+        });
+        let look = self.look(Some(node), &Level { bold: Some(true), ..self.base.clone() });
+        let turn = Self::turn(node).unwrap_or(if axis.flat { 0.0 } else { -90.0 });
+        let (wide, high) = self.measured(&said, &look, self.space.w * 0.3);
+        Some((said, made, look, turn, (wide * 1.12 + self.size(&self.base), high)))
+    }
+
+    /// The room those words take beside the axis.
+    fn unit_room(&self, axis: &Axis<'n, 'p>) -> f64 {
+        self.unit_said(axis).map_or(
+            0.0,
+            |(.., turn, (wide, high))| {
+                if (turn.abs() > 45.0) == axis.flat { wide } else { high }
+            },
+        )
+    }
+
     /// Gives each axis what it runs over, and the words along it.
     fn scaled(&mut self, groups: &[Group<'n, 'p>], axes: &mut [Axis<'n, 'p>], room: Area) -> Option<()> {
         let mut undated = false;
@@ -1721,7 +1785,8 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
                 _ => source.to_owned(),
             };
             let size = self.size(&axes[at].look);
-            let written = |value: f64| ems(&shown(value, &axes[at].code, self.calendar)) * size;
+            let unit = axes[at].unit;
+            let written = |value: f64| ems(&shown(value / unit, &axes[at].code, self.calendar)) * size;
             let most = if axes[at].flat {
                 let widest = if low <= high { written(low).max(written(high)) } else { size };
                 room.w * 0.9 / (widest + size * 1.2).max(size * 2.0)
@@ -1739,7 +1804,7 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
             axes[at].labels = scale
                 .steps()
                 .into_iter()
-                .map(|value| (value, shown(value, &axes[at].code, self.calendar), true))
+                .map(|value| (value, shown(value / unit, &axes[at].code, self.calendar), true))
                 .collect();
         }
         for group in groups {
@@ -1879,7 +1944,7 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
                     let limit = if inner { (left - size * GAP).max(size * 2.0).min(most) } else { most };
                     if flat { self.fitted(axis, plot, band, limit)? } else { self.beside(axis, band, limit) }
                 };
-                let title = self.title_room(axis, long).map_or(0.0, |(.., room)| room);
+                let title = self.title_room(axis, long).map_or(0.0, |(.., room)| room) + self.unit_room(axis);
                 let words = if fit.thick > 0.0 { fit.thick + size * GAP } else { 0.0 };
                 let far = axis.far();
                 // Words beside an axis inside the plot take less room at its edge.
@@ -2062,15 +2127,29 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
             };
             self.say(Self::named(&["axis", words]), &Said::Plain(words.clone()), &look, area, stand);
         }
+        let words = if axis.fit.thick > 0.0 { axis.fit.thick + gap } else { 0.0 };
+        let unit = self.unit_room(axis);
+        if let Some((said, made, look, turn, (wide, high))) = self.unit_said(axis) {
+            // At the axis' far end, between its numbers and its title.
+            let along = if turn.abs() > 45.0 { (high, wide) } else { (wide, high) };
+            let past = out * (words + gap * 0.25 + unit / 2.0);
+            let edge = Self::point(axis, plot, 1.0, if far { 1.0 } else { 0.0 });
+            let middle = if axis.flat {
+                (edge.0 - along.0 / 2.0, edge.1 + past)
+            } else {
+                (edge.0 - past, edge.1 + along.1 / 2.0)
+            };
+            let stand = Stand { turn, made, fit: true, ..MIDDLE };
+            self.say("Chart axis unit".to_owned(), &said, &look, Area::around(middle, wide, high), stand);
+        }
         let long = if axis.flat { plot.w } else { plot.h };
         let Some((said, look, turn, _)) = self.title_room(axis, long) else { return };
         let (wide, high) = self.measured(&said, &look, long);
         let wide = wide * 1.12 + self.size(&look);
         let thick = if (turn.abs() > 45.0) == axis.flat { wide } else { high };
-        let words = if axis.fit.thick > 0.0 { axis.fit.thick + gap } else { 0.0 };
         // Outside the plot, past the words.
         let edge = Self::point(axis, plot, 0.5, if far { 1.0 } else { 0.0 });
-        let past = out * (words + gap * 0.5 + thick / 2.0);
+        let past = out * (words + unit + gap * 0.5 + thick / 2.0);
         let mut area =
             Area::around(if axis.flat { (edge.0, edge.1 + past) } else { (edge.0 - past, edge.1) }, wide, high);
         let half = if turn.abs() > 45.0 { (high / 2.0, wide / 2.0) } else { (wide / 2.0, high / 2.0) };
@@ -2261,7 +2340,7 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
                 let (Some(span), Some(Some(value))) = (*span, series.values.get(at)) else { continue };
                 let across = series.across.get(at).copied().flatten().filter(|_| group.kind == Kind::Scatter);
                 // What a chart of points calls the name is the number across.
-                let across = across.map(|x| shown(x, series.code_across, self.calendar));
+                let across = across.map(|x| shown(x / group.unit_across, series.code_across, self.calendar));
                 let name = across.as_deref().or_else(|| names.get(at).map(|(name, _)| name.as_str())).unwrap_or("");
                 if group.kind == Kind::Bars {
                     if !Self::on_axis(along, at) {
