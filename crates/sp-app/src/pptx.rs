@@ -44,6 +44,7 @@ mod fills;
 mod lines;
 mod table_styles;
 mod tables;
+mod word_looks;
 
 use diagrams::diagram_words;
 use lines::*;
@@ -571,8 +572,7 @@ impl Colours<'_> {
                 if value == "phClr" {
                     self.placeholder?
                 } else {
-                    let name = self.map.get(value).map_or(value, String::as_str);
-                    *self.theme.colors.get(name)?
+                    self.named(value)?
                 }
             }
             _ => return None,
@@ -610,6 +610,11 @@ impl Colours<'_> {
             }
         }
         Some(colour)
+    }
+
+    /// The theme's colour of this name, as the slide's colour map has it.
+    fn named(&self, name: &str) -> Option<Rgba> {
+        self.theme.colors.get(self.map.get(name).map_or(name, String::as_str)).copied()
     }
 
     /// The colour inside a node that holds one (`solidFill`, `fontRef`, `lnRef`…).
@@ -1082,6 +1087,7 @@ impl Level {
                 _ => {}
             }
         }
+        self.follow_link(node, colours);
     }
 }
 
@@ -3538,7 +3544,7 @@ pub(crate) mod tests {
                 "<a:theme xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><a:themeElements><a:clrScheme name=\"t\">\
                  <a:dk1><a:sysClr val=\"windowText\" lastClr=\"000000\"/></a:dk1><a:lt1><a:sysClr val=\"window\" lastClr=\"FFFFFF\"/></a:lt1>\
                  <a:dk2><a:srgbClr val=\"1F497D\"/></a:dk2><a:lt2><a:srgbClr val=\"EEECE1\"/></a:lt2>\
-                 <a:accent1><a:srgbClr val=\"4F81BD\"/></a:accent1></a:clrScheme>\
+                 <a:accent1><a:srgbClr val=\"4F81BD\"/></a:accent1><a:hlink><a:srgbClr val=\"0000FF\"/></a:hlink></a:clrScheme>\
                  <a:fontScheme name=\"f\"><a:majorFont><a:latin typeface=\"Georgia\"/></a:majorFont><a:minorFont><a:latin typeface=\"Verdana\"/></a:minorFont></a:fontScheme>\
                  <a:fmtScheme name=\"x\"><a:bgFillStyleLst><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill></a:bgFillStyleLst></a:fmtScheme></a:themeElements></a:theme>",
             ),

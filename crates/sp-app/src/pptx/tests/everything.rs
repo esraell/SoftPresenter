@@ -1064,9 +1064,12 @@ fn looks() -> Vec<Case> {
         .look(|seen| wrong_unless(named(seen, "Look").is_some_and(|o| o.fill != Some(red())), "one colour all over")),
         Case::new("C13", "a font this computer doesn't have", &["StrangeFont"], run("", "<a:latin typeface=\"No Such Font\"/>", "StrangeFont"), Came::In)
             .look(|seen| wrong_unless(seen.style("StrangeFont").and_then(|s| s.font_family.as_deref()) == Some("No Such Font"), "the font's name is gone")),
-        Case::new("C14", "words that are a link", &["LinkedWords"], run("", "<a:hlinkClick r:id=\"rId2\"/>", "LinkedWords"), Came::Wrong)
+        Case::new("C14", "words that are a link", &["LinkedWords"], run("", "<a:hlinkClick r:id=\"rId2\"/>", "LinkedWords"), Came::In)
             .links(&[("rId2", "hyperlink", "https://example.org/")])
-            .look(|seen| wrong_unless(seen.style("LinkedWords").and_then(|s| s.underline) == Some(true), "drawn as plain words")),
+            .look(|seen| {
+                let look = seen.style("LinkedWords").map(|s| (s.underline, s.fill));
+                wrong_unless(look == Some((Some(true), Some(Rgba::rgb(0, 0, 255)))), "drawn as plain words")
+            }),
         Case::new("C15", "dashed outline", &[], shape_with(&format!("<a:noFill/><a:ln w=\"38100\">{RED}<a:prstDash val=\"dash\"/></a:ln>")), Came::Wrong)
             .look(|_| Err(Wrong("the outline is one line"))),
         Case::new("C16", "words turned with their shape", &["TiltedWords"], words(&plain("TiltedWords")).replace("<a:xfrm>", "<a:xfrm rot=\"2700000\">"), Came::In)
