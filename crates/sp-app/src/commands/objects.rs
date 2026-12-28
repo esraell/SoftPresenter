@@ -805,24 +805,25 @@ pub fn build_said(build: Option<sp_model::Build>, coming_in: bool) -> String {
 
 /// The order clicks of Next set a slide's builds going in, as the Animation tab's Click order
 /// lists it: each object's build in that waits for a click (one for each paragraph of one that
-/// comes a paragraph at a time), in the objects' order from the bottom, then each build out. Each
-/// step in words, and as data.
+/// comes a paragraph at a time), in the objects' order from the bottom, then each build out; on a slide
+/// from a presentation, its own order first. Each in words, and as data; `step` is the click.
 pub fn click_order(slide: &sp_model::Slide) -> (Vec<String>, Vec<Value>) {
     let mut lines = Vec::new();
     let mut data = Vec::new();
-    for (step, (at, coming_in)) in slide.click_steps().into_iter().enumerate() {
+    let clicks = slide.clicks().into_iter().enumerate();
+    for (step, (at, moment)) in clicks.flat_map(|(step, all)| all.into_iter().map(move |one| (step, one))) {
         let Some(object) = slide.objects.get(at) else { continue };
-        let Some(build) = (if coming_in { object.build_in } else { object.build_out }) else { continue };
+        let coming_in = !moment.leaves;
         let name = crate::slide_cli::object_name(object);
         let which = if coming_in { "in" } else { "out" };
-        lines.push(format!("{:>2}. {name}: {} ({which})", step + 1, build.effect.name(coming_in)));
+        lines.push(format!("{:>2}. {name}: {} ({which})", step + 1, moment.effect.name(coming_in)));
         data.push(json!({
             "step": step + 1,
             "number": at + 1,
             "id": object.id.to_string(),
             "name": name,
             "build": which,
-            "effect": effect_word(build.effect),
+            "effect": effect_word(moment.effect),
         }));
     }
     (lines, data)

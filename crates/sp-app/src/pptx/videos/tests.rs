@@ -177,7 +177,7 @@ fn a_video_that_waits_for_a_click_comes_in_over_its_still_picture_at_one() {
     };
     assert_eq!((file(still).as_str(), still.build_in, still.frame), ("picture-1.png", None, video.frame));
     assert!(file(video).ends_with(".mp4"));
-    assert_eq!((slide.click_steps(), check), (vec![(1, true)], vec![]));
+    assert_eq!((slide.click_steps(), check), (vec![vec![(1, true)]], vec![]));
     let there = |clicks| slide.built(&sp_model::Theme::builtin(), sp_model::BuildClock::settled(clicks)).0;
     assert_eq!([0, 1].map(|clicks| there(clicks).objects[1].hidden), [true, false]);
 
@@ -195,7 +195,7 @@ fn a_video_that_waits_for_a_click_comes_in_over_its_still_picture_at_one() {
     );
     assert_ne!(both, click);
     let (slide, check) = read(&film(STILL, ""), &both);
-    assert_eq!(slide.click_steps(), [(1, true)]);
+    assert_eq!(slide.click_steps(), [[(1, true)]]);
     assert_eq!(check, ["what comes and goes by animation shows all at once"]);
 }
 

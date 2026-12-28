@@ -1492,7 +1492,7 @@ fn lit_rows(pixels: &[u8], w: u32, h: u32) -> Option<(u32, u32)> {
 fn paragraph_spacing_baseline_and_paragraph_builds_move_and_hide_lines() {
     use sp_model::{SlideRect, TextStyle, VAlign};
     let (w, h) = (480, 270);
-    let with = |style: TextStyle, shown: Option<usize>| {
+    let with = |style: TextStyle, shown: Option<Vec<f32>>| {
         let mut s = slide("One\nTwo", None);
         s.objects[0].frame = Some(SlideRect { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 });
         if let ObjectKind::Text { style: own, .. } = &mut s.objects[0].kind {
@@ -1512,8 +1512,11 @@ fn paragraph_spacing_baseline_and_paragraph_builds_move_and_hide_lines() {
         with(TextStyle { baseline: Some(40.0), ..TextStyle::default() }, None).expect("drawn");
     assert!((top as i32 - raised_top as i32 - 10).abs() <= 2 && (bottom as i32 - raised_bottom as i32 - 10).abs() <= 2);
     // Only the first paragraph of two shows while a build has reached one.
-    let (_, first_only_bottom) = with(TextStyle::default(), Some(1)).expect("drawn");
+    let (_, first_only_bottom) = with(TextStyle::default(), Some(vec![1.0, 0.0])).expect("drawn");
     assert!(first_only_bottom < (top + bottom) / 2 + 10, "{first_only_bottom} vs {top}..{bottom}");
+    // Only the second: in its own place, with nothing above it.
+    let second_only = with(TextStyle::default(), Some(vec![0.0, 1.0])).expect("drawn");
+    assert!(second_only.0 > first_only_bottom && second_only.1 == bottom, "{second_only:?} vs {top}..{bottom}");
 }
 
 /// Two points with dots that wrap, a sign and a point of their own under them, a line that goes on,

@@ -495,7 +495,7 @@ fn outlines(
 }
 
 /// Draws bent words as straight ones are: their shadow, their outline, then their fill. `rect` is the
-/// box, whose margins don't count; `paragraphs` how many are shown, if not all.
+/// box, whose margins don't count; `paragraphs` how much of each shows, if not all.
 pub(crate) fn draw(
     scene: &mut Scene,
     to_target: Affine,
@@ -503,10 +503,10 @@ pub(crate) fn draw(
     words: Wording,
     style: &BoxStyle,
     rect: SlideRect,
-    paragraphs: Option<usize>,
+    paragraphs: Option<&[f32]>,
 ) {
     let own = sp_model::paragraphs::drawn(words.2, words.0, style);
-    let reached = |line| paragraphs.is_none_or(|shown| sp_model::paragraphs::paragraph_of(own, line) < shown);
+    let reached = |line| sp_model::paragraphs::is_shown(paragraphs, sp_model::paragraphs::paragraph_of(own, line));
     let runs: Vec<&Run> = bent.runs.iter().filter(|run| reached(run.line)).collect();
     let origin = to_target * Affine::translate((f64::from(rect.x), f64::from(rect.y)));
     for (colour, piece) in runs.iter().flat_map(|run| &run.behind) {
