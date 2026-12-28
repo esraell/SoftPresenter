@@ -1288,11 +1288,11 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         if !groups.iter().flat_map(|group: &Group| &group.series).any(|s| s.values.iter().any(Option::is_some)) {
             return None;
         }
-        // Of charts laid over each other only columns with a line are drawn. (Lying bars run the other
-        // way than a line, and a chart has one way for all.)
+        // Of charts laid over each other only columns with a line, or with points, are drawn. (Lying
+        // bars run the other way than a line, and a chart has one way for all.)
         let alike = |group: &Group| (group.kind, group.lying) == (groups[0].kind, groups[0].lying);
-        let columns_or_line = |group: &Group| matches!(group.kind, Kind::Bars | Kind::Lines) && !group.lying;
-        if !groups.iter().all(alike) && !groups.iter().all(columns_or_line) {
+        let columns_with = |other: Kind| groups.iter().all(|g| (g.kind == Kind::Bars && !g.lying) || g.kind == other);
+        if !groups.iter().all(alike) && !columns_with(Kind::Lines) && !columns_with(Kind::Scatter) {
             return None;
         }
         // (One series' names are enough for all.)
@@ -1920,18 +1920,27 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
             let along = first.along == at;
             axes[at].flat = along != first.lying;
             let node = axes[at].node;
-            if along && first.kind != Kind::Scatter {
+            if along && on_it.iter().any(|group| group.kind != Kind::Scatter) {
                 let said = node.and_then(|node| child(node, "numFmt"));
                 let said = said.filter(|f| flag(*f, "sourceLinked") != Some(true));
                 let code = said.and_then(|f| f.attribute("formatCode"));
                 let names = self.names(&on_it, code);
                 let numbers = on_it.iter().flat_map(|group| &group.series).map(|series| series.values.len()).max();
                 let count = names.len().max(numbers.unwrap_or(0));
+                // Points stand at the names by their count. One before the first or past the last would
+                // be missing, and a date isn't counted so.
+                let points = on_it.iter().filter(|group| group.kind == Kind::Scatter).flat_map(|group| &group.series);
+                let there = points.flat_map(|series| series.across.iter().zip(&series.values));
+                let mut places = there.filter_map(|(x, value)| x.filter(|_| value.is_some())).peekable();
+                let dates = node.is_some_and(|node| is(node, "dateAx"));
+                if places.peek().is_some() && dates || places.any(|x| !(0.5..=count as f64 + 0.5).contains(&x)) {
+                    return None;
+                }
                 let bars = on_it.iter().any(|group| group.kind == Kind::Bars);
                 let between = axes[first.up].node.and_then(|node| says(node, "crossBetween"));
                 let area = on_it.iter().all(|group| group.kind == Kind::Area);
                 let ends = !bars && between.map_or(area, |between| between == "midCat");
-                if node.is_some_and(|node| is(node, "dateAx")) {
+                if dates {
                     let cats = categories(on_it.iter().map(|group| group.node));
                     let long = if axes[at].flat { room.w } else { room.h };
                     let filled = on_it.iter().flat_map(|group| &group.series);
@@ -2506,7 +2515,12 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         let (along, up) = (&axes[group.along], &axes[group.up]);
         let across = &group.series[nth].across;
         let one = |(at, span): (usize, &Option<(f64, f64)>)| {
-            let x = if group.kind == Kind::Scatter { (*across.get(at)?)? } else { along.place(at) };
+            let x = match along.along {
+                _ if group.kind != Kind::Scatter => along.place(at),
+                // (Points on an axis of names count those from one.)
+                Along::Names { .. } => (*across.get(at)?)? - 1.0,
+                Along::Numbers(_) => (*across.get(at)?)?,
+            };
             let (a, u) = (Some(along.at(x)).filter(|a| a.is_finite())?, up.at((*span)?.1));
             let near = |share: f64| (-1e-6..=1.0 + 1e-6).contains(&share);
             Some(Spot { at: Self::point(along, plot, a, u), inside: near(a) && near(u) })

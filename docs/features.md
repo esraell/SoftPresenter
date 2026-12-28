@@ -626,13 +626,13 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     or one PowerPoint has built in. A word wider than its column is made smaller until it fits, and
     so are words a little too large for their row; the slide is named if they come in at less than
     half their size. A table of more than 10,000 cells is left out. A chart of columns, bars,
-    lines or points, or of columns with a line over them, is drawn from the numbers the file keeps
+    lines or points, or of columns with a line or points over them, is drawn from the numbers the file keeps
     for it: each bar, each piece of a line from one number to the next, and each axis, title, name
     and number is an object to edit (a dashed line is one object; they no longer follow a
     spreadsheet). Columns and bars in 3-D, side by side or stacked, come in flat. A chart is drawn
     whole or not at all: a pie, doughnut, area or rarer chart, 3-D columns or bars in rows one
     behind the other or that aren't boxes (cones, pyramids, cylinders), 3-D lines, lying bars
-    together with a line and any other mixed chart, one with more than 600 numbers or 64 series, one
+    together with a line or points and any other mixed chart, one with more than 600 numbers or 64 series, one
     with a trend line, error bars, high-low, drop or series lines, up and down bars or a data table,
     and one of whose numbers or names something is missing or can't be read, comes in as the picture
     the file keeps for it if it keeps one (often beside the object), otherwise it is left out, and

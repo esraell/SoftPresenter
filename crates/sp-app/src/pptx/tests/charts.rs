@@ -275,7 +275,7 @@ fn a_3d_chart_that_would_say_something_else_flat_is_left_out() {
 }
 
 #[test]
-fn of_mixed_charts_only_columns_with_a_line_are_drawn() {
+fn of_mixed_charts_only_columns_with_a_line_or_points_are_drawn() {
     let names = ["Jan", "Feb"];
     let columns = bars("clustered", &series(0, "Giving", &names, &["5", "10"], ""));
     let with = |columns: &str, more: &str| space("", &(columns.to_owned() + more + CATEGORY_AXIS + VALUE_AXIS), LEGEND);
@@ -295,12 +295,72 @@ fn of_mixed_charts_only_columns_with_a_line_are_drawn() {
     left_out(&with(&in_3d(&lying, ""), &line));
     left_out(&with(&line, &lying));
     left_out(&with(&lying, &columns.replace("Giving", "Goal")));
-    let points = line
-        .replace("lineChart>", "scatterChart>")
-        .replace("<c:grouping val=\"standard\"/>", "")
-        .replace("c:cat>", "c:xVal>")
-        .replace("c:val>", "c:yVal>");
-    left_out(&with(&columns, &points));
+    // Points stand on the columns whose places they say, whichever the file has first.
+    let points_at = |across: &[&str]| {
+        let ser = numbered("xVal", across, "General") + &numbered("yVal", &["10", "5"], "General");
+        scatter(&ser, "").replace(VALUE_AXIS, "")
+    };
+    let points = points_at(&["1", "2"]);
+    let on_columns = |chart: &str| {
+        let (slide, check) = drawn(chart);
+        assert!(check.is_empty(), "{check:?}");
+        let (bars, marks) = (named(&slide, "Chart, Giving, "), named(&slide, "Chart, Series 1"));
+        assert_eq!((bars.len(), marks.len()), (2, 2));
+        for ((_, bar, _), (_, mark, _)) in bars.iter().zip(&marks) {
+            assert!(close(bar.x + bar.w / 2.0, mark.x + mark.w / 2.0), "{bar:?} {mark:?}");
+        }
+        // The first is as high as the second column.
+        assert!(close(marks[0].1.y + marks[0].1.h / 2.0, bars[1].1.y), "{bars:?} {marks:?}");
+    };
+    on_columns(&with(&columns, &points));
+    on_columns(&with(&points, &columns));
+    left_out(&with(&lying, &points));
+    left_out(&with(&(columns.clone() + &line), &points));
+    left_out(&with(&line, &points));
+    // One past the last column would be missing, and a date isn't a count.
+    left_out(&with(&columns, &points_at(&["1", "3"])));
+    left_out(&with(&columns, &points_at(&["0", "1"])));
+    let (before, after) = columns.split_once("<c:cat>").unwrap();
+    let days = numbered("cat", &["45292", "45293"], "m/d/yyyy");
+    let dated = format!("{before}{days}{}", after.split_once("</c:cat>").unwrap().1);
+    let dates = CATEGORY_AXIS.replace("catAx", "dateAx");
+    assert!(drawn(&space("", &(dated.clone() + &dates + VALUE_AXIS), "")).1.is_empty());
+    left_out(&space("", &(dated + &points + &dates + VALUE_AXIS), ""));
+}
+
+/// Points over columns with axes of numbers of their own stand where those say.
+#[test]
+fn points_over_columns_can_have_axes_of_their_own() {
+    let names = ["a", "b", "c"];
+    let columns = bars("clustered", &series(0, "Us", &names, &["5", "10", "5"], ""));
+    let ser = numbered("xVal", &["0", "50", "100"], "General") + &numbered("yVal", &["0", "500", "1000"], "General");
+    let points = scatter(&ser, "").replace(VALUE_AXIS, "");
+    let points = points.replace("axId val=\"1\"", "axId val=\"3\"").replace("axId val=\"2\"", "axId val=\"4\"");
+    let axis = |id: u8, other: u8, place: &str, most: u16| {
+        format!(
+            "<c:valAx><c:axId val=\"{id}\"/><c:scaling><c:max val=\"{most}\"/><c:min val=\"0\"/></c:scaling><c:delete val=\"0\"/>\
+             <c:axPos val=\"{place}\"/><c:crossAx val=\"{other}\"/><c:crosses val=\"max\"/></c:valAx>"
+        )
+    };
+    let own = axis(3, 4, "t", 100) + &axis(4, 3, "r", 1000);
+    let (slide, check) = drawn(&space("", &(columns + &points + CATEGORY_AXIS + VALUE_AXIS + &own), ""));
+    assert!(check.is_empty(), "{check:?}");
+    let marks: Vec<(f64, f64)> = named(&slide, "Chart, Series 1")
+        .iter()
+        .map(|(_, at, _)| (f64::from(at.x + at.w / 2.0), f64::from(at.y + at.h / 2.0)))
+        .collect();
+    let bars = named(&slide, "Chart, Us, ");
+    assert_eq!((marks.len(), bars.len()), (3, 3));
+    // From one side of the plot to the other: the middle column has the middle point, the others
+    // are half a column's room further in than the first and the last point.
+    let middle = |nth: usize| f64::from(bars[nth].1.x + bars[nth].1.w / 2.0);
+    let near = |a: f64, b: f64| (a - b).abs() < 0.5;
+    assert!(near(middle(1), marks[1].0), "{marks:?} {bars:?}");
+    assert!(near((middle(1) - middle(0)) * 1.5, marks[1].0 - marks[0].0), "{marks:?} {bars:?}");
+    // On their own scale the first is at the bottom, and the last at twice the height of the second.
+    assert!(near(marks[0].1, f64::from(bars[0].1.y + bars[0].1.h)), "{marks:?} {bars:?}");
+    assert!(near(marks[0].1 - marks[2].1, (marks[0].1 - marks[1].1) * 2.0), "{marks:?}");
+    assert!(has(&slide, "1000") && has(&slide, "100"), "{:?}", words_on(&slide));
 }
 
 #[test]
@@ -857,13 +917,23 @@ fn the_labels_of_points_say_both_numbers() {
 }
 
 #[test]
-fn points_without_numbers_across_count_from_one() {
+fn points_without_numbers_across_count_from_one_on_any_axis() {
     let ser = numbered("yVal", &["5", "5", "5"], "General");
     let (slide, check) = drawn(&space("", &scatter(&ser, ACROSS), ""));
     assert!(check.is_empty(), "{check:?}");
     let marks = named(&slide, "Chart, Series 1");
     let gap = marks[1].1.x - marks[0].1.x;
     assert!(marks.len() == 3 && gap > 10.0 && close(marks[2].1.x - marks[1].1.x, gap));
+    // With names on the axis, from the first of them.
+    let with_bars = bars("clustered", &series(1, "Bars", &["a", "b", "c"], &["5", "5", "5"], ""));
+    let plot = with_bars + &scatter(&ser, CATEGORY_AXIS);
+    let (slide, check) = drawn(&space("", &plot, ""));
+    assert!(check.is_empty(), "{check:?}");
+    let (marks, bars) = (named(&slide, "Chart, Series 1"), named(&slide, "Chart, Bars, "));
+    assert_eq!((marks.len(), bars.len()), (3, 3));
+    for (mark, bar) in marks.iter().zip(&bars) {
+        assert!(close(mark.1.x + mark.1.w / 2.0, bar.1.x + bar.1.w / 2.0), "{mark:?} {bar:?}");
+    }
     // One with no place across would be missing.
     let some = format!("{}{}", numbered("xVal", &["1", "", "3"], "General"), numbered("yVal", &["5", "5", "5"], "0"));
     left_out(&space("", &scatter(&some, ACROSS), ""));
