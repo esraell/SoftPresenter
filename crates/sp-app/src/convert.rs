@@ -238,7 +238,7 @@ impl Program {
             } else {
                 let mut open = Command::new("/usr/bin/open");
                 open.args(["-g", "-j", "-a"]).arg(self.app().unwrap_or_default()).arg(file);
-                run_for(open, Duration::from_secs(60))?;
+                opened(|| run_for(again(&open), Duration::from_secs(60)), TIME_TO_GO, Duration::from_millis(500))?;
                 "is open"
             };
             run(osascript(script, &[file, pdf, name, Path::new(open)]))
@@ -335,7 +335,29 @@ fn runs_among(processes: &str, id: &str, id_of: impl Fn(&Path) -> Option<String>
 /// Whether a script failed because the app it spoke to wasn't there, or went away (macOS' errors
 /// -600 and -609): it is worth asking once more, which starts it again.
 fn wasnt_there(said: &str) -> bool {
-    said.contains("(-600)") || said.contains("(-609)")
+    // (Scripts write it the first way, `open` the second.)
+    ["-600", "-609"].iter().any(|code| said.contains(&format!("({code})")) || said.contains(&format!("error {code} ")))
+}
+
+/// Opens an app by `open`, again every `pause` for at most `allowed` while macOS says that it isn't
+/// there: it refuses to open one that quit a moment ago, though no process of it is left, as after the
+/// file before.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn opened(open: impl Fn() -> Result<(), String>, allowed: Duration, pause: Duration) -> Result<(), String> {
+    let began = Instant::now();
+    loop {
+        match open() {
+            Err(said) if wasnt_there(&said) && began.elapsed() < allowed => std::thread::sleep(pause),
+            done => return done,
+        }
+    }
+}
+
+/// The same command once more.
+fn again(command: &Command) -> Command {
+    let mut same = Command::new(command.get_program());
+    same.args(command.get_args());
+    same
 }
 
 /// The app in `folders` whose bundle id is `id`, among those named like the exporting apps.
@@ -1120,6 +1142,42 @@ mod tests {
         assert!(wasnt_there("execution error: Connection is invalid. (-609)"));
         assert!(!wasnt_there("execution error: The file didn\u{2019}t open. (-2700)"));
         assert!(!wasnt_there("it took too long"));
+        let of_open = |code| {
+            format!(
+                "_LSOpenURLsWithCompletionHandler() failed for the application /A.app with error {code} for the file /f."
+            )
+        };
+        assert!(wasnt_there(&of_open(-600)) && wasnt_there(&of_open(-609)));
+        assert!(!wasnt_there(&of_open(-6001)) && !wasnt_there(&of_open(-10810)));
+    }
+
+    /// One that quit after the file before is opened again until macOS lets it, and no longer than allowed.
+    #[test]
+    fn an_app_that_has_just_quit_is_opened_again_until_macos_lets_it() {
+        let gone = || Err("failed for the application /A.app with error -600 for the file /f.".to_owned());
+        let tries = std::cell::Cell::new(0);
+        let count = || tries.replace(tries.get() + 1);
+        let pause = Duration::from_millis(1);
+        let long = Duration::from_secs(60);
+        assert_eq!(opened(|| if count() < 3 { gone() } else { Ok(()) }, long, pause), Ok(()));
+        assert_eq!(tries.replace(0), 4);
+        assert_eq!(
+            opened(|| if count() < 3 { Err("no such file".to_owned()) } else { Ok(()) }, long, pause).ok(),
+            None
+        );
+        assert_eq!(tries.replace(0), 1, "another failure is one");
+        assert!(
+            opened(
+                || {
+                    count();
+                    gone()
+                },
+                Duration::from_millis(20),
+                pause
+            )
+            .is_err()
+        );
+        assert!(tries.get() > 1);
     }
 
     /// The script names the app by its id alone, never by the name two apps share, and holds
