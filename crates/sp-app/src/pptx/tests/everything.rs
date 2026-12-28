@@ -1615,9 +1615,9 @@ fn files_table() -> Vec<Line> {
     // The other endings the same kind of file is saved under.
     for (id, what, file, today) in [
         ("D3a", "show (.ppsx)", "a.ppsx", Came::In),
-        ("D3b", "deck with macros (.pptm)", "a.pptm", Came::Marked),
-        ("D3c", "show with macros (.ppsm)", "a.ppsm", Came::Marked),
-        ("D3d", "template (.potx)", "a.potx", Came::Marked),
+        ("D3b", "deck with macros (.pptm)", "a.pptm", Came::In),
+        ("D3c", "show with macros (.ppsm)", "a.ppsm", Came::In),
+        ("D3d", "template (.potx)", "a.potx", Came::In),
     ] {
         let taken = crate::deck::is_presentation_file(Path::new(file)) && crate::deck::reads_as_slides(Path::new(file));
         let (came, why) = if taken { (Came::In, "") } else { (Came::Marked, "not taken as a presentation") };
