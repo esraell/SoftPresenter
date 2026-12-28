@@ -234,33 +234,6 @@ impl Object {
     pub fn goes_by_its_file(&self) -> bool {
         !self.goes_by_its_builds()
     }
-
-    /// Gives it builds in place of the moments from its file, as near to them as a build can be, for
-    /// them to be changed. (A click of the file that shows nothing stays.)
-    pub fn take_from_its_file(&mut self) {
-        if self.goes_by_its_builds() {
-            return;
-        }
-        let shows = |moment: &&Moment| moment.part != MomentPart::Nothing;
-        let build = |leaves: bool| {
-            let first = self.moments.iter().filter(shows).filter(|moment| moment.leaves == leaves);
-            let first = first.min_by_key(|moment| moment.click)?;
-            Some(Build {
-                on_click: leaves || first.click > 0,
-                by_paragraph: !leaves
-                    && self
-                        .moments
-                        .iter()
-                        .any(|moment| moment.click != first.click && matches!(moment.part, MomentPart::Paragraphs(..))),
-                direction: first.direction,
-                seconds: first.seconds,
-                delay: first.after,
-                ..Build::of(first.effect)
-            })
-        };
-        (self.build_in, self.build_out) = (build(false), build(true));
-        self.moments.retain(|moment| moment.part == MomentPart::Nothing);
-    }
 }
 
 /// The words of a text object paragraph by paragraph, noted before they change ([`Object::moments_follow`]).
@@ -985,25 +958,6 @@ mod tests {
             assert_eq!(set.all_at_once(), Some(at_once));
             assert!(!set.groups[0].slides[2].all_at_once);
         }
-    }
-
-    #[test]
-    fn an_object_taken_from_its_file_has_builds_like_its_moments() {
-        use MomentPart::{Nothing, Paragraphs, Whole};
-        let mut object = words("one\ntwo", &[comes(2, Paragraphs(0, 0)), comes(4, Paragraphs(1, 1)), leaves(5)]);
-        assert!(object.goes_by_its_file());
-        object.take_from_its_file();
-        let came = object.build_in.expect("it came");
-        assert!(came.on_click && came.by_paragraph && object.build_out.is_some_and(|build| build.on_click));
-        assert!(object.moments.is_empty() && !object.goes_by_its_file());
-        assert_eq!(Slide::new(vec![object]).clicks().len(), 3);
-        let mut object = words("one", &[comes(1, Nothing), comes(2, Whole)]);
-        object.take_from_its_file();
-        assert!(object.build_in.is_some_and(|build| !build.by_paragraph) && object.build_out.is_none());
-        assert_eq!(object.moments, [comes(1, Nothing)]);
-        let before = object.clone();
-        object.take_from_its_file();
-        assert_eq!(object, before, "one with builds stays as it is");
     }
 
     #[test]

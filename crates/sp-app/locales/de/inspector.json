@@ -176,7 +176,6 @@
   "inspector.build.file.comes_text": "Kommt bei Klick {n}, Absatz für Absatz.",
   "inspector.build.file.leaves": "Geht bei Klick {n}.",
   "inspector.build.file.leaves_more": "Geht bei Klick {n}.",
-  "inspector.build.file.replaces": "Ein hier gewählter Effekt ersetzt das.",
   "inspector.build.step.nothing": "Nichts zu zeigen",
   "inspector.build.step.fill": "{name}, Füllung",
   "inspector.build.step.paragraph": "{name}, Absatz {n}",

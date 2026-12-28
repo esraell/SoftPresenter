@@ -180,7 +180,6 @@
   "inspector.build.file.comes_text": "Зʼявляється за клацаннями {n}, по абзацу.",
   "inspector.build.file.leaves": "Зникає за клацанням {n}.",
   "inspector.build.file.leaves_more": "Зникає за клацаннями {n}.",
-  "inspector.build.file.replaces": "Ефект, обраний тут, замінить це.",
   "inspector.build.step.nothing": "Нема чого показати",
   "inspector.build.step.fill": "{name}, заливка",
   "inspector.build.step.paragraph": "{name}, абзац {n}",
