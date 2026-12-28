@@ -172,6 +172,7 @@ pub(super) fn looks_of_lines(
                 ListStyle::Numbers => level.count.0.map(str::to_owned),
                 ListStyle::None => None,
             },
+            marker_color: level.unlinked.filter(|_| own_list != ListStyle::None),
             start: Some(level.count.1).filter(|start| own_list == ListStyle::Numbers && *start > 1),
             indent: (indent >= 0.5).then_some(indent),
             hang: (hang.abs() >= 0.5).then_some(hang),

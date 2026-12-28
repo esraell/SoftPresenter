@@ -412,3 +412,29 @@ fn a_mark_is_on_the_side_its_words_start_at() {
     near(left, BOX.x, "at the left");
     assert!(mark > right + 30.0);
 }
+
+/// A mark is as the first word after it, but never underlined or struck through with it, and in a
+/// colour of its own where it has one.
+#[test]
+fn a_mark_has_its_own_colour_and_no_line_along_it() {
+    let (red, blue) = (Rgba::rgb(255, 0, 0), Rgba::rgb(0, 0, 255));
+    let mark = |marker_color, spans: &[TextSpan]| {
+        let own = [ParagraphStyle { list: Some(ListStyle::Bullets), marker_color, ..plain() }];
+        let theme = themed(|look| (look.underline, look.strike) = (true, true));
+        let look = theme.templates[0].text_style(Some(&Role::primary()), &Default::default()).expect("the box");
+        let placed = place_text(&mut Fonts::bundled_only(), ("Words", spans, &own), &look, BOX, 0.0);
+        let row = placed.marks[0].layout.get(0).expect("the mark's row");
+        let mut looks = row.items().filter_map(|item| match item {
+            PositionedLayoutItem::GlyphRun(run) => Some(run.style().clone()),
+            PositionedLayoutItem::InlineBox(_) => None,
+        });
+        let look = looks.next().expect("the mark");
+        assert!(look.underline.is_none() && look.strikethrough.is_none());
+        look.brush.fill
+    };
+    let blue_word = [TextSpan::new(0, 5, SpanStyle { fill: Some(blue), ..SpanStyle::default() })];
+    assert_eq!(mark(None, &[]), None);
+    assert_eq!(mark(None, &blue_word), Some(blue));
+    assert_eq!(mark(Some(red), &blue_word), Some(red));
+    assert_eq!(mark(Some(red), &[]), Some(red));
+}

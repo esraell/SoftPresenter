@@ -99,3 +99,28 @@ fn words_in_columns_keep_them_and_the_room_between() {
         assert_eq!(of(none), None, "{none}");
     }
 }
+
+#[test]
+fn the_mark_of_a_line_that_starts_with_a_link_is_no_link() {
+    let link = "<a:hlinkClick r:id=\"rId9\"/>";
+    let line = |inside: &str, words: &str| {
+        format!("<a:p><a:pPr><a:buChar char=\"\u{2022}\"/></a:pPr>{}</a:p>", run("", inside, words))
+    };
+    let marks = |body: &str| {
+        let read = read(&one_slide(&boxed(body)), "Looks.pptx", 300, &mut numbered_saver(), &on).unwrap();
+        let words = read.slides[0].objects.iter().find(|object| matches!(object.kind, ObjectKind::Text { .. }));
+        words.unwrap().paragraphs().iter().map(|own| own.marker_color).collect::<Vec<_>>()
+    };
+    let green = Rgba::rgb(0, 255, 0);
+    // Also where every word is a link, so that the whole box is as they are.
+    assert_eq!(marks(&(line(link, "One") + &line(link, "Two"))), [Some(Rgba::BLACK); 2]);
+    let some = line("", "One") + &line(&format!("{GREEN}{link}"), "Two");
+    assert_eq!(marks(&some), [None, Some(green)]);
+    let later = format!(
+        "<a:p><a:pPr><a:buChar char=\"\u{2022}\"/></a:pPr>{}{}</a:p>",
+        run("", "", "See "),
+        run("", link, "it")
+    );
+    assert!(marks(&later).is_empty(), "the first word is none");
+    assert!(marks(&format!("<a:p>{}</a:p>", run("", link, "One"))).is_empty(), "no list, no mark");
+}

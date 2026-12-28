@@ -2673,17 +2673,21 @@ impl<'a> Lines<'a> {
         let mut starts = 0;
         let marks = sp_model::paragraphs::marks(own, text, style.list)
             .into_iter()
-            .zip(text.split('\n'))
-            .map(|(mark, line)| {
+            .zip(text.split('\n').zip(own))
+            .map(|(mark, (line, own))| {
                 let first = starts + line.chars().take_while(|c| c.is_whitespace()).count();
                 starts += line.chars().count() + 1;
                 let mark = mark?;
-                // It looks as the first word after it does, but for lines drawn along that and
-                // what only words have.
-                let look = sp_model::style_at(spans, first).map(|look| SpanStyle {
+                // It looks as the first word after it does, but for lines drawn along that, what
+                // only words have, and a colour of its own.
+                let word = sp_model::style_at(spans, first);
+                let other = word.is_some() || own.marker_color.is_some() || style.underline || style.strike;
+                let word = word.map(SpanStyle::without_word_looks).unwrap_or_default();
+                let look = other.then(|| SpanStyle {
                     underline: Some(false),
                     strike: Some(false),
-                    ..look.without_word_looks()
+                    fill: own.marker_color.or(word.fill),
+                    ..word
                 });
                 // (A sign is taken from the slides' own typeface: few others have it.)
                 let sign = mark.chars().any(|c| matches!(c, '\u{2023}' | '\u{2190}'..='\u{27bf}'));

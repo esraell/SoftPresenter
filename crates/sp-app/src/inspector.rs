@@ -3330,6 +3330,7 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
         list: used("list"),
         line_height: used("line height"),
         spacing: used("paragraph spacing"),
+        color: picked.is_none() && (recoloured || used("text colour")),
     };
     let now = style.over(&base);
     sp_model::paragraphs::follow_box(paragraphs, WholeBox::changed(&box_look, &now).or(chosen), now.list);

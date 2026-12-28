@@ -1133,7 +1133,7 @@ fn all_filled() -> Vec<(&'static str, Value)> {
         {"id": id(6), "name": "Points", "kind": "text", "text": "Hope\nin him\nПесня",
             "style": {"align": "left", "gradient": {"kind": "linear", "to": {"r": 0, "g": 0, "b": 200, "a": 255},
                 "angle": 90.0, "stops": [{"at": 0.3, "color": {"r": 0, "g": 200, "b": 0, "a": 255}}]}},
-            "paragraphs": [{"list": "bullets", "indent": 40.0, "hang": 40.0}, {"continued": true},
+            "paragraphs": [{"list": "bullets", "marker_color": {"r": 255, "g": 0, "b": 0, "a": 255}, "indent": 40.0, "hang": 40.0}, {"continued": true},
                 {"align": "right", "before": 12.0}]},
         {"id": id(11), "name": "Verse", "kind": "text", "text": "Holy1 is the LORD",
             "style": {"size": 60.0, "columns": {"count": 2, "gap": 24}}, "spans": [

@@ -11,7 +11,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Align, BoxStyle, LineTransform, ListStyle};
+use crate::{Align, BoxStyle, LineTransform, ListStyle, Rgba};
 
 /// The most lines a box may have entries for.
 pub const MOST_PARAGRAPHS: usize = 512;
@@ -31,6 +31,9 @@ pub struct ParagraphStyle {
     /// how a list's first one is written in place of "1.": "1)", "(1)", "a.", "A)", "i.", "I".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub marker: Option<String>,
+    /// The mark's colour, where it isn't the one of the first word after it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marker_color: Option<Rgba>,
     /// The number a numbered list starts with here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<u32>,
@@ -241,11 +244,13 @@ pub struct WholeBox {
     pub list: bool,
     pub line_height: bool,
     pub spacing: bool,
+    /// The words' colour: a mark of another then has theirs.
+    pub color: bool,
 }
 
 impl WholeBox {
     /// Another look altogether, pasted or the theme's.
-    pub const ALL: WholeBox = WholeBox { align: true, list: true, line_height: true, spacing: true };
+    pub const ALL: WholeBox = WholeBox { align: true, list: true, line_height: true, spacing: true, color: true };
 
     /// What differs between two looks **as the box comes to have them**, over its theme's: a setting
     /// said as the theme has it is no other than one left to the theme.
@@ -255,20 +260,22 @@ impl WholeBox {
             list: before.list != after.list,
             line_height: before.line_height != after.line_height,
             spacing: before.paragraph_spacing != after.paragraph_spacing,
+            color: before.fill != after.fill,
         }
     }
 
     /// What a change of a look sets, also where the box has it already: "right" for a box that stands
     /// right is still said of every line.
     pub fn set_by(look: &BoxStyle, change: impl Fn(&mut BoxStyle)) -> WholeBox {
-        let said = |align, list, line_height, paragraph_spacing| {
-            let before = BoxStyle { align, list, line_height, paragraph_spacing, ..look.clone() };
+        let said = |align, list, line_height, paragraph_spacing, fill| {
+            let before = BoxStyle { align, list, line_height, paragraph_spacing, fill, ..look.clone() };
             let mut after = before.clone();
             change(&mut after);
             WholeBox::changed(&before, &after)
         };
-        // (Two looks that differ in all four: what is set to one of them isn't the other.)
-        said(Align::Left, ListStyle::None, 0.75, 1.0).or(said(Align::Right, ListStyle::Bullets, 3.75, 3.0))
+        // (Two looks that differ in all five: what is set to one of them isn't the other.)
+        let (one, other) = (Rgba::rgb(1, 2, 3), Rgba::rgb(3, 2, 1));
+        said(Align::Left, ListStyle::None, 0.75, 1.0, one).or(said(Align::Right, ListStyle::Bullets, 3.75, 3.0, other))
     }
 
     pub fn or(self, other: WholeBox) -> WholeBox {
@@ -277,6 +284,7 @@ impl WholeBox {
             list: self.list || other.list,
             line_height: self.line_height || other.line_height,
             spacing: self.spacing || other.spacing,
+            color: self.color || other.color,
         }
     }
 }
@@ -302,6 +310,9 @@ pub fn follow_box(paragraphs: &mut Vec<ParagraphStyle>, set: WholeBox, list: Lis
         }
         if set.spacing {
             (own.before, own.after) = (None, None);
+        }
+        if set.color || set.list {
+            own.marker_color = None;
         }
     }
     if paragraphs.iter().all(|own| *own == ParagraphStyle::default()) {
@@ -545,6 +556,14 @@ mod tests {
         assert!(set(|look| look.list = ListStyle::None).list && set(|look| look.list = ListStyle::Bullets).list);
         assert!(set(|look| look.line_height = 0.75).line_height && set(|look| look.line_height += 0.5).line_height);
         assert!(set(|look| look.paragraph_spacing = 1.0).spacing && set(|look| look.paragraph_spacing = 3.0).spacing);
+        assert!(set(|look| look.fill = Rgba::rgb(1, 2, 3)).color && set(|look| look.fill = Rgba::WHITE).color);
+        // A colour for the box is its marks' too, and a new list has none of the old one's.
+        let red = ParagraphStyle { marker_color: Some(Rgba::rgb(255, 0, 0)), indent: Some(40.0), ..Default::default() };
+        for (color, list) in [(true, false), (false, true), (false, false)] {
+            let mut own = vec![red.clone(); 2];
+            follow_box(&mut own, WholeBox { color, list, align: true, ..WholeBox::default() }, ListStyle::Bullets);
+            assert_eq!(own[1].marker_color.is_none(), color || list);
+        }
     }
 
     #[test]

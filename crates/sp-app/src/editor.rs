@@ -837,6 +837,7 @@ impl Chosen {
             list: self.used(&["list"]),
             line_height: self.used(&["line height"]),
             spacing: self.used(&["paragraph spacing"]),
+            color: self.look.is_some() && self.used(&["text colour"]),
         }
     }
 
@@ -1662,7 +1663,11 @@ impl EditDraft {
             }
             let own = TextStyle::between(&base, &look);
             let before_lines = paragraphs.clone();
-            sp_model::paragraphs::follow_box(paragraphs, WholeBox::set_by(&box_look, &change), look.list);
+            let set = WholeBox::set_by(&box_look, &change);
+            // (A colour for the words selected is theirs.)
+            let of_words = selected_words.is_some_and(|(id, ..)| id == object.id);
+            let set = WholeBox { color: set.color && !of_words, ..set };
+            sp_model::paragraphs::follow_box(paragraphs, set, look.list);
             if own != *style || *spans != before_spans || *paragraphs != before_lines {
                 *style = own;
                 changed = true;

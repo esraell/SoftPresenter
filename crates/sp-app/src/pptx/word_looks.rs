@@ -12,6 +12,7 @@ impl Level {
         if !leads {
             return;
         }
+        self.unlinked = Some(self.colour.unwrap_or(Rgba::BLACK));
         self.underline = Some(true);
         let own_colour = children(link, "extLst")
             .flat_map(|list| children(list, "ext"))

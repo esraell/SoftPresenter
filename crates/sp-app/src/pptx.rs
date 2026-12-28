@@ -948,6 +948,9 @@ struct Level {
     shadow: Option<Option<Cast>>,
     /// What `colour` runs to, for words in a gradient.
     gradient: Option<Gradient>,
+    /// The colour words that are a link would have without it: the mark of a line that starts with them
+    /// has it.
+    unlinked: Option<Rgba>,
 }
 
 /// The longest a shadow falls and blurs, the widest line around letters and the least and most
@@ -3259,6 +3262,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             line_of.extend(lined.iter().flat_map(|line| line.split('\n')).map(|_| nth));
             // (Past so many, lines have no looks of their own.)
             if laid.len() < MOST_PARAGRAPHS {
+                level.unlinked = runs.iter().find(|(from, ..)| *from >= start).and_then(|(.., run)| run.unlinked);
                 laid.push(Laid { level, depth: at, size, worded, begins_empty });
             }
             lines.extend(lined);
