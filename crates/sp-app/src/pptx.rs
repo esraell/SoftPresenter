@@ -2636,8 +2636,8 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             return;
         }
         let picture = path.as_ref().and_then(|p| self.reader.package.media.get(p));
-        let solid = video.is_some()
-            || picture.is_some_and(|b| has_no_clear_dots(b)) && !picture_colours::clears(&how.colours);
+        let solid =
+            video.is_some() || picture.is_some_and(|b| has_no_clear_dots(b)) && !picture_colours::clears(&how.colours);
         // What a video that waits for a click lies over until then.
         let still = (starts == Some(videos::Starts::AtClick))
             .then(|| self.picture(path.as_ref()?, None, &how.colours))
@@ -3350,7 +3350,8 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             paragraph_spacing: Some(paragraph_spacing),
             baseline: Some(0.0),
             // (As far apart as a file says, but for what a slide has no room for.)
-            columns: sp_model::Columns::new(columns.0 as u8, g.units(columns.1).max(0.0)).filter(|_| wrap != Some("none")),
+            columns: sp_model::Columns::new(columns.0 as u8, g.units(columns.1).max(0.0))
+                .filter(|_| wrap != Some("none")),
             ..TextStyle::default()
         };
         // Words whose run looks different from the box's keep their own look.
