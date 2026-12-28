@@ -470,7 +470,7 @@ fn guessed_share(object: &Object) -> f32 {
 }
 
 /// Makes the words of a text object smaller, all of them by the same share.
-pub(super) fn make_smaller(object: &mut Object, share: f32) {
+pub(super) fn resize_words(object: &mut Object, share: f32) {
     let ObjectKind::Text { style, spans, paragraphs, .. } = &mut object.kind else { return };
     sp_model::paragraphs::scale(paragraphs, share);
     let sizes = [&mut style.size, &mut style.letter_spacing, &mut style.paragraph_spacing];
@@ -557,6 +557,12 @@ impl<'p> Reader<'p> {
         self.measured(object, Scaling::None, sp_render::longest_line)
     }
 
+    /// How many times as large the words of a text object could be, bent by these lines. `None` if they
+    /// can't be bent, or no more can be measured.
+    pub(super) fn words_bend(&self, object: &Object, lines: &sp_model::Outline) -> Option<f64> {
+        self.measured(object, Scaling::None, |fonts, words| sp_render::words_bend(fonts, words, lines)).flatten()
+    }
+
     /// Leaves out the empty lines above and below words that are made smaller to fit their box, when
     /// they don't all fit it at about their size: the lines would take room from the words.
     pub(super) fn leave_out_lines_that_only_shrink(&self, object: &mut Object) {
@@ -595,7 +601,7 @@ impl<'p> Reader<'p> {
         if self.measured(object, Scaling::None, one_row_costs_much) == Some(true)
             && let Some(Some(share)) = self.share_that_fits(object, NEARLY_ONE_ROW)
         {
-            make_smaller(object, share);
+            resize_words(object, share);
             if let ObjectKind::Text { style, .. } = &mut object.kind {
                 style.scaling = Some(Scaling::None);
             }
@@ -652,7 +658,7 @@ impl<'p> Reader<'p> {
         let mut high = text.clone();
         high.frame.as_mut()?.h = VERY_HIGH;
         let share = self.share_that_fits(&high, SMALLEST)?.unwrap_or(SMALLEST);
-        make_smaller(&mut high, share);
+        resize_words(&mut high, share);
         let need = self.measured(&high, Scaling::ContainerUpOrDown, |_, words| words.rect.h)?;
         let more = need - there;
         Some((share, if more.is_finite() { more.max(0.0) } else { 0.0 }))
@@ -875,7 +881,7 @@ impl SlideCx<'_, '_> {
                 (guessed_share(text), 0.0)
             });
             if share < 1.0 {
-                make_smaller(text, share);
+                resize_words(text, share);
             }
             small |= share < MUCH_SMALLER;
             heights[cell.rows.end - 1] += more;

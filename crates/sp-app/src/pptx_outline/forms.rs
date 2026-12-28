@@ -24,12 +24,19 @@ struct Form {
     words: Option<[&'static str; 4]>,
     /// Its picture was only seen square and with its usual numbers.
     square: bool,
+    /// No picture of it was seen.
+    unseen: bool,
 }
 
-static FORMS: LazyLock<HashMap<&'static str, Form>> = LazyLock::new(|| {
+static FORMS: LazyLock<HashMap<&'static str, Form>> = LazyLock::new(|| read(include_str!("forms.txt")));
+
+/// The lines words are bent by (`a:prstTxWarp`), written the same way.
+static WARPS: LazyLock<HashMap<&'static str, Form>> = LazyLock::new(|| read(include_str!("warps.txt")));
+
+fn read(table: &'static str) -> HashMap<&'static str, Form> {
     let mut forms: HashMap<&str, Form> = HashMap::new();
     let (mut name, mut in_path) = ("", false);
-    for line in include_str!("forms.txt").lines().filter(|line| !line.is_empty() && !line.starts_with('#')) {
+    for line in table.lines().filter(|line| !line.is_empty() && !line.starts_with('#')) {
         // A line that begins with a space goes on with the path before it.
         let (what, rest) = line.split_once(' ').unwrap_or((line, ""));
         if what == "form" {
@@ -39,6 +46,7 @@ static FORMS: LazyLock<HashMap<&'static str, Form>> = LazyLock::new(|| {
             for word in words {
                 match word.split_once('=') {
                     Some((name, usual)) => form.numbers.push((name, usual.parse().ok())),
+                    None if word == "unseen" => form.unseen = true,
                     None => form.square |= word == "square",
                 }
             }
@@ -59,7 +67,7 @@ static FORMS: LazyLock<HashMap<&'static str, Form>> = LazyLock::new(|| {
         in_path = matches!(what, "path" | "");
     }
     forms
-});
+}
 
 /// Whether we have an outline for a form of this name.
 pub fn has(name: &str) -> bool {
@@ -124,6 +132,33 @@ pub fn outline(geometry: Node, size: (f64, f64)) -> Option<Outline> {
     let form = FORMS.get(geometry.attribute("prst")?)?;
     let values = values(form, geometry, size)?;
     Outline::new(form.paths.iter().map(|path| path_of(path, &values, size)).collect::<Option<_>>()?)
+}
+
+/// The lines words are bent by, for a box of this size: as many for each kind as `warps.txt` says.
+/// `None` for a kind we don't have, or numbers we can't read.
+pub fn warp(geometry: Node, size: (f64, f64)) -> Option<Outline> {
+    let form = WARPS.get(geometry.attribute("prst")?)?;
+    let values = values(form, geometry, size)?;
+    // Lines to go by are never filled.
+    let line = |path: &Vec<&str>| Some(OutlinePath { fill: PathFill::None, ..path_of(path, &values, size)? });
+    let lines = Outline::new(form.paths.iter().map(line).collect::<Option<_>>()?)?;
+    // (One without any length is left out of an outline, and the rest would not be this form.)
+    (lines.paths().len() == form.paths.len()).then_some(lines)
+}
+
+/// How many formulas those take.
+pub fn warp_formulas(geometry: Node) -> usize {
+    geometry.attribute("prst").and_then(|name| WARPS.get(name)).map_or(0, |form| form.points.len())
+}
+
+/// Whether words run along the lines of that, and don't fill the room between them.
+pub fn is_a_warp_to_run_along(geometry: Node) -> bool {
+    geometry.attribute("prst").and_then(|name| WARPS.get(name)).is_some_and(|form| form.paths.len() % 2 == 1)
+}
+
+/// Whether we have never seen words bent so, to hold ours against.
+pub fn is_an_unseen_warp(geometry: Node) -> bool {
+    geometry.attribute("prst").and_then(|name| WARPS.get(name)).is_none_or(|form| form.unseen)
 }
 
 /// How far in from each side (left, top, right, bottom) the words of a form stand, on a shape of
@@ -209,6 +244,70 @@ mod tests {
                 assert!(nothing.is_none(), "{name}: {nothing:?}");
             }
         }
+    }
+
+    /// Each way of bending words has lines of some length to go by, that start and end inside the box.
+    #[test]
+    fn every_warp_has_its_lines() {
+        assert_eq!(WARPS.len(), 40);
+        for (name, form) in WARPS.iter() {
+            for size in [(100.0, 100.0), (300.0, 100.0), (100.0, 300.0)] {
+                let lines = with(name, &[], |node| warp(node, size)).unwrap_or_else(|| panic!("{name}"));
+                assert_eq!(
+                    (lines.paths().len(), lines.paths().len() % 2 == 1),
+                    (form.paths.len(), ["textArchUp", "textArchDown", "textCircle", "textButton"].contains(name)),
+                    "{name}"
+                );
+                for path in lines.paths() {
+                    assert!(path.fill == PathFill::None && path.steps.len() < 20, "{name}");
+                    let ends = [path.steps.first(), path.steps.last()].map(|step| match step {
+                        Some(OutlineStep::Move(at) | OutlineStep::Line(at) | OutlineStep::Curve(.., at)) => *at,
+                        other => panic!("{name}: {other:?}"),
+                    });
+                    assert!(ends.iter().flatten().all(|v| (-0.001..1.001).contains(v)), "{name}: {ends:?}");
+                }
+                let worked_out = with(name, &[], |node| values(form, node, size)).unwrap();
+                let nothing = form.points.iter().find(|(point, _)| worked_out.of(point).is_none());
+                assert!(nothing.is_none(), "{name}: {nothing:?}");
+            }
+            for number in [-1e300, -5e9, 0.0, 30_000.0, 21_599_999.0, 1e300] {
+                let set: Vec<_> = form.numbers.iter().map(|(name, _)| (*name, number)).collect();
+                let lines = with(name, &set, |node| warp(node, (100.0, 50.0)));
+                assert!(lines.is_none_or(|lines| lines.paths().iter().all(|path| path.steps.len() < 20)), "{name}");
+            }
+        }
+        assert!(with("textSpiral", &[], |node| warp(node, (100.0, 100.0))).is_none());
+        assert!(with("textPlain", &[("adj9", 1.0)], |node| warp(node, (100.0, 100.0))).is_none());
+    }
+
+    /// An arch is the part of the box's ellipse over (or under) the angle its number says, from left to
+    /// right; a circle goes round from there.
+    #[test]
+    fn arches_go_from_their_angle_to_the_other_side() {
+        let ends = |name: &str, degrees: f64| {
+            let lines = with(name, &[("adj", degrees * 60_000.0)], |node| warp(node, (200.0, 100.0))).unwrap();
+            let steps = &lines.paths()[0].steps;
+            let at = |step: &OutlineStep| match *step {
+                OutlineStep::Move(at) | OutlineStep::Line(at) | OutlineStep::Curve(.., at) => at,
+                OutlineStep::Close => panic!("closed"),
+            };
+            let lowest = steps.iter().map(|step| at(step)[1]).fold(0.0, f32::max);
+            (at(&steps[0]), at(steps.last().unwrap()), lowest)
+        };
+        let near = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 0.001 && (a[1] - b[1]).abs() < 0.001;
+        let (from, to, lowest) = ends("textArchUp", 180.0);
+        assert!(near(from, [0.0, 0.5]) && near(to, [1.0, 0.5]) && lowest < 0.501, "{from:?} {to:?} {lowest}");
+        let (from, to, lowest) = ends("textArchUp", 225.0);
+        assert!(
+            near(from, [0.146_45, 0.146_45]) && near(to, [0.853_55, 0.146_45]) && lowest < 0.147,
+            "{from:?} {to:?}"
+        );
+        let (from, to, lowest) = ends("textArchDown", 0.0);
+        assert!(near(from, [0.0, 0.5]) && near(to, [1.0, 0.5]) && lowest > 0.999, "{from:?} {to:?} {lowest}");
+        let (from, to, lowest) = ends("textCircle", 270.0);
+        assert!(near(from, [0.5, 0.0]) && near(to, [0.5, 1.0]) && lowest > 0.999, "{from:?} {to:?} {lowest}");
+        let (from, to, _) = ends("textCircle", 180.0);
+        assert!(near(from, [0.0, 0.5]) && near(to, [0.0, 0.5]), "all the way round: {from:?} {to:?}");
     }
 
     #[test]

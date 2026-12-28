@@ -261,6 +261,7 @@
   "notices.pptx.diagram_form": "схема може виглядати трохи інакше",
   "notices.pptx.compare_chart": "діаграму намальовано за числами з файлу; порівняйте її з оригіналом",
   "notices.pptx.words_bent": "вигнутий текст вставлено прямим",
+  "notices.pptx.words_bent_nearly": "вигнутий текст може виглядати трохи інакше",
   "notices.pptx.words_missing": "деякі слова не вдалося вставити",
   "notices.pptx.animated": "те, що зʼявляється і зникає з анімацією, видно все одразу",
   "notices.pptx.equation_plain": "формулу вставлено звичайними літерами",

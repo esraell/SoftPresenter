@@ -2978,7 +2978,6 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             chain.extend(self.inherited(parts, key, true));
         }
         let Some(boxed) = chain.iter().find_map(|n| xfrm_of(*n).and_then(box_of)) else { return };
-        self.flag_bent_words(&chain);
         let frame = self.geometry.rect(place.apply_turned(boxed, xfrm_of(shape).map_or(0.0, turn_of)));
         let own_xfrm = xfrm_of(shape);
         let rotation = own_xfrm.map_or(0.0, turn_of);
@@ -3172,13 +3171,18 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         let words_in = if side == 0.0 { words_in } else { on_its_side(words_in) };
         if let Some(words) = self.text(&chain, key.as_ref(), parts, words_in) {
             let Words { object: mut text, still: words_still, unbroken } = words;
+            let form = words_in_form(&chain, frame);
             if let ObjectKind::Text { style, .. } = &mut text.kind {
-                let form = words_in_form(&chain, frame);
                 let more = |margins: [f32; 4]| std::array::from_fn(|at| margins[at] + form[at]);
                 style.margins = style.margins.map(|margins| margins_on_side(more(margins), side));
             }
-            self.reader.leave_out_lines_that_only_shrink(&mut text);
-            self.reader.keep_the_size_of_words_that_fit(&mut text);
+            let unbroken = if self.bend_words(&chain, &mut text, form, side != 0.0) {
+                false
+            } else {
+                self.reader.leave_out_lines_that_only_shrink(&mut text);
+                self.reader.keep_the_size_of_words_that_fit(&mut text);
+                unbroken
+            };
             // How wide the longest line is on one row.
             let line = unbroken.then(|| self.reader.longest_line(&text)).flatten().unwrap_or(0.0);
             let sides = match &text.kind {
