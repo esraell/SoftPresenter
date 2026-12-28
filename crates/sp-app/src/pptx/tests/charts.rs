@@ -440,6 +440,31 @@ fn turned_names_stay_in_the_room_the_file_leaves_under_the_plot() {
     assert!(close(bar.y + bar.h, top + high * 0.8), "the plot is where the file says");
 }
 
+#[test]
+fn a_legend_with_no_place_of_its_own_stands_under_the_plot_where_there_is_room() {
+    let gone = |axis: &str| axis.replace("<c:delete val=\"0\"/>", "<c:delete val=\"1\"/>");
+    let plot = bars("clustered", &series(0, "Us", &["a", "b"], &["1", "2"], ""));
+    let chart = space("", &(plot + &gone(CATEGORY_AXIS) + &gone(VALUE_AXIS)), LEGEND);
+    let under = |high: f32| {
+        let layout = format!(
+            "<c:layout><c:manualLayout><c:layoutTarget val=\"inner\"/><c:xMode val=\"edge\"/><c:yMode val=\"edge\"/>\
+             <c:x val=\"0.1\"/><c:y val=\"0.1\"/><c:w val=\"0.8\"/><c:h val=\"{high}\"/></c:manualLayout></c:layout>"
+        );
+        let (slide, check) = drawn(&chart.replace("<c:layout/>", &layout));
+        assert!(check.is_empty(), "{check:?}");
+        let bar = named(&slide, "Chart, Us, b")[0].1;
+        let words = slide.objects.iter().find(|o| o.name == "Chart, legend, Us" && words_of(o).is_some());
+        let words = words.unwrap().frame.unwrap();
+        (bar.y + bar.h, words.y, words.y + words.h)
+    };
+    let bottom = 4_500_000.0 * 1920.0 / 9_144_000.0;
+    let (bar, top, end) = under(0.84);
+    assert!(bar <= top && end <= bottom, "{bar} {top} {end} {bottom}");
+    // It stays where it was over a plot that ends higher, and with no room under it.
+    let (high, low) = (under(0.6), under(0.89));
+    assert!(close(high.1, low.1) && high.1 < top, "{high:?} {low:?} {top}");
+}
+
 /// A chart ten times under a name, with the names turned so far (or as it fits), and the plot so far
 /// from the chart's sides and half as high.
 fn turned_names(name: &str, rot: &str, plot: Option<&str>) -> (Slide, Vec<String>) {

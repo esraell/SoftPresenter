@@ -1101,7 +1101,18 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
             h: self.space.h - 2.0 * margin,
         };
         let title = self.title(chart, &groups, &mut room);
-        let legend = child(chart, "legend").map(|legend| self.legend(legend, &groups, &mut room));
+        let mut legend = child(chart, "legend").map(|legend| self.legend(legend, &groups, &mut room));
+        // Under a plot the file has a place for, a legend without one stands in the room that leaves.
+        if let Some((node, _, words, _)) = &mut legend
+            && says(*node, "legendPos") == Some("b")
+            && manual(*node).is_none()
+            && let Some(plot) = manual(area).map(|place| place.over(room, self.space))
+        {
+            let under = self.space.bottom() - plot.bottom();
+            if words.y < plot.bottom() && words.h <= under {
+                words.y = plot.bottom() + (under - words.h) / 2.0;
+            }
+        }
         if groups.iter().any(|group| matches!(group.kind, Kind::Pie | Kind::Ring)) {
             if groups.iter().any(|group| !matches!(group.kind, Kind::Pie | Kind::Ring)) {
                 return None;
