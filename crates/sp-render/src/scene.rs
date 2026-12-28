@@ -2644,6 +2644,8 @@ pub(crate) struct Block {
 /// The mark before a line that has a look of its own: laid out by itself, never in the words.
 pub(crate) struct Mark {
     layout: Layout<Ink>,
+    /// The picture drawn in its place, and how wide and high it is.
+    picture: Option<(Picture, [f32; 2])>,
     /// The line of the words it is before, from 0.
     line: usize,
     /// Its place in the words' layout: where it starts, and its baseline.
@@ -2665,7 +2667,12 @@ struct Sign {
     look: Vec<TextSpan>,
     alone: f32,
     roomy: f32,
+    /// The picture in place of what it says, and how wide and high that is at the box's own size.
+    picture: Option<(Picture, [f32; 2])>,
 }
+
+/// How high a picture before a line is, against the letters after it. It stands on their baseline.
+const PICTURE_MARK: f32 = 0.7;
 
 impl<'a> Lines<'a> {
     /// `words` as they are drawn, without marks in them; `style` as the box has it, with its list.
@@ -2687,6 +2694,7 @@ impl<'a> Lines<'a> {
                 let own_look = sign || own.marker_color.is_some() || own.marker_size.is_some();
                 let other = own_look || word.is_some() || style.underline || style.strike;
                 let word = word.map(SpanStyle::without_word_looks).unwrap_or_default();
+                let word_size = word.size;
                 let size = own.marker_size.map(|share| word.size.unwrap_or(style.size) * share);
                 let look = other.then(|| SpanStyle {
                     font_family: family.or(word.font_family),
@@ -2701,7 +2709,17 @@ impl<'a> Lines<'a> {
                 // The two spaces are the room a mark has had since boxes had lists.
                 let [alone, roomy] = [mark.clone(), format!("{mark}  ")]
                     .map(|mark| lay_out_within(fonts, &mark, &look, style, style.size, None).full_width());
-                Some(Sign { says: mark, look, alone, roomy })
+                let dot = own.list.unwrap_or(style.list) == sp_model::ListStyle::Bullets;
+                let picture = own.marker_picture.as_ref().filter(|_| dot).and_then(|own| {
+                    let high = PICTURE_MARK * size.or(word_size).unwrap_or(style.size);
+                    let wide = high * own.width() as f32 / own.height() as f32;
+                    Some((crate::pictures::mark_picture(own)?, [wide, high]))
+                });
+                let (alone, roomy) = match &picture {
+                    Some((_, [wide, _])) => (*wide, wide + roomy - alone),
+                    None => (alone, roomy),
+                };
+                Some(Sign { says: mark, look, alone, roomy, picture })
             })
             .collect();
         Lines { own, marks }
@@ -2761,7 +2779,8 @@ impl<'a> Lines<'a> {
                     // Words never start on their mark, however little room it is given.
                     mark_room = words_from - row_from;
                     if mark_room < sign.alone * scale {
-                        mark_room = roomy;
+                        // (Words start right after a picture.)
+                        mark_room = if sign.picture.is_some() { sign.alone * scale } else { roomy };
                     }
                 }
                 if at > 0 {
@@ -2812,7 +2831,9 @@ impl<'a> Lines<'a> {
             .filter_map(|(line, x, baseline)| {
                 let sign = self.marks.get(line)?.as_ref()?;
                 let layout = lay_out_within(fonts, &sign.says, &sign.look, style, size, None);
-                Some(Mark { layout, line, x, baseline })
+                let picture =
+                    sign.picture.as_ref().map(|(picture, size)| (picture.clone(), size.map(|side| side * scale)));
+                Some(Mark { layout, picture, line, x, baseline })
             })
             .collect();
         Block { layout, height: bottom - spare, width: widest, marks, columns: Vec::new() }
@@ -3515,7 +3536,11 @@ fn text_box(
         }
     }
     for mark in marks.iter().filter(|mark| reached(mark.line)) {
-        if let Some(line) = mark.layout.get(0) {
+        if let Some((picture, [wide, high])) = &mark.picture {
+            let rect = SlideRect { x: mark.x, y: mark.baseline - high, w: *wide, h: *high };
+            let outline = Rect::new(rect.x.into(), rect.y.into(), (rect.x + rect.w).into(), (rect.y + rect.h).into());
+            paint_picture(scene, origin, picture, ImageFit::Stretch, rect, &outline.to_path(0.1));
+        } else if let Some(line) = mark.layout.get(0) {
             let down = mark.baseline - line.metrics().baseline;
             drawn.push((line, (f64::from(mark.x), f64::from(down))));
         }

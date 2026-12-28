@@ -49,6 +49,7 @@ mod lines;
 mod objects;
 mod overlays;
 mod picture_colours;
+mod signs;
 mod table_styles;
 mod tables;
 mod videos;
@@ -942,6 +943,10 @@ struct Level {
     /// The sign it has as its dot, and the typeface that sign is meant in.
     sign: Option<String>,
     sign_font: Option<String>,
+    /// The picture it has as its dot: the id its part names it by, with which part that is; and the
+    /// picture, once the paragraph is read.
+    sign_blip: Option<(String, PartId)>,
+    sign_picture: Option<sp_model::MarkPicture>,
     /// The colour of its dot or number, and how large that is, where the words' own aren't taken.
     sign_colour: Option<Rgba>,
     sign_size: Option<SignSize>,
@@ -1011,6 +1016,13 @@ fn cast_of(holder: Node, colours: &Colours) -> Option<Option<Cast>> {
     }))
 }
 
+/// Which part a node is of, told by where its document lies while that is held.
+type PartId = *const ();
+
+fn part_id(document: &Document) -> PartId {
+    std::ptr::from_ref(document).cast()
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Bullet {
     None,
@@ -1064,8 +1076,14 @@ impl Level {
                     // (A blank is no sign that shows.)
                     self.bullet = Some(if sign.trim().is_empty() { Bullet::None } else { Bullet::Dots });
                     self.sign = Some(sign.chars().take(1).collect());
+                    self.sign_blip = None;
                 }
-                "buBlip" => (self.bullet, self.sign) = (Some(Bullet::Dots), None),
+                "buBlip" => {
+                    (self.bullet, self.sign) = (Some(Bullet::Dots), None);
+                    let id = child(element, "blip").and_then(|blip| r_attr(blip, "embed"));
+                    self.sign_blip =
+                        id.filter(|id| id.len() <= LONGEST_ID).map(|id| (id.to_owned(), part_id(node.document())));
+                }
                 "buFont" => {
                     let named = element.attribute("typeface").filter(|name| name.len() <= LONGEST_FONT);
                     self.sign_font = named.map(str::to_owned);
@@ -1195,6 +1213,8 @@ struct Reader<'p> {
     tables: tables::Kept<'p>,
     /// The pictures older drawings name, by the drawing's part.
     drawings: RefCell<HashMap<String, Rc<objects::Drawing>>>,
+    /// The pictures that stand before lines, by the picture's part.
+    signs: RefCell<HashMap<String, Option<sp_model::MarkPicture>>>,
     /// The videos in the file, where they are to come in.
     videos: Option<&'p Videos<'p>>,
 }
@@ -1211,6 +1231,7 @@ impl<'p> Reader<'p> {
             repeated: RefCell::default(),
             tables: tables::Kept::default(),
             drawings: RefCell::default(),
+            signs: RefCell::default(),
             videos: None,
         }
     }
@@ -1654,6 +1675,8 @@ struct SlideCx<'a, 'p> {
     unbroken: HashMap<usize, f32>,
     /// The steps of its outlines so far (see [`Amounts::steps`]).
     steps: Cell<usize>,
+    /// The letters the pictures before its lines are saved as so far.
+    sign_letters: Cell<usize>,
     /// How much further than their shape the words of some objects are turned, by the object's
     /// place among `objects`: a mirrored group turns the shapes in it the other way, not these.
     leaning: HashMap<usize, f32>,
@@ -3379,6 +3402,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             line_of.extend(lined.iter().flat_map(|line| line.split('\n')).map(|_| nth));
             // (Past so many, lines have no looks of their own.)
             if laid.len() < MOST_PARAGRAPHS {
+                level.sign_picture = self.sign_picture(&level, parts);
                 level.unlinked = runs.iter().find(|(from, ..)| *from >= start).and_then(|(.., run)| run.unlinked);
                 laid.push(Laid { level, depth: at, size, least, ahead, worded, begins_empty });
             }
@@ -3436,8 +3460,9 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             .or_else(|| Some(theme.minor.clone()).filter(|f| !f.is_empty()));
         let g = self.geometry;
         let align = first.align.unwrap_or(Align::Left);
-        let (list, paragraph_spacing, paragraphs) =
+        let (list, paragraph_spacing, mut paragraphs) =
             looks_of_lines(&laid, &line_of, (align, line_height, size), scale, g);
+        self.count_sign_pictures(&mut paragraphs);
         let all_caps = runs.iter().all(|(_, _, run)| run.caps.flatten() == Some(sp_model::Capitals::All));
         let style = TextStyle {
             font_family: font,
@@ -3683,6 +3708,7 @@ fn read_slides(reader: &Reader, most: usize, save: &mut Save<'_>) -> Option<Read
             as_behind: HashSet::new(),
             unbroken: HashMap::new(),
             steps: Cell::new(0),
+            sign_letters: Cell::new(0),
             leaning: HashMap::new(),
             still: HashSet::new(),
             cell_look: None,
@@ -3769,6 +3795,7 @@ pub(crate) mod tests {
     mod lines;
     mod objects;
     mod own_style;
+    mod signs;
     mod theme_looks;
 
     pub(super) const NS: &str = "xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" \

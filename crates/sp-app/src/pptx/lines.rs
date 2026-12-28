@@ -201,6 +201,7 @@ pub(super) fn looks_of_lines(
                 ListStyle::Numbers => level.count.0.map(str::to_owned),
                 ListStyle::None => None,
             },
+            marker_picture: level.sign_picture.clone().filter(|_| own_list == ListStyle::Bullets),
             marker_color,
             marker_size,
             start: Some(level.count.1).filter(|start| own_list == ListStyle::Numbers && *start > 1),

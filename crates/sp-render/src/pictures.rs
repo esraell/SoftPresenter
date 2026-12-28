@@ -553,6 +553,26 @@ pub(crate) fn picture(file: &str) -> Option<Picture> {
     read
 }
 
+/// The picture that stands before a line. Its pixels are in the line's own look, so it is always there
+/// at once; it is kept as a file's is, by what it is, so that drawing it again sends nothing anew.
+pub(crate) fn mark_picture(own: &sp_model::MarkPicture) -> Option<Picture> {
+    let name = format!("{MARK}{}", own.saved());
+    let kept = KEPT.get_or_init(|| Mutex::new(Kept::new(KEEP_BYTES)));
+    if let Ok(mut kept) = timed_lock(kept)
+        && let Some(found) = kept.get(&name)
+    {
+        return found;
+    }
+    let made = Picture::from_rgba(own.width(), own.height(), own.pixels().to_vec());
+    if let Ok(mut kept) = timed_lock(kept) {
+        kept.insert(&name, made.clone());
+    }
+    made
+}
+
+/// Before the name such a picture is kept under. (No file's name starts so.)
+const MARK: &str = "\0mark ";
+
 /// The picture a file names, for drawing with its longer side `drawn_side` pixels long: a small
 /// copy when that is no more than [`SMALL_SIDE`], made once and kept (the full picture is not
 /// kept for it). A picture shown in place of a file's, such as a video's newest frame, is

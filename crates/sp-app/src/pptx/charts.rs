@@ -3281,6 +3281,7 @@ impl SlideCx<'_, '_> {
                 as_behind: HashSet::new(),
                 unbroken: HashMap::new(),
                 steps: Cell::new(self.steps.get()),
+                sign_letters: Cell::new(self.sign_letters.get()),
                 leaning: HashMap::new(),
                 still: HashSet::new(),
                 cell_look: None,
@@ -3355,7 +3356,18 @@ impl SlideCx<'_, '_> {
         if let Some((path, on)) = &drawn_on {
             cx.drawn_upon(on.root_element(), &reader.rels(path), space);
         }
-        let SlideCx { mut objects, flags, letters: inside, as_behind, unbroken, steps, leaning, still, .. } = cx;
+        let SlideCx {
+            mut objects,
+            flags,
+            letters: inside,
+            as_behind,
+            unbroken,
+            steps,
+            sign_letters,
+            leaning,
+            still,
+            ..
+        } = cx;
         for (letter, count) in inside.into_iter().chain(made) {
             *letters.entry(letter).or_default() += count;
         }
@@ -3374,6 +3386,7 @@ impl SlideCx<'_, '_> {
         self.as_behind.extend(as_behind.into_iter().map(|at| at + before));
         self.unbroken.extend(unbroken.into_iter().map(|(at, wide)| (at + before, wide)));
         self.steps.set(steps.get());
+        self.sign_letters.set(sign_letters.get());
         self.leaning.extend(leaning.into_iter().map(|(at, by)| (at + before, by)));
         self.still.extend(still.into_iter().map(|at| at + before));
         for (letter, count) in letters {
