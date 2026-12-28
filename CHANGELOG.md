@@ -7,6 +7,110 @@ Version 1.0.0 is the first release. The 0.x builds before it were for testing.
 
 Nothing yet.
 
+## 1.2.0 — 29 December 2026
+
+Announcements can start from any slide, and a countdown can run by itself on the days you choose. Pictures and videos from a USB stick are copied into the library. The Remote Control page is new on phones, keeps your place and shows the slide you pressed. The first-time setup is clearer. Much more of a PowerPoint file comes in, such as its tables, charts, diagrams, shapes and videos.
+
+### New
+
+- **Tables from PowerPoint.** A table on a PowerPoint slide used to be left out. It now comes in with its colours, borders and merged cells. Each cell with words is a text box you can edit. Dotted and dashed borders come in as plain lines.
+- **Charts from PowerPoint.** Column, bar, line, scatter, pie, doughnut and area charts come in with their titles, names and numbers. Every bar, line, slice and word is an object on the slide that you can change. They no longer follow the spreadsheet, and a 3-D chart comes in flat. A slide with a chart that SoftPresenter can't draw, or that should be compared with the original, gets a Check tag.
+- **Videos inside a PowerPoint file.** A video in the file is copied into the library and plays in its place on the slide. If it waits for a click in PowerPoint, it starts with Next here, and one that plays once stops on its last picture. If this computer can't play the video, its still picture comes in and the slide gets a Check tag.
+- **More presentation files.** Presentations saved as .pptm, .ppsm or .potx come in like a .pptx. Macros in them are never opened.
+- **Presentations as pictures.** New Slides, Files now asks what you want: slides you can edit, or pictures that look exactly like the original. For pictures you can now choose a PowerPoint or Keynote file too, not only a PDF. This needs an app on the computer that opens the file, and SoftPresenter says beforehand if there is none.
+- **Pictures and videos from a USB stick are copied into the library.** This also goes for an outside disk and a network share, so they still show when the drive is gone. The tile says how far the copy is. Nothing is copied while a video or a live input is on the screens; if that lasts ten minutes, a notice says to leave the drive in. SoftPresenter asks first when it is more than 20 GB. If you take the drive out too early, the copying goes on when it is back. For a file on the computer's own disk, choose Copy into the Library in the item's menu, or use `sp media copy`.
+- **Start announcements from any slide.** Play on Announcements Layer from This Slide, in a slide's menu, plays that song round and round over the slides, starting there. Clear Announcements stops it, and so does putting a slide on screen.
+- **A media playlist can always play as announcements.** Tick Always Play on Announcements Layer in the playlist's menu. A click on the playlist, or on a picture in it, then plays over the slides instead of behind the words. The playlist says so above its pictures.
+- **Your own time for each picture.** In a media playlist, Show For and Each Picture now have Another Time…, where you type any number of seconds, up to an hour. Type 0 for the usual time.
+- **A key for a stage layout or a macro.** In Settings › Keys, a key can now switch the stage screens to a layout or run a macro. The key shows beside the layout or macro and stays when you rename it. If you delete the layout or macro, its key does nothing and says so. Thanks to lillianaleksandra on GitHub, who had the idea for this and the three above it (announcements from any slide, a media playlist as announcements, your own time for each picture) and built them first in a separate copy.
+- **Countdowns for a day of the week.** A countdown to a time of day can be set to chosen days, such as Sunday 10:00, and counts by itself on them. It goes on a screen only when somebody shows it.
+- **Clear after zero.** A countdown can leave the screens by itself after it reaches zero: the message or prop that shows it, or its box on a slide. This is off at first.
+- **New Song and New Slides.** These two keys, under the library's list and in the File menu, take the place of New Presentation. Command-N (Ctrl-N on Windows and Linux) makes a new song. An empty library shows four ways to begin: New Song, Find songs on this computer, Free songbooks and Import files.
+- **A code to scan for the Remote Control page.** Settings › Phone remote shows a code for the phone's camera, so nobody has to type the address. The code holds only the address; the phone still asks for the password. The first time, SoftPresenter asks you to choose a password once.
+- **Tap a verse on a phone's Bible page to show it.** Look up a verse and its whole chapter is listed, with that verse in sight; Next goes on from it. Books lets you tap a book and a chapter instead of typing. If Show a slide with is set to A Double-Click in Settings › Keys, the first tap puts a ring around the verse and the second shows it. Scrolling never shows one.
+- **"Words + video" over the preview.** The preview says this instead of "On screen" while words lie over a video that has sound, so you notice a verse left over a film. Press Slide or Media to take one of them off.
+- **A notice when there is no graphics driver.** The screens are then slow. A notice in the window, Settings › Screens and Ready for the service? say so, and what to install.
+- **A notice when something deleted was to start.** When a slide or a macro starts a picture, video or presentation that was deleted, the notice says which song or macro it is, so you can choose again. Before, nothing happened and nothing said why.
+
+### Better
+
+- **PowerPoint slides keep their look.** Letters keep their shadow, outline, spacing and gradient, and raised letters, small capitals, links and a colour behind words come in. Shapes keep patterns, dashed lines and gradients with all their colours, and take the fills, lines and shadows of the file's theme. Pictures made grey, two-toned or paler look as they do there.
+- **Lists and columns from PowerPoint.** Each line of a list keeps its own indent, its dash, dot or number with its colour and size, the space around it and its side, and longer lines continue under their words. Words set in columns come in as columns. If you edit such a box in SoftPresenter 1.1.0 or older, its words stay and these looks go.
+- **A PowerPoint import says more about what is missing.** A slide gets a Check tag when words on it are missing, or when things on it take each other’s place by animation, because they all show at once here. For a file with a password, SoftPresenter asks for a copy without one.
+- **Dragging a presentation over the window.** On a Mac, the playlists and libraries now show for it, as they do for songs, so you can drop it on the one you want.
+- **The Remote Control page on a phone is new and simpler.** Tap a name to open it, and tap its words or its picture to show it. Four places stand at the bottom: Service, Bible, Media and More. A small picture of the screens stays at the top, with one Clear key for the words and one for the picture. Clear All, Prev and Next are in reach everywhere, and Next says what comes next. Held sideways, the phone has the same keys at its sides.
+- **Videos on the phone.** Pause, Start Over and Sound Off are keys with words, in Media and on the video's own page.
+- **Your messages and timers on the phone.** More has your saved messages and timers ready to use, and a key each to turn the Audience and Stage screens off and on.
+- **The first-time setup.** Every step shows what is chosen the same way, and Back and Skip stay in one place. Songs lists the free songbooks in your church's languages first. The last step says when you have no Bible in your language yet, and has a Choose key. In a small window it shows all its tips.
+- **Names of the displays.** Identify Screens also shows the name of the display each screen is on. A display without a name of its own is "Display 2" instead of a long number.
+- **The Windows installer.** Its headings use Windows' own font, German and Spanish use the same friendly form as the app, and its last page says what to do next. The uninstaller says what it is about to remove and what stays, before you choose.
+- **The right side in a low window.** It now scrolls as one page: the preview and the keys keep their full size, and Clear All stays in sight, at the top or the bottom. While it scrolls, a click no longer presses what has just come under the pointer. A tool opened with its keyboard shortcut or from the View menu scrolls into sight.
+- **Video controls.** Opening CONTROLS no longer makes the preview smaller. The box always opens at its full height, and the key that plays the whole video again says so in words. In the narrowest box the keys that jump back and forward stand further apart.
+- **Hiding a box on the slide on screen.** Only that box fades out, or back in. The slide's transition isn't played again, and its builds don't start over.
+- **Video, NDI and cameras behind a slide.** They take less work from the graphics. A Dissolve or fade to one, or between words over one, no longer draws both slides again at every step.
+- **The clock at the top of the window shows the seconds again.** On a computer without a working graphics driver it stays without them.
+- **Finding a song on the Remote Control page.** The search box finds every song in your library by its title or its words, in any order, and puts the best match first. Before, it found only songs you had already opened there. If nothing is found, a key takes you to All Songs.
+- **The Remote Control page on a slow network.** It opens faster, and a phone's taps are no longer held up while a video plays.
+- **Esc in the box for a Bible reference clears the screens with one press.** With something on screen, it does what Esc is set to do in Settings › Keys, and the verse you typed stays ready for Enter. If the list of books is open, Esc closes only the list.
+- **Bad videos in one notice.** When several videos in the media bin can't be played on this computer, one notice says how many.
+- **Switching a screen on.** It holds up the other screens for less long.
+- **The overlay address /overlay/timer.** With no name after it, it shows the first timer in your list. With several timers it may show another one than before; put the timer's name in the address (/overlay/timer/NAME) to choose it.
+- **The mixer's card says which mixer works.** In Settings › Integrations, Mixer is now called Allen & Heath CQ, and its page names the models: CQ-12T, CQ-18T and CQ-20B.
+
+### Fixed
+
+- **Diagrams in a PowerPoint file.** The words of a diagram (SmartArt) used to be left out. The diagram now comes in with its shapes, where it was, and you can edit its words. When the file keeps no drawing of it, SoftPresenter draws many of them in their own form, and the others as even boxes in the diagram's colours.
+- **Words from PowerPoint stay in their place.** Empty lines above the words are kept where there is room for them, so the words no longer slip out of place. Lines no longer break that don't break in PowerPoint, and only the lines that have a dot there get one. A coloured box without words comes in too.
+- **Words from PowerPoint keep their size.** One line a little too long no longer makes all the words of its box smaller: it goes onto a second row where there is room, as in PowerPoint.
+- **A song line a little too long, with an empty line under it.** It is now made a little smaller to stay on one row, like any other line of a song. Until now the empty line made it break.
+- **Shapes, lines and arrows in a PowerPoint file.** Shapes drawn by hand now come in, and so do nearly all of PowerPoint's ready-made ones: arrows, speech bubbles, stars, ribbons, flow chart shapes and more. Lines keep their arrowheads, dashes and bends. A slide with a shape that is still missing gets a Check tag.
+- **Words changed with a command keep their styles.** `sp object set … text=` used to take the bold, colour and size off every word in the box. Words that stay the same now keep them.
+- **Pictures, turned words and equations in a PowerPoint file.** A picture inside a shape and an equation now come in, and words written up or down the side of a box stand as on the slide. A picture is cut to its shape where SoftPresenter can draw that shape, and an equation comes in as a picture or as plain letters.
+- **Colours of older PowerPoint files.** A PowerPoint file that began as an old .ppt now has its own colours. Before, it could come in with the wrong ones, such as a black background instead of a blue one.
+- **Strict PowerPoint files.** A file saved as "Strict Open XML" now comes in with its slides.
+- **Very large presentations.** One that is too large is no longer missing from the library after a restart. Four times as much fits now, and SoftPresenter says when something doesn't fit. If your last changes couldn't be saved for that reason, the next start says so. A copy with them is in the library's Not saved folder, but SoftPresenter can't open one that large.
+- **Dragging files onto the open playlist.** On a Mac, its row in the list of playlists now lights up under the pointer, like every other playlist's.
+- **Tapping a slide on the Remote Control page.** The slide you tap is the one that goes up, even if somebody at the computer has just added, moved or deleted slides. If the slide has been deleted, nothing goes up and the page says so. A tap also no longer gets lost when news from the computer comes at that moment, or when a second finger rests on the screen.
+- **The slide list on the Remote Control page stays in place.** It no longer moves under your finger when the playlist changes above it.
+- **Enter on the Remote Control page.** It shows the slide you marked, or else the open item. After a click or a right-click in Chrome or Edge it could press the last key again or show the slide you had right-clicked. The marked slide stays marked when its song is changed at the computer.
+- **Next on the Remote Control page.** If the marked slide has just been deleted, the page says so and puts nothing up; press Next again to go on.
+- **Holding a slide on an Android phone.** In Chrome, a slide you hold on the Remote Control page for half a second or longer goes up once, when you let go. Before, nothing happened.
+- **Switches on the Remote Control page.** If somebody at the computer pauses the video or the music just as you press Pause, the page no longer starts it again. If another video comes on as you press, the press doesn't land on the new one.
+- **Messages on the Remote Control page.** New words typed over a message on screen are the ones sent. Hide takes off only the message you read there, also when two have the same name.
+- **Large libraries and long playlists on the Remote Control page.** All Songs no longer freezes the page with thousands of songs. With more than 40 items in a playlist, the page no longer refuses a tap and says "Too many commands at once; slow down."
+- **After the phone's lock.** The page connects again as soon as you unlock the phone or the Wi-Fi is back. It could take up to half a minute and say "Connected" meanwhile. When many phones come back together, they all find a place.
+- **Links to the Remote Control page.** A link on another website no longer asks a remembered phone for the password again.
+- **Holding Esc or Return.** Holding Esc closes one thing, such as a menu or Settings, and no longer goes on to clear the screens. Holding Return no longer answers a question that has just opened.
+- **A verse typed and left without Return.** Typed in the box for a Bible reference, it is now ready all the same, and Enter puts it on screen. With no verse ready, Enter in the Bible view says so. A click on a book in the list puts it in the box. Show Again brings back the verse you cleared, even when you had already typed the next one.
+- **Second translations.** Whole chapters no longer stand a verse off in Segond, Kulish's Ukrainian Bible, the Geneva Bible and the Reina-Valera beside other Bibles: Exodus 22, 1 Samuel 24, Nehemiah 4 and about forty more. Job 38 to 41 in some of them is still off. With the Russian Synodal Bible first, a verse that is two in English has the words and numbers of both beside it, and the end of a passage is no longer left out. Revelation 20:7-9, Esther 1:6-8, Psalm 87:1 and the end of Romans now stand beside the right verses too.
+- **References without words.** When the second Bible has no words for a verse, its reference is left off that slide too.
+- **Next after changing the first Bible.** It keeps its place in 2 Corinthians 13 and Proverbs 13. "Romans 16" is found with the Russian Synodal Bible first.
+- **Kept passages.** A passage in a playlist or the History opens at the same verses when another Bible with the same way of numbering is in use.
+- **Bible files with short or unknown book names.** A Russian or Ukrainian Bible file no longer comes in with its books under each other's names. A book SoftPresenter can't place is left out, and the message after the import names it.
+- **A Bible isn't lost while it is replaced.** The earlier copy goes to the Trash only once the new one is in, and comes back by itself otherwise.
+- **What the Trash won't take.** Files that the computer's Trash refuses now go into the library's "Removed" folder, and a notice says so. Before, a song deleted on such a computer came back at the next start. Nothing is erased: what is in the folder takes up room until you delete it.
+- **Importing a deleted song again.** This works now, and Find songs on this computer finds the song. Words still open in Edit Words when a song is deleted are in its file in the Trash.
+- **A drive that is unplugged during a slideshow.** The picture on the screens stays, and a notice says how many pictures are missing. The slideshow goes on by itself once the drive is back. Before, the Announcements layer could show a grey box with a cross.
+- **Pictures added half copied.** When the copying of a picture file stops for a while and then goes on, the media bin reads the picture again, for about 40 minutes. A picture shown on the Announcements layer meanwhile becomes whole on the screens by itself.
+- **A picture whose file doesn't answer.** It no longer holds up the other pictures on the screens, for example when a network share hangs.
+- **Followed folders.** Pictures this computer can't open, such as an iPhone's HEIC pictures on Windows, are named in a notice. IMG_2 now comes before IMG_10.
+- **Text that comes a paragraph at a time by itself.** The last paragraph no longer stays away.
+- **Video with an NDI screen on.** It no longer drops many pictures.
+- **A double-click on Stop.** Under the preview, a double-click on the Stop of Identify no longer turns off the sound of the video behind it.
+- **A swipe over a slider.** On a touch screen, a swipe up or down that begins on a volume or position slider no longer moves it.
+- **Tokens in messages.** A message with {clock} or {timer:Name}, the old way to write them, now shows the time and the timer. If the timer is gone, the screens leave its place empty and the Messages tab says so.
+- **Countdowns to a time of day, for other programs.** The timer's text file and OSC now give the time left, not the time since the countdown was started. Changing a running countdown to a time that has just passed no longer sets off what is meant to happen at its end.
+- **Timer names.** A long name on a timer's card no longer breaks in the middle of a word, and a name cut short shows whole when the pointer rests on it.
+- **Opening SoftPresenter again right after closing it.** On a slow computer it waits until the last one has closed, then opens by itself. On Linux with an NVIDIA graphics card, SoftPresenter could stay in memory after Quit and not open again; it now ends within about ten seconds. Your songs and settings were saved.
+- **Starting on a Windows computer with Intel graphics.** Very rarely, SoftPresenter could stop answering while it started, or stay open after Quit. The two windows now come up one after the other, so the graphics driver no longer gets stuck there.
+- **Windows without a working graphics card.** Closing SoftPresenter right after a change no longer ends in an error. Your changes were saved in any case.
+- **An update when SoftPresenter hangs as it closes.** Once you have this version, a later update that is held up this way opens the version you had again, and it says that the update didn't go in. Until now, if the program stood still for more than a minute on a Mac or on Windows, the update was given up and nothing was open afterwards.
+- **Linux without a graphics card.** SoftPresenter keeps answering your phone, Stream Deck and commands while you resize its window.
+- **Move to Applications, on a Mac.** The keys of this window no longer run into each other in German and Russian, and it no longer speaks of Launchpad, which newer versions of macOS don't have.
+- **The address in Settings › Phone remote.** The page keeps showing the address to type on a network without a router.
+- **`sp test off`.** With a word after it, it takes the test pattern off again. 1.1.0 refused it. `sp go` and programs can name a slide by its id.
+- **The Stream Deck card on a Mac or Windows.** In Settings › Integrations it now says "Linux only for now", because SoftPresenter works with a Stream Deck by itself on Linux only so far. It said "None plugged in" even with one plugged in.
+
 ## 1.1.0 — 26 December 2026
 
 You can look up a Bible passage on a phone and show it, send pictures and videos from the phone, and take a playlist with its songs, pictures and videos to another computer in one file. A new key checks a playlist before the service. With each update, SoftPresenter copies your songs and settings.
