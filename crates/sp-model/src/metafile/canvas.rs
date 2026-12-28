@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use super::bitmap::Bitmap;
-use super::{Across, COPY, Down, Fill, Go, High, Line, MOST_DOTS, MOST_SAVED, Step, Why, Words};
+use super::{Across, COPY, Corners, Down, Ends, Fill, Go, High, Line, MOST_DOTS, MOST_SAVED, Step, Why, Words};
 
 const MOST_TOOLS: usize = 4096;
 pub(super) const MOST_POINTS: usize = 1_000_000;
@@ -14,14 +14,15 @@ const WIDEST: f64 = 10.0;
 /// The boxes a cut may be made of.
 const MOST_BOXES: usize = 4096;
 
-/// The two other ways of laying a bitmap that are read: a mask first (`and`), and what shows of the
-/// picture over the hole it made (`xor`).
+/// The other ways of laying a bitmap that are read, two and two: a mask first (`and`), and what shows of
+/// the picture over the hole it made (`xor`); or a white hole (`or`), and the picture into it (`and`).
 const AND: u32 = 0x0088_00C6;
 const XOR: u32 = 0x0066_0046;
+const OR: u32 = 0x00EE_0086;
 
 pub(super) type Point = [f64; 2];
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Pen {
     /// `None` draws no line.
     pub colour: Option<[u8; 3]>,
@@ -29,7 +30,8 @@ pub(super) struct Pen {
     pub width: f64,
     /// Lines and gaps, in widths of the line.
     pub dashes: Vec<f64>,
-    pub round: bool,
+    pub ends: Ends,
+    pub corners: Corners,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -40,7 +42,7 @@ pub(super) enum Brush {
     Pattern,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Font {
     /// Above nothing the height of a line, below it that of the letters.
     pub height: f64,
@@ -83,6 +85,22 @@ impl Place {
     pub fn of(&self, [x, y]: Point) -> Point {
         [0, 1].map(|side| x * self.across[side] + y * self.down[side] + self.from[side])
     }
+
+    /// Whether across stays across, and down down.
+    pub fn straight(&self) -> bool {
+        let least = |of: f64, beside: f64| of.abs() <= beside.abs() * 1e-4;
+        least(self.across[1], self.across[0]) && least(self.down[0], self.down[1])
+    }
+
+    /// A box of the file's numbers in the frame, from its first corner to its last; refused where it
+    /// is turned or slanted there.
+    pub fn boxed(&self, [x0, y0, x1, y1]: [f64; 4]) -> Result<[f64; 4], Why> {
+        if !self.straight() {
+            return Err(Why::NotDrawn);
+        }
+        let ([x0, y0], [x1, y1]) = (self.of([x0, y0]), self.of([x1, y1]));
+        Ok([x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)])
+    }
 }
 
 /// What is set as the file goes on, and saved and put back together.
@@ -108,18 +126,9 @@ pub(super) struct Set {
 impl Default for Set {
     fn default() -> Set {
         Set {
-            pen: Pen { colour: Some([0; 3]), width: 0.0, dashes: Vec::new(), round: true },
+            pen: Pen { colour: Some([0; 3]), ..Pen::default() },
             brush: Brush::Colour([255; 3]),
-            font: Font {
-                height: 0.0,
-                turned: 0.0,
-                weight: 400,
-                italic: false,
-                underline: false,
-                strike: false,
-                charset: 0,
-                face: String::new(),
-            },
+            font: Font { weight: 400, ..Font::default() },
             words: [0; 3],
             behind: [255; 3],
             solid: true,
@@ -143,7 +152,7 @@ pub(super) struct Canvas<P> {
     letters: usize,
     dots: usize,
     /// A mask laid down, which the next bitmap has to be the picture for.
-    mask: Option<([f64; 4], Bitmap)>,
+    mask: Option<(u32, [f64; 4], Bitmap)>,
 }
 
 pub(super) fn colour(word: u32) -> Result<[u8; 3], Why> {
@@ -169,7 +178,7 @@ impl<P: Clone> Canvas<P> {
 
     /// The steps, at the file's end.
     pub fn done(self) -> Result<Vec<Step>, Why> {
-        if self.mask.is_some() { Err(Why::Mixing(AND)) } else { Ok(self.steps) }
+        self.mask.map_or(Ok(self.steps), |(mixing, ..)| Err(Why::Mixing(mixing)))
     }
 
     pub fn save(&mut self) -> Result<(), Why> {
@@ -192,19 +201,28 @@ impl<P: Clone> Canvas<P> {
 
     /// Keeps a tool at the first free number, as WMF counts them.
     pub fn keep(&mut self, tool: Tool) -> Result<(), Why> {
-        let at = self.tools.iter().position(Option::is_none).unwrap_or(self.tools.len());
+        self.keep_at(self.tools.iter().position(Option::is_none).unwrap_or(self.tools.len()), tool)
+    }
+
+    /// Keeps a tool at this number.
+    pub fn keep_at(&mut self, at: usize, tool: Tool) -> Result<(), Why> {
         if at >= MOST_TOOLS {
             return Err(Why::TooMuch);
         }
-        if at == self.tools.len() {
-            self.tools.push(None);
+        if at >= self.tools.len() {
+            self.tools.resize(at + 1, None);
         }
         self.tools[at] = Some(tool);
         Ok(())
     }
 
     pub fn choose(&mut self, at: usize) -> Result<(), Why> {
-        match self.tools.get(at).cloned().flatten().ok_or(Why::Damaged)? {
+        self.take_up(self.tools.get(at).cloned().flatten().ok_or(Why::Damaged)?)
+    }
+
+    /// Draws with this tool from here on.
+    pub fn take_up(&mut self, tool: Tool) -> Result<(), Why> {
+        match tool {
             Tool::Pen(pen) => self.set.pen = pen,
             Tool::Brush(brush) => self.set.brush = brush,
             Tool::Font(font) => self.set.font = font,
@@ -246,8 +264,8 @@ impl<P: Clone> Canvas<P> {
 
     /// Whether something drawn now is seen; it is refused where it is mixed with what is there.
     fn seen(&self) -> Result<bool, Why> {
-        if self.mask.is_some() {
-            return Err(Why::Mixing(AND));
+        if let Some((mixing, ..)) = &self.mask {
+            return Err(Why::Mixing(*mixing));
         }
         Ok(self.set.cut.as_ref().is_none_or(|boxes| !boxes.is_empty()))
     }
@@ -257,7 +275,7 @@ impl<P: Clone> Canvas<P> {
         if self.points.saturating_add(points) > MOST_POINTS { Err(Why::TooMuch) } else { Ok(()) }
     }
 
-    fn count(&mut self, points: usize) -> Result<(), Why> {
+    pub fn count(&mut self, points: usize) -> Result<(), Why> {
         self.points = self.points.saturating_add(points);
         if self.points > MOST_POINTS { Err(Why::TooMuch) } else { Ok(()) }
     }
@@ -276,7 +294,8 @@ impl<P: Clone> Canvas<P> {
             colour,
             width: pen.width * wide,
             dashes: pen.dashes.clone(),
-            round: pen.round,
+            ends: pen.ends,
+            corners: pen.corners,
         });
         // (11 leaves everything as it is.)
         if path.is_empty() || (fill.is_none() && line.is_none()) || self.set.mixing == 11 || !self.seen()? {
@@ -295,15 +314,77 @@ impl<P: Clone> Canvas<P> {
         Ok(())
     }
 
-    /// Fills a box of the frame with one colour.
-    pub fn fill_box(&mut self, [x0, y0, x1, y1]: [f64; 4], colour: [u8; 3]) -> Result<(), Why> {
-        self.count(4)?;
-        let path = vec![Go::To([x0, y0]), Go::Line([x1, y0]), Go::Line([x1, y1]), Go::Line([x0, y1]), Go::Close];
+    /// Fills a path as PatBlt mixes it: with the brush, in black, or in white.
+    pub fn fill_with(&mut self, path: Vec<Go>, mixing: u32) -> Result<(), Why> {
+        let colour = match mixing {
+            0x00F0_0021 => match self.set.brush {
+                Brush::Colour(colour) => colour,
+                Brush::Nothing => return Ok(()),
+                Brush::Pattern => return Err(Why::NotDrawn),
+            },
+            0x0000_0042 => [0; 3],
+            0x00FF_0062 => [255; 3],
+            mixing => return Err(Why::Mixing(mixing)),
+        };
+        self.fill(path, colour)
+    }
+
+    /// Fills a path with one colour.
+    fn fill(&mut self, path: Vec<Go>, colour: [u8; 3]) -> Result<(), Why> {
+        self.count(path.len())?;
+        if !path.iter().flat_map(Go::points).flatten().all(|at| at.is_finite() && at.abs() <= 1e6) {
+            return Err(Why::Damaged);
+        }
         if self.seen()? {
             let fill = Some(Fill { colour, winding: false });
             self.steps.push(Step::Form { path, fill, line: None, cut: self.set.cut.clone() });
         }
         Ok(())
+    }
+
+    /// Writes words at `at` in the file's numbers, or where the pen is, which then goes on.
+    pub fn say(&mut self, words: String, steps: Option<Vec<f64>>, at: Point, place: &Place) -> Result<(), Why> {
+        if words.is_empty() {
+            return Ok(());
+        }
+        // (256: from the right.)
+        if self.set.align & 256 != 0 {
+            return Err(Why::Letters);
+        }
+        let from_the_pen = self.set.align & 1 != 0;
+        let at = if from_the_pen { self.set.at } else { at };
+        // (How far words go in a typeface isn't known here, so only those that say it can move the pen.)
+        let far = steps.as_ref().map(|steps| steps.iter().sum::<f64>());
+        self.write(place.of(at), words, steps, place)?;
+        if from_the_pen {
+            self.set.at[0] += far.filter(|_| self.set.align & 6 == 0).ok_or(Why::Letters)?;
+        }
+        Ok(())
+    }
+
+    /// The same with a box of the frame, if there is one: filled first (`solid`), and the words cut to
+    /// it (`cut`).
+    pub fn say_within(
+        &mut self,
+        words: String,
+        steps: Option<Vec<f64>>,
+        at: Point,
+        place: &Place,
+        within: Option<[f64; 4]>,
+        [solid, cut]: [bool; 2],
+    ) -> Result<(), Why> {
+        let Some(within) = within else { return self.say(words, steps, at, place) };
+        if solid {
+            self.fill(through(corners(within), true), self.set.behind)?;
+        }
+        let before = (self.set.cut.clone(), self.set.solid);
+        if cut {
+            self.cut_within(&[within])?;
+        }
+        self.set.solid &= !solid;
+        let made = self.say(words, steps, at, place);
+        (self.set.cut, self.set.solid) = before;
+        made
     }
 
     /// Writes words from a place of the frame. `steps` is how far each letter goes on, in the file's
@@ -318,8 +399,7 @@ impl<P: Clone> Canvas<P> {
             return Ok(());
         }
         // (Letters that join, or run the other way, aren't placed one by one.)
-        let joined =
-            |c: char| matches!(u32::from(c), 0x0590..=0x109F | 0x1780..=0x17FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFE);
+        let joined = |c: char| matches!(u32::from(c), 0x0300..=0x036F | 0x0590..=0x109F | 0x1780..=0x17FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFE);
         if words.chars().any(joined) {
             return Err(Why::Letters);
         }
@@ -377,11 +457,16 @@ impl<P: Clone> Canvas<P> {
         let at = [x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)];
         match (mixing, self.mask.take()) {
             (COPY, None) => {}
-            (AND, None) => {
-                self.mask = Some((at, bitmap));
+            (AND | OR, None) => {
+                self.mask = Some((mixing, at, bitmap));
                 return Ok(());
             }
-            (XOR, Some((over, mask))) if over == at => bitmap = bitmap.through(&mask).ok_or(Why::Mixing(XOR))?,
+            (XOR, Some((AND, over, mask))) if over == at => {
+                bitmap = bitmap.through(&mask, 0).ok_or(Why::Mixing(XOR))?;
+            }
+            (AND, Some((OR, over, mask))) if over == at => {
+                bitmap = bitmap.through(&mask, 255).ok_or(Why::Mixing(AND))?;
+            }
             _ => return Err(Why::Mixing(mixing)),
         }
         if self.seen()? {
@@ -483,6 +568,23 @@ pub(super) fn rounded(place: &Place, [x0, y0, x1, y1]: [f64; 4], [across, down]:
         corner([x0, y0 + ky], [x0 + kx, y0], [x0 + rx, y0]),
         Go::Close,
     ]
+}
+
+/// The ends of a pen's lines, by its kind.
+pub(super) fn ends_of(style: u32) -> Ends {
+    match style & 0xF00 {
+        0 => Ends::Round,
+        0x100 => Ends::Square,
+        _ => Ends::Flat,
+    }
+}
+
+pub(super) fn corners_of(style: u32) -> Corners {
+    match style & 0xF000 {
+        0 => Corners::Round,
+        0x1000 => Corners::Cut,
+        _ => Corners::Pointed,
+    }
 }
 
 /// The lines and gaps of a pen's kind, in widths.

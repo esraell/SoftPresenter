@@ -5,8 +5,8 @@
 //! which record it was; so what comes out is never half a picture. Records that draw nothing are named
 //! one by one, and one that isn't named refuses too.
 //!
-//! Of WMF it reads lines, forms, words and bitmaps; of EMF, so far, files that are bitmaps and nothing
-//! else. The formats are described in Microsoft's MS-WMF and MS-EMF.
+//! Of both it reads lines, forms, words and bitmaps; of EMF the plain records, not the newer ones some
+//! have beside them (EMF+). The formats are described in Microsoft's MS-WMF and MS-EMF.
 //!
 //! **A file is anybody's.** Every length is checked against what is left of the file, no size it says
 //! reserves memory, and what one may ask for is counted.
@@ -99,8 +99,25 @@ pub struct Line {
     pub width: f64,
     /// Lines and gaps, in widths of the line; none for a whole one.
     pub dashes: Vec<f64>,
-    /// Its ends and corners.
-    pub round: bool,
+    pub ends: Ends,
+    pub corners: Corners,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Ends {
+    #[default]
+    Round,
+    /// Half the line's width beyond its end.
+    Square,
+    Flat,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Corners {
+    #[default]
+    Round,
+    Cut,
+    Pointed,
 }
 
 /// Words on one line.
@@ -307,14 +324,3 @@ fn i32_at(bytes: &[u8], from: usize) -> Option<i32> {
 
 /// The raster operation that lays a bitmap over what is there as it is.
 const COPY: u32 = 0x00CC_0020;
-
-/// A bitmap over a box of the drawing, for the step it is. `corners` are where its first and last
-/// corner come to be in the frame: one that runs the other way is mirrored.
-fn bitmap_step(corners: [f64; 4], mut bitmap: Bitmap) -> Result<Step, Why> {
-    let [x0, y0, x1, y1] = corners;
-    if !corners.iter().all(|at| at.abs() <= 1e6) || x0 == x1 || y0 == y1 {
-        return Err(Why::Damaged);
-    }
-    bitmap.mirror(x1 < x0, y1 < y0);
-    Ok(Step::Bitmap { at: [x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)], bitmap, cut: None })
-}

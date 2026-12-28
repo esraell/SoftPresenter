@@ -1,4 +1,5 @@
-//! The words in a WMF: bytes, in the letters of the Windows and the font they were written with.
+//! The words in old pictures. In a WMF: bytes, in the letters of the Windows and the font they were
+//! written with. In an EMF: two bytes a letter, the same everywhere but in a typeface of signs.
 
 use crate::import::{windows_1251, windows_1252};
 
@@ -14,6 +15,9 @@ fn has_no_letters(face: &str) -> bool {
 
 /// The words these bytes are in a font of this character set and name; `None` where they can't be told.
 pub(super) fn read(bytes: &[u8], charset: u8, face: &str) -> Option<String> {
+    if bytes.is_empty() {
+        return Some(String::new());
+    }
     let each = |of: fn(u8) -> char| Some(bytes.iter().map(|byte| of(*byte)).collect());
     match charset {
         _ if has_no_letters(face) => None,
@@ -28,6 +32,27 @@ pub(super) fn read(bytes: &[u8], charset: u8, face: &str) -> Option<String> {
         _ if bytes.is_ascii() => each(char::from),
         _ => None,
     }
+}
+
+/// The character set to give a font whose words can't be told.
+pub(super) const OF_NOBODY: u8 = 2;
+
+/// The words in an EMF, in a font of this character set and name; `None` where they can't be told.
+pub(super) fn wide(units: &[u16], charset: u8, face: &str) -> Option<String> {
+    if units.is_empty() {
+        return Some(String::new());
+    }
+    let signs = face.eq_ignore_ascii_case("symbol");
+    if signs && matches!(charset, 1 | 2) {
+        // (Its signs are in the letters' own places, or in the ones Windows keeps for signs.)
+        let byte = |unit: u16| u8::try_from(if unit & 0xFF00 == 0xF000 { unit & 0xFF } else { unit }).ok();
+        return units.iter().map(|unit| symbol(byte(*unit)?)).collect();
+    }
+    if charset == 2 || signs || has_no_letters(face) {
+        return None;
+    }
+    let told = |c: &char| !c.is_control() && !('\u{E000}'..='\u{F8FF}').contains(c);
+    char::decode_utf16(units.iter().copied()).map(|c| c.ok().filter(told)).collect()
 }
 
 /// A letter of the typeface Symbol: Greek, and signs of mathematics.

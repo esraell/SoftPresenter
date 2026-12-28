@@ -112,18 +112,21 @@ impl Head {
 }
 
 impl Bitmap {
-    /// This one over a mask: where the mask is black, its own dots; where it is white and this is black,
-    /// what is behind shows. `None` where the two would mix with what is behind in another way.
-    pub(super) fn through(mut self, mask: &Bitmap) -> Option<Bitmap> {
+    /// This one over a mask: where the mask is `hole` (0 for black, 255 for white), its own dots; where it
+    /// is the other of the two and this is `hole`, what is behind shows. `None` where the two would mix
+    /// with what is behind in another way.
+    pub(super) fn through(mut self, mask: &Bitmap, hole: u8) -> Option<Bitmap> {
         if [self.width, self.height] != [mask.width, mask.height] {
             return None;
         }
         for (dot, mask) in self.dots.as_chunks_mut::<4>().0.iter_mut().zip(mask.dots.as_chunks::<4>().0) {
-            match (&mask[..3], &dot[..3]) {
-                ([0, 0, 0], _) => {}
-                ([255, 255, 255], [0, 0, 0]) => *dot = [0; 4],
-                _ => return None,
+            if mask[..3] == [hole; 3] {
+                continue;
             }
+            if mask[..3] != [255 - hole; 3] || dot[..3] != [hole; 3] {
+                return None;
+            }
+            *dot = [0; 4];
         }
         Some(self)
     }
