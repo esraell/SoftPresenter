@@ -113,10 +113,9 @@ fn a_video_that_plays_otherwise_in_the_file_is_marked() {
     for (more, timing, marks) in [
         (String::new(), timing(STARTS, "withEffect", "0", "", ROUND), vec![]),
         (trimmed("0"), usual(), vec![]),
+        // Started by a click on the video itself, and plays once.
         (String::new(), String::new(), vec![round]),
-        (String::new(), timing(click, "clickEffect", "0", "", ROUND), vec![round]),
-        // After something else that comes at a click.
-        (String::new(), timing(click, "afterEffect", "0", "", ROUND), vec![round]),
+        (String::new(), timing(click, "clickEffect", "0", "", ROUND), vec![]),
         (String::new(), timing(STARTS, "afterEffect", "2000", "", ROUND), vec![round]),
         (String::new(), timing(STARTS, "afterEffect", "0", "", ""), vec![round]),
         (String::new(), timing(STARTS, "afterEffect", "0", "", "repeatCount=\"3000\""), vec![round]),
@@ -129,8 +128,65 @@ fn a_video_that_plays_otherwise_in_the_file_is_marked() {
     ] {
         let deck = deck(&film(STILL, &more), &timing, FILM);
         let (slide, check) = read_deck(&deck, &Videos::new(&deck, &folder.0, &|_| true, &on));
-        assert!(file_of(&slide).ends_with(".mp4"));
+        let Some(ObjectKind::Image { file, .. }) = slide.objects.last().map(|object| &object.kind) else { panic!() };
+        assert!(file.ends_with(".mp4"));
         assert_eq!(check, marks, "{more} {timing}");
+    }
+}
+
+#[test]
+fn a_video_that_waits_for_a_click_comes_in_over_its_still_picture_at_one() {
+    let folder = Folder::new();
+    let read = |shapes: &str, timing: &str| {
+        let deck = deck(shapes, timing, FILM);
+        read_deck(&deck, &Videos::new(&deck, &folder.0, &|_| true, &on))
+    };
+    let click = timing("<p:cond delay=\"indefinite\"/>", "clickEffect", "0", "", ROUND);
+    let (slide, check) = read(&film(STILL, ""), &click);
+    let [still, video] = slide.objects.as_slice() else { panic!("{:?}", slide.objects) };
+    let file = |object: &Object| match &object.kind {
+        ObjectKind::Image { file, .. } => file.clone(),
+        kind => panic!("{kind:?}"),
+    };
+    assert_eq!((file(still).as_str(), still.build_in, still.frame), ("picture-1.png", None, video.frame));
+    assert!(file(video).ends_with(".mp4"));
+    assert_eq!((slide.click_steps(), check), (vec![(1, true)], vec![]));
+    let there = |clicks| slide.built(&sp_model::Theme::builtin(), sp_model::BuildClock::settled(clicks)).0;
+    assert_eq!([0, 1].map(|clicks| there(clicks).objects[1].hidden), [true, false]);
+
+    // Without a still nothing would be there before the click: it starts with its slide.
+    let (slide, check) = read(&film("", ""), &click);
+    assert!(slide.click_steps().is_empty() && slide.objects.len() == 1);
+    assert_eq!(check, ["a video starts by itself and repeats"]);
+
+    // Something else waits for a click too, which in ours is there from the start.
+    let other = "<p:par><p:cTn id=\"8\" presetClass=\"entr\" nodeType=\"clickEffect\"/></p:par>";
+    let both = click.replacen(
+        "<p:childTnLst><p:par><p:cTn id=\"3\">",
+        &format!("<p:childTnLst>{other}<p:par><p:cTn id=\"3\">"),
+        1,
+    );
+    assert_ne!(both, click);
+    let (slide, check) = read(&film(STILL, ""), &both);
+    assert_eq!(slide.click_steps(), [(1, true)]);
+    assert_eq!(check, ["what comes and goes by animation shows all at once"]);
+}
+
+#[test]
+fn videos_started_in_another_order_than_they_lie_in_are_marked() {
+    let shapes = |ids: [u32; 2]| ids.map(|id| format!("<p:cNvPr id=\"{id}\"/>")).concat();
+    let plays = |id| {
+        format!("<p:cTn nodeType=\"clickEffect\"><p:cmd cmd=\"playFrom(0.0)\"><p:spTgt spid=\"{id}\"/></p:cmd></p:cTn>")
+    };
+    for (order, same) in [([4, 5], true), ([5, 4], false)] {
+        // A click on a video itself, which pauses it, is none of the show's; one that goes on with the show is.
+        let pauses = "<p:cTn nodeType=\"clickEffect\"><p:cmd cmd=\"togglePause\"/></p:cTn>";
+        for (nodes, counted) in [("interactiveSeq", false), ("mainSeq", true)] {
+            let more = format!("<p:cTn nodeType=\"{nodes}\">{pauses}</p:cTn>");
+            let slide = format!("<p:sld xmlns:p=\"p\">{}{}{}{more}</p:sld>", shapes(order), plays(4), plays(5));
+            let alone = clicks_are_the_videos(&Document::parse(&slide).unwrap());
+            assert_eq!(alone, same && !counted, "{order:?} {nodes}");
+        }
     }
 }
 
@@ -169,7 +225,8 @@ fn a_video_shown_twice_is_kept_once_and_one_stopped_leaves_nothing() {
     let long = [FILM, &vec![7; 3 * PIECE as usize]].concat();
     let deck = deck(&[film(STILL, ""), film(STILL, "")].concat(), "", &long);
     let videos = Videos::new(&deck, &folder.0, &|_| true, &on);
-    assert_eq!(read_deck(&deck, &videos).0.objects.len(), 2);
+    // (Each over its still picture.)
+    assert_eq!(read_deck(&deck, &videos).0.objects.len(), 4);
     assert_eq!(folder.files().len(), 1);
     videos.delete();
 

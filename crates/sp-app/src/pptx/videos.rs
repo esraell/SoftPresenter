@@ -144,11 +144,22 @@ fn ending_of(head: &[u8]) -> Option<&'static str> {
     }
 }
 
+/// When a video starts.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Starts {
+    /// As soon as its slide is up.
+    WithSlide,
+    /// At a click: on the slide, or on the video itself.
+    AtClick,
+    /// By itself, some time after the slide.
+    Later,
+}
+
 /// What a deck says of how a video plays, against ours: it starts as soon as its slide is up,
 /// goes round until the slide goes, and plays whole, in its box, as loud as every other.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Plays {
-    pub by_itself: bool,
+    pub starts: Starts,
     pub round: bool,
     pub as_it_is: bool,
 }
@@ -193,39 +204,71 @@ pub(super) fn plays(shape: Node) -> Plays {
         .filter(|n| is(*n, "trim") || is(*n, "fade"))
         .any(|n| n.attributes().any(|a| a.value().trim_start_matches(['0', '.']).chars().next().is_some()));
     Plays {
-        by_itself: within("cmd").any(at_once),
+        starts: within("cmd").find_map(start_of).unwrap_or(Starts::AtClick),
         round: round == Some("indefinite"),
         as_it_is: loud && !quiet && !over_all && !cut,
     }
 }
 
-/// Whether a step of the timing is a video's start, and comes with the slide: the first of the
-/// steps begins with the slide, and nothing round this one waits for a click or a time.
-fn at_once(step: Node) -> bool {
+/// When a step of the timing starts a video; `None` for a step that does something else. The first
+/// of the slide's steps can begin with the slide; every other waits for a click.
+fn start_of(step: Node) -> Option<Starts> {
     if !step.attribute("cmd").is_some_and(|cmd| cmd.starts_with("playFrom")) {
-        return false;
+        return None;
     }
-    let mut begins = false;
+    let (mut with_slide, mut later) = (false, false);
     for time in step.ancestors().filter(|n| is(*n, "cTn")) {
         match time.attribute("nodeType") {
-            Some("clickEffect" | "interactiveSeq") => return false,
-            Some("mainSeq") => return begins,
+            Some("clickEffect" | "interactiveSeq") => return Some(Starts::AtClick),
+            Some("mainSeq") => break,
             _ => {}
         }
         let waits: Vec<Node> =
             child(time, "stCondLst").map(|list| children(list, "cond").collect()).unwrap_or_default();
-        let with_slide = waits.iter().any(|cond| cond.attribute("evt") == Some("onBegin"));
-        begins |= with_slide;
-        if !with_slide && waits.iter().any(|cond| !matches!(cond.attribute("delay"), None | Some("0"))) {
-            return false;
-        }
+        let begins = waits.iter().any(|cond| cond.attribute("evt") == Some("onBegin"));
+        with_slide |= begins;
+        // (The click a step waits for is written as a wait without an end.)
+        later |=
+            !begins && waits.iter().any(|cond| !matches!(cond.attribute("delay"), None | Some("0" | "indefinite")));
     }
-    false
+    Some(match (with_slide, later) {
+        (false, _) => Starts::AtClick,
+        (true, true) => Starts::Later,
+        (true, false) => Starts::WithSlide,
+    })
+}
+
+/// Whether a step is done by a click on the video itself, not by one that goes on with the show.
+fn by_the_video(step: Node) -> bool {
+    step.ancestors().any(|n| is(n, "cTn") && n.attribute("nodeType") == Some("interactiveSeq"))
+}
+
+/// Whether the clicks this slide waits for are its videos' alone, and come in the order the videos
+/// lie on it, which is the order ours come in.
+pub(super) fn clicks_are_the_videos(slide: &Document) -> bool {
+    let effects = slide.descendants().filter(|n| is(*n, "cTn") && n.attribute("nodeType") == Some("clickEffect"));
+    let mut started = Vec::new();
+    for effect in effects {
+        let starts = |n: &Node| is(*n, "cmd") && n.attribute("cmd").is_some_and(|cmd| cmd.starts_with("playFrom"));
+        let Some(step) = effect.descendants().find(starts) else {
+            // (Nearly every video in a file stands still and goes on at a click on it.)
+            let pauses = |n: Node| is(n, "cmd") && n.attribute("cmd") == Some("togglePause");
+            if by_the_video(effect) && effect.descendants().any(pauses) {
+                continue;
+            }
+            return false;
+        };
+        started.push(step.descendants().find(|n| is(*n, "spTgt")).and_then(|target| target.attribute("spid")));
+    }
+    let on_slide: Vec<Option<&str>> =
+        slide.descendants().filter(|n| is(*n, "cNvPr")).map(|n| n.attribute("id")).collect();
+    let places: Option<Vec<usize>> = started.iter().map(|id| on_slide.iter().position(|at| at == id)).collect();
+    places.is_some_and(|places| places.is_sorted())
 }
 
 impl SlideCx<'_, '_> {
-    /// The box for a picture that stands for a video in the file, where that comes in. A slide it
-    /// plays otherwise on than in the file is marked.
+    /// The box for a picture that stands for a video in the file, where that comes in, and when it
+    /// starts. A slide it plays otherwise on than in the file is marked.
     pub(super) fn video_object(
         &mut self,
         shape: Node,
@@ -233,7 +276,7 @@ impl SlideCx<'_, '_> {
         name: &str,
         frame: SlideRect,
         how: Shown,
-    ) -> Option<Object> {
+    ) -> Option<(Object, Starts)> {
         let media = media_of(shape).filter(|media| is_video(*media))?;
         // (A box shows the whole of a video, once.)
         if how.crop.is_some() || how.repeated.is_some() || !self.reader.counts.goes_on() {
@@ -245,7 +288,7 @@ impl SlideCx<'_, '_> {
             return None;
         }
         let plays = plays(shape);
-        if !plays.by_itself || !plays.round {
+        if plays.starts == Starts::Later || !plays.round {
             self.flag(t("notices.pptx.video_goes_round", "a video starts by itself and repeats"));
         }
         if !plays.as_it_is {
@@ -254,7 +297,37 @@ impl SlideCx<'_, '_> {
         let mut object = base_object(name, frame);
         object.kind = ObjectKind::image(file, None, ImageFit::Stretch);
         object.opacity = how.opacity;
-        Some(object)
+        Some((object, plays.starts))
+    }
+}
+
+impl SlideCx<'_, '_> {
+    /// Lets a video wait for its click: its still picture lies in its place until then, and the
+    /// video comes in over it. Without one it starts with the slide, which is marked.
+    pub(super) fn start_at_a_click(
+        &mut self,
+        mut video: Object,
+        still: Option<Kept>,
+        still_shadow: bool,
+        alone: bool,
+    ) -> Object {
+        let Some((picture, _)) = still else {
+            self.flag(t("notices.pptx.video_goes_round", "a video starts by itself and repeats"));
+            return video;
+        };
+        if !alone {
+            self.flag(t("notices.pptx.animated", "what comes and goes by animation shows all at once"));
+        }
+        let mut under = video.clone();
+        if let ObjectKind::Image { file, .. } = &mut under.kind {
+            *file = picture;
+        }
+        self.put_shadowed(under, still_shadow);
+        // (The shadow is the still's, which stays.)
+        video.shadow = None;
+        let at_click = sp_model::Build::of(sp_model::BuildEffect::Dissolve);
+        video.build_in = Some(sp_model::Build { on_click: true, seconds: 0.0, ..at_click });
+        video
     }
 }
 

@@ -2599,7 +2599,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             .map(|(_, p)| p.clone());
         let how = fill.map_or(WHOLE, |fill| shown(fill, &self.colours()));
         let name = name_of(shape);
-        let video = self.video_object(shape, parts, &name, rect, how);
+        let (video, starts) = self.video_object(shape, parts, &name, rect, how).unzip();
         if video.is_none() && videos::media_of(shape).is_some() {
             self.flag(t("notices.pptx.media_left_out", "embedded sound or video didn't come in"));
         }
@@ -2613,6 +2613,10 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         let picture = path.as_ref().and_then(|p| self.reader.package.media.get(p));
         let solid = video.is_some()
             || picture.is_some_and(|b| has_no_clear_dots(b)) && !picture_colours::clears(&how.colours);
+        // What a video that waits for a click lies over until then.
+        let still = (starts == Some(videos::Starts::AtClick))
+            .then(|| self.picture(path.as_ref()?, None, &how.colours))
+            .flatten();
         let Some(mut object) = video.or_else(|| self.picture_object(&name, rect, &path?, how)) else {
             self.flag(t("notices.pptx.picture_unread", "a picture couldn't be read"));
             return;
@@ -2631,6 +2635,10 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         }
         self.flag_coloured_over(&chain);
         fills::give_line_look(&mut object, &line);
+        if starts == Some(videos::Starts::AtClick) {
+            let clicks = videos::clicks_are_the_videos(shape.document());
+            object = self.start_at_a_click(object, still, look.still, clicks);
+        }
         self.put_shadowed(object, look.still);
     }
 
