@@ -15,7 +15,7 @@ impl Reader<'_> {
         if let Some(found) = self.signs.borrow().get(path) {
             return found.clone();
         }
-        let made = self.package.media.get(path).and_then(|bytes| self.small(bytes));
+        let made = self.media(path).and_then(|(bytes, _)| self.small(&bytes));
         self.signs.borrow_mut().insert(path.to_owned(), made.clone());
         made
     }

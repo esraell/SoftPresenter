@@ -50,6 +50,7 @@ mod objects;
 mod overlays;
 mod picture_colours;
 mod signs;
+mod svg;
 mod table_styles;
 mod tables;
 mod videos;
@@ -264,7 +265,7 @@ fn wanted(name: &str) -> bool {
         return false;
     }
     let ending = name.rsplit('.').next().unwrap_or("");
-    matches!(ending, "xml" | "rels" | "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "tif" | "tiff")
+    matches!(ending, "xml" | "rels" | "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "tif" | "tiff" | "svg")
 }
 
 fn refusal(name: &str, why: ZipRefusal) -> String {
@@ -922,7 +923,7 @@ fn read_fill_element(element: Node, colours: &Colours) -> Option<Fill> {
         // (A picture kept in another form only, which isn't read, has no id here.)
         "blipFill" => {
             // (Kept for each shape of a group it fills, so one longer than any real one is none.)
-            let id = child(element, "blip").and_then(|b| r_attr(b, "embed")).filter(|id| id.len() <= LONGEST_ID);
+            let id = child(element, "blip").and_then(svg::picture_id).filter(|id| id.len() <= LONGEST_ID);
             let id = id.unwrap_or("");
             Some(Fill::Picture(id.to_owned(), shown(element, colours)))
         }
@@ -1081,7 +1082,7 @@ impl Level {
                 "buBlip" => {
                     (self.bullet, self.sign) = (Some(Bullet::Dots), None);
                     // (One that names none is one that can't be read.)
-                    let id = child(element, "blip").and_then(|blip| r_attr(blip, "embed"));
+                    let id = child(element, "blip").and_then(svg::picture_id);
                     let id = id.filter(|id| id.len() <= LONGEST_ID).unwrap_or_default();
                     self.sign_blip = Some((id.to_owned(), part_id(node.document())));
                 }
@@ -1216,6 +1217,8 @@ struct Reader<'p> {
     drawings: RefCell<HashMap<String, Rc<objects::Drawing>>>,
     /// The pictures that stand before lines, by the picture's part.
     signs: RefCell<HashMap<String, Option<sp_model::MarkPicture>>>,
+    /// The icons drawn, by the part of each; `None` for one that isn't.
+    icons: RefCell<HashMap<String, Option<Rc<Vec<u8>>>>>,
     /// The videos in the file, where they are to come in.
     videos: Option<&'p Videos<'p>>,
 }
@@ -1233,6 +1236,7 @@ impl<'p> Reader<'p> {
             tables: tables::Kept::default(),
             drawings: RefCell::default(),
             signs: RefCell::default(),
+            icons: RefCell::default(),
             videos: None,
         }
     }
@@ -1810,7 +1814,7 @@ fn kind_shown(kind: &str) -> String {
 fn picture_in(of: Node, parts: &Parts) -> Option<String> {
     let pictures = of.descendants().filter(|n| is(*n, "pic"));
     let mut blips = pictures.flat_map(|picture| picture.descendants().filter(|n| is(*n, "blip")));
-    blips.find_map(|blip| r_attr(blip, "embed").and_then(|id| parts.rels.get(id)).map(|(_, path)| path.clone()))
+    blips.find_map(|blip| svg::picture_id(blip).and_then(|id| parts.rels.get(id)).map(|(_, path)| path.clone()))
 }
 
 /// A reason to check a slide: an object came in as its picture.
@@ -2123,7 +2127,8 @@ impl<'a, 'p> SlideCx<'a, 'p> {
 
     /// Keeps a picture from the package, once however many slides show it.
     fn picture(&mut self, path: &str, crop: Option<[f32; 4]>, changes: &picture_colours::Changes) -> Option<Kept> {
-        let bytes = self.reader.package.media.get(path)?;
+        let (media, ending) = self.reader.media(path)?;
+        let bytes = &*media;
         let part = (crop.map(|crop| crop.map(f32::to_bits)), *changes);
         let changed = changes[0].is_some();
         if let Some(found) = self.reader.pictures.borrow().get(path).and_then(|kept| kept.get(&part)) {
@@ -2144,7 +2149,6 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             picture_colours::changed(bytes, way_of(crop), changes)
                 .and_then(|(file, ending)| (self.save)(&file, ending, crop).ok())
         } else {
-            let ending = path.rsplit('.').next().unwrap_or("png").to_ascii_lowercase();
             (self.save)(bytes, &ending, crop).ok()
         };
         if let (true, Some((_, size))) = (crop.is_some() || changed, &saved) {
@@ -2183,7 +2187,8 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         changes: &picture_colours::Changes,
         over: Option<&overlays::Over>,
     ) -> Option<Kept> {
-        let bytes = self.reader.package.media.get(path)?;
+        let (media, _) = self.reader.media(path)?;
+        let bytes = &*media;
         if !(1.0..=WIDEST_REPEATED).contains(&frame.w) || !(1.0..=WIDEST_REPEATED).contains(&frame.h) {
             return None;
         }
@@ -2756,7 +2761,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         let fill = child(shape, "blipFill");
         let path = fill
             .and_then(|f| child(f, "blip"))
-            .and_then(|b| r_attr(b, "embed"))
+            .and_then(svg::picture_id)
             .and_then(|id| parts.rels.get(id))
             .map(|(_, p)| p.clone());
         let how = fill.map_or(WHOLE, |fill| shown(fill, &self.colours()));
@@ -2772,9 +2777,9 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         {
             return;
         }
-        let picture = path.as_ref().and_then(|p| self.reader.package.media.get(p));
-        let solid =
-            video.is_some() || picture.is_some_and(|b| has_no_clear_dots(b)) && !picture_colours::clears(&how.colours);
+        let picture = path.as_ref().and_then(|p| self.reader.media(p));
+        let solid = video.is_some()
+            || picture.is_some_and(|(b, _)| has_no_clear_dots(&b)) && !picture_colours::clears(&how.colours);
         // What a video that waits for a click lies over until then.
         let still = (starts == Some(videos::Starts::AtClick))
             .then(|| self.picture(path.as_ref()?, None, &how.colours))
@@ -3085,7 +3090,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                 })
                 .filter(|_| !own);
             let path = from.map_or(parts.rels, |base| &base.rels).get(id);
-            let solid = path.and_then(|(_, p)| self.reader.package.media.get(p)).is_some_and(|b| has_no_clear_dots(b))
+            let solid = path.and_then(|(_, p)| self.reader.media(p)).is_some_and(|(b, _)| has_no_clear_dots(&b))
                 && !picture_colours::clears(&shown.colours);
             Some((path.and_then(|(_, path)| self.coloured_picture(&chain, &name, frame, path, *shown)), solid))
         } else {
@@ -3815,6 +3820,7 @@ pub(crate) mod tests {
     mod objects;
     mod own_style;
     mod signs;
+    mod svg;
     mod theme_looks;
 
     pub(super) const NS: &str = "xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" \
