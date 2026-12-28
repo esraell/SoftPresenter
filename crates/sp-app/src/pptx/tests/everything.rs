@@ -61,6 +61,19 @@ impl Seen<'_> {
         self.with(word).map(|o| text_of(o).1)
     }
 
+    /// What the line with this word sets over its box, with the box's own look and its mark.
+    fn line(&self, word: &str) -> Option<(ParagraphStyle, &TextStyle, Option<String>)> {
+        let object = self.with(word)?;
+        let (text, style) = text_of(object);
+        let at = text.split('\n').position(|line| line.contains(word))?;
+        let marks = sp_model::paragraphs::marks(object.paragraphs(), text, style.list?);
+        Some((object.paragraphs().get(at).cloned().unwrap_or_default(), style, marks.get(at).cloned().flatten()))
+    }
+
+    fn mark(&self, word: &str) -> Option<String> {
+        self.line(word)?.2
+    }
+
     /// The pictures on the slide, but for a background: each with the colour in its middle.
     fn pictures(&self) -> Vec<(&Object, [u8; 3])> {
         self.slide.objects.iter().filter_map(|o| Some((o, self.colour_of(o)?))).collect()
@@ -921,10 +934,10 @@ fn looks() -> Vec<Case> {
             "two paragraphs, one left and one right",
             &["LeftPart", "RightPart"],
             two(p("<a:pPr algn=\"l\"/>", ("", ""), "LeftPart"), p("<a:pPr algn=\"r\"/>", ("", ""), "RightPart")),
-            Came::Wrong,
+            Came::In,
         )
         .look(|seen| {
-            let align = |word| seen.style(word).and_then(|s| s.align);
+            let align = |word| seen.line(word).and_then(|(own, style, _)| own.align.or(style.align));
             wrong_unless(
                 (align("LeftPart"), align("RightPart")) == (Some(Align::Left), Some(Align::Right)),
                 "both stand the same way",
@@ -935,12 +948,12 @@ fn looks() -> Vec<Case> {
             "a plain line over two points",
             &["PlainLine", "PointOne", "PointTwo"],
             words(&(plain("PlainLine") + &p(&listed(dot, ""), ("", ""), "PointOne") + &p(&listed(dot, ""), ("", ""), "PointTwo"))),
-            Came::Wrong,
+            Came::In,
         )
         .look(|seen| {
-            let list = |word| seen.style(word).and_then(|s| s.list);
+            let dot = Some("\u{2022}".to_owned());
             wrong_unless(
-                list("PlainLine") != Some(ListStyle::Bullets) && list("PointOne") == Some(ListStyle::Bullets),
+                [seen.mark("PlainLine"), seen.mark("PointOne"), seen.mark("PointTwo")] == [None, dot.clone(), dot],
                 "the plain line and the points are listed alike",
             )
         }),
@@ -952,15 +965,14 @@ fn looks() -> Vec<Case> {
                 p(&listed(dot, "marL=\"342900\" indent=\"-342900\""), ("", ""), "LevelOne"),
                 p(&listed(dot, "marL=\"742950\" lvl=\"1\" indent=\"-285750\""), ("", ""), "LevelTwo"),
             ),
-            Came::Wrong,
+            Came::In,
         )
         .look(|seen| {
-            let own = seen.with("LevelTwo").map(|o| (o.frame.map(|f| f.x), text_of(o).0.contains("LevelOne")));
-            let set_in = seen.words().lines().any(|l| l.ends_with("LevelTwo") && l.starts_with([' ', '\t']));
-            wrong_unless(set_in || own.is_some_and(|(_, together)| !together), "the second level isn't set in")
+            let indent = |word| seen.line(word).and_then(|(own, ..)| own.indent);
+            wrong_unless(indent("LevelTwo") > indent("LevelOne") && indent("LevelOne").is_some(), "the second level isn't set in")
         }),
-        Case::new("C2c", "a bullet of its own", &["ArrowPoint"], words(&p(&listed("<a:buChar char=\"&#10148;\"/>", ""), ("", ""), "ArrowPoint")), Came::Wrong)
-            .look(|seen| wrong_unless(seen.words().contains('\u{27a4}'), "the bullet is a plain dot")),
+        Case::new("C2c", "a bullet of its own", &["ArrowPoint"], words(&p(&listed("<a:buChar char=\"&#10148;\"/>", ""), ("", ""), "ArrowPoint")), Came::In)
+            .look(|seen| wrong_unless(seen.mark("ArrowPoint").as_deref() == Some("\u{25b6}"), "the bullet is a plain dot")),
         Case::new(
             "C2d",
             "numbers that start at 5",
@@ -969,9 +981,9 @@ fn looks() -> Vec<Case> {
                 p(&listed("<a:buAutoNum type=\"arabicPeriod\" startAt=\"5\"/>", ""), ("", ""), "FifthPoint"),
                 p(&listed("<a:buAutoNum type=\"arabicPeriod\" startAt=\"5\"/>", ""), ("", ""), "SixthPoint"),
             ),
-            Came::Wrong,
+            Came::In,
         )
-        .look(|seen| wrong_unless(seen.words().contains('5'), "the numbers start at 1")),
+        .look(|seen| wrong_unless(seen.mark("SixthPoint").as_deref() == Some("6."), "the numbers start at 1")),
         Case::new(
             "C3",
             "raised and lowered letters",

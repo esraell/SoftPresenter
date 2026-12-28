@@ -35,15 +35,18 @@ use crate::picture_reading::{Bounds, stored_size};
 use roxmltree::{Document, Node, NodeId};
 use sp_model::bounded_zip::{ZipLimits, ZipRefusal};
 use sp_model::{
-    Align, Caps, Gradient, GradientKind, ImageFit, ImageMask, ListStyle, Object, ObjectKind, Rgba, Scaling, Shadow,
-    Shape, Slide, SlideRect, StrokeLook, TextStyle, VAlign,
+    Align, Caps, Gradient, GradientKind, ImageFit, ImageMask, MOST_PARAGRAPHS, Object, ObjectKind, ParagraphStyle,
+    Rgba, Scaling, Shadow, Shape, Slide, SlideRect, StrokeLook, TextStyle, VAlign,
 };
 
 mod diagrams;
-use diagrams::diagram_words;
 mod fills;
+mod lines;
 mod table_styles;
 mod tables;
+
+use diagrams::diagram_words;
+use lines::*;
 
 /// The largest `.pptx` read.
 pub const LARGEST_FILE: u64 = 512 * 1024 * 1024;
@@ -793,9 +796,6 @@ fn repeat(
     image::RgbaImage::from_raw(wide, high, all).unwrap_or_default()
 }
 
-/// A dot before a line, as [`ListStyle::Bullets`] draws it.
-const DOT: &str = "\u{2022}  ";
-
 /// A shape's words, read.
 struct Words {
     object: Object,
@@ -898,6 +898,14 @@ struct Level {
     before: Option<(bool, f64)>,
     after: Option<(bool, f64)>,
     bullet: Option<Bullet>,
+    /// The sign it has as its dot, and the typeface that sign is meant in.
+    sign: Option<String>,
+    sign_font: Option<String>,
+    /// How the first of its numbers is written, if not as "1.", and which number that is.
+    count: Count,
+    /// How far in its words start, and how much further its first row does, in EMU.
+    margin: Option<f64>,
+    first_row: Option<f64>,
     size: Option<f64>,
     bold: Option<bool>,
     italic: Option<bool>,
@@ -991,14 +999,31 @@ impl Level {
                 _ => self.align,
             };
         }
+        self.margin = num(node, "marL").or(self.margin);
+        self.first_row = num(node, "indent").or(self.first_row);
         for element in node.children().filter(Node::is_element) {
             match element.tag_name().name() {
                 "lnSpc" => self.line = spacing(element).or(self.line),
                 "spcBef" => self.before = spacing(element).or(self.before),
                 "spcAft" => self.after = spacing(element).or(self.after),
                 "buNone" => self.bullet = Some(Bullet::None),
-                "buChar" => self.bullet = Some(Bullet::Dots),
-                "buAutoNum" => self.bullet = Some(Bullet::Numbers),
+                "buChar" => {
+                    let sign = element.attribute("char").unwrap_or("\u{2022}");
+                    // (A blank is no sign that shows.)
+                    self.bullet = Some(if sign.trim().is_empty() { Bullet::None } else { Bullet::Dots });
+                    self.sign = Some(sign.chars().take(1).collect());
+                }
+                "buBlip" => (self.bullet, self.sign) = (Some(Bullet::Dots), None),
+                "buFont" => {
+                    let named = element.attribute("typeface").filter(|name| name.len() <= LONGEST_FONT);
+                    self.sign_font = named.map(str::to_owned);
+                }
+                "buFontTx" => self.sign_font = None,
+                "buAutoNum" => {
+                    self.bullet = Some(Bullet::Numbers);
+                    let first = num(element, "startAt").unwrap_or(1.0).clamp(1.0, 32_767.0) as u32;
+                    self.count = (first_number(element.attribute("type").unwrap_or_default()), first);
+                }
                 "defRPr" => self.overlay_run(element, colours, theme),
                 _ => {}
             }
@@ -2943,11 +2968,10 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         // The paragraphs without words, with the line break after each, and how high they are.
         let mut empties: Vec<(std::ops::Range<usize>, f64)> = Vec::new();
         let mut pos = 0usize;
-        let (mut dots, mut numbers, mut counted) = (0, 0, 0);
-        // Where the words of each paragraph with a dot begin, and how many other lines have words.
-        let (mut dotted, mut bare): (Vec<usize>, usize) = (Vec::new(), 0);
+        // Each paragraph as the file lays it out, and which one each line is of.
+        let mut laid: Vec<Laid> = Vec::new();
+        let mut line_of: Vec<usize> = Vec::new();
         let mut equations = false;
-        let (mut spaced, mut spaced_n) = (0.0_f64, 0);
         for paragraph in children(body, "p") {
             let properties = child(paragraph, "pPr");
             let at = properties.and_then(|p| num(p, "lvl")).unwrap_or(0.0).clamp(0.0, 8.0) as usize;
@@ -3018,34 +3042,27 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             }
             lined.push(line);
             pos += 1;
-            if lined.iter().any(|l| !l.trim().is_empty()) {
-                let size = level.size.unwrap_or(18.0);
+            let worded = lined.iter().any(|l| !l.trim().is_empty());
+            let size = if worded {
                 first.get_or_insert_with(|| level.clone());
-                counted += 1;
-                let with_words = lined.iter().filter(|line| !line.trim().is_empty()).count();
-                bare += with_words - usize::from(level.bullet == Some(Bullet::Dots));
-                match level.bullet {
-                    Some(Bullet::Dots) => {
-                        dots += 1;
-                        let blank = lined.iter().flat_map(|line| line.chars().chain(['\n']));
-                        dotted.push(start + blank.take_while(|c| c.is_whitespace()).count());
-                    }
-                    Some(Bullet::Numbers) => numbers += 1,
-                    _ => {}
-                }
-                let each = |spacing: Option<(bool, f64)>| match spacing {
-                    Some((true, share)) => share * size * SINGLE,
-                    Some((false, points)) => points,
-                    None => 0.0,
-                };
-                spaced += each(level.before) + each(level.after);
-                spaced_n += 1;
+                // The paragraph's rows are as high as its largest letters.
+                let own = runs.iter().rev().take_while(|(from, ..)| *from >= start);
+                own.map(|(.., run)| run.size.unwrap_or(18.0)).fold(0.0, f64::max)
             } else {
-                let mut empty = level;
+                let mut empty = level.clone();
                 if let Some(end) = child(paragraph, "endParaRPr") {
                     empty.overlay_run(end, &colours, theme);
                 }
-                empties.push((start..pos, empty.size.unwrap_or(18.0)));
+                let size = empty.size.unwrap_or(18.0);
+                empties.push((start..pos, size));
+                size
+            };
+            // (A run may have a line break in it.)
+            let nth = line_of.last().map_or(0, |last| last + 1);
+            line_of.extend(lined.iter().flat_map(|line| line.split('\n')).map(|_| nth));
+            // (Past so many, lines have no looks of their own.)
+            if laid.len() < MOST_PARAGRAPHS {
+                laid.push(Laid { level, depth: at, size, worded });
             }
             lines.extend(lined);
         }
@@ -3079,32 +3096,8 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         while !matches!(anchor, Some("ctr" | "b")) && lines.last().is_some_and(|l| l.trim().is_empty()) {
             lines.pop();
         }
-        let mut words = lines.join("\n");
-        // A box's list gives every line a dot. Where only some have one, those are written, as the
-        // list would draw them.
-        let written = numbers == 0 && !dotted.is_empty() && bare > 0;
-        if written {
-            let mut with_dots = String::with_capacity(words.len() + dotted.len() * DOT.len());
-            let mut next = dotted.iter().peekable();
-            for (place, letter) in words.chars().enumerate() {
-                if next.next_if_eq(&&place).is_some() {
-                    with_dots += DOT;
-                }
-                with_dots.push(letter);
-            }
-            words = with_dots;
-            // (A dot looks like the words after it.)
-            let long = DOT.chars().count();
-            let moved = |place: usize| place + long * dotted.partition_point(|dot| *dot < place);
-            for (from, letters, _) in &mut runs {
-                let end = moved(*from + *letters);
-                *from = moved(*from);
-                *letters = end - *from;
-            }
-            for (at, _) in &mut empties {
-                *at = moved(at.start)..moved(at.end);
-            }
-        }
+        let words = lines.join("\n");
+        line_of.truncate(words.matches('\n').count() + 1);
         if !counts.add(|now| &mut now.text, words.len()) {
             return None;
         }
@@ -3122,13 +3115,15 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             .filter(|f| !f.is_empty())
             .or_else(|| Some(theme.minor.clone()).filter(|f| !f.is_empty()));
         let g = self.geometry;
+        let align = first.align.unwrap_or(Align::Left);
+        let (list, paragraph_spacing, paragraphs) = looks_of_lines(&laid, &line_of, (align, line_height), scale, g);
         let style = TextStyle {
             font_family: font,
             size: Some(g.points(size).max(1.0)),
             weight: Some(if dominant.bold == Some(true) { 700 } else { 400 }),
             italic: Some(dominant.italic == Some(true)),
             fill: Some(dominant.colour.unwrap_or(Rgba::BLACK)),
-            align: Some(first.align.unwrap_or(Align::Left)),
+            align: Some(align),
             // (Half of it lies over the letter there. Ours lies wholly outside.)
             outline_width: Some(
                 dominant.outline.flatten().map_or(0.0, |(width, _)| (g.units(width) / 2.0).min(WIDEST_OUTLINE)),
@@ -3151,16 +3146,8 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                 g.points(dominant.apart.unwrap_or(0.0) * scale).clamp(*ROOM_BETWEEN.start(), *ROOM_BETWEEN.end()),
             ),
             margins: Some([g.units(inset[0]), g.units(inset[1]), g.units(inset[2]), g.units(inset[3])]),
-            list: Some(if written {
-                ListStyle::None
-            } else if counted > 0 && dots * 2 > counted {
-                ListStyle::Bullets
-            } else if counted > 0 && numbers * 2 > counted {
-                ListStyle::Numbers
-            } else {
-                ListStyle::None
-            }),
-            paragraph_spacing: Some(if spaced_n > 0 { g.points(spaced / f64::from(spaced_n)) } else { 0.0 }),
+            list: Some(list),
+            paragraph_spacing: Some(paragraph_spacing),
             baseline: Some(0.0),
             ..TextStyle::default()
         };
@@ -3198,7 +3185,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             .collect();
         let spans = sp_model::TextSpan::normalize(spans, words.chars().count());
         let mut object = base_object("Text", frame);
-        object.kind = ObjectKind::Text { text: words, style, spans, paragraphs: Vec::new() };
+        object.kind = ObjectKind::Text { text: words, style, spans, paragraphs };
         if equations {
             self.flag(t("notices.pptx.equation_plain", "an equation came in as plain letters"));
         }
@@ -3208,26 +3195,6 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             unbroken: wrap == Some("none"),
         })
     }
-}
-
-/// The words without the empty lines above and below them. `None` when there are none.
-fn without_lines_around(text: &str, spans: &[sp_model::TextSpan]) -> Option<(String, Vec<sp_model::TextSpan>)> {
-    let above: usize =
-        text.split_inclusive('\n').take_while(|line| line.trim().is_empty()).map(|line| line.chars().count()).sum();
-    let last = text.trim_end().len();
-    let end = text[last..].find('\n').map_or(text.len(), |at| last + at);
-    let kept: String = text[..end].chars().skip(above).collect();
-    let long = kept.chars().count();
-    if long == 0 || kept.len() == text.len() {
-        return None;
-    }
-    let within = |at: usize| at.saturating_sub(above).min(long);
-    let spans = spans
-        .iter()
-        .map(|span| sp_model::TextSpan::new(within(span.start), within(span.end), span.style.clone()))
-        .filter(|span| span.start < span.end)
-        .collect();
-    Some((kept, spans))
 }
 
 /// What tells one run's look from another's: size, bold, italic, underline, strike, colour,
@@ -3442,10 +3409,13 @@ fn read_slides(reader: &Reader, most: usize, save: &mut Save<'_>) -> Option<Read
 pub(crate) mod tests {
     use std::io::Write;
 
+    use sp_model::ListStyle;
+
     use super::*;
 
     mod charts;
     mod everything;
+    mod lines;
 
     pub(super) const NS: &str = "xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" \
         xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" \
@@ -3940,7 +3910,7 @@ pub(crate) mod tests {
             vec![diagram_data(1, "rIdL")],
         ] {
             let read = read(&diagram_deck(1, parts), "Words.pptx", 300, &mut numbered_saver(), &on).unwrap();
-            let words = ["First & last\n\u{2022}  Under it", "Second"];
+            let words = ["First & last\nUnder it", "Second"];
             assert_eq!(words_on(&read.slides[0]), words, "in the diagram's order");
             assert_eq!(read.slides[0].objects.len(), 3, "the slide's background and a box for each main point");
             assert_eq!(read.check, [(1, vec!["a diagram came in as its words only".to_owned()])]);
@@ -4661,7 +4631,7 @@ pub(crate) mod tests {
             .replace("<dgm:ptLst>", "<dgm:ptLst><dgm:pt modelId=\"s\" type=\"sibTrans\"><dgm:t><a:p><a:r><a:t>then</a:t></a:r></a:p></dgm:t></dgm:pt>");
         let deck = diagram_deck(1, vec![("ppt/diagrams/data1.xml".to_owned(), broken.clone().into_bytes())]);
         let read = read(&deck, "Break.pptx", 300, &mut numbered_saver(), &on).unwrap();
-        assert_eq!(words_on(&read.slides[0]), ["First & last\n\u{2022}  Under it", "John 3:16\nFor God"]);
+        assert_eq!(words_on(&read.slides[0]), ["First & last\nUnder it", "John 3:16\nFor God"]);
         assert_eq!(read.check[0].1, ["a diagram came in as its words only", "some words couldn't come in"]);
     }
 
@@ -5300,40 +5270,6 @@ pub(crate) mod tests {
         let lined =
             on_layout("<a:ln w=\"25400\"><a:solidFill><a:srgbClr val=\"0000FF\"/></a:solidFill></a:ln>", "<a:p/>");
         assert_eq!((lined.len(), lined[0].fill), (1, Some(Rgba::rgb(255, 0, 0))), "the slide gave it a line");
-    }
-
-    #[test]
-    fn only_the_lines_with_a_dot_have_one() {
-        assert_eq!(ListStyle::Bullets.apply("Grace"), format!("{DOT}Grace"));
-        let come = |body: &str| {
-            let shape = text_shape("T", "", &xfrm(0, 0, 4000000, 2000000), body);
-            let read = read(&one_slide(&shape), "D.pptx", 300, &mut numbered_saver(), &on).unwrap();
-            let ObjectKind::Text { text, style, spans, .. } = read.slides[0].objects[1].kind.clone() else {
-                panic!("no words")
-            };
-            let bold = spans.iter().filter(|span| span.style.weight == Some(700)).map(|span| (span.start, span.end));
-            (text, style.list.unwrap(), bold.collect::<Vec<_>>())
-        };
-        let line = |dot: &str, look: &str, words: &str| {
-            format!("<a:p><a:pPr>{dot}</a:pPr><a:r><a:rPr {look}/><a:t>{words}</a:t></a:r></a:p>")
-        };
-        let dot = "<a:buChar char=\"\u{2022}\"/>";
-        // Where all have one it is the box's list, empty lines or not.
-        let (faith, hope) = (line(dot, "", "Faith"), line(dot, "", "Hope"));
-        assert_eq!(come(&format!("{faith}<a:p/>{hope}")), ("Faith\n\nHope".to_owned(), ListStyle::Bullets, vec![]));
-        // Where only some do, those are written, and what is bold is still those words, with their dot.
-        let title = line("<a:buNone/>", "", "Three things");
-        let bold = line(dot, "b=\"1\"", "Hope");
-        assert_eq!(
-            come(&format!("{title}{faith}{bold}")),
-            ("Three things\n\u{2022}  Faith\n\u{2022}  Hope".to_owned(), ListStyle::None, vec![(22, 29)])
-        );
-        // A line broken within its paragraph has one dot.
-        let broken =
-            format!("<a:p><a:pPr>{dot}</a:pPr><a:r><a:t>Faith</a:t></a:r><a:br/><a:r><a:t>and hope</a:t></a:r></a:p>");
-        assert_eq!(come(&broken), ("\u{2022}  Faith\nand hope".to_owned(), ListStyle::None, vec![]));
-        // None has one: there is none.
-        assert_eq!(come(&title), ("Three things".to_owned(), ListStyle::None, vec![]));
     }
 
     #[test]

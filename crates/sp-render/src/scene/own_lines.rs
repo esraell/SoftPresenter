@@ -387,3 +387,28 @@ fn words_are_measured_with_the_looks_of_their_lines() {
     }
     near(wide[1] - wide[0], 300.0, "the indent is part of the line");
 }
+
+/// Words that run from right to left have their mark on the right of them, wherever they stand.
+#[test]
+fn a_mark_is_on_the_side_its_words_start_at() {
+    let theme = themed(|_| {});
+    let words = "\u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{5e2}\u{5dc}\u{5d9}\u{5db}\u{5dd}";
+    let place = |align, indent| {
+        let own = ParagraphStyle {
+            align: Some(align),
+            list: Some(ListStyle::Bullets),
+            indent: Some(indent),
+            hang: Some(60.0),
+            ..plain()
+        };
+        let (rows, marks) = rows_and_marks(&theme, words, &[own]);
+        (rows[0].left, rows[0].right, marks[0].1)
+    };
+    let (left, right, mark) = place(Align::Right, 100.0);
+    assert!(right > left + 50.0 && mark > right, "{left} {right} {mark}");
+    near(right, BOX.x + BOX.w - 100.0, "set in from the right");
+    assert!(mark > right + 30.0 && mark < BOX.x + BOX.w - 40.0, "in the room it has: {right} {mark}");
+    let (left, right, mark) = place(Align::Left, 100.0);
+    near(left, BOX.x, "at the left");
+    assert!(mark > right + 30.0);
+}

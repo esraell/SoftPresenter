@@ -23,11 +23,17 @@ const BETWEEN: f64 = 0.04;
 const HIGHEST_ALONE: f64 = 0.6;
 
 /// One row of a box's words, as it is written: how many letters it has, how many its longest word has,
-/// and whether it is the main point's own.
+/// and how deep it is under the main point, whose own rows are 0.
 struct Row {
     letters: usize,
     longest: usize,
-    main: bool,
+    deep: usize,
+}
+
+impl Row {
+    fn main(&self) -> bool {
+        self.deep == 0
+    }
 }
 
 /// How large a row's letters are when the main points' are `size`.
@@ -42,7 +48,7 @@ fn guessed(rows: &[Row], wide: f64, high: f64) -> usize {
     let fits = |size: &f64| {
         let mut need = 0.0;
         rows.iter().all(|row| {
-            let size = size_of(row.main, *size);
+            let size = size_of(row.main(), *size);
             need += (row.letters as f64 * 0.52 * size / wide).ceil().max(1.0) * size * SINGLE;
             row.longest as f64 * 0.6 * size <= wide && need <= high
         })
@@ -60,7 +66,7 @@ struct Grid {
 }
 
 fn grid(boxes: &[Vec<Row>], wide: f64, high: f64, gap: f64) -> Grid {
-    let alone = boxes.iter().flatten().all(|row| row.main);
+    let alone = boxes.iter().flatten().all(Row::main);
     let with = |columns: usize| {
         let rows = boxes.len().div_ceil(columns);
         let share = |whole: f64, parts: usize| ((whole - gap * (parts - 1) as f64) / parts as f64).max(1.0);
@@ -79,21 +85,27 @@ fn grid(boxes: &[Vec<Row>], wide: f64, high: f64, gap: f64) -> Grid {
 }
 
 /// Gives a box's words the sizes they have when the main points' is `size` points. A main point with
-/// others under it is bold.
+/// others under it is bold; what is under those is set in by its depth.
 fn give_sizes(object: &mut Object, rows: &[Row], size: f64, geometry: &Geometry) {
-    let ObjectKind::Text { text, style, spans, .. } = &mut object.kind else { return };
+    let ObjectKind::Text { text, style, spans, paragraphs } = &mut object.kind else { return };
     let units = |main| geometry.points(size_of(main, size)).max(1.0);
-    let mixed = rows.iter().any(|row| !row.main);
+    let mixed = rows.iter().any(|row| !row.main());
     style.size = Some(units(!mixed));
     spans.clear();
     let mut from = 0;
     for (line, row) in text.split('\n').zip(rows) {
         let long = line.chars().count();
-        if row.main && mixed && long > 0 {
+        if row.main() && mixed && long > 0 {
             let look = sp_model::SpanStyle { size: Some(units(true)), weight: Some(700), ..Default::default() };
             spans.push(sp_model::TextSpan::new(from, from + long, look));
         }
         from += long + 1;
+    }
+    // These lengths go by the size of the letters. (No `hang` is the room a dot has.)
+    for (own, row) in paragraphs.iter_mut().zip(rows) {
+        let further = row.deep.saturating_sub(1).min(4) as f32;
+        own.indent = (further > 0.0).then_some(further * units(false));
+        own.hang = None;
     }
 }
 
@@ -120,12 +132,13 @@ impl SlideCx<'_, '_> {
             groups = vec![groups.concat()];
         }
         let rows_of = |group: &Vec<&PointWords>| -> Vec<Row> {
-            let rows = group.iter().flat_map(|point| point.lines.iter().map(|line| (point.depth <= 1, line)));
-            rows.flat_map(|(main, line)| line.split('\n').map(move |row| (main, row)))
-                .map(|(main, row)| Row {
+            let rows =
+                group.iter().flat_map(|point| point.lines.iter().map(|line| (point.depth.saturating_sub(1), line)));
+            rows.flat_map(|(deep, line)| line.split('\n').map(move |row| (deep, row)))
+                .map(|(deep, row)| Row {
                     letters: row.chars().count(),
                     longest: row.split_whitespace().map(|word| word.chars().count()).max().unwrap_or(0),
-                    main,
+                    deep,
                 })
                 .collect()
         };
@@ -137,7 +150,7 @@ impl SlideCx<'_, '_> {
         let (box_wide, box_high) = (box_wide * EMU_PER_POINT, box_high * EMU_PER_POINT);
         let looks = self.looks_of_boxes(data, colours, &groups);
         let backwards = data.descendants().any(|n| is(n, "dir") && n.attribute("val") == Some("rev"));
-        let alone = rows.iter().flatten().all(|row| row.main);
+        let alone = rows.iter().flatten().all(Row::main);
         let down = groups.len().div_ceil(columns) as f64;
         let top = y + (high - down * box_high - (down - 1.0) * gap) / 2.0;
         let mut objects = Vec::new();
@@ -159,7 +172,7 @@ impl SlideCx<'_, '_> {
             if let ObjectKind::Text { style, .. } = &mut text.kind {
                 style.fill = Some(letters_on(fill));
                 // (The main points of all boxes look the same.)
-                style.weight = Some(if !alone && rows[nth].iter().all(|row| row.main) { 700 } else { 400 });
+                style.weight = Some(if !alone && rows[nth].iter().all(Row::main) { 700 } else { 400 });
             }
             text.name = name.to_owned();
             text.fill = Some(fill);
@@ -265,11 +278,10 @@ fn words_of_box(group: &[&PointWords], alone: bool) -> String {
             (true, false) => "algn=\"l\"><buNone/>",
             (false, _) => "algn=\"l\"><buChar/>",
         };
-        let further = "    ".repeat(point.depth.saturating_sub(2).min(4));
         for line in &point.lines {
             let line = line.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
             let line = line.replace('\n', "</t></r><br/><r><t>");
-            paragraphs += &format!("<p><pPr {looks}</pPr><r><t>{further}{line}</t></r></p>");
+            paragraphs += &format!("<p><pPr {looks}</pPr><r><t>{line}</t></r></p>");
         }
     }
     let anchor = if alone { "ctr" } else { "t" };

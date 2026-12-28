@@ -27,7 +27,8 @@ pub struct ParagraphStyle {
     pub align: Option<Align>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub list: Option<ListStyle>,
-    /// The sign before the line in place of the round dot, where it has a dot.
+    /// The sign before the line in place of the round dot, where it has a dot; where it has a number,
+    /// how a list's first one is written in place of "1.": "1)", "(1)", "a.", "A)", "i.", "I".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub marker: Option<String>,
     /// The number a numbered list starts with here.
@@ -292,45 +293,115 @@ pub fn follow_box(paragraphs: &mut Vec<ParagraphStyle>, set: WholeBox, list: Lis
     }
 }
 
-/// The mark each line of `text` has, for a box whose own list is `list`: none for a line with no
-/// words, one that goes on from the line above, and one that has none.
+/// A number as a list writes it whose first one is written as `first`.
+fn numbered(first: Option<&str>, number: u32) -> String {
+    let written = |kind: char| match kind {
+        // (After z comes aa, then bb.)
+        'a' | 'A' if (1..=78).contains(&number) => {
+            let letter = char::from(b'a' + ((number - 1) % 26) as u8);
+            letter.to_string().repeat((number as usize - 1) / 26 + 1)
+        }
+        'i' | 'I' if (1..=3999).contains(&number) => {
+            let (mut left, mut roman) = (number, String::new());
+            for (worth, sign) in [
+                (1000, "m"),
+                (900, "cm"),
+                (500, "d"),
+                (400, "cd"),
+                (100, "c"),
+                (90, "xc"),
+                (50, "l"),
+                (40, "xl"),
+                (10, "x"),
+                (9, "ix"),
+                (5, "v"),
+                (4, "iv"),
+                (1, "i"),
+            ] {
+                while left >= worth {
+                    left -= worth;
+                    roman += sign;
+                }
+            }
+            roman
+        }
+        _ => number.to_string(),
+    };
+    let kind = |c: &char| matches!(c, '1' | 'a' | 'A' | 'i' | 'I');
+    match first.and_then(|first| Some((first, first.chars().find(kind)?))) {
+        Some((first, kind)) => {
+            let own = written(kind);
+            let own = if kind.is_ascii_uppercase() { own.to_ascii_uppercase() } else { own };
+            first.replacen(kind, &own, 1)
+        }
+        None => format!("{number}."),
+    }
+}
+
+/// Counts the numbered lines of a box, from its first line on.
 ///
 /// Numbers count for each indent by itself, and start again after a line further out, or after one
-/// at the same indent that isn't numbered.
+/// at the same indent that isn't numbered or is counted another way.
+#[derive(Clone, Debug, Default)]
+pub struct Counter {
+    /// The numbered lists that are open, from the outermost in.
+    open: Vec<Counting>,
+}
+
+/// A numbered list that is being counted.
+#[derive(Clone, Debug, PartialEq)]
+struct Counting {
+    indent: f32,
+    /// How its numbers are written.
+    marker: Option<String>,
+    first: u32,
+    last: u32,
+}
+
+impl Counter {
+    /// The number of the next line, which has this look and this kind of list. (One that goes on from
+    /// the line above, and one with no words, isn't counted: don't ask for it.)
+    pub fn next(&mut self, own: &ParagraphStyle, kind: ListStyle) -> Option<u32> {
+        let indent = own.indent.unwrap_or(0.0);
+        self.open.retain(|list| list.indent < indent + 0.5);
+        let here = self.open.last().is_some_and(|list| (list.indent - indent).abs() < 0.5);
+        if kind != ListStyle::Numbers {
+            if here {
+                self.open.pop();
+            }
+            return None;
+        }
+        // (The same first number on each line is how one list is written.)
+        let goes_on = |list: &Counting| list.marker == own.marker && own.start.is_none_or(|start| start == list.first);
+        if let Some(list) = self.open.last_mut().filter(|list| here && goes_on(list)) {
+            list.last = list.last.saturating_add(1);
+            return Some(list.last);
+        }
+        if here {
+            self.open.pop();
+        }
+        let first = own.start.unwrap_or(1);
+        self.open.push(Counting { indent, marker: own.marker.clone(), first, last: first });
+        Some(first)
+    }
+}
+
+/// The mark each line of `text` has, for a box whose own list is `list`: none for a line with no
+/// words, one that goes on from the line above, and one that has none.
 pub fn marks(paragraphs: &[ParagraphStyle], text: &str, list: ListStyle) -> Vec<Option<String>> {
-    // The numbered lists that are open, from the outermost in: indent, first number, last number.
-    let mut open: Vec<(f32, u32, u32)> = Vec::new();
+    let mut counter = Counter::default();
     text.split('\n')
         .zip(paragraphs)
         .map(|(line, own)| {
             if own.continued || line.trim().is_empty() {
                 return None;
             }
-            let indent = own.indent.unwrap_or(0.0);
             let kind = own.list.unwrap_or(list);
-            open.retain(|(at, ..)| *at < indent + 0.5);
-            let here = open.last().is_some_and(|(at, ..)| (at - indent).abs() < 0.5);
-            if kind != ListStyle::Numbers {
-                if here {
-                    open.pop();
-                }
-                return (kind == ListStyle::Bullets)
-                    .then(|| own.marker.clone().unwrap_or_else(|| "\u{2022}".to_owned()));
+            match counter.next(own, kind) {
+                Some(number) => Some(numbered(own.marker.as_deref(), number)),
+                None if kind == ListStyle::Bullets => Some(own.marker.clone().unwrap_or_else(|| "\u{2022}".to_owned())),
+                None => None,
             }
-            match open.last_mut() {
-                // The same first number on each line is how one list is written.
-                Some((_, first, number)) if here && own.start.is_none_or(|start| start == *first) => {
-                    *number = number.saturating_add(1);
-                }
-                last => {
-                    let start = own.start.unwrap_or(1);
-                    match last {
-                        Some(last) if here => *last = (indent, start, start),
-                        _ => open.push((indent, start, start)),
-                    }
-                }
-            }
-            open.last().map(|(.., number)| format!("{number}."))
         })
         .collect()
 }
@@ -499,6 +570,29 @@ mod tests {
         let of: Vec<usize> = (0..own.len()).map(|line| paragraph_of(&own, line)).collect();
         assert_eq!(of, [0, 0, 1, 1, 1, 2]);
         assert_eq!(paragraph_of(&[], 4), 4, "with no entries each line is a paragraph");
+    }
+
+    #[test]
+    fn a_list_counts_as_its_first_number_is_written() {
+        let of = |first: &str, numbers: &[u32]| {
+            numbers.iter().map(|number| numbered(Some(first), *number)).collect::<Vec<_>>()
+        };
+        assert_eq!(numbered(None, 12), "12.");
+        assert_eq!(of("1)", &[1, 12]), ["1)", "12)"]);
+        assert_eq!(of("(1)", &[3]), ["(3)"]);
+        assert_eq!(of("a.", &[1, 26, 27, 53, 79, 0]), ["a.", "z.", "aa.", "aaa.", "79.", "0."]);
+        assert_eq!(of("A)", &[2]), ["B)"]);
+        assert_eq!(of("i.", &[1, 4, 9, 14, 40, 1999, 4000]), ["i.", "iv.", "ix.", "xiv.", "xl.", "mcmxcix.", "4000."]);
+        assert_eq!(of("I", &[6, u32::MAX]), ["VI", "4294967295"]);
+        assert_eq!(of("\u{2013}", &[2]), ["2."], "a sign that isn't a number is none");
+        let own = |marker: &str| ParagraphStyle {
+            list: Some(ListStyle::Numbers),
+            marker: Some(marker.to_owned()),
+            start: Some(2),
+            ..ParagraphStyle::default()
+        };
+        let marks = marks(&[own("a)"), own("a)")], "x\ny", ListStyle::None);
+        assert_eq!(marks, [Some("b)".to_owned()), Some("c)".to_owned())]);
     }
 
     #[test]

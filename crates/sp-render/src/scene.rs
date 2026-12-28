@@ -2636,6 +2636,13 @@ impl<'a> Lines<'a> {
                     strike: Some(false),
                     ..look.clone()
                 });
+                // (A sign is taken from the slides' own typeface: few others have it.)
+                let sign = mark.chars().any(|c| matches!(c, '\u{2023}' | '\u{2190}'..='\u{27bf}'));
+                let family = sign.then(|| sp_model::DEFAULT_FONT_FAMILY.to_owned());
+                let look = match look {
+                    Some(look) => Some(SpanStyle { font_family: family.or(look.font_family), ..look }),
+                    None => family.map(|family| SpanStyle { font_family: Some(family), ..SpanStyle::default() }),
+                };
                 let look: Vec<TextSpan> =
                     look.into_iter().map(|look| TextSpan::new(0, mark.chars().count(), look)).collect();
                 // The two spaces are the room a mark has had since boxes had lists.
@@ -2673,6 +2680,8 @@ impl<'a> Lines<'a> {
         let spread = self.own.iter().any(|own| align(own) == Align::Justify);
         let whole = if spread { Alignment::Justify } else { Alignment::Left };
         layout.set_alignment(whole, AlignmentOptions { align_when_overflowing: true, ..AlignmentOptions::default() });
+        // Words that run from right to left have their mark on the right, and are set in from there.
+        let to_left = layout.is_rtl() && full < f32::MAX;
         let mut placed: Vec<(usize, f32, f32)> = Vec::new();
         let (mut at, mut first) = (0, true);
         // Where the rows of the paragraph at hand start, and the room it wants under it.
@@ -2711,7 +2720,8 @@ impl<'a> Lines<'a> {
             }
             let from = row_from + mark_room;
             let room = if full < f32::MAX { (full - from).max(1.0) } else { f32::MAX };
-            rows.state_mut().set_line_x(from);
+            let left = if to_left { 0.0 } else { from };
+            rows.state_mut().set_line_x(left);
             rows.state_mut().set_line_max_advance(room);
             let before = rows.state().clone();
             let Some(mut row) = next_row(&mut rows) else { break };
@@ -2724,7 +2734,7 @@ impl<'a> Lines<'a> {
             let aside = (room - long) * share;
             if share > 0.0 {
                 rows.revert_to(before);
-                rows.state_mut().set_line_x(from + aside);
+                rows.state_mut().set_line_x(left + aside);
                 let Some(again) = next_row(&mut rows) else { break };
                 row = again;
             }
@@ -2732,7 +2742,10 @@ impl<'a> Lines<'a> {
                 rows.set_prior_line_width(long);
             }
             if mark.is_some() && first && !own.continued {
-                placed.push((at, row_from + if share > 0.0 { aside } else { 0.0 }, row.metrics.baseline));
+                let aside = if share > 0.0 { aside } else { 0.0 };
+                let wide = self.marks[at].as_ref().map_or(0.0, |sign| sign.alone * scale);
+                let x = if to_left { aside + long + mark_room - wide } else { row_from + aside };
+                placed.push((at, x, row.metrics.baseline));
             }
             widest = widest.max(from + long);
             bottom = row.metrics.block_max_coord;

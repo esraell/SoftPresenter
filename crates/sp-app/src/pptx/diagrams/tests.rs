@@ -251,7 +251,12 @@ fn what_is_under_a_point_is_in_its_box_and_no_word_is_lost() {
     let (boxes, marked) = objects_of(vec![data_of(&points, "", "")]);
     assert_eq!(marked, ["a diagram came in as its words only"], "nothing is missing");
     let words: Vec<&str> = boxes.iter().map(|o| text_of(o).0).collect();
-    assert_eq!(words, [&format!("Word\n\u{2022}  Read it\n\u{2022}  {long}"), "Prayer", "Without a head"]);
+    assert_eq!(words, [&format!("Word\nRead it\n{long}"), "Prayer", "Without a head"]);
+    let ObjectKind::Text { text, style, paragraphs, .. } = &boxes[0].kind else { panic!() };
+    let marks = sp_model::paragraphs::marks(paragraphs, text, style.list.unwrap());
+    assert_eq!(marks, [None, Some("\u{2022}".to_owned()), Some("\u{2022}".to_owned())], "a dot for what is under it");
+    // Its rows are in line after the dot, at any size of the letters.
+    assert!(paragraphs.iter().all(|own| own.hang.is_none() && own.indent.is_none()), "{paragraphs:?}");
     let weights = |o: &Object| match &o.kind {
         ObjectKind::Text { style, spans, .. } => {
             (style.weight, spans.iter().map(|s| s.style.weight).collect::<Vec<_>>())
