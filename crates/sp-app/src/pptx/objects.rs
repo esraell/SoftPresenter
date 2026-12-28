@@ -60,7 +60,10 @@ impl Drawing {
         }
         let mut drawing = Drawing::default();
         for shape in document.descendants().filter(|n| is(*n, "shape")) {
-            let Some(id) = shape.attribute("id").filter(|id| id.len() <= LONGEST_ID) else { continue };
+            // (One with a name of its own as its id has the number the slide asks for beside it.)
+            let number = shape.attributes().find(|a| a.name() == "spid").map(|a| a.value());
+            let id = number.or_else(|| shape.attribute("id")).filter(|id| id.len() <= LONGEST_ID);
+            let Some(id) = id else { continue };
             let Some(image) = child(shape, "imagedata") else { continue };
             let named = image.attributes().find(|a| a.name() == "relid").and_then(|a| rels.get(a.value()));
             // (One cut to a part of itself would come in squeezed.)

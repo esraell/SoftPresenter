@@ -102,6 +102,10 @@ fn an_object_of_an_older_file_has_its_picture_from_the_drawing_beside_the_slide(
     let left_out = (vec![], vec![LEFT_OUT.to_owned()]);
     assert_eq!(of("_s7", &drawing("", IMAGE)), whole);
     assert_eq!(of("_s7", &drawing("fillcolor=\"yellow\" stroked=\"false\"", IMAGE)), whole);
+    // A shape with a name of its own, and its number beside that.
+    let named = drawing("", IMAGE).replacen("id=\"_s7\"", "id=\"Object_x0020_2\" o:spid=\"_s7\"", 1);
+    assert_eq!(of("_s7", &named), whole);
+    assert_eq!(of("Object_x0020_2", &named), left_out);
     // Another shape's picture, none, one the drawing has no link for, and only a part of one.
     assert_eq!(of("_s8", &drawing("", IMAGE)), left_out);
     assert_eq!(of("_s7", &drawing("", "")), left_out);
