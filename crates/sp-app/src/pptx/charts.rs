@@ -2495,7 +2495,7 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
                 let widest =
                     axis.labels.iter().map(|(_, words, _)| broken(words, f64::MAX, size).0).fold(0.0, f64::max);
                 let left = if far { self.space.right() - x } else { x - self.space.x } - gap + size;
-                let wide = axis.fit.thick.max(if free { (widest * 1.12).min(left) } else { 0.0 }).max(size);
+                let wide = axis.fit.thick.max(if free { (widest * 1.25).min(left) } else { 0.0 }).max(size);
                 let x = if far { x + gap } else { x - gap - wide };
                 let align = if far { Align::Left } else { Align::Right };
                 (Area { x, y: y - high / 2.0, w: wide, h: high }, Stand { align, ..stand })
