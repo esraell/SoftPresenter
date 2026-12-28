@@ -504,6 +504,124 @@ fn a_pies_slices_are_its_shares_with_their_names_and_percents() {
     assert!(check.is_empty() && !named(&slide, "Chart, Growth").is_empty(), "{check:?}");
 }
 
+/// Where the plot is in charts of PowerPoint's own whose file has no place for it, measured in the
+/// pictures it kept of them, in points from the chart's corner (left, top, right, bottom).
+#[test]
+fn a_plot_the_file_has_no_place_for_is_where_powerpoint_has_it() {
+    let look = |size: f64, bold: u8| {
+        let size = (size * 100.0).round();
+        format!(
+            "<c:txPr><a:bodyPr/><a:p><a:pPr><a:defRPr sz=\"{size}\" b=\"{bold}\"><a:latin typeface=\"Calibri\"/></a:defRPr></a:pPr></a:p></c:txPr>"
+        )
+    };
+    let title = |words: &[&str], size: f64| {
+        let size = (size * 100.0).round();
+        let all: String = words
+            .iter()
+            .map(|words| format!("<a:p><a:r><a:rPr sz=\"{size}\"/><a:t>{words}</a:t></a:r></a:p>"))
+            .collect();
+        format!("<c:title><c:tx><c:rich><a:bodyPr/>{all}</c:rich></c:tx><c:overlay val=\"0\"/></c:title>")
+    };
+    let axes = |names: &str, numbers: &str, code: &str| {
+        let numbers = format!("<c:numFmt formatCode=\"{code}\" sourceLinked=\"0\"/>{numbers}<c:crossAx");
+        CATEGORY_AXIS.replace("<c:crossAx", &format!("{names}<c:crossAx")) + &VALUE_AXIS.replace("<c:crossAx", &numbers)
+    };
+    let legend = |place: &str, size: f64| {
+        format!("<c:legend><c:legendPos val=\"{place}\"/><c:overlay val=\"0\"/>{}</c:legend>", look(size, 0))
+    };
+    let four = ["Category 1", "Category 2", "Category 3", "Category 4"];
+    let small = look(11.97, 0);
+    let three = series(0, "Series 1", &four, &["4.3", "2.5", "3.5", "4.5"], "")
+        + &series(1, "Series 2", &four, &["2.4", "4.4", "1.8", "2.8"], "")
+        + &series(2, "Series 3", &four, &["2", "2", "3", "5"], "");
+    let letters = series(0, "DATA", &["A", "B", "C", "D"], &["90", "70", "40", "10"], "");
+    let years = ["2016", "2017", "2018", "2019"];
+    let stores = series(0, "Object Storage", &years, &["117", "133", "155", "184"], "")
+        + &series(1, "Hyperconverged", &years, &["741", "895", "1039", "1210"], "");
+    let quarters = series(0, "Sales", &["1st Qtr", "2nd Qtr", "3rd Qtr", "4th Qtr"], &["8.2", "3.2", "1.4", "1.2"], "");
+    let large = look(18.0, 0);
+    let flat = |axes: String| {
+        axes.replace("axPos val=\"b\"", "axPos val=\"x\"")
+            .replace("axPos val=\"l\"", "axPos val=\"b\"")
+            .replace("axPos val=\"x\"", "axPos val=\"l\"")
+    };
+    let line = format!(
+        "<c:lineChart><c:grouping val=\"standard\"/>{quarters}<c:axId val=\"1\"/><c:axId val=\"2\"/></c:lineChart>"
+    );
+    let accounts = "_-* #,##0_-;\\-* #,##0_-";
+    let charts = [
+        (
+            "a legend under it",
+            (640.0, 426.7),
+            title(&["Chart Title"], 18.62),
+            bars("clustered", &three) + &axes(&small, &small, "General"),
+            legend("b", 11.97),
+            [22.5, 44.4, 628.4, 371.1],
+        ),
+        (
+            "no legend",
+            (640.0, 426.7),
+            title(&["DATA"], 18.62),
+            bars("clustered", &letters) + &axes(&small, &small, "General"),
+            String::new(),
+            [35.9, 43.7, 629.0, 398.0],
+        ),
+        (
+            "a small one",
+            (360.0, 216.0),
+            title(&["Chart Title"], 14.0),
+            bars("clustered", &series(0, "Us", &["a", "b", "c"], &["1", "2", "3"], ""))
+                + &axes(&look(9.0, 0), &look(9.0, 0), "General"),
+            String::new(),
+            [26.1, 36.9, 349.0, 193.0],
+        ),
+        (
+            "a legend beside it",
+            (552.1, 270.6),
+            title(&["Market Opportunity for Storage", "2016-2019 (with Growth)"], 14.0),
+            bars("stacked", &stores) + &axes(&look(12.0, 1), &look(9.0, 0), accounts),
+            legend("r", 9.0),
+            [39.4, 54.6, 459.0, 241.2],
+        ),
+        (
+            "lying bars",
+            (480.0, 320.0),
+            title(&["Sales"], 21.6),
+            bars("clustered", &quarters).replace("\"col\"", "\"bar\"") + &flat(axes(&large, &large, "General")),
+            legend("r", 18.0),
+            [80.2, 50.3, 385.0, 279.0],
+        ),
+        (
+            "a line",
+            (480.0, 320.0),
+            title(&["Sales"], 21.6),
+            line + &axes(&large, &large, "General"),
+            legend("r", 18.0),
+            [33.0, 52.0, 389.0, 279.2],
+        ),
+    ];
+    for (what, (w, h), title, plot, legend, theirs) in charts {
+        let shown = "<c:spPr><a:solidFill><a:srgbClr val=\"EEEEEE\"/></a:solidFill></c:spPr></c:plotArea>";
+        let chart = space(&title, &plot, &legend).replace("</c:plotArea>", shown);
+        let emu = |points: f64| (points * 12_700.0) as i64;
+        let place = format!("<a:off x=\"0\" y=\"0\"/><a:ext cx=\"{}\" cy=\"{}\"/>", emu(w), emu(h));
+        let frame_of =
+            graphic("rId9").replace("<a:off x=\"500000\" y=\"500000\"/><a:ext cx=\"8000000\" cy=\"4000000\"/>", &place);
+        let links = vec![("rId9", "chart", "../charts/chart1.xml")];
+        let deck =
+            frame(&[(String::new(), slide("", "", &frame_of), links)], vec![part("ppt/charts/chart1.xml", &chart)]);
+        let read = read(&deck, "Deck.pptx", 9, &mut numbered_saver(), &on).unwrap();
+        assert!(read.check.is_empty(), "{what}: {:?}", read.check);
+        let at = named(&read.slides[0], "Chart plot background")[0].1;
+        // (A point is so long on this slide.)
+        let unit = 12_700.0 * 1920.0 / 9_144_000.0;
+        let ours = [at.x, at.y, at.x + at.w, at.y + at.h].map(|v| f64::from(v) / unit);
+        // A pixel of those pictures is 3.75 points wide.
+        let near = ours.iter().zip(theirs).all(|(ours, theirs)| (ours - theirs).abs() < 3.0);
+        assert!(near, "{what}: {ours:.1?} for {theirs:?}");
+    }
+}
+
 /// What lies on a plot says what its place on it says. Where the file leaves that place to the
 /// program, ours may be a little beside it, and the slide says so.
 #[test]

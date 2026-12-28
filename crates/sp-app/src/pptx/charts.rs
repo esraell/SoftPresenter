@@ -661,6 +661,22 @@ fn ems(words: &str) -> f64 {
     words.chars().map(wide).sum()
 }
 
+/// The same in Calibri, the typeface most files name, whose letters are a fifth narrower than those
+/// of others. (The plot's place follows from these, on whatever computer it is reckoned.)
+fn ems_of_calibri(words: &str) -> f64 {
+    let wide = |c: char| match c {
+        'i' | 'j' | 'l' | 'I' | ' ' | '.' | ',' | ':' | ';' | '\'' | '|' | '!' => 0.24,
+        'f' | 't' | 'r' | '-' | '(' | ')' | '[' | ']' => 0.32,
+        'c' | 's' | 'z' | 'J' | 'v' | 'x' | 'y' | 'k' | '/' | '"' => 0.42,
+        'm' | 'w' | 'M' | 'W' | '%' | '@' => 0.79,
+        'E' | 'F' | 'L' | 'S' | 'T' | 'Y' => 0.48,
+        'N' | 'O' | 'Q' | 'D' | 'H' | 'U' | 'G' => 0.64,
+        c if c.is_ascii_alphanumeric() => 0.51,
+        _ => ems(c.encode_utf8(&mut [0; 4])) * 0.93,
+    };
+    words.chars().map(wide).sum()
+}
+
 /// The size of a look's letters in points, whatever the file says.
 fn points(look: &Level) -> f64 {
     look.size.filter(|size| size.is_finite()).unwrap_or(10.0).clamp(1.0, 400.0)
@@ -740,6 +756,29 @@ struct Plot<'x, 'b, 'p> {
     unsaid: bool,
     /// Where the plot is, when the file has no place for it.
     own_plot: Option<Area>,
+    /// The room there is for one with the words along its axes.
+    free: Area,
+}
+
+/// Where the plot is when the file leaves it to the program, as measured in pictures of charts that
+/// PowerPoint drew: at each side so many points, and words with room beside them in shares of
+/// their size.
+mod own {
+    pub const LEFT: f64 = 5.0;
+    pub const RIGHT: f64 = 11.0;
+    /// Between the chart's edge and its legend, and the legend and the plot.
+    pub const LEGEND: (f64, f64) = (4.5, 6.5);
+    pub const TOP: f64 = 14.0;
+    pub const BOTTOM: f64 = 6.0;
+    /// A line, and how much of one the numbers beside the plot stick out over its top.
+    pub const LINE: f64 = 1.22;
+    pub const OVER: f64 = 0.61;
+    /// Between an axis and the words beside it, and beyond those.
+    pub const BESIDE: (f64, f64) = (0.9, 0.1);
+    pub const UNDER: f64 = 0.66;
+    /// What a name in a legend takes besides its letters, and a legend under the plot besides its lines.
+    pub const KEY: f64 = 2.4;
+    pub const LEGEND_UNDER: f64 = 1.03;
 }
 
 #[cfg(test)]
@@ -1123,8 +1162,12 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
             w: self.space.w - 2.0 * margin,
             h: self.space.h - 2.0 * margin,
         };
+        let whole = room;
         let title = self.title(chart, &groups, &mut room);
+        let titled = room;
         let mut legend = child(chart, "legend").map(|legend| self.legend(legend, &groups, &mut room));
+        self.free =
+            self.left_free(chart, title.as_ref().map(|title| title.2.h), legend.as_ref(), [whole, titled, room]);
         // Under a plot the file has a place for, a legend without one stands in the room that leaves.
         if let Some((node, _, words, _)) = &mut legend
             && says(*node, "legendPos") == Some("b")
@@ -1159,6 +1202,49 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
             self.legend_drawn(node, &keys, area, &look);
         }
         Some(())
+    }
+
+    /// The room the title and the legend leave for a plot the file has no place for. `rooms`: what
+    /// there was at first, with the title, and with the legend too.
+    fn left_free(
+        &self,
+        chart: Node,
+        title: Option<f64>,
+        legend: Option<&(Node<'n, 'p>, Vec<Key<'n>>, Area, Level)>,
+        rooms: [Area; 3],
+    ) -> Area {
+        let point = |points: f64| points * self.unit;
+        let [whole, titled, both] = rooms;
+        let (mut left, mut right) = (self.space.x + point(own::LEFT), self.space.right() - point(own::RIGHT));
+        let (mut top, mut bottom) = (whole.y, self.space.bottom() - point(own::BOTTOM));
+        if titled.y > whole.y {
+            // (One somebody moved is where it is.)
+            let moved = child(chart, "title").and_then(manual).is_some();
+            let high = title.filter(|_| !moved).map(|high| self.space.y + point(own::TOP) + high / LINE * own::LINE);
+            top = high.unwrap_or(titled.y);
+        }
+        if let Some((_, _, area, look)) = legend {
+            let size = points(look) * self.unit;
+            let high = area.h / (self.line_height(look) * 1.15) * size * own::LINE + size * own::LEGEND_UNDER;
+            let beside = area.w + point(own::LEGEND.0 + own::LEGEND.1);
+            if both.right() < titled.right() {
+                right = self.space.right() - beside;
+            } else if both.x > titled.x {
+                left += beside;
+            } else if both.y > titled.y {
+                top += high;
+            } else if both.bottom() < titled.bottom() {
+                bottom -= high;
+            }
+        }
+        Area { x: left, y: top, w: right - left, h: bottom - top }.kept(whole)
+    }
+
+    /// How wide words come out in the typeface the file names, as near as can be said without it.
+    fn wide(&self, words: &str, look: &Level) -> f64 {
+        let named = look.font.as_deref().filter(|font| !font.is_empty()).unwrap_or(&self.cx.theme.minor);
+        let calibri = named.get(..7).is_some_and(|start| start.eq_ignore_ascii_case("calibri"));
+        self.size(look) * if calibri { ems_of_calibri(words) } else { ems(words) }
     }
 
     fn axes(&self, area: Node<'n, 'p>) -> Vec<Axis<'n, 'p>> {
@@ -1500,13 +1586,13 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
             }
         }
         let (size, line) = (self.size(&look), self.line_height(&look) * 1.15);
-        let widest = keys.iter().map(|key| ems(&key.name) * size).fold(0.0, f64::max);
-        let one = widest * 1.1 + size * 2.4;
+        let one = keys.iter().map(|key| self.wide(&key.name, &look)).fold(0.0, f64::max) + size * own::KEY;
+        let edge = own::LEGEND.0 * self.unit;
         let gap = size * 0.6;
         let area = if beside {
             let wide = one.min(self.space.w * 0.4);
             let high = (keys.len() as f64 * line).min(room.h);
-            let x = if place == "l" { room.x } else { room.right() - wide };
+            let x = if place == "l" { self.space.x + edge } else { self.space.right() - edge - wide };
             let y = if place == "tr" { room.y } else { room.middle().1 - high / 2.0 };
             Area { x, y, w: wide, h: high }
         } else {
@@ -1534,10 +1620,10 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         }
         self.boxed("Chart legend background", node, area);
         let (mut size, mut line) = (self.size(look), self.line_height(look) * 1.15);
-        let widest = keys.iter().map(|key| ems(&key.name) * size).fold(0.0, f64::max);
+        let one = keys.iter().map(|key| self.wide(&key.name, look)).fold(0.0, f64::max) + size * own::KEY;
         let rows = ((area.h / line + 0.2).floor().max(1.0) as usize).min(keys.len());
         // In as many columns as it takes, or as there is room for.
-        let room = (area.w / (widest * 1.1 + size * 2.4) + 0.05).floor().max(1.0) as usize;
+        let room = (area.w / one + 0.05).floor().max(1.0) as usize;
         let across = keys.len().div_ceil(rows).min(room.max(1));
         let rows = keys.len().div_ceil(across);
         let mut look = look.clone();
@@ -1553,18 +1639,15 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         for (at, key) in keys.iter().enumerate() {
             let (x, y) = (area.x + (at % across) as f64 * wide, top + ((at / across) as f64 + 0.5) * high);
             let name = Self::named(&["legend", &key.name]);
-            let mut words = x + size * 1.1;
+            let words = x + size * 1.2;
             if let Some(paint) = &key.paint {
-                self.rectangle(&name, Area::around((x + size * 0.5, y), size * 0.55, size * 0.55), paint);
+                self.rectangle(&name, Area::around((x + size * 0.68, y), size * 0.55, size * 0.55), paint);
             }
             if let Some(line) = &key.line {
-                self.line(&name, (x + size * 0.1, y), (x + size * 1.7, y), line);
-            }
-            if key.line.is_some() || key.marker.is_some() {
-                words = x + size * 2.0;
+                self.line(&name, (x, y), (x + size * 1.15, y), line);
             }
             if let Some(marker) = &key.marker {
-                self.marked(&name, (x + size * 0.9, y), marker);
+                self.marked(&name, (x + size * 0.58, y), marker);
             }
             let area = Area { x: words, y: y - high / 2.0, w: (x + wide - words).max(size), h: high };
             let stand = Stand { align: Align::Left, fit: true, made: key.made, ..MIDDLE };
@@ -2159,12 +2242,13 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         room: Area,
     ) -> Option<()> {
         let place = manual(area);
-        let own = place.as_ref().map_or(room, |place| place.over(room, self.space));
+        let own = place.as_ref().map_or(self.free, |place| place.over(room, self.space));
         self.scaled(groups, axes, own)?;
         let inner = place.as_ref().is_some_and(|place| place.inner);
         let used: Vec<usize> =
             (0..axes.len()).filter(|at| groups.iter().any(|group| group.along == *at || group.up == *at)).collect();
         // What the words beside the plot need, then with the width that leaves, those under it.
+        let free = place.is_none();
         let mut plot = own;
         for flat in [false, true] {
             let (mut before, mut after) = (0.0_f64, 0.0_f64);
@@ -2176,8 +2260,15 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
                 let fit = if axis.labels.is_empty() {
                     Fit { size: 1.0, every: 1, ..Fit::default() }
                 } else if matches!(axis.along, Along::Numbers(_)) {
-                    let widest = axis.labels.iter().map(|(_, words, _)| ems(words) * size).fold(0.0, f64::max);
-                    let thick = if flat { self.line_height(&axis.look) } else { widest * 1.08 };
+                    let widest =
+                        axis.labels.iter().map(|(_, words, _)| self.wide(words, &axis.look)).fold(0.0, f64::max);
+                    // (A format can have room as wide as a letter at each side of its numbers.)
+                    let pads = axis.code.split(';').next().map_or(0, |code| code.matches('_').count().min(2));
+                    let thick = match flat {
+                        true => self.line_height(&axis.look),
+                        false if free => widest + pads as f64 * size * 0.3,
+                        false => widest * 1.08,
+                    };
                     Fit { size: points(&axis.look), every: 1, thick, ..Fit::default() }
                 } else {
                     let band = long * axis.apart();
@@ -2190,10 +2281,11 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
                     };
                     let most = if flat { self.space.h * 0.45 } else { self.space.w * 0.38 };
                     let limit = if inner { (left - size * GAP).max(size * 2.0).min(most) } else { most };
-                    if flat { self.fitted(axis, plot, band, limit)? } else { self.beside(axis, band, limit) }
+                    if flat { self.fitted(axis, plot, band, limit)? } else { self.beside(axis, band, limit, free) }
                 };
                 let title = self.title_room(axis, long).map_or(0.0, |(.., room)| room) + self.unit_room(axis);
-                let words = if fit.thick > 0.0 { fit.thick + size * GAP } else { 0.0 };
+                let past = if free && !flat { size * own::BESIDE.1 } else { 0.0 };
+                let words = if fit.thick > 0.0 { fit.thick + size * Self::gap(free, flat, &fit) + past } else { 0.0 };
                 let far = axis.far();
                 // Words beside an axis inside the plot take less room at its edge.
                 let inside = match axis.label_place() {
@@ -2214,7 +2306,25 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
             }
             // (The words at an axis' ends stick out by half.)
             let half = self.size(&self.base) * 0.6;
-            if flat {
+            if free {
+                let ends = |axis: &Axis, flat: bool| axis.flat == flat && !axis.labels.is_empty();
+                if flat {
+                    let beside = used.iter().map(|at| &axes[*at]).filter(|axis| ends(axis, false));
+                    let over = beside.map(|axis| points(&axis.look) * self.unit * own::OVER).fold(0.0, f64::max);
+                    plot.y += after.max(over);
+                    plot.h -= after.max(over) + before;
+                } else {
+                    let under = used.iter().map(|at| &axes[*at]).filter(|axis| ends(axis, true));
+                    let last = |axis: &Axis| {
+                        let at_end = axis.labels.iter().filter(|(value, ..)| axis.at(*value) > 0.99);
+                        at_end.map(|(_, words, _)| self.wide(words, &axis.look) / 2.0).fold(0.0, f64::max)
+                    };
+                    let edge = own::LEGEND.1 * self.unit;
+                    let over = (under.map(last).fold(0.0, f64::max) - edge).max(0.0);
+                    plot.x += before;
+                    plot.w -= before + after.max(over);
+                }
+            } else if flat {
                 plot.y += after.max(half);
                 plot.h -= after.max(half) + before.max(half * 0.3);
             } else {
@@ -2223,7 +2333,7 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
             }
             plot = plot.kept(own);
         }
-        self.own_plot = place.is_none_or(|place| place.w.is_none() || place.h.is_none()).then_some(plot);
+        self.own_plot = place.is_none().then_some(plot);
         self.boxed("Chart plot background", area, plot);
         for &at in &used {
             self.grid(&axes[at], plot);
@@ -2259,15 +2369,27 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         Some(())
     }
 
+    /// The gap between an axis and its words, in shares of their size. `free`: of a plot the file has
+    /// no place for.
+    fn gap(free: bool, flat: bool, fit: &Fit) -> f64 {
+        match flat {
+            _ if !free || fit.turn != 0.0 => GAP,
+            true => own::UNDER,
+            false => own::BESIDE.0,
+        }
+    }
+
     /// How the names beside a plot of lying bars fit.
-    fn beside(&self, axis: &Axis, band: f64, limit: f64) -> Fit {
+    fn beside(&self, axis: &Axis, band: f64, limit: f64, free: bool) -> Fit {
         let (size, line) = (self.size(&axis.look), self.line_height(&axis.look));
         let said = axis.node.and_then(|node| number(node, "tickLblSkip")).filter(|n| *n >= 1.0).map(|n| n as usize);
         let every = said.unwrap_or(1);
         let less = (band * every as f64 / (line * 0.9)).clamp(0.6, 1.0);
         let every = if said.is_none() { (line * 0.9 * 0.6 / band).ceil().max(1.0) as usize } else { every };
         let widest = axis.labels.iter().map(|(_, words, _)| broken(words, f64::MAX, size * less).0).fold(0.0, f64::max);
-        let thick = (widest * 1.12 + size * 0.4).min(limit);
+        let in_look = |words: &str| words.split('\n').map(|line| self.wide(line, &axis.look)).fold(0.0, f64::max);
+        let named = axis.labels.iter().map(|(_, words, _)| in_look(words) * less).fold(0.0, f64::max);
+        let thick = if free { named } else { widest * 1.12 + size * 0.4 }.min(limit);
         Fit { size: points(&axis.look) * less, every, thick, ..Fit::default() }
     }
 
@@ -2339,7 +2461,8 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         };
         let look = Level { size: Some(axis.fit.size), ..axis.look.clone() };
         let (size, line) = (self.size(&look), self.line_height(&look));
-        let gap = self.size(&axis.look) * GAP;
+        let free = self.own_plot.is_some();
+        let gap = self.size(&axis.look) * Self::gap(free, axis.flat, &axis.fit);
         let out = if far { -1.0 } else { 1.0 };
         let every = axis.fit.every.max(1);
         let band = every as f64 * axis.apart();
@@ -2360,7 +2483,11 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
             let stand = Stand { fit: of_names, made: *made, ..MIDDLE };
             let (area, stand) = if !axis.flat {
                 let high = if of_names { (band * plot.h).max(line) } else { line };
-                let wide = axis.fit.thick.max(size);
+                // (As wide as they may come out in another typeface, where there is the room.)
+                let widest =
+                    axis.labels.iter().map(|(_, words, _)| broken(words, f64::MAX, size).0).fold(0.0, f64::max);
+                let left = if far { self.space.right() - x } else { x - self.space.x } - gap;
+                let wide = axis.fit.thick.max(if free { (widest * 1.12).min(left) } else { 0.0 }).max(size);
                 let x = if far { x + gap } else { x - gap - wide };
                 let align = if far { Align::Left } else { Align::Right };
                 (Area { x, y: y - high / 2.0, w: wide, h: high }, Stand { align, ..stand })
@@ -2906,6 +3033,7 @@ impl SlideCx<'_, '_> {
             own_labels: HashSet::new(),
             unsaid: false,
             own_plot: None,
+            free: space,
         };
         plot.base = Level { size: Some(10.0), colour: Some(plot.dark()), ..Level::default() };
         plot.base = plot.look(Some(root), &plot.base);
