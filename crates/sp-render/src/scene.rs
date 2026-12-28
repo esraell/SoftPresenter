@@ -1402,13 +1402,38 @@ fn draw_objects(
             // for a mark under them.
             let bent = bent::wanted(object.words_along.as_ref(), text, &style)
                 .and_then(|along| bent::bent(fonts, shown, &style, (rect.w, rect.h), along));
-            let (spilt, laid) = match bent {
+            let draw = |scene: &mut Scene, fonts: &mut Fonts, placed, paragraphs: Option<&[f32]>| match &bent {
                 Some(bent) => {
-                    bent::draw(scene, placed, &bent, shown, &style, rect, paragraphs);
+                    bent::draw(scene, placed, bent, shown, &style, rect, paragraphs);
                     (false, None)
                 }
                 None => draw_text_box(scene, fonts, placed, shown, &style, words_rect, time, paragraphs),
             };
+            let (spilt, laid) = draw(scene, fonts, placed, paragraphs);
+            for moving in &object.moving_paragraphs {
+                // Drawn as it will lie, with none of the others, and that moved and faded.
+                let mut only = vec![0.0; moving.paragraph + 2];
+                only[moving.paragraph] = 1.0;
+                let lies = match &bent {
+                    Some(_) => None,
+                    None => measure_text_box(fonts, shown, &style, words_rect, time, Some(&only)).1,
+                };
+                let lies = lies.map_or(rect, |laid| SlideRect {
+                    x: laid.left,
+                    y: laid.top,
+                    w: laid.right - laid.left,
+                    h: laid.bottom - laid.top,
+                });
+                let (at, shows) = sp_model::on_its_way(moving.effect, moving.direction, moving.amount, lies);
+                let scale = if lies.w > 0.0 { f64::from(at.w / lies.w) } else { 1.0 };
+                let moved = Affine::translate((f64::from(at.x), f64::from(at.y)))
+                    * Affine::scale(scale)
+                    * Affine::translate((-f64::from(lies.x), -f64::from(lies.y)));
+                let whole_slide = Rect::new(0.0, 0.0, f64::from(SLIDE_WIDTH), f64::from(SLIDE_HEIGHT));
+                scene.push_layer(Fill::NonZero, Mix::Normal, shows, to_target, &whole_slide);
+                draw(scene, fonts, placed * moved, Some(&only));
+                scene.pop_layer();
+            }
             overflow |= spilt;
             // The mark goes under the song's own words (the main language's and the
             // translation's), never under a caption, a clock or a deck's text box. Words in a

@@ -1179,6 +1179,7 @@ impl EditDraft {
             shows: sp_model::StageShows::default(),
             gradient: None,
             shown_paragraphs: None,
+            moving_paragraphs: Vec::new(),
             kind: ObjectKind::Text {
                 text: if self.layered { String::new() } else { sample_words().to_owned() },
                 style: TextStyle::default(),

@@ -835,6 +835,9 @@ pub struct Object {
     /// all of them. Worked out as the slide is drawn, never saved.
     #[serde(skip)]
     pub shown_paragraphs: Option<Vec<f32>>,
+    /// Those of them on their way in or out: drawn each by itself, over the others. Never saved either.
+    #[serde(skip)]
+    pub moving_paragraphs: Vec<crate::MovingParagraph>,
     #[serde(flatten)]
     pub kind: ObjectKind,
 }
@@ -935,6 +938,7 @@ impl Object {
             shows: StageShows::default(),
             gradient: None,
             shown_paragraphs: None,
+            moving_paragraphs: Vec::new(),
             kind: ObjectKind::Text {
                 text: text.into(),
                 style: TextStyle::default(),
@@ -971,6 +975,7 @@ impl Object {
             shows: StageShows::default(),
             gradient: None,
             shown_paragraphs: None,
+            moving_paragraphs: Vec::new(),
             kind: ObjectKind::Shape { shape, corner: None },
         }
     }

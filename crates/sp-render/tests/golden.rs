@@ -1519,6 +1519,41 @@ fn paragraph_spacing_baseline_and_paragraph_builds_move_and_hide_lines() {
     assert!(second_only.0 > first_only_bottom && second_only.1 == bottom, "{second_only:?} vs {top}..{bottom}");
 }
 
+/// A paragraph on its way is drawn where its movement has it, or faded in its place, and the other stays.
+#[test]
+fn a_paragraph_flies_and_fades_by_itself() {
+    use sp_model::{BuildEffect, Direction, MovingParagraph, SlideRect, TextStyle, VAlign};
+    let (w, h) = (480, 270);
+    let with = |on_its_way: Option<(BuildEffect, f32)>| {
+        let mut s = slide("One\nTwo", None);
+        s.objects[0].frame = Some(SlideRect { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 });
+        if let ObjectKind::Text { style: own, .. } = &mut s.objects[0].kind {
+            *own = TextStyle { valign: Some(VAlign::Top), size: Some(120.0), ..TextStyle::default() };
+        }
+        if let Some((effect, amount)) = on_its_way {
+            s.objects[0].shown_paragraphs = Some(vec![1.0, 0.0]);
+            let direction = Direction::FromBottom;
+            s.objects[0].moving_paragraphs = vec![MovingParagraph { paragraph: 1, effect, direction, amount }];
+        }
+        render(Some(&s), w, h)
+    };
+    let settled = with(None);
+    let (top, bottom) = lit_rows(&settled, w, h).expect("drawn");
+    // Flown half the way from under the slide: half of what it has to go, lower.
+    let (first, last) = lit_rows(&with(Some((BuildEffect::Fly, 0.5))), w, h).expect("drawn");
+    assert_eq!(first, top, "the first stays where it is");
+    assert!(last > bottom + 60 && last < h - 20, "{last}, from {bottom}");
+    // Faded: in its place, at half its light. The first one as it was.
+    let faded = with(Some((BuildEffect::Dissolve, 0.5)));
+    let light = |pixels: &[u8], rows: std::ops::Range<u32>| {
+        rows.flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| pixel(pixels, w, x, y)[1]).max().unwrap()
+    };
+    let half = (top + bottom) / 2 + 12;
+    assert_eq!(light(&faded, 0..half - 20), light(&settled, 0..half - 20));
+    let (was, is) = (light(&settled, half..h), light(&faded, half..h));
+    assert!(is > 60 && is < was - 60, "{is} of {was}");
+}
+
 /// Two points with dots that wrap, a sign and a point of their own under them, a line that goes on,
 /// numbers further in, a line on the right and one spread out.
 #[test]
