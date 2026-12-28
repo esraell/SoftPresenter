@@ -198,6 +198,111 @@ fn columns_and_a_line_on_an_axis_of_its_own_share_a_plot() {
     assert_eq!(slide.objects.iter().filter(|o| o.name == "Chart, axis, Jan").count(), 1);
 }
 
+/// These columns in 3-D, with `more` where the shape of all of them is said.
+fn in_3d(columns: &str, more: &str) -> String {
+    columns
+        .replace("barChart>", "bar3DChart>")
+        .replace("<c:gapWidth val=\"100\"/>", &format!("<c:gapWidth val=\"100\"/>{more}"))
+}
+
+/// What is on a chart's slide, without what is made anew each time.
+fn all_on(slide: &Slide) -> Vec<String> {
+    let one = |o: &Object| format!("{} {:?} {:?} {:?}", o.name, o.frame, o.fill, words_of(o));
+    slide.objects.iter().map(one).collect()
+}
+
+#[test]
+fn columns_and_bars_in_3d_side_by_side_or_stacked_come_in_flat_with_their_own_numbers() {
+    let names = ["A", "B"];
+    let box_too = VALUES.to_owned() + "<c:shape val=\"box\"/>";
+    let two = series(0, "One", &names, &["10", "20"], &box_too) + &series(1, "Two", &names, &["30", "20"], VALUES);
+    let axes = CATEGORY_AXIS.to_owned() + VALUE_AXIS;
+    for grouping in ["clustered", "stacked", "percentStacked"] {
+        for lying in ["col", "bar"] {
+            let flat = bars(grouping, &two).replace("\"col\"", &format!("\"{lying}\""));
+            let (expected, _) = drawn(&space("", &(flat.clone() + &axes), LEGEND));
+            for shape in ["", "<c:shape/>", "<c:shape val=\"box\"/>"] {
+                let (slide, check) = drawn(&space("", &(in_3d(&flat, shape) + &axes), LEGEND));
+                assert!(check.is_empty(), "{grouping} {lying}: {check:?}");
+                assert_eq!(all_on(&slide), all_on(&expected), "{grouping} {lying}");
+                let long = |name: &str| {
+                    let at = named(&slide, name)[0].1;
+                    if lying == "col" { at.h } else { at.w }
+                };
+                // (In shares of the whole, One is a quarter of A and half of B.)
+                assert!(close(long("Chart, Two, A"), long("Chart, One, A") * 3.0), "{grouping} {lying}");
+                let (a, b) = (long("Chart, One, A"), long("Chart, One, B"));
+                assert!(close(b, a * 2.0), "{grouping} {lying}: {a} {b}");
+                assert!(has(&slide, "10") && has(&slide, "20") && has(&slide, "30"), "{:?}", words_on(&slide));
+            }
+        }
+    }
+    // With no grouping said they stand side by side.
+    let side = bars("clustered", &two);
+    let (expected, _) = drawn(&space("", &(side.clone() + &axes), LEGEND));
+    for unsaid in ["", "<c:grouping/>"] {
+        let bare = in_3d(&side, "").replace("<c:grouping val=\"clustered\"/>", unsaid);
+        let (slide, check) = drawn(&space("", &(bare + &axes), LEGEND));
+        assert!(check.is_empty(), "{check:?}");
+        assert_eq!(all_on(&slide), all_on(&expected));
+    }
+}
+
+#[test]
+fn a_3d_chart_that_would_say_something_else_flat_is_left_out() {
+    let names = ["A", "B"];
+    let plot = |grouping: &str, shape: &str, own: &str| {
+        let two = series(0, "One", &names, &["10", "20"], "") + &series(1, "Two", &names, &["30", "20"], own);
+        in_3d(&bars(grouping, &two), shape) + CATEGORY_AXIS + VALUE_AXIS
+    };
+    for lying in ["col", "bar"] {
+        let out = |plot: String| left_out(&space("", &plot.replace("\"col\"", &format!("\"{lying}\"")), LEGEND));
+        // In rows one behind the other.
+        out(plot("standard", "", ""));
+        for shape in ["cone", "coneToMax", "pyramid", "pyramidToMax", "cylinder"] {
+            let shape = format!("<c:shape val=\"{shape}\"/>");
+            for grouping in ["clustered", "stacked", "percentStacked"] {
+                out(plot(grouping, &shape, ""));
+                out(plot(grouping, "<c:shape val=\"box\"/>", &shape));
+            }
+        }
+    }
+    let one = series(0, "One", &names, &["10", "20"], "");
+    left_out(&space("", &line_plot(&one).replace("lineChart>", "line3DChart>"), LEGEND));
+    // (And the same with nothing odd in it is drawn.)
+    let (slide, _) = drawn(&space("", &plot("clustered", "", ""), LEGEND));
+    assert_eq!(named(&slide, "Chart, One, ").len(), 2);
+}
+
+#[test]
+fn of_mixed_charts_only_columns_with_a_line_are_drawn() {
+    let names = ["Jan", "Feb"];
+    let columns = bars("clustered", &series(0, "Giving", &names, &["5", "10"], ""));
+    let with = |columns: &str, more: &str| space("", &(columns.to_owned() + more + CATEGORY_AXIS + VALUE_AXIS), LEGEND);
+    let line = "<c:lineChart><c:grouping val=\"standard\"/>".to_owned()
+        + &series(1, "Goal", &names, &["10", "5"], "")
+        + "<c:axId val=\"1\"/><c:axId val=\"2\"/></c:lineChart>";
+    let (slide, check) = drawn(&with(&columns, &line));
+    assert!(check.is_empty(), "{check:?}");
+    let bars = named(&slide, "Chart, Giving, ");
+    assert!(close(bars[1].1.h, bars[0].1.h * 2.0), "their own numbers");
+    let goal = named(&slide, "Chart, Goal")[0].1;
+    // It falls from the height of the second column to that of the first.
+    assert!(close(goal.y + goal.h / 2.0, (bars[0].1.y + bars[1].1.y) / 2.0), "{goal:?} {bars:?}");
+
+    let lying = columns.replace("\"col\"", "\"bar\"");
+    left_out(&with(&lying, &line));
+    left_out(&with(&in_3d(&lying, ""), &line));
+    left_out(&with(&line, &lying));
+    left_out(&with(&lying, &columns.replace("Giving", "Goal")));
+    let points = line
+        .replace("lineChart>", "scatterChart>")
+        .replace("<c:grouping val=\"standard\"/>", "")
+        .replace("c:cat>", "c:xVal>")
+        .replace("c:val>", "c:yVal>");
+    left_out(&with(&columns, &points));
+}
+
 #[test]
 fn a_scatter_chart_puts_its_marks_where_both_numbers_say() {
     let numbers = |name: &str, values: &[&str]| {
@@ -752,23 +857,13 @@ fn the_labels_of_points_say_both_numbers() {
 }
 
 #[test]
-fn points_without_numbers_across_count_from_one_on_any_axis() {
+fn points_without_numbers_across_count_from_one() {
     let ser = numbered("yVal", &["5", "5", "5"], "General");
     let (slide, check) = drawn(&space("", &scatter(&ser, ACROSS), ""));
     assert!(check.is_empty(), "{check:?}");
     let marks = named(&slide, "Chart, Series 1");
     let gap = marks[1].1.x - marks[0].1.x;
     assert!(marks.len() == 3 && gap > 10.0 && close(marks[2].1.x - marks[1].1.x, gap));
-    // With names on the axis, from the first of them.
-    let with_bars = bars("clustered", &series(1, "Bars", &["a", "b", "c"], &["5", "5", "5"], ""));
-    let plot = with_bars + &scatter(&ser, CATEGORY_AXIS);
-    let (slide, check) = drawn(&space("", &plot, ""));
-    assert!(check.is_empty(), "{check:?}");
-    let (marks, bars) = (named(&slide, "Chart, Series 1"), named(&slide, "Chart, Bars, "));
-    assert_eq!((marks.len(), bars.len()), (3, 3));
-    for (mark, bar) in marks.iter().zip(&bars) {
-        assert!(close(mark.1.x + mark.1.w / 2.0, bar.1.x + bar.1.w / 2.0), "{mark:?} {bar:?}");
-    }
     // One with no place across would be missing.
     let some = format!("{}{}", numbered("xVal", &["1", "", "3"], "General"), numbered("yVal", &["5", "5", "5"], "0"));
     left_out(&space("", &scatter(&some, ACROSS), ""));

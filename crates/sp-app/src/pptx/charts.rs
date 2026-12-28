@@ -183,6 +183,16 @@ fn unread_across(ser: Node) -> bool {
     across.are_numbers && across.unread(true)
 }
 
+/// Whether 3-D columns or bars say the same when they are drawn flat: boxes side by side or on each
+/// other. Rows one behind the other would come out as neighbours, and a cone as a plain bar.
+fn flattens(group: Node) -> bool {
+    // (What the file leaves out is what the schema has as its default: "clustered", and "box".)
+    let boxes = |of: Node| says(of, "shape").unwrap_or("box") == "box";
+    matches!(says(group, "grouping").unwrap_or("clustered"), "clustered" | "stacked" | "percentStacked")
+        && boxes(group)
+        && children(group, "ser").all(boxes)
+}
+
 /// The series of a group in the order they are drawn in, which is that of its legend too.
 fn in_order<'n, 'p>(group: Node<'n, 'p>) -> Vec<Node<'n, 'p>> {
     let mut all: Vec<Node> = children(group, "ser").take(MOST_SERIES + 1).collect();
@@ -1114,9 +1124,6 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
             }
         }
         if groups.iter().any(|group| matches!(group.kind, Kind::Pie | Kind::Ring)) {
-            if groups.iter().any(|group| !matches!(group.kind, Kind::Pie | Kind::Ring)) {
-                return None;
-            }
             self.pies(area, &groups, room);
         } else {
             self.plot(area, &groups, &mut axes, room)?;
@@ -1205,8 +1212,10 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         let mut nameless = false;
         for node in area.children().filter(|n| n.tag_name().name().ends_with("Chart")) {
             let kind = match node.tag_name().name() {
+                "bar3DChart" if !flattens(node) => return None,
                 "barChart" | "bar3DChart" => Kind::Bars,
-                "lineChart" | "line3DChart" => Kind::Lines,
+                // (Lines in 3-D are bands, each behind the other.)
+                "lineChart" => Kind::Lines,
                 "areaChart" | "area3DChart" => Kind::Area,
                 "scatterChart" => Kind::Scatter,
                 "pieChart" | "pie3DChart" => Kind::Pie,
@@ -1277,6 +1286,13 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
             });
         }
         if !groups.iter().flat_map(|group: &Group| &group.series).any(|s| s.values.iter().any(Option::is_some)) {
+            return None;
+        }
+        // Of charts laid over each other only columns with a line are drawn. (Lying bars run the other
+        // way than a line, and a chart has one way for all.)
+        let alike = |group: &Group| (group.kind, group.lying) == (groups[0].kind, groups[0].lying);
+        let columns_or_line = |group: &Group| matches!(group.kind, Kind::Bars | Kind::Lines) && !group.lying;
+        if !groups.iter().all(alike) && !groups.iter().all(columns_or_line) {
             return None;
         }
         // (One series' names are enough for all.)
@@ -2490,12 +2506,7 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         let (along, up) = (&axes[group.along], &axes[group.up]);
         let across = &group.series[nth].across;
         let one = |(at, span): (usize, &Option<(f64, f64)>)| {
-            let x = match along.along {
-                _ if group.kind != Kind::Scatter => along.place(at),
-                // (Points on an axis of names count those from one.)
-                Along::Names { .. } => (*across.get(at)?)? - 1.0,
-                Along::Numbers(_) => (*across.get(at)?)?,
-            };
+            let x = if group.kind == Kind::Scatter { (*across.get(at)?)? } else { along.place(at) };
             let (a, u) = (Some(along.at(x)).filter(|a| a.is_finite())?, up.at((*span)?.1));
             let near = |share: f64| (-1e-6..=1.0 + 1e-6).contains(&share);
             Some(Spot { at: Self::point(along, plot, a, u), inside: near(a) && near(u) })
