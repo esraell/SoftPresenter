@@ -620,7 +620,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     shapes that SoftPresenter can draw, each an object to edit; when the file keeps no drawing of it, it is laid out
     as its layout says (rows, columns, arrows, circles, organization charts); a layout SoftPresenter
     can't follow has its main points in even boxes in the diagram's colours, each with what is under it.
-    The slide is named either way. A table comes in as its cells: each cell with words is a
+    The slide is named, but for the layouts known to come out right. A table comes in as its cells: each cell with words is a
     text box in the cell's place with its fill, margins and look, an empty one its fill alone, and
     the borders are lines on top, one for each run of borders that look alike (dotted, dashed and
     double ones as plain lines). Merged cells, tables from right to left and words up or down a

@@ -22,7 +22,7 @@ use super::*;
 /// The most shapes, how deep they and the layout's parts may nest, and the most steps in all.
 const MOST_SHAPES: usize = 400;
 const MOST_NESTED: usize = 40;
-const MOST_STEPS: usize = 2_000_000;
+const MOST_STEPS: usize = 1_000_000;
 /// The most times the whole is laid out again with smaller letters.
 const MOST_ROUNDS: usize = 60;
 /// The largest letters a diagram has, in points, and the smallest we show.
@@ -63,11 +63,13 @@ struct Points<'a> {
     shows: HashMap<usize, Vec<usize>>,
     /// The place of each point in reading order.
     order: HashMap<usize, usize>,
-    steps: Cell<usize>,
+    /// The steps so far, and the most there may be.
+    steps: &'a Cell<usize>,
+    most: usize,
 }
 
 impl<'a> Points<'a> {
-    fn read(data: &'a Document<'a>) -> Option<Points<'a>> {
+    fn read(data: &'a Document<'a>, steps: &'a Cell<usize>, most: usize) -> Option<Points<'a>> {
         let list = |name| children(data.root_element(), name);
         let mut all = Vec::new();
         let mut by_id: HashMap<&str, usize> = HashMap::new();
@@ -118,7 +120,7 @@ impl<'a> Points<'a> {
                 Some((at, *by_id.get(id)?))
             })
             .collect();
-        let mut points = Points { all, root, inside, stands_for, shows, order: HashMap::new(), steps: Cell::new(0) };
+        let mut points = Points { all, root, inside, stands_for, shows, order: HashMap::new(), steps, most };
         let in_order = points.along(root, "desOrSelf");
         points.order = in_order.into_iter().enumerate().map(|(place, point)| (point, place)).collect();
         let order = &points.order;
@@ -129,7 +131,7 @@ impl<'a> Points<'a> {
     /// Counts so many steps, and whether there may be more.
     fn goes_on(&self, steps: usize) -> bool {
         self.steps.set(self.steps.get().saturating_add(steps));
-        self.steps.get() < MOST_STEPS
+        self.steps.get() < self.most
     }
 
     /// The points under one, each between the ways to it and from it.
@@ -219,7 +221,7 @@ impl<'a> Points<'a> {
             for point in points {
                 let along = self.along(point, axis);
                 next.extend(along.into_iter().filter(|at| self.is_of(*at, wanted)).skip(start - 1).take(most));
-                if !self.goes_on(1) || next.len() > MOST_STEPS {
+                if !self.goes_on(1) || next.len() > self.most {
                     return Vec::new();
                 }
             }
@@ -562,6 +564,13 @@ impl<'a> Layout<'a> {
         Some(at)
     }
 
+    /// Counts the shapes a walk through them looks at.
+    fn looks_at(&self, shapes: usize) {
+        #[cfg(test)]
+        LOOKED_AT.with(|looked| looked.set(looked.get() + shapes));
+        self.points.goes_on(shapes);
+    }
+
     fn all_in(&self, shape: usize) -> Vec<usize> {
         let mut found = Vec::new();
         let mut next: Vec<usize> = self.shapes[shape].kids.iter().rev().copied().collect();
@@ -569,6 +578,7 @@ impl<'a> Layout<'a> {
             found.push(at);
             next.extend(self.shapes[at].kids.iter().rev());
         }
+        self.looks_at(found.len());
         found
     }
 
@@ -622,11 +632,13 @@ impl<'a> Layout<'a> {
     /// The shapes a rule of this one is about.
     fn meant(&self, shape: usize, whose: &str, named: &str, kind: &str) -> Vec<usize> {
         let among = match whose {
-            "ch" => self.shapes[shape].kids.clone(),
+            "ch" => {
+                self.looks_at(self.shapes[shape].kids.len());
+                self.shapes[shape].kids.clone()
+            }
             "des" => self.all_in(shape),
             _ => return vec![shape],
         };
-        self.points.goes_on(among.len());
         let is = |at: &usize| {
             let its = &self.shapes[*at];
             (named.is_empty() || its.name == named) && (kind == "all" || self.points.is_of(its.stands_for, kind))
@@ -731,7 +743,8 @@ impl<'a> Layout<'a> {
 
     /// Gives a shape's children their sizes and places, and theirs theirs. False when that can't be done.
     fn place(&mut self, shape: usize, depth: usize) -> bool {
-        if !self.points.goes_on(1) || depth > MOST_NESTED {
+        let own = &self.shapes[shape];
+        if !self.points.goes_on(1 + own.kids.len() + own.rules.len()) || depth > MOST_NESTED {
             return false;
         }
         let ratio = self.shapes[shape].params.get("ar").and_then(|ar| ar.parse::<f64>().ok());
@@ -794,6 +807,7 @@ impl<'a> Layout<'a> {
         };
         let tree = |shape: &Shape| matches!(shape.way, Way::Under | Way::Root);
         if done && tree(&self.shapes[shape]) {
+            self.looks_at(self.shapes.len());
             let around = self.shapes.iter().any(|around| tree(around) && around.kids.contains(&shape));
             return around || self.fit_tree(shape, (w, h));
         }
@@ -1068,7 +1082,10 @@ impl<'a> Layout<'a> {
         let rows = count.div_ceil(columns);
         let (step, next) = if down { (new_h, new_w) } else { (new_w, new_h) };
         let (room, deep) = if down { (whole_h, whole_w) } else { (whole_w, whole_h) };
-        let (beside, between) = (beside * new_w, between * new_w);
+        let (beside, mut between) = (beside * new_w, between * new_w);
+        if !down && self.shapes[*first].params.contains_key("ar") {
+            between *= BETWEEN_ROWS;
+        }
         let used = |n: usize, long: f64, gap: f64| n as f64 * long + n.saturating_sub(1) as f64 * gap;
         for (nth, item) in items.iter().enumerate() {
             let (row, column) = (nth / columns, nth % columns);
@@ -1166,6 +1183,7 @@ impl<'a> Layout<'a> {
     fn between(&self, from: (f64, f64, f64, f64), to: (f64, f64, f64, f64)) -> (f64, f64) {
         let (dx, dy) = (to.0 - from.0, to.1 - from.1);
         let far = dx.hypot(dy).max(1e-9);
+        self.looks_at(self.shapes.len());
         let round = self.shapes.iter().any(|shape| shape.form.and_then(|f| f.attribute("type")) == Some("ellipse"));
         let reach = |(_, _, w, h): (f64, f64, f64, f64)| {
             let (across, down) = ((dx / far).abs(), (dy / far).abs());
@@ -1210,6 +1228,7 @@ impl<'a> Layout<'a> {
 
     /// Lays the whole out in a frame of this size, with the letters as large as they may be now.
     fn whole(&mut self, root: usize, (w, h): (f64, f64)) -> bool {
+        self.looks_at(self.shapes.len());
         for shape in &mut self.shapes {
             shape.known.clear();
             (shape.x, shape.y, shape.turn, shape.loose) = (0.0, 0.0, 0.0, (false, false));
@@ -1321,7 +1340,18 @@ pub(in crate::pptx) struct DiagramParts<'a> {
 }
 
 /// The layouts whose pictures were set beside PowerPoint's own and are right.
-const PROVEN: [&str; 0] = [];
+const PROVEN: [&str; 8] =
+    ["default", "orgChart1", "hierarchy4", "vProcess5", "hProcess9", "vList5", "hList3", "radial3"];
+/// How much of the room the layout leaves between rows is there when what is in them keeps its form. The
+/// layout doesn't say so: it is between what PowerPoint's own pictures of two such layouts show (0.55 of
+/// it in PictureStrips and 0.77 in bList2), and in both of them the room beside each other is all there.
+const BETWEEN_ROWS: f64 = 0.66;
+
+#[cfg(test)]
+thread_local! {
+    /// How many shapes were looked at in walks through them, for the tests that count work.
+    pub(super) static LOOKED_AT: Cell<usize> = const { Cell::new(0) };
+}
 
 /// The letters of what is laid out are at least this large, in points, but for those somebody gave a
 /// smaller size: the boxes show them larger.
@@ -1337,12 +1367,29 @@ impl SlideCx<'_, '_> {
         &mut self,
         of: &DiagramParts,
         parts: &Parts,
+        frame: (f64, f64),
+    ) -> Option<(String, bool)> {
+        let (steps, counts) = (Cell::new(0), self.reader.counts);
+        let before = counts.now.get().laid_out;
+        let most = counts.most.laid_out.saturating_sub(before).min(MOST_STEPS);
+        let drawing = self.laid_out_within(of, parts, frame, &steps, most);
+        counts.now.set(Amounts { laid_out: before.saturating_add(steps.get()), ..counts.now.get() });
+        drawing
+    }
+
+    /// The same, in at most so many steps, which it counts.
+    fn laid_out_within(
+        &mut self,
+        of: &DiagramParts,
+        parts: &Parts,
         (wide, high): (f64, f64),
+        steps: &Cell<usize>,
+        most: usize,
     ) -> Option<(String, bool)> {
         let definition = of.layout.root_element();
         let name = definition.attribute("uniqueId").and_then(|id| id.rsplit('/').next()).unwrap_or("");
         let proven = PROVEN.contains(&name.split('#').next().unwrap_or(""));
-        let points = Points::read(of.data)?;
+        let points = Points::read(of.data, steps, most)?;
         let backwards = |n: Node| {
             (is(n, "dir") && n.attribute("val") == Some("rev")) || (is(n, "pPr") && flag(n, "rtl") == Some(true))
         };

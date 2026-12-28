@@ -121,6 +121,9 @@ struct Amounts {
     /// each number, each time a chart is drawn. A deck with more isn't refused: its further charts
     /// come in as their picture, or are marked.
     charts: usize,
+    /// What laying out diagrams takes: the shapes and points looked at, each time one is. A deck with
+    /// more isn't refused: its further diagrams come in as boxes.
+    laid_out: usize,
 }
 
 /// The most a deck may hold, far past any presentation. 300 slides (as many as are read) with 60
@@ -145,6 +148,7 @@ const MOST: Amounts = Amounts {
     cut_size: 8 * 1024 * 1024 * 1024,
     measured: 5_000_000,
     charts: 40_000_000,
+    laid_out: 10_000_000,
 };
 
 /// A path of an outline counts as this many steps besides its own: what is written round it is as

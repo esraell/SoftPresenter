@@ -528,6 +528,101 @@ fn a_row_or_a_column_is_laid_out_as_its_layout_says() {
     assert!(back[0].1.x > back[1].1.x && back[1].1.x > back[2].1.x, "{back:?}");
 }
 
+/// Only a layout that was set beside PowerPoint's own pictures and found right leaves the slide unmarked,
+/// and one that goes from right to left is left to the boxes.
+#[test]
+fn a_layout_known_to_come_out_right_leaves_no_mark() {
+    let deck = laid_out(&["One", "Two"], &row("fromL", "w"));
+    let with = |name: &str, from: &str, to: &str| {
+        let part = unzip_all(&deck).into_iter().find(|(at, _)| at == name).unwrap().1;
+        let part = String::from_utf8(part).unwrap();
+        assert!(part.contains(from));
+        boxes_of(&with_part(&deck, name, &part.replace(from, to))).1
+    };
+    let layout = "ppt/diagrams/layout1.xml";
+    assert_eq!(boxes_of(&deck).1, ["a diagram may look a little different"]);
+    assert!(with(layout, "layout/test", "layout/default").is_empty());
+    assert!(with(layout, "layout/test", "layout/default#2").is_empty());
+    assert_eq!(with(layout, "layout/test", "layout/defaults"), ["a diagram may look a little different"]);
+    let all = "presName=\"all\"/>";
+    let back = "presName=\"all\"><dgm:presLayoutVars><dgm:dir val=\"rev\"/></dgm:presLayoutVars></dgm:prSet>";
+    assert_eq!(with("ppt/diagrams/data1.xml", all, back), [IN_BOXES]);
+}
+
+/// Rows in rows, as deep as a layout may go and each too long for the one around it, are laid out again
+/// at each depth. All that work is counted, for the diagram and for the whole file.
+#[test]
+fn a_layout_of_rows_in_rows_ends() {
+    let deep = 36;
+    let (mut points, mut links) = (String::new(), String::new());
+    for level in 0..deep {
+        points += &format!(
+            "<dgm:pt modelId=\"n{level}\" type=\"pres\"><dgm:prSet presAssocID=\"m0\" presName=\"n{level}\"/><dgm:spPr/></dgm:pt>"
+        );
+        if level > 0 {
+            links +=
+                &format!("<dgm:cxn type=\"presParOf\" srcId=\"n{}\" destId=\"n{level}\" srcOrd=\"0\"/>", level - 1);
+        }
+        for more in 1..if level + 1 < deep { 10 } else { 1 } {
+            points += &format!(
+                "<dgm:pt modelId=\"n{level}-{more}\" type=\"pres\"><dgm:prSet presAssocID=\"m0\" presName=\"gap\"/><dgm:spPr/></dgm:pt>"
+            );
+            links += &format!(
+                "<dgm:cxn type=\"presParOf\" srcId=\"n{level}\" destId=\"n{level}-{more}\" srcOrd=\"{more}\"/>"
+            );
+        }
+    }
+    links += &format!("<dgm:cxn type=\"presOf\" srcId=\"m0\" destId=\"n{}\"/>", deep - 1);
+    let mut layout = format!("<dgm:layoutNode name=\"n{}\">{ITS_WORDS}</dgm:layoutNode>", deep - 1);
+    for level in (0..deep - 1).rev() {
+        let next = level + 1;
+        layout = format!(
+            "<dgm:layoutNode name=\"n{level}\"><dgm:alg type=\"lin\"/><dgm:shape/><dgm:constrLst>\
+             <dgm:constr type=\"w\" for=\"ch\" forName=\"n{next}\" refType=\"w\" fact=\"2\"/>\
+             <dgm:constr type=\"h\" for=\"ch\" forName=\"n{next}\" refType=\"h\" fact=\"2\"/></dgm:constrLst>\
+             <dgm:layoutNode name=\"gap\"><dgm:alg type=\"sp\"/></dgm:layoutNode>{layout}</dgm:layoutNode>"
+        );
+    }
+    let deck = with_layout(data_of(&[("One", &[])], &points, &links), &layout);
+    let work = || layout::LOOKED_AT.with(|looked| looked.replace(0));
+    work();
+    let (read, held) = read_counted(&deck, MOST, &on);
+    let words = |read: Result<super::super::Read, String>| read.unwrap().check;
+    assert_eq!(words(read), [(1, vec![IN_BOXES.to_owned()])]);
+    let looked = work();
+    assert!((1_000_000..1_010_000).contains(&held.laid_out), "{}", held.laid_out);
+    assert!((50_000..held.laid_out).contains(&looked), "{looked}");
+    // As many shapes as there may be, each of a tree: every one looks for the tree around it.
+    let shape = |id: &str, name: &str| {
+        format!(
+            "<dgm:pt modelId=\"{id}\" type=\"pres\"><dgm:prSet presAssocID=\"m0\" presName=\"{name}\"/><dgm:spPr/></dgm:pt>"
+        )
+    };
+    let (mut points, mut links) = (shape("all", "all") + &shape("w", "words"), String::new());
+    links += "<dgm:cxn type=\"presParOf\" srcId=\"all\" destId=\"w\" srcOrd=\"0\"/><dgm:cxn type=\"presOf\" srcId=\"m0\" destId=\"w\"/>";
+    for nth in 1..390 {
+        points += &shape(&format!("k{nth}"), "kid");
+        links += &format!("<dgm:cxn type=\"presParOf\" srcId=\"all\" destId=\"k{nth}\" srcOrd=\"{nth}\"/>");
+    }
+    let layout = format!(
+        "<dgm:layoutNode name=\"all\"><dgm:alg type=\"hierChild\"/><dgm:layoutNode name=\"words\">{ITS_WORDS}</dgm:layoutNode>\
+         <dgm:layoutNode name=\"kid\"><dgm:alg type=\"hierChild\"/></dgm:layoutNode></dgm:layoutNode>"
+    );
+    let wide = with_layout(data_of(&[("One", &[])], &points, &links), &layout);
+    let (read, held) = read_counted(&wide, MOST, &on);
+    let looked = work();
+    assert!(read.is_ok() && looked > 390 * 389 && held.laid_out > looked, "{} {looked}", held.laid_out);
+    // The diagrams of a file share what there is.
+    let (read, held) = read_counted(&deck, Amounts { laid_out: 5_000, ..MOST }, &on);
+    assert_eq!(words(read), [(1, vec![IN_BOXES.to_owned()])]);
+    assert!(held.laid_out < 10_000 && work() < 10_000, "{}", held.laid_out);
+    let good = laid_out(&["One", "Two"], &row("fromL", "w"));
+    let (read, held) = read_counted(&good, MOST, &on);
+    assert_eq!(words(read)[0].1, ["a diagram may look a little different"]);
+    let (read, _) = read_counted(&good, Amounts { laid_out: held.laid_out - 1, ..MOST }, &on);
+    assert_eq!(words(read)[0].1, [IN_BOXES]);
+}
+
 /// A layout that is damaged, endless or too large is not followed; the deck still comes in, with the
 /// diagram's points in boxes.
 #[test]
