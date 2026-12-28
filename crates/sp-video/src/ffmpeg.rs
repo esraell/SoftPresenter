@@ -414,7 +414,8 @@ pub struct Info {
     /// every picture after the first pass, for ever.
     keeps_no_times: bool,
     /// The file doesn't say how long its pictures last by themselves (an .flv never does), and it has
-    /// sound: [`Info::pictures`] is then the whole file's length, which may be a few pictures longer.
+    /// sound: [`Info::pictures`] is then the whole file's length, which may be a few pictures longer, or a
+    /// whole song. Only for a file too large to read for it ([`READ_FOR_LENGTHS`]).
     pictures_length_unsaid: bool,
 }
 
@@ -1403,7 +1404,57 @@ fn probe(path: &Path) -> Result<Info, String> {
         .output()
         .map_err(|e| format!("{}: FFmpeg could not be started ({e}).", shown_name(path)))?;
     let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
-    info_from(&json).ok_or_else(|| format!("{}: not a video SoftPresenter can open.", shown_name(path)))
+    let mut info =
+        info_from(&json).ok_or_else(|| format!("{}: not a video SoftPresenter can open.", shown_name(path)))?;
+    if info.pictures_length_unsaid
+        && std::fs::metadata(path).is_ok_and(|file| file.len() <= READ_FOR_LENGTHS)
+        && let Some((pictures, sound)) = read_lengths(path, &json)
+    {
+        info.pictures = Some(pictures);
+        info.sound_length = Some(sound);
+        info.duration = info.duration.or(Some(pictures.max(sound)));
+        info.pictures_length_unsaid = false;
+    }
+    Ok(info)
+}
+
+/// The largest file read whole for how long its pictures and its sound last, when it doesn't say
+/// ([`Info::pictures_length_unsaid`]): 180 MB take ffprobe 0.1 s on a fast disk, and a film that goes
+/// round is seldom larger than this. A larger one is started again for each pass.
+const READ_FOR_LENGTHS: u64 = 64 * 1024 * 1024;
+
+/// How long a file's pictures and its sound last, each by itself, from the times of all it holds.
+fn read_lengths(path: &Path, json: &serde_json::Value) -> Option<(f64, f64)> {
+    let out = quiet(tool("ffprobe")?)
+        .args(["-v", "error", "-show_entries", "packet=stream_index,pts_time,duration_time", "-of", "csv=p=0"])
+        .arg(path)
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    let said = String::from_utf8_lossy(&out.stdout);
+    let streams = json["streams"].as_array()?;
+    let of = |kind: &str| {
+        let stream =
+            streams.iter().find(|stream| stream["codec_type"] == kind && stream["disposition"]["attached_pic"] != 1)?;
+        length_in(&said, stream["index"].as_u64()?)
+    };
+    Some((of("video")?, of("audio")?))
+}
+
+/// How long a stream lasts in what ffprobe says of a file's packets (a line each: its stream, when it is
+/// shown or heard, for how long).
+fn length_in(said: &str, stream: u64) -> Option<f64> {
+    let time = |text: &str| text.parse::<f64>().ok().filter(|time| time.is_finite());
+    let (starts, ends) = said
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.trim().split(',');
+            let of = parts.next()?.parse::<u64>().ok()?;
+            let at = time(parts.next()?)?;
+            (of == stream).then(|| (at, at + parts.next().and_then(time).unwrap_or(0.0)))
+        })
+        .reduce(|(first, last), (starts, ends)| (first.min(starts), last.max(ends)))?;
+    Some(ends - starts).filter(|length| *length > 0.0)
 }
 
 /// When the key pictures of a video come (the pictures FFmpeg can start from at once), in
@@ -1679,22 +1730,38 @@ fn read_from(path: &Path, info: &Info, from: f64) -> f64 {
     if !info.names_no_keys {
         return from;
     }
+    let stamp = Stamp::of(path);
+    if stamp.is_some_and(|stamp| KEYLESS.lock().get(path, stamp).is_some()) {
+        return from;
+    }
     // (Most have one every second or two; what is read again costs little.)
     for back in [3.0, 12.0, 40.0] {
         if from <= back {
             return 0.0;
         }
-        if let Some(key) = last_key(path, info.start, from, back) {
-            // (A little before it: sound and pictures of one moment lie apart in the file.)
-            let before = key - 0.5;
-            return if is_looked_for(before) { before } else { 0.0 };
+        match last_key(path, info.start, from, back) {
+            Some(Some(key)) => {
+                // (A little before it: sound and pictures of one moment lie apart in the file.)
+                let before = key - 0.5;
+                return if is_looked_for(before) { before } else { 0.0 };
+            }
+            Some(None) => {}
+            None => return from,
         }
+    }
+    if let Some(stamp) = stamp {
+        KEYLESS.lock().keep(path.to_owned(), stamp, ());
     }
     from
 }
 
-/// When the last key picture up to `from` comes, of those in the `back` seconds before it.
-fn last_key(path: &Path, start: f64, from: f64, back: f64) -> Option<f64> {
+/// The files in which [`read_from`] found no key picture in 40 s (some encoders renew the picture bit by
+/// bit and mark none): not looked through again, up to 100 MB of a recording at every start and jump.
+static KEYLESS: Memory<()> = Memory::new(REMEMBERED);
+
+/// When the last key picture up to `from` comes, of those in the `back` seconds before it, if there is
+/// one; `None` when the file could not be asked.
+fn last_key(path: &Path, start: f64, from: f64, back: f64) -> Option<Option<f64>> {
     let part = format!("{:.3}%{:.3}", from - back + start, from + start);
     let out = quiet(tool("ffprobe")?)
         .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time,dts_time,flags"])
@@ -1702,8 +1769,9 @@ fn last_key(path: &Path, start: f64, from: f64, back: f64) -> Option<f64> {
         .arg(path)
         .stdin(Stdio::null())
         .output()
-        .ok()?;
-    last_key_in(&String::from_utf8_lossy(&out.stdout), start, from)
+        .ok()
+        .filter(|out| out.status.success())?;
+    Some(last_key_in(&String::from_utf8_lossy(&out.stdout), start, from))
 }
 
 /// The last key picture up to `from` in what ffprobe says of a file's packets (a line each: when it is
@@ -6659,6 +6727,50 @@ pub(crate) mod tests {
                 assert!(numbers.len().abs_diff(200 - asked) <= 2, "{name} from {from} s: {} pictures", numbers.len());
             }
         }
+    }
+
+    /// A file that says no lengths is read for them: pictures under a longer song go round under it, and
+    /// pictures and sound of one length go round together, in one run. (Made by us: 2 s of pictures.)
+    #[test]
+    fn a_film_whose_file_says_no_lengths_goes_round_as_any_other() {
+        if tool("ffprobe").is_none() {
+            crate::skipped("FFmpeg isn't on this computer: films whose files say no lengths weren't checked");
+            return;
+        }
+        for (name, sound) in
+            [("short-under-a-song.flv", 7.0), ("short-under-a-song.mkv", 7.0), ("says-no-lengths.mkv", 2.0)]
+        {
+            let info = probe(&Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata").join(name)).unwrap();
+            let near = |length: Option<f64>, wanted: f64| length.is_some_and(|length| (length - wanted).abs() < 0.06);
+            assert!(near(info.pictures, 2.0) && near(info.sound_length, sound), "{name}: {info:?}");
+            assert!(info.duration.is_some_and(|length| (length - sound).abs() < 0.1), "{name}: {info:?}");
+            assert!(info.loops_itself_from(0.0), "{name}: {info:?}");
+            assert_eq!(info.sound_goes_round_with_pictures(), sound < 4.0, "{name}: {info:?}");
+        }
+    }
+
+    #[test]
+    fn a_streams_length_is_read_from_the_times_of_all_it_holds() {
+        let said = "0,0.067,0.040\n1,0.044,0.023\n0,0.147,0.040\n0,0.107,0.040\n1,0.900,N/A\n1,N/A,N/A\n\n";
+        let length = |stream| length_in(said, stream).map(|length| (length * 1000.0).round());
+        assert_eq!((length(0), length(1), length(2)), (Some(120.0), Some(856.0), None));
+    }
+
+    /// A recording with no key picture but its first is looked through once, not at every start and jump.
+    /// (Made by us: 46 s, two pictures a second.)
+    #[test]
+    fn a_recording_without_key_pictures_is_looked_through_once() {
+        if tool("ffprobe").is_none() {
+            crate::skipped("FFmpeg isn't on this computer: a recording without key pictures wasn't checked");
+            return;
+        }
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata").join("one-key.ts");
+        let (info, stamp) = (probe(&path).unwrap(), Stamp::of(&path).unwrap());
+        assert_eq!(read_from(&path, &info, 30.0), 0.0, "its first picture is near enough");
+        assert!(KEYLESS.lock().get(&path, stamp).is_none());
+        assert_eq!(read_from(&path, &info, 44.0), 44.0);
+        assert!(KEYLESS.lock().get(&path, stamp).is_some());
+        assert_eq!(read_from(&path, &info, 45.0), 45.0);
     }
 
     #[test]
