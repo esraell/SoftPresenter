@@ -16,7 +16,8 @@
 //! - a scripted app is given a copy of the file under a name no other document has ([`Ours`]),
 //!   and only a document with that name is ever exported, changed or closed;
 //! - an app that wasn't running is quit afterwards only when it says nothing is open in it any
-//!   more. When it can't say, it is left running.
+//!   more. When it can't say, it is left running. The next file waits until it is gone: found
+//!   while it still closes, it would be taken for one the person has open, and stay.
 //!
 //! The exporting app exists twice: an older one and a newer one, which a Mac can have side by
 //! side, and both answer to one name. So neither is found or asked by name, only by the bundle id
@@ -152,23 +153,25 @@ impl Program {
 
     /// After an attempt: closes the document named `ours` if the app still has it (its script was
     /// stopped, or failed part way), and with `quit` quits the app, if nothing else is open in it.
-    /// An app that can't be asked is left as it is.
-    fn tidy(self, ours: &str, quit: bool) {
+    /// An app that can't be asked is left as it is. Returns whether it was told to quit.
+    fn tidy(self, ours: &str, quit: bool) -> bool {
         // The headless app quits by itself.
         #[cfg(target_os = "macos")]
         if let Some(script) = tidying_script(self) {
             let then = if quit { "quit" } else { "stay" };
-            let _ = run_for(osascript(&script, &[Path::new(ours), Path::new(then)]), Duration::from_secs(15));
+            let left = run_for(osascript(&script, &[Path::new(ours), Path::new(then)]), Duration::from_secs(15));
+            return quit && left.is_ok();
         }
         #[cfg(windows)]
         if self == Program::ScriptSaves
             && let Ok(mut command) = sp_video::powershell(TIDYING_ON_WINDOWS)
         {
             command.env("SP_PPT_OURS", ours).env("SP_PPT_THEN", if quit { "quit" } else { "stay" });
-            let _ = run_for(command, Duration::from_secs(30));
+            return run_for(command, Duration::from_secs(30)).is_ok() && quit;
         }
         #[cfg(not(any(target_os = "macos", windows)))]
         let _ = (ours, quit);
+        false
     }
 
     /// Installed, on a system whose PDFs SoftPresenter can draw (not Linux yet).
@@ -188,7 +191,7 @@ trait Draws: Copy {
     /// Makes a PDF of `file`, in `folder` where it can.
     fn draw(self, file: &Path, folder: &Path) -> Result<PathBuf, String>;
     /// See [`Program::tidy`].
-    fn leave(self, ours: &str, quit: bool);
+    fn leave(self, ours: &str, quit: bool) -> bool;
 }
 
 impl Draws for Program {
@@ -213,8 +216,8 @@ impl Draws for Program {
         }
     }
 
-    fn leave(self, ours: &str, quit: bool) {
-        self.tidy(ours, quit);
+    fn leave(self, ours: &str, quit: bool) -> bool {
+        self.tidy(ours, quit)
     }
 }
 
@@ -288,6 +291,18 @@ fn path_from_reg(printed: &str) -> Option<PathBuf> {
 /// half a slide on an ordinary office PC (20 slides: 45 seconds, starting it included), so a long
 /// deck gets longer there.
 const TIME_ALLOWED: Duration = Duration::from_secs(if cfg!(windows) { 300 } else { 120 });
+
+/// How long an app that was told to quit gets to be gone.
+const TIME_TO_GO: Duration = Duration::from_secs(10);
+
+/// Waits until an app that was told to quit runs no more, for at most `allowed`. One still there then,
+/// or opened again by the person meanwhile, counts as theirs.
+fn wait_until_gone(running: impl Fn() -> bool, allowed: Duration) {
+    let told = Instant::now();
+    while running() && told.elapsed() < allowed {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
 
 /// The programs that can open a presentation file, best first.
 pub fn programs_for(path: &Path) -> &'static [Program] {
@@ -576,8 +591,8 @@ fn to_pdf_by<D: Draws>(programs: &[D], path: &Path, folder: &Path) -> Result<(Pa
         let was_running = program.is_running();
         let made = program.draw(&given, folder);
         // An app this started doesn't stay open, unless the person has begun to use it.
-        if made.is_err() || !was_running {
-            program.leave(&ours.0, !was_running);
+        if (made.is_err() || !was_running) && program.leave(&ours.0, !was_running) {
+            wait_until_gone(|| program.is_running(), TIME_TO_GO);
         }
         match made {
             Ok(pdf) if pdf.is_file() => return Ok((pdf, program)),
@@ -640,7 +655,8 @@ end run"#;
 }
 
 /// The script that leaves a scripted app as it was: our document closed if it is still open, and
-/// the app quit if that is asked for and nothing is open in it. `None` for the headless one.
+/// the app quit if that is asked for and nothing is open in it. With something open it ends in an error,
+/// which says that the app stays. `None` for the headless one.
 #[cfg(any(target_os = "macos", test))]
 fn tidying_script(program: Program) -> Option<String> {
     // Which document is ours is noted by its id, or by its name where it has none, and closed by
@@ -658,6 +674,7 @@ fn tidying_script(program: Program) -> Option<String> {
             end try
             if theName starts with ourName then close document id docId saving no
         end repeat
+        if (count of documents) is not 0 then error "something is open in it"
         if (item 2 of argv) is "quit" and (count of documents) is 0 then quit
     end tell
 end run"#;
@@ -675,6 +692,7 @@ end run"#;
         repeat with place from 1 to count of ourNames
             close presentation (item place of ourNames) saving no
         end repeat
+        if (count of presentations) is not 0 then error "something is open in it"
         if (item 2 of argv) is "quit" and (count of presentations) is 0 then quit
     end tell
 end run"#;
@@ -753,6 +771,7 @@ for ($at = $app.Presentations.Count; $at -ge 1; $at--) {
   if ($presentation.Name.StartsWith($env:SP_PPT_OURS)) { $presentation.Close() }
 }
 $open = $app.Presentations.Count + $app.ProtectedViewWindows.Count
+if ($open -ne 0) { throw 'something is open in it' }
 if ($env:SP_PPT_THEN -eq 'quit' -and $open -eq 0) { $app.Quit() }
 "#;
 
@@ -1014,9 +1033,80 @@ mod tests {
             std::fs::copy(file, &pdf).unwrap();
             if self.works { Ok(pdf) } else { Err("no".to_owned()) }
         }
-        fn leave(self, ours: &str, quit: bool) {
+        fn leave(self, ours: &str, quit: bool) -> bool {
             self.left.lock().unwrap().push((ours.to_owned(), quit));
+            quit
         }
+    }
+
+    /// An app that takes a while to go once it is told to quit, as the real ones do.
+    #[derive(Clone, Copy)]
+    struct SlowToGo<'a> {
+        /// Until when it runs, once it was started.
+        until: &'a Mutex<Option<Instant>>,
+        /// Whether the person opened something in it while it drew.
+        used: bool,
+        /// Whether it was to quit, for each file.
+        left: &'a Mutex<Vec<bool>>,
+    }
+
+    impl Draws for SlowToGo<'_> {
+        fn is_installed(self) -> bool {
+            true
+        }
+        fn is_running(self) -> bool {
+            self.until.lock().unwrap().is_some_and(|until| Instant::now() < until)
+        }
+        fn takes_a_copy(self) -> bool {
+            true
+        }
+        fn draw(self, file: &Path, folder: &Path) -> Result<PathBuf, String> {
+            *self.until.lock().unwrap() = Some(Instant::now() + Duration::from_secs(3600));
+            let pdf = folder.join("slides.pdf");
+            std::fs::copy(file, &pdf).unwrap();
+            Ok(pdf)
+        }
+        fn leave(self, _ours: &str, quit: bool) -> bool {
+            self.left.lock().unwrap().push(quit);
+            let goes = quit && !self.used;
+            if goes {
+                *self.until.lock().unwrap() = Some(Instant::now() + Duration::from_millis(400));
+            }
+            goes
+        }
+    }
+
+    /// The app was still closing after one file when the next asked whether it ran: it was taken for one
+    /// the person had open, and stayed open after the last.
+    #[test]
+    fn an_app_started_for_several_files_is_gone_after_the_last() {
+        let folder = crate::test_folder::folder();
+        let file = folder.join("Talk.key");
+        std::fs::write(&file, "a").unwrap();
+        let (until, left) = (Mutex::new(None), Mutex::new(Vec::new()));
+        let app = SlowToGo { until: &until, used: false, left: &left };
+        for _ in 0..3 {
+            to_pdf_by(&[app], &file, &folder.join("work")).unwrap();
+        }
+        assert_eq!(*left.lock().unwrap(), [true; 3], "told to quit after each");
+        assert!(!app.is_running());
+
+        // The person opens something in it while it draws: it stays, nobody waits for it to go, and with
+        // the next file it is one that was open.
+        left.lock().unwrap().clear();
+        let began = Instant::now();
+        for _ in 0..2 {
+            to_pdf_by(&[SlowToGo { used: true, ..app }], &file, &folder.join("work")).unwrap();
+        }
+        assert!(app.is_running() && began.elapsed() < TIME_TO_GO / 2);
+        assert_eq!(*left.lock().unwrap(), [true], "asked once, while it was ours");
+    }
+
+    #[test]
+    fn an_app_that_never_goes_is_not_waited_for_long() {
+        let began = Instant::now();
+        wait_until_gone(|| true, Duration::from_millis(250));
+        assert!((250..5000).contains(&began.elapsed().as_millis()), "{:?}", began.elapsed());
     }
 
     /// Files brought in together are drawn one after another, each from a copy with a name of its
@@ -1182,6 +1272,8 @@ mod tests {
             let script = tidying_script(program).unwrap();
             let quits: Vec<_> = script.lines().filter(|line| line.contains("then quit")).collect();
             assert!(matches!(quits[..], [line] if line.contains("s) is 0 then quit")), "{script}");
+            // One that stays says so, or it would be waited for.
+            assert!(script.contains("s) is not 0 then error"), "{script}");
             // By what stays the document's own, never by its place, which changes at any moment.
             let by = if program == Program::ScriptSaves {
                 "close presentation (item place of ourNames) saving no"
@@ -1194,6 +1286,7 @@ mod tests {
         }
         assert_eq!(tidying_script(Program::Headless), None);
         assert_eq!(TIDYING_ON_WINDOWS.matches("Quit()").count(), 1);
+        assert!(TIDYING_ON_WINDOWS.contains("if ($open -ne 0) { throw "));
         assert!(TIDYING_ON_WINDOWS.contains("-and $open -eq 0) { $app.Quit() }"));
         assert!(TIDYING_ON_WINDOWS.contains("StartsWith($env:SP_PPT_OURS)) { $presentation.Close() }"));
     }
