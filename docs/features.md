@@ -634,11 +634,12 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     line, error bars, high-low, drop or series lines, up and down bars or a data table, and one of
     whose numbers or names something is missing or can't be read, comes in as the picture the file
     keeps for it if it keeps one (often beside the object), otherwise it is left out, and so is an
-    embedded object. The numbers at bars and points are made smaller where they would run into each
-    other; if they still do, the picture is taken, or the slide is named; embedded sound
-    and video aren't brought in (a video's poster picture is). A box that mixes looks takes
-    the look most of its letters have, and the words whose run differs (bold, italic,
-    underline, strike-through, size, colour or typeface) keep their own as styled words. Every
+    embedded object. Only a shape drawn on top of a chart that the import doesn't know is missing
+    from one that is drawn, and the slide is named for it. The numbers at bars and points are made
+    smaller where they would run into each other; if they still do, the picture is taken, or the
+    slide is named; embedded sound and video aren't brought in (a video's poster picture is). A box
+    that mixes looks takes the look most of its letters have, and the words whose run differs (bold,
+    italic, underline, strike-through, size, colour or typeface) keep their own as styled words. Every
     slide that has a chart or other thing that can't be drawn is named when the import is
     done, and so is one some of whose words are seen to be missing, one with an equation (it comes in as
     its picture, or as plain letters in a row), and one where things are found to take each
