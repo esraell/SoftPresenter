@@ -7,7 +7,7 @@ use super::bitmap::Bitmap;
 use super::{Across, COPY, Down, Fill, Go, High, Line, MOST_DOTS, MOST_SAVED, Step, Why, Words};
 
 const MOST_TOOLS: usize = 4096;
-const MOST_POINTS: usize = 1_000_000;
+pub(super) const MOST_POINTS: usize = 1_000_000;
 const MOST_LETTERS: usize = 20_000;
 /// The boxes a cut may be made of.
 const MOST_BOXES: usize = 4096;
@@ -248,6 +248,11 @@ impl<P: Clone> Canvas<P> {
             return Err(Why::Mixing(AND));
         }
         Ok(self.set.cut.as_ref().is_none_or(|boxes| !boxes.is_empty()))
+    }
+
+    /// Whether so many places more are still to be had: asked before they are read.
+    pub fn room_for(&self, points: usize) -> Result<(), Why> {
+        if self.points.saturating_add(points) > MOST_POINTS { Err(Why::TooMuch) } else { Ok(()) }
     }
 
     fn count(&mut self, points: usize) -> Result<(), Why> {

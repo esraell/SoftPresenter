@@ -1,5 +1,6 @@
 //! Files made up here, record by record; none is anybody's.
 
+use super::canvas::MOST_POINTS;
 use super::*;
 
 fn go() -> bool {
@@ -267,6 +268,18 @@ fn a_file_that_asks_for_too_much_is_refused_before_it_gets_it() {
     assert!(read_all(&placed(&[vec![small.clone(); 1_100], vec![END]].concat())).is_ok());
     let each = vec![vec![(0x001E, vec![]), cut, small, (0x0127, words(&[-1]))]; 1_100].concat();
     assert_eq!(read_all(&placed(&[each, vec![END]].concat())).unwrap_err().why, Why::TooMuch);
+    // A line far out of the frame: whole it is nothing, but dashes are made all along it.
+    let far = |style: i16| {
+        let line = [(0x0214, words(&[0, i16::MIN])), (0x0213, words(&[0, i16::MAX])), END];
+        read_all(&wmf(&[window(1, 1), vec![pen(style, 0, 0), chosen(0)], line.to_vec()].concat()))
+    };
+    assert!(far(0).is_ok());
+    assert_eq!(far(2).unwrap_err().why, Why::TooMuch);
+    // Many polygons in one record, with more places together than any picture has.
+    let each = 30_000_i16;
+    let many = MOST_POINTS / each as usize + 1;
+    let counts = [vec![many as i16], vec![each; many], vec![0; many * each as usize * 2]].concat();
+    assert_eq!(read_all(&placed(&[(0x0538, words(&counts)), END])).unwrap_err().why, Why::TooMuch);
     let saved = vec![(0x001E, vec![]); MOST_SAVED + 1];
     assert_eq!(read_all(&placed(&saved)).unwrap_err().why, Why::TooMuch);
     let good = placed(&[stretch(COPY, [0, 0, 100, 50], &four_dots(2)), END]);
@@ -374,6 +387,12 @@ fn words_have_their_letters_place_and_look() {
     for charset in [2, 1] {
         assert_eq!(one(vec![font(10, 0, charset, "Symbol"), chosen(0), said(b"DW\xb3")]).words, "ΔΩ≥");
     }
+    // A typeface of pictures or signs, whatever it says of its letters; one with a like name has letters.
+    for (charset, face) in [(0, "Wingdings"), (1, "Wingdings 2"), (1, "Webdings"), (0, "ITC Zapf Dingbats"), (0, "Symbol")] {
+        let why = refused(vec![font(10, 0, charset, face), chosen(0), said(b"JK")]);
+        assert_eq!(why, Why::Letters, "{face}, {charset}");
+    }
+    assert_eq!(one(vec![font(10, 0, 0, "Zapf Chancery"), chosen(0), said(b"JK")]).words, "JK");
     // Pictures for letters, letters of another script, letters from the right, more room between them.
     assert_eq!(refused(vec![font(10, 0, 2, "Wingdings"), chosen(0), said(b"a")]), Why::Letters);
     assert_eq!(refused(vec![font(10, 0, 128, "Arial"), chosen(0), said(b"\x82\xa0")]), Why::Letters);
