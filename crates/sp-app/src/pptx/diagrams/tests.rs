@@ -602,6 +602,45 @@ fn a_pyramid_has_its_layers_over_each_other() {
     assert_eq!(boxes_of(&with_layout(data(), &layout("fromB", "words"))).1, [IN_BOXES]);
 }
 
+/// A ring whose shapes are turned to its middle: each stands turned at its place, and its words lean as
+/// little as quarter turns let them, or as the layout says.
+#[test]
+fn a_ring_turns_its_shapes_and_keeps_their_words_as_upright_as_may_be() {
+    let turns = |count: usize, words_turn: &str| {
+        let words: Vec<String> = (0..count).map(|nth| format!("W{nth}")).collect();
+        let layout = format!(
+            "<dgm:layoutNode name=\"all\"><dgm:alg type=\"cycle\"><dgm:param type=\"rotPath\" val=\"alongPath\"/></dgm:alg>\
+             <dgm:constrLst><dgm:constr type=\"w\" for=\"ch\" forName=\"box\" refType=\"w\"/>\
+             <dgm:constr type=\"h\" for=\"ch\" forName=\"box\" refType=\"w\" refFor=\"ch\" refForName=\"box\"/></dgm:constrLst>\
+             <dgm:forEach axis=\"ch\" ptType=\"node\"><dgm:layoutNode name=\"box\"><dgm:alg type=\"tx\">{words_turn}</dgm:alg>\
+             <dgm:shape type=\"rect\"/><dgm:presOf axis=\"self\"/></dgm:layoutNode><dgm:layoutNode name=\"gap\"><dgm:alg type=\"sp\"/></dgm:layoutNode></dgm:forEach></dgm:layoutNode>"
+        );
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        let deck = laid_out(&words, &layout);
+        let read = read(&deck, "Plan.pptx", 300, &mut numbered_saver(), &on).unwrap();
+        assert_eq!(read.check[0].1, ["a diagram may look a little different"]);
+        let texts = read.slides[0].objects.iter().filter(|o| matches!(o.kind, ObjectKind::Text { .. }));
+        texts.map(|o| (o.frame.unwrap(), o.rotation.rem_euclid(360.0).round())).collect::<Vec<_>>()
+    };
+    let turned = |all: &[(SlideRect, f32)]| all.iter().map(|(_, turn)| *turn).collect::<Vec<_>>();
+    let four = turns(4, "");
+    assert_eq!(turned(&four), [0.0; 4]);
+    // At the top, the right, the foot and the left of the frame, which is 4 by 2 millions.
+    let unit = 1920.0 / 9_144_000.0;
+    let (x, y, high) = (3e6 * unit, 1.5e6 * unit, 2e6 * unit);
+    let middle = |f: SlideRect| (f.x + f.w / 2.0 - x, f.y + f.h / 2.0 - y);
+    let side = four[0].0.w;
+    let far = (high - side) / 2.0;
+    for ((at, _), (dx, dy)) in four.iter().zip([(0.0, -far), (far, 0.0), (0.0, far), (-far, 0.0)]) {
+        let (to_x, to_y) = middle(*at);
+        assert!((to_x - dx).abs() < 0.5 && (to_y - dy).abs() < 0.5, "{four:?}");
+    }
+    assert_eq!(turned(&turns(3, "")), [0.0, 30.0, 330.0]);
+    let with = |how: &str| format!("<dgm:param type=\"autoTxRot\" val=\"{how}\"/>");
+    assert_eq!(turned(&turns(3, &with("none"))), [0.0, 120.0, 240.0]);
+    assert_eq!(turned(&turns(3, &with("grav"))), [0.0, 300.0, 60.0]);
+}
+
 /// Rows in rows, as deep as a layout may go and each too long for the one around it, are laid out again
 /// at each depth. All that work is counted, for the diagram and for the whole file.
 #[test]

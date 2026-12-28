@@ -336,6 +336,27 @@ impl Shape<'_> {
         (of("w"), of("h"))
     }
 
+    /// Where its words stand when this room for them is turned with it on a ring, and how far they are
+    /// turned in it: by quarters, so that they lean as little as may be, or as the layout says.
+    fn words_stand(&self, room: [f64; 4]) -> ([f64; 4], f64) {
+        if self.turn == 0.0 {
+            return (room, 0.0);
+        }
+        let quarters = match self.params.get("autoTxRot") {
+            Some(&"none") => 0.0,
+            Some(&"grav") if self.turn > 90.0 && self.turn < 270.0 => 2.0,
+            Some(&"grav") => 0.0,
+            _ => (self.turn / 90.0).round(),
+        };
+        let [x, y, w, h] = room;
+        let (middle_x, middle_y) = (self.x + self.size().0 / 2.0, self.y + self.size().1 / 2.0);
+        let (dx, dy) = (x + w / 2.0 - middle_x, y + h / 2.0 - middle_y);
+        let (sin, cos) = self.turn.to_radians().sin_cos();
+        let (to_x, to_y) = (middle_x + dx * cos - dy * sin, middle_y + dx * sin + dy * cos);
+        let (w, h) = if quarters % 2.0 == 0.0 { (w, h) } else { (h, w) };
+        ([to_x - w / 2.0, to_y - h / 2.0, w, h], -90.0 * quarters)
+    }
+
     /// Whether it is as high as its words are.
     fn grows(&self) -> bool {
         self.may.iter().any(|(what, whose, _, endless)| *what == "h" && *whose == "self" && *endless)
@@ -1152,10 +1173,8 @@ impl<'a> Layout<'a> {
             kids.iter().partition(|kid| self.shapes[**kid].way == Way::Joint);
         let param = |name: &str| self.shapes[shape].params.get(name).copied().unwrap_or("");
         let number = |name: &str, usual: f64| param(name).parse::<f64>().unwrap_or(usual);
-        // (What stands turned on the ring is left to the boxes.)
-        if param("rotPath") == "alongPath" {
-            return false;
-        }
+        // Whether each is turned as far as its place is round the ring.
+        let turned = param("rotPath") == "alongPath";
         let (start, span) = (number("stAng", 0.0), number("spanAng", 360.0).clamp(-360.0, 360.0));
         let centre = (param("ctrShpMap") == "fNode" && !items.is_empty()).then(|| items.remove(0));
         items.retain(|item| self.shapes[*item].way != Way::Nothing);
@@ -1169,11 +1188,16 @@ impl<'a> Layout<'a> {
         }
         let step = if span.abs() >= 360.0 { span / count as f64 } else { span / (count.max(2) - 1) as f64 };
         let sizes: Vec<(f64, f64)> = items.iter().map(|item| self.shapes[*item].size()).collect();
-        let large = sizes.iter().map(|(w, h)| w.max(*h)).fold(0.0, f64::max);
+        // (What is turned has the room of the circle around it: so the pictures in the files show it.)
+        let long = |(w, h): &(f64, f64)| if turned { w.hypot(*h) } else { w.max(*h) };
+        let large = sizes.iter().map(long).fold(0.0, f64::max);
         let known = |what: &str| self.shapes[shape].known.get(what).copied();
         let gap = known("sibSp").or(known("sp")).unwrap_or(0.0);
         let chord = 2.0 * (step.to_radians() / 2.0).sin().abs();
         let mut radius = if count > 1 && chord > 0.001 { (large + gap) / chord } else { 0.0 };
+        if let Some(across) = known("diam").filter(|across| turned && count == 2 && *across > 0.0) {
+            radius = across / 2.0;
+        }
         if let Some(centre) = centre {
             let (w, h) = self.shapes[centre].size();
             radius = radius.max((w.max(h) + large) / 2.0 + known("sp").unwrap_or(0.0));
@@ -1202,6 +1226,11 @@ impl<'a> Layout<'a> {
             let its = &mut self.shapes[item];
             its.x = from_x + (at.0 - w / 2.0 - left) * part;
             its.y = from_y + (at.1 - h / 2.0 - top) * part;
+        }
+        if turned {
+            for (nth, item) in items.iter().enumerate() {
+                self.shapes[*item].turn = (start + step * nth as f64).rem_euclid(360.0);
+            }
         }
         let mut ends = Vec::new();
         for (nth, joint) in joints.iter().enumerate() {
@@ -1336,6 +1365,9 @@ fn room_in(form: &str, tilt: f64, [x, y, w, h]: [f64; 4]) -> [f64; 4] {
             let top = if (135.0..315.0).contains(&tilt) { y } else { y + more_y };
             return [left, top, w - more_x, h - more_y];
         }
+        // (Its shaft, and as far into its point.)
+        "downArrow" => return [x + w / 4.0, y, w / 2.0, (h - short / 4.0).max(0.0)],
+        "pentagon" => return [x + w * 0.19, y + h * 0.24, w * 0.62, h * 0.76],
         "chevron" => ((h / 2.0).min(w * 0.4), 0.0),
         "roundRect" => (short * 0.0488, short * 0.0488),
         _ => (0.0, 0.0),
@@ -1503,6 +1535,9 @@ impl SlideCx<'_, '_> {
         // Words that turn with their form are left to the boxes.
         let turned = |shape: &Shape| {
             let turned = tilt_of(shape.form) != 0.0;
+            if turned && shape.turn != 0.0 {
+                return true;
+            }
             shape.words.is_some() && turned && matches!(shape.params.get("autoTxRot"), Some(&"none" | &"grav"))
         };
         if layout.shapes.iter().any(turned) {
@@ -1516,7 +1551,13 @@ impl SlideCx<'_, '_> {
             .map(|(_, shape)| {
                 let (w, h) = shape.size();
                 let form = shape.form.and_then(|form| form.attribute("type")).unwrap_or("");
-                room_in(form, tilt_of(shape.form), [shape.x, shape.y, if shape.turn == 0.0 { w } else { 0.0 }, h])
+                let room = room_in(form, tilt_of(shape.form), [shape.x, shape.y, w, h]);
+                let (room, turn) = shape.words_stand(room);
+                // (What leans has at least the largest square there is in it, whichever way it leans.)
+                let [x, y, wide, high] = room;
+                let short = wide.min(high) / 2f64.sqrt();
+                let leans = (shape.turn + turn) % 90.0 != 0.0;
+                if leans { [x + (wide - short) / 2.0, y + (high - short) / 2.0, short, short] } else { room }
             })
             .collect();
         let inside = |[x, y, w, h]: &[f64; 4]| {
@@ -1553,7 +1594,7 @@ impl SlideCx<'_, '_> {
             let (size, _) = layout.letters(at);
             let (w, h) = layout.shapes[at].size();
             let form = layout.shapes[at].form.and_then(|form| form.attribute("type")).unwrap_or("");
-            let [.., w_in, h_in] = room_in(form, 0.0, [0.0, 0.0, w, h]);
+            let ([.., w_in, h_in], _) = layout.shapes[at].words_stand(room_in(form, 0.0, [0.0, 0.0, w, h]));
             // (Letters somebody gave a size keep it, and only make their shape higher.)
             let given = layout.given(at);
             if !given {
@@ -1744,7 +1785,8 @@ impl SlideCx<'_, '_> {
             out += &format!("<fontRef idx=\"{}\">{}</fontRef></style>", idx("fontRef", "minor"), colour(its_words));
             if let Some(body) = body {
                 out += &body;
-                out += &format!("<txXfrm{}</txXfrm>", xfrm(room_in(form, tilt, place), -tilt));
+                let (stand, turn) = shape.words_stand(room_in(form, tilt, place));
+                out += &format!("<txXfrm{}</txXfrm>", xfrm(stand, turn - tilt));
             }
             out += "</sp>";
         }
