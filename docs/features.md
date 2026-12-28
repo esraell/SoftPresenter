@@ -641,7 +641,11 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     lies on the plot of a chart whose file leaves the plot's place to the program: what it points at
     may be a little beside it here. The numbers at bars and points
     are made smaller where they would run into each other; if they still do, the picture is taken,
-    or the slide is named; embedded sound and video aren't brought in (a video's poster picture is). A box
+    or the slide is named; a video inside the file comes in as a video in a box, which
+    starts with its slide, repeats and plays whole at the usual volume (the slide is named where the
+    file has it otherwise), and one this computer can't play, one cropped or one over 1 GB comes in as its
+    still picture, with the slide named; sound by itself, and a video the file only links to, aren't
+    brought in. A box
     that mixes looks takes the look most of its letters have, and the words whose run differs (bold,
     italic, underline, strike-through, size, colour or typeface) keep their own as styled words. Every
     slide that has a chart or other thing that can't be drawn is named when the import is

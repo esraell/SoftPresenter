@@ -265,6 +265,8 @@
   "notices.pptx.three_d_flat": "una forma en 3D entró plana",
   "notices.pptx.too_deep": "se dejaron fuera formas metidas en demasiados grupos",
   "notices.pptx.media_left_out": "no entró el sonido o vídeo incrustado",
+  "notices.pptx.video_goes_round": "un vídeo empieza solo y se repite",
+  "notices.pptx.video_whole": "un vídeo se reproduce entero, en su cuadro y con el volumen habitual",
   "notices.pptx.password": "{name} tiene una contraseña. Guarda una copia sin ella e importa esa copia.",
   "notices.pptx.picture_colours": "los colores sobre una imagen no entraron",
   "notices.pptx.picture_no_place": "una imagen no tiene lugar en su diapositiva",

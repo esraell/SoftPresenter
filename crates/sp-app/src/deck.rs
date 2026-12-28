@@ -609,8 +609,16 @@ fn lay_out_pptx(path: &Path, stop: &AtomicBool) -> Result<Laid, String> {
     })?;
     let read = read_pptx(&bytes, &name, &folder, &|| stop.load(Relaxed))?;
     let laid = laid_as_slides(path, title, read, crate::convert::draws);
-    // (The pictures written for it go with the library's tidy, as nothing shows them.)
+    // (The pictures written for it go with the library's tidy, as nothing shows them. Videos are too large
+    // to lie about so long.)
     if !crate::whole_file::may_come_in(&laid.presentation, false) {
+        for object in laid.presentation.groups.iter().flat_map(|group| &group.slides).flat_map(|slide| &slide.objects) {
+            if let sp_model::ObjectKind::Image { file, .. } = &object.kind
+                && crate::media::is_video(Path::new(file))
+            {
+                let _ = std::fs::remove_file(folder.join(file));
+            }
+        }
         return Err(crate::whole_file::too_large_to_come_in(&name));
     }
     Ok(laid)
@@ -631,8 +639,8 @@ fn laid_as_slides(path: &Path, title: String, read: crate::pptx::Read, draws: fn
     Laid { presentation: presentation(title, slides), said: Some(said), to_check, pending: Pending::Nothing }
 }
 
-/// Reads a `.pptx` into slides, its pictures kept in `folder`: all of them, or none when it
-/// doesn't come in.
+/// Reads a `.pptx` into slides, its pictures, and the videos this computer plays, kept in `folder`:
+/// all of them, or none when it doesn't come in.
 pub(crate) fn read_pptx(
     bytes: &[u8],
     name: &str,
@@ -647,7 +655,13 @@ pub(crate) fn read_pptx(
         kept.push(path);
         Ok((file, size))
     };
-    crate::pptx::read(bytes, name, MOST_SLIDES, &mut save, stop).inspect_err(|_| {
+    let plays = |path: &Path| {
+        let found = sp_video::check::check(path, &AtomicBool::new(stop()));
+        found.picture.is_ok() && found.sound != sp_video::check::Sound::CantDecode
+    };
+    let videos = crate::pptx::Videos::new(bytes, folder, &plays, stop);
+    crate::pptx::read_with_videos(bytes, name, MOST_SLIDES, &mut save, &videos, stop).inspect_err(|_| {
+        videos.delete();
         for picture in &kept {
             let _ = std::fs::remove_file(picture);
         }

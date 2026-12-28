@@ -17,9 +17,10 @@
 //! shapes it was last drawn as: those come in like the slide's own, or, without them, its main
 //! points each in a box. A table comes in as a box for each of its cells and its borders as lines
 //! ([`tables`]), and a chart is drawn from the numbers its own part keeps ([`charts`]). What can't
-//! be mapped (the rarer charts, 3D, embedded video and OLE objects) is
+//! be mapped (the rarer charts, 3D, sound and OLE objects) is
 //! drawn from the picture the file carries for it, when it carries one (as a fallback beside the
-//! object, or a video's poster), and otherwise left out; either way the slide is marked to check.
+//! object), and otherwise left out; either way the slide is marked to check. A video inside the file
+//! plays in a box of its own ([`videos`]).
 //! So that nothing is lost unsaid, whatever its kind, the letters each slide holds are counted
 //! apart from the reading of its shapes ([`count_words`]), and a slide some of whose letters
 //! didn't come in is marked too.
@@ -47,7 +48,10 @@ mod lines;
 mod picture_colours;
 mod table_styles;
 mod tables;
+mod videos;
 mod word_looks;
+
+pub(crate) use videos::Videos;
 
 use diagrams::diagram_words;
 use lines::*;
@@ -1138,6 +1142,8 @@ struct Reader<'p> {
     /// Those repeated over a box, each kept as one picture.
     repeated: RefCell<HashMap<RepeatedKey, Option<Kept>>>,
     tables: tables::Kept<'p>,
+    /// The videos in the file, where they are to come in.
+    videos: Option<&'p Videos<'p>>,
 }
 
 impl<'p> Reader<'p> {
@@ -1151,6 +1157,7 @@ impl<'p> Reader<'p> {
             pictures: RefCell::default(),
             repeated: RefCell::default(),
             tables: tables::Kept::default(),
+            videos: None,
         }
     }
 
@@ -2591,19 +2598,22 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             .and_then(|id| parts.rels.get(id))
             .map(|(_, p)| p.clone());
         let how = fill.map_or(WHOLE, |fill| shown(fill, &self.colours()));
-        if shape.descendants().any(|n| matches!(n.tag_name().name(), "videoFile" | "audioFile" | "wavAudioFile")) {
+        let name = name_of(shape);
+        let video = self.video_object(shape, parts, &name, rect, how);
+        if video.is_none() && videos::media_of(shape).is_some() {
             self.flag(t("notices.pptx.media_left_out", "embedded sound or video didn't come in"));
         }
         // A picture's box with nothing in it, which shows nothing.
         if let Some(blip) = fill.and_then(|f| child(f, "blip"))
+            && video.is_none()
             && !blip.descendants().any(|n| r_attr(n, "embed").or_else(|| r_attr(n, "link")).is_some())
         {
             return;
         }
-        let name = name_of(shape);
-        let solid = path.as_ref().and_then(|p| self.reader.package.media.get(p)).is_some_and(|b| has_no_clear_dots(b))
-            && !picture_colours::clears(&how.colours);
-        let Some(mut object) = path.and_then(|p| self.picture_object(&name, rect, &p, how)) else {
+        let picture = path.as_ref().and_then(|p| self.reader.package.media.get(p));
+        let solid = video.is_some()
+            || picture.is_some_and(|b| has_no_clear_dots(b)) && !picture_colours::clears(&how.colours);
+        let Some(mut object) = video.or_else(|| self.picture_object(&name, rect, &path?, how)) else {
             self.flag(t("notices.pptx.picture_unread", "a picture couldn't be read"));
             return;
         };
@@ -3397,19 +3407,42 @@ fn colour_map(document: &Document, over: bool) -> Option<HashMap<String, String>
 /// Reads a `.pptx` into slides. `save` keeps a picture and says the name it was kept under
 /// and the bytes of its file; `most` is the most slides read. Once `stop` is true the reading ends, between
 /// slides or within one, and nothing comes in; so does that of a deck with more in it than any.
-pub fn read(
+/// `videos` keeps those in the file.
+pub fn read_with_videos(
+    bytes: &[u8],
+    name: &str,
+    most: usize,
+    save: &mut Save<'_>,
+    videos: &Videos,
+    stop: &dyn Fn() -> bool,
+) -> Result<Read, String> {
+    read_within(bytes, name, most, save, Some(videos), &Counts::new(MOST, stop))
+}
+
+/// [`read_with_videos`] without the videos.
+#[cfg(test)]
+pub(crate) fn read(
     bytes: &[u8],
     name: &str,
     most: usize,
     save: &mut Save<'_>,
     stop: &dyn Fn() -> bool,
 ) -> Result<Read, String> {
-    read_within(bytes, name, most, save, &Counts::new(MOST, stop))
+    read_within(bytes, name, most, save, None, &Counts::new(MOST, stop))
 }
 
-fn read_within(bytes: &[u8], name: &str, most: usize, save: &mut Save<'_>, counts: &Counts) -> Result<Read, String> {
+fn read_within(
+    bytes: &[u8],
+    name: &str,
+    most: usize,
+    save: &mut Save<'_>,
+    videos: Option<&Videos>,
+    counts: &Counts,
+) -> Result<Read, String> {
     let package = open_package(bytes, name, counts.stop)?;
-    let read = read_slides(&Reader::new(&package, counts), most, save);
+    let mut reader = Reader::new(&package, counts);
+    reader.videos = videos;
+    let read = read_slides(&reader, most, save);
     match counts.halted.get() {
         Some(Halt::Stopped) => Err(stopped(name)),
         Some(Halt::TooMuch) => Err(refusal(name, ZipRefusal::UnpacksTooMuch)),
@@ -5979,7 +6012,7 @@ pub(crate) mod tests {
     /// Reads a deck within limits of its own, and says what it held.
     pub(super) fn read_counted(deck: &[u8], most: Amounts, stop: &dyn Fn() -> bool) -> (Result<Read, String>, Amounts) {
         let counts = Counts::new(most, stop);
-        let read = read_within(deck, "Deck.pptx", 300, &mut numbered_saver(), &counts);
+        let read = read_within(deck, "Deck.pptx", 300, &mut numbered_saver(), None, &counts);
         (read, counts.now.get())
     }
 

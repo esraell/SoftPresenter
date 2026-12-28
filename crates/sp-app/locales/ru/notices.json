@@ -265,6 +265,8 @@
   "notices.pptx.three_d_flat": "объёмная фигура добавлена плоской",
   "notices.pptx.too_deep": "фигуры внутри слишком многих групп пропущены",
   "notices.pptx.media_left_out": "встроенный звук или видео не добавлены",
+  "notices.pptx.video_goes_round": "видео начинается само и повторяется",
+  "notices.pptx.video_whole": "видео идёт целиком, в своём блоке и с обычной громкостью",
   "notices.pptx.password": "Файл {name} защищён паролем. Сохраните копию без пароля и импортируйте её.",
   "notices.pptx.picture_colours": "цвета поверх картинки не добавлены",
   "notices.pptx.picture_no_place": "у картинки нет места на слайде",

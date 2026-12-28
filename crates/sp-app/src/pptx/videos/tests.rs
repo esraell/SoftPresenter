@@ -1,0 +1,205 @@
+use super::super::tests::*;
+use super::*;
+
+const FILM: &[u8] = b"\0\0\0\x18ftypmp42\0\0\0\0mp42isom";
+const STARTS: &str = "<p:cond delay=\"indefinite\"/><p:cond evt=\"onBegin\" delay=\"0\"><p:tn val=\"2\"/></p:cond>";
+
+struct Folder(std::path::PathBuf);
+
+impl Folder {
+    fn new() -> Folder {
+        let folder = crate::test_folder::folder().join(format!("softpresenter-videos-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&folder).unwrap();
+        Folder(folder)
+    }
+
+    fn files(&self) -> Vec<String> {
+        std::fs::read_dir(&self.0).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect()
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A picture that stands for a video, its blip filled so and with this beside the link.
+fn film(blip: &str, more: &str) -> String {
+    format!(
+        "<p:pic><p:nvPicPr><p:cNvPr id=\"4\" name=\"Film\"/><p:cNvPicPr/><p:nvPr><a:videoFile r:link=\"rId3\"/>{more}</p:nvPr></p:nvPicPr>\
+         <p:blipFill>{blip}</p:blipFill><p:spPr><a:xfrm><a:off x=\"1000000\" y=\"1000000\"/><a:ext cx=\"4000000\" cy=\"2000000\"/></a:xfrm>\
+         <a:prstGeom prst=\"rect\"/></p:spPr></p:pic>"
+    )
+}
+
+/// The timing of a slide with that video: the first step's conditions, the effect's kind and wait,
+/// and what is said of the video and of its going round.
+fn timing(first: &str, effect: &str, wait: &str, video: &str, time: &str) -> String {
+    format!(
+        "<p:timing><p:tnLst><p:par><p:cTn id=\"1\" nodeType=\"tmRoot\"><p:childTnLst><p:seq><p:cTn id=\"2\" nodeType=\"mainSeq\"><p:childTnLst>\
+         <p:par><p:cTn id=\"3\"><p:stCondLst>{first}</p:stCondLst><p:childTnLst><p:par><p:cTn id=\"4\"><p:stCondLst><p:cond delay=\"0\"/></p:stCondLst><p:childTnLst>\
+         <p:par><p:cTn id=\"5\" presetClass=\"mediacall\" nodeType=\"{effect}\"><p:stCondLst><p:cond delay=\"{wait}\"/></p:stCondLst><p:childTnLst>\
+         <p:cmd type=\"call\" cmd=\"playFrom(0.0)\"><p:cBhvr><p:cTn id=\"6\" dur=\"5000\"/><p:tgtEl><p:spTgt spid=\"4\"/></p:tgtEl></p:cBhvr></p:cmd>\
+         </p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:seq>\
+         <p:video {video}><p:cMediaNode vol=\"80000\"><p:cTn id=\"7\" {time}/><p:tgtEl><p:spTgt spid=\"4\"/></p:tgtEl></p:cMediaNode></p:video>\
+         </p:childTnLst></p:cTn></p:par></p:tnLst></p:timing>"
+    )
+}
+
+fn deck(shape: &str, timing: &str, film: &[u8]) -> Vec<u8> {
+    let body = slide("", "", shape).replace("</p:sld>", &format!("{timing}</p:sld>"));
+    assert_eq!(body.contains("<p:timing>"), !timing.is_empty());
+    frame(
+        &[(
+            String::new(),
+            body,
+            vec![("rId2", "image", "../media/image1.png"), ("rId3", "video", "../media/Film.MP4")],
+        )],
+        vec![("ppt/media/image1.png".to_owned(), picture_bytes()), ("ppt/media/Film.MP4".to_owned(), film.to_vec())],
+    )
+}
+
+fn read_deck(deck: &[u8], videos: &Videos) -> (Slide, Vec<String>) {
+    let mut read = read_with_videos(deck, "Deck.pptx", 300, &mut numbered_saver(), videos, &on).unwrap();
+    let mut slide = read.slides.remove(0);
+    assert_eq!(slide.objects.remove(0).name, "Background");
+    (slide, read.check.pop().map(|(_, why)| why).unwrap_or_default())
+}
+
+fn file_of(slide: &Slide) -> &str {
+    let [Object { kind: ObjectKind::Image { file, .. }, .. }] = slide.objects.as_slice() else {
+        panic!("{:?}", slide.objects)
+    };
+    file
+}
+
+const STILL: &str = "<a:blip r:embed=\"rId2\"/>";
+const ROUND: &str = "repeatCount=\"indefinite\"";
+
+#[test]
+fn a_video_in_the_file_comes_in_as_a_video_under_a_name_of_ours() {
+    let folder = Folder::new();
+    let plays = |path: &Path| std::fs::read(path).unwrap() == FILM;
+    for blip in [STILL, ""] {
+        let deck = deck(&film(blip, ""), &timing(STARTS, "afterEffect", "0", "", ROUND), FILM);
+        let videos = Videos::new(&deck, &folder.0, &plays, &on);
+        let (slide, check) = read_deck(&deck, &videos);
+        let file = file_of(&slide);
+        assert_eq!(check, Vec::<String>::new());
+        let (id, ending) = file.split_once('.').unwrap();
+        assert!(Uuid::parse_str(id).is_ok() && ending == "mp4", "{file}");
+        assert_eq!(std::fs::read(folder.0.join(file)).unwrap(), FILM);
+        assert_eq!(folder.files(), [file]);
+        let place = slide.objects[0].frame.unwrap();
+        assert!(place.w > place.h * 1.9 && place.w < place.h * 2.1, "{place:?}");
+        videos.delete();
+        assert!(folder.files().is_empty());
+    }
+}
+
+#[test]
+fn a_video_that_plays_otherwise_in_the_file_is_marked() {
+    let (round, whole) =
+        ("a video starts by itself and repeats", "a video plays whole, in its box and at the usual volume");
+    let usual = || timing(STARTS, "afterEffect", "0", "", ROUND);
+    let click = "<p:cond delay=\"indefinite\"/>";
+    let trimmed = |st: &str| {
+        format!(
+            "<p:extLst><p:ext uri=\"x\"><p14:media xmlns:p14=\"p14\" r:embed=\"rId3\"><p14:trim st=\"{st}\"/></p14:media></p:ext></p:extLst>"
+        )
+    };
+    let folder = Folder::new();
+    for (more, timing, marks) in [
+        (String::new(), timing(STARTS, "withEffect", "0", "", ROUND), vec![]),
+        (trimmed("0"), usual(), vec![]),
+        (String::new(), String::new(), vec![round]),
+        (String::new(), timing(click, "clickEffect", "0", "", ROUND), vec![round]),
+        // After something else that comes at a click.
+        (String::new(), timing(click, "afterEffect", "0", "", ROUND), vec![round]),
+        (String::new(), timing(STARTS, "afterEffect", "2000", "", ROUND), vec![round]),
+        (String::new(), timing(STARTS, "afterEffect", "0", "", ""), vec![round]),
+        (String::new(), timing(STARTS, "afterEffect", "0", "", "repeatCount=\"3000\""), vec![round]),
+        (trimmed("1500"), usual(), vec![whole]),
+        (String::new(), usual().replace("vol=\"80000\"", "mute=\"1\""), vec![whole]),
+        (String::new(), usual().replace("vol=\"80000\"", "vol=\"9000\""), vec![whole]),
+        (String::new(), timing(STARTS, "afterEffect", "0", "fullScrn=\"1\"", ROUND), vec![whole]),
+        // Said of another shape.
+        (String::new(), usual().replace("spid=\"4\"", "spid=\"5\""), vec![round]),
+    ] {
+        let deck = deck(&film(STILL, &more), &timing, FILM);
+        let (slide, check) = read_deck(&deck, &Videos::new(&deck, &folder.0, &|_| true, &on));
+        assert!(file_of(&slide).ends_with(".mp4"));
+        assert_eq!(check, marks, "{more} {timing}");
+    }
+}
+
+#[test]
+fn a_video_that_cant_come_in_leaves_its_still_picture_a_mark_and_no_file() {
+    let marked = "embedded sound or video didn't come in";
+    let folder = Folder::new();
+    let usual = timing(STARTS, "afterEffect", "0", "", ROUND);
+    let tried = |shape: &str, film: &[u8], how: &dyn Fn(&mut Videos)| {
+        let deck = deck(shape, &usual, film);
+        let mut videos = Videos::new(&deck, &folder.0, &|_| true, &on);
+        how(&mut videos);
+        let (slide, check) = read_deck(&deck, &videos);
+        assert_eq!((file_of(&slide), check), ("picture-1.png", vec![marked.to_owned()]));
+        assert!(folder.files().is_empty(), "{:?}", folder.files());
+    };
+    let long = [FILM, &vec![7; 3 * PIECE as usize]].concat();
+    let shape = film(STILL, "");
+    tried(&shape, FILM, &|videos| videos.plays = &|_| false);
+    // One under another's name, and sound alone.
+    tried(&shape, b"MZ\x90\0\x03\0\0\0\x04\0\0\0\xff\xff", &|_| {});
+    tried(&shape, b"\0\0\0\x18ftypM4A \0\0\0\0", &|_| {});
+    tried(&shape, &long, &|videos| videos.most[0] = 2 * PIECE);
+    tried(&shape, &long, &|videos| videos.most[1] = 2 * PIECE);
+    tried(&shape, &long, &|videos| videos.free = &|_| Some(LEFT_FREE + PIECE - 1));
+    // Only a part of it is shown.
+    tried(&film(&format!("{STILL}<a:srcRect l=\"20000\"/>"), ""), FILM, &|_| {});
+    tried(&shape.replace("videoFile", "audioFile"), FILM, &|_| {});
+    // A link to no part of the file, as one that leads out of it is.
+    tried(&shape.replace("rId3", "rId8"), FILM, &|_| {});
+}
+
+#[test]
+fn a_video_shown_twice_is_kept_once_and_one_stopped_leaves_nothing() {
+    let folder = Folder::new();
+    let long = [FILM, &vec![7; 3 * PIECE as usize]].concat();
+    let deck = deck(&[film(STILL, ""), film(STILL, "")].concat(), "", &long);
+    let videos = Videos::new(&deck, &folder.0, &|_| true, &on);
+    assert_eq!(read_deck(&deck, &videos).0.objects.len(), 2);
+    assert_eq!(folder.files().len(), 1);
+    videos.delete();
+
+    // Stopped while it is written: some of it is there by then.
+    let asked = Cell::new(0);
+    let stop = || {
+        asked.set(asked.get() + 1);
+        folder.files().iter().any(|file| std::fs::metadata(folder.0.join(file)).is_ok_and(|about| about.len() > 0))
+    };
+    let videos = Videos::new(&deck, &folder.0, &|_| true, &stop);
+    assert_eq!(videos.take("ppt/media/film.mp4"), None);
+    assert!(asked.get() > 1 && folder.files().is_empty());
+}
+
+#[test]
+fn what_kind_of_video_it_is_its_bytes_say() {
+    for (head, ending) in [
+        (b"\0\0\0\x14ftypqt  ".as_slice(), Some("mov")),
+        (b"\0\0\0\x14ftypisom", Some("mp4")),
+        (b"\0\0\x01\0moov\0\0\0\0", Some("mov")),
+        (b"RIFF\0\0\0\0AVI LIST", Some("avi")),
+        (b"RIFF\0\0\0\0WAVEfmt ", None),
+        (b"\x30\x26\xb2\x75\x8e\x66\xcf\x11\xa6\xd9", Some("wmv")),
+        (b"\x1a\x45\xdf\xa3\x01\0", Some("mkv")),
+        (b"\0\0\x01\xba\x44", Some("mpg")),
+        (b"\0\0\0\x18ftypheic", None),
+        (b"ID3\x04", None),
+        (b"", None),
+    ] {
+        assert_eq!(ending_of(head), ending, "{head:?}");
+        assert!(ending.is_none_or(|ending| crate::media::is_video(Path::new(&format!("a.{ending}")))));
+    }
+}

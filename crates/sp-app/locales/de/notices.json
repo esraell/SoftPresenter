@@ -265,6 +265,8 @@
   "notices.pptx.three_d_flat": "eine 3-D-Form wurde flach übernommen",
   "notices.pptx.too_deep": "Formen in zu tief verschachtelten Gruppen wurden weggelassen",
   "notices.pptx.media_left_out": "eingebetteter Ton oder eingebettetes Video wurde nicht übernommen",
+  "notices.pptx.video_goes_round": "ein Video startet von selbst und wiederholt sich",
+  "notices.pptx.video_whole": "ein Video läuft ganz, in seinem Feld und in der üblichen Lautstärke",
   "notices.pptx.password": "{name} hat ein Passwort. Speichere eine Kopie ohne Passwort und importiere diese.",
   "notices.pptx.picture_colours": "die Farben über einem Bild wurden nicht übernommen",
   "notices.pptx.picture_no_place": "ein Bild hat keinen Platz auf seiner Folie",

@@ -1,0 +1,262 @@
+//! Videos inside a deck. One comes in as a video in a box of its own, where its still picture
+//! stands in the file: copied straight from the zip to the Images folder, under a name of ours, and
+//! taken only when this computer gives a picture of it. Otherwise the still picture comes in, and
+//! the slide is marked.
+//!
+//! The zip is somebody else's. What an entry says of its size is a hint at the most, and what is
+//! written is counted; what kind of video it is, its first bytes say, not its name. A video outside
+//! the file is never looked for.
+
+use std::io::{Read as _, Write as _};
+use std::path::Path;
+
+use sp_model::Uuid;
+
+use super::*;
+
+/// The largest video taken from a deck, and the largest all of a deck's are together.
+const LARGEST: u64 = 1024 * 1024 * 1024;
+const LARGEST_TOGETHER: u64 = 2 * LARGEST;
+/// The most videos tried in one deck.
+const MOST_TRIED: usize = 100;
+/// What stays free on the disk beside them.
+const LEFT_FREE: u64 = 512 * 1024 * 1024;
+/// How much is written before it is asked again whether to stop, and whether the disk has room.
+const PIECE: u64 = 1024 * 1024;
+
+/// The videos of one deck, copied as its slides ask for them.
+pub(crate) struct Videos<'a> {
+    /// The deck, which was checked whole when its other parts were read.
+    zip: &'a [u8],
+    folder: &'a Path,
+    /// Whether this computer plays a file.
+    plays: &'a dyn Fn(&Path) -> bool,
+    stop: &'a dyn Fn() -> bool,
+    free: &'a dyn Fn(&Path) -> Option<u64>,
+    /// The most bytes of one, and of all together.
+    most: [u64; 2],
+    written: Cell<u64>,
+    /// The name each part was kept under; `None` for one that can't be.
+    kept: RefCell<HashMap<String, Option<String>>>,
+}
+
+impl<'a> Videos<'a> {
+    pub(crate) fn new(
+        zip: &'a [u8],
+        folder: &'a Path,
+        plays: &'a dyn Fn(&Path) -> bool,
+        stop: &'a dyn Fn() -> bool,
+    ) -> Videos<'a> {
+        Videos {
+            zip,
+            folder,
+            plays,
+            stop,
+            free: &crate::pack::free_space,
+            most: [LARGEST, LARGEST_TOGETHER],
+            written: Cell::new(0),
+            kept: RefCell::default(),
+        }
+    }
+
+    /// Keeps the video of this part, once however many slides show it, and says its name.
+    fn take(&self, part: &str) -> Option<String> {
+        if let Some(known) = self.kept.borrow().get(part) {
+            return known.clone();
+        }
+        if self.kept.borrow().len() >= MOST_TRIED {
+            return None;
+        }
+        let kept = self.copy(part);
+        self.kept.borrow_mut().insert(part.to_owned(), kept.clone());
+        kept
+    }
+
+    fn copy(&self, part: &str) -> Option<String> {
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(self.zip)).ok()?;
+        let at = (0..zip.len()).find(|at| {
+            zip.by_index_raw(*at).is_ok_and(|entry| {
+                let plain = !entry.is_dir() && !entry.is_symlink() && !entry.encrypted();
+                plain && sp_model::zip_entry_name(entry.name_raw()).to_ascii_lowercase() == part
+            })
+        })?;
+        let mut entry = zip.by_index(at).ok()?;
+        let mut piece = Vec::new();
+        entry.by_ref().take(PIECE).read_to_end(&mut piece).ok()?;
+        let name = format!("{}.{}", Uuid::new_v4(), ending_of(&piece)?);
+        // (Under such a name the library's tidy clears it away, should the app end in the middle.)
+        let half = self.folder.join(format!("{name}.part"));
+        let whole = self.folder.join(&name);
+        let came = self.write(&mut entry, piece, &half).is_some()
+            && std::fs::rename(&half, &whole).is_ok()
+            && (self.plays)(&whole)
+            && !(self.stop)();
+        if !came {
+            for left in [&half, &whole] {
+                let _ = std::fs::remove_file(left);
+            }
+        }
+        came.then_some(name)
+    }
+
+    /// Writes an entry, of which `piece` was read, to a new file. `None` when it isn't all there.
+    fn write(&self, entry: &mut impl std::io::Read, mut piece: Vec<u8>, into: &Path) -> Option<()> {
+        let mut file = std::fs::File::create_new(into).ok()?;
+        let mut size = 0_u64;
+        while !piece.is_empty() {
+            let more = piece.len() as u64;
+            size += more;
+            self.written.set(self.written.get() + more);
+            let room = (self.free)(self.folder).is_none_or(|free| free >= more + LEFT_FREE);
+            if (self.stop)() || !room || size > self.most[0] || self.written.get() > self.most[1] {
+                return None;
+            }
+            file.write_all(&piece).ok()?;
+            piece.clear();
+            entry.by_ref().take(PIECE).read_to_end(&mut piece).ok()?;
+        }
+        file.sync_all().ok()
+    }
+
+    /// Deletes what was kept, for a deck that doesn't come in after all.
+    pub(crate) fn delete(&self) {
+        for name in self.kept.borrow_mut().drain().filter_map(|(_, name)| name) {
+            let _ = std::fs::remove_file(self.folder.join(name));
+        }
+    }
+}
+
+/// The ending for a video that starts with these bytes; `None` for anything else.
+fn ending_of(head: &[u8]) -> Option<&'static str> {
+    let at = |from: usize| head.get(from..from + 4).unwrap_or_default();
+    match (at(0), at(4), at(8)) {
+        (_, b"ftyp", b"qt  ") => Some("mov"),
+        // Sound alone, and pictures.
+        (_, b"ftyp", b"M4A " | b"M4B " | b"M4P " | b"heic" | b"heix" | b"hevc" | b"mif1" | b"msf1" | b"avif") => None,
+        (_, b"ftyp", _) => Some("mp4"),
+        // QuickTime files of before there was such a mark.
+        (_, b"moov" | b"mdat" | b"wide", _) => Some("mov"),
+        (b"RIFF", _, b"AVI ") => Some("avi"),
+        (b"\x30\x26\xb2\x75", b"\x8e\x66\xcf\x11", _) => Some("wmv"),
+        (b"\x1a\x45\xdf\xa3", ..) => Some("mkv"),
+        (b"\0\0\x01\xba" | b"\0\0\x01\xb3", ..) => Some("mpg"),
+        _ => None,
+    }
+}
+
+/// What a deck says of how a video plays, against ours: it starts as soon as its slide is up,
+/// goes round until the slide goes, and plays whole, in its box, as loud as every other.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Plays {
+    pub by_itself: bool,
+    pub round: bool,
+    pub as_it_is: bool,
+}
+
+pub(super) fn is_video(media: Node) -> bool {
+    matches!(media.tag_name().name(), "videoFile" | "quickTimeFile")
+}
+
+/// The sound or video a picture on a slide stands for.
+pub(super) fn media_of<'a, 'b>(shape: Node<'a, 'b>) -> Option<Node<'a, 'b>> {
+    let kinds = ["videoFile", "quickTimeFile", "audioFile", "wavAudioFile", "audioCd"];
+    shape.descendants().find(|n| n.is_element() && kinds.contains(&n.tag_name().name()))
+}
+
+/// The part a video is in: the one newer programs name beside the older link to it, which can lead
+/// out of the file (links that do aren't among a part's).
+fn part_of(shape: Node, media: Node, rels: &Rels) -> Option<String> {
+    let newer = shape.descendants().filter(|n| is(*n, "media")).find_map(|n| r_attr(n, "embed"));
+    let part = |id: &str| rels.get(id).map(|(_, part)| part.clone());
+    newer.and_then(part).or_else(|| part(r_attr(media, "link")?))
+}
+
+/// How the video of this shape plays, by the slide's timing.
+pub(super) fn plays(shape: Node) -> Plays {
+    let id = shape.descendants().find(|n| is(*n, "cNvPr")).and_then(|n| n.attribute("id"));
+    let timing = shape.document().descendants().find(|n| is(*n, "timing"));
+    let of_ours = |n: &Node| {
+        n.descendants().find(|n| is(*n, "spTgt")).and_then(|target| target.attribute("spid")) == id && id.is_some()
+    };
+    let within = |name: &'static str| {
+        timing.into_iter().flat_map(|t| t.descendants()).filter(move |n| is(*n, name)).filter(of_ours)
+    };
+    let video = within("video").next();
+    let node = video.and_then(|video| child(video, "cMediaNode"));
+    let round = node.and_then(|node| child(node, "cTn")).and_then(|time| time.attribute("repeatCount"));
+    let loud =
+        node.and_then(|node| node.attribute("vol")).is_none_or(|vol| matches!(vol, "50000" | "80000" | "100000"));
+    let quiet = node.is_some_and(|node| flag(node, "mute") == Some(true));
+    let over_all = video.is_some_and(|video| flag(video, "fullScrn") == Some(true));
+    let cut = shape
+        .descendants()
+        .filter(|n| is(*n, "trim") || is(*n, "fade"))
+        .any(|n| n.attributes().any(|a| a.value().trim_start_matches(['0', '.']).chars().next().is_some()));
+    Plays {
+        by_itself: within("cmd").any(at_once),
+        round: round == Some("indefinite"),
+        as_it_is: loud && !quiet && !over_all && !cut,
+    }
+}
+
+/// Whether a step of the timing is a video's start, and comes with the slide: the first of the
+/// steps begins with the slide, and nothing round this one waits for a click or a time.
+fn at_once(step: Node) -> bool {
+    if !step.attribute("cmd").is_some_and(|cmd| cmd.starts_with("playFrom")) {
+        return false;
+    }
+    let mut begins = false;
+    for time in step.ancestors().filter(|n| is(*n, "cTn")) {
+        match time.attribute("nodeType") {
+            Some("clickEffect" | "interactiveSeq") => return false,
+            Some("mainSeq") => return begins,
+            _ => {}
+        }
+        let waits: Vec<Node> =
+            child(time, "stCondLst").map(|list| children(list, "cond").collect()).unwrap_or_default();
+        let with_slide = waits.iter().any(|cond| cond.attribute("evt") == Some("onBegin"));
+        begins |= with_slide;
+        if !with_slide && waits.iter().any(|cond| !matches!(cond.attribute("delay"), None | Some("0"))) {
+            return false;
+        }
+    }
+    false
+}
+
+impl SlideCx<'_, '_> {
+    /// The box for a picture that stands for a video in the file, where that comes in. A slide it
+    /// plays otherwise on than in the file is marked.
+    pub(super) fn video_object(
+        &mut self,
+        shape: Node,
+        parts: &Parts,
+        name: &str,
+        frame: SlideRect,
+        how: Shown,
+    ) -> Option<Object> {
+        let media = media_of(shape).filter(|media| is_video(*media))?;
+        // (A box shows the whole of a video, once.)
+        if how.crop.is_some() || how.repeated.is_some() || !self.reader.counts.goes_on() {
+            return None;
+        }
+        let file = self.reader.videos?.take(&part_of(shape, media, parts.rels)?)?;
+        let timing = shape.document().descendants().len();
+        if !self.reader.counts.add(|now| &mut now.again, timing) {
+            return None;
+        }
+        let plays = plays(shape);
+        if !plays.by_itself || !plays.round {
+            self.flag(t("notices.pptx.video_goes_round", "a video starts by itself and repeats"));
+        }
+        if !plays.as_it_is {
+            self.flag(t("notices.pptx.video_whole", "a video plays whole, in its box and at the usual volume"));
+        }
+        let mut object = base_object(name, frame);
+        object.kind = ObjectKind::image(file, None, ImageFit::Stretch);
+        object.opacity = how.opacity;
+        Some(object)
+    }
+}
+
+#[cfg(test)]
+mod tests;
