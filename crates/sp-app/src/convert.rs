@@ -231,6 +231,9 @@ impl Program {
     /// that has no window left, whatever it tells scripts, and only opening it by its path brings it back:
     /// so one that doesn't run is opened with the file, hidden and behind the person's windows. With a
     /// document it isn't ended again before it is asked.
+    ///
+    /// Of its starts about one in twenty comes up knowing no documents, and stays so ([`KNOWS_NO_DOCUMENTS`]):
+    /// one we started is quit then and started again.
     fn ask_to_draw(self, script: &str, file: &Path, pdf: &Path, name: &Path) -> Result<(), String> {
         let ask = || {
             let open = if self.running() {
@@ -243,13 +246,13 @@ impl Program {
             };
             run(osascript(script, &[file, pdf, name, Path::new(open)]))
         };
-        match ask() {
-            Err(said) if wasnt_there(&said) => {
-                crate::applog::event("slides", &format!("{self:?} wasn't there ({said}): asked once more"));
-                ask()
+        let ours = !self.running();
+        asked(ask, || {
+            if ours {
+                leave(self, &name.to_string_lossy(), true, BEFORE_ASKING_AGAIN);
             }
-            asked => asked,
-        }
+            ours && !self.running()
+        })
     }
 
     /// The exporting app with this bundle id, asked by [`exporting_script`].
@@ -337,6 +340,31 @@ fn runs_among(processes: &str, id: &str, id_of: impl Fn(&Path) -> Option<String>
 fn wasnt_there(said: &str) -> bool {
     // (Scripts write it the first way, `open` the second.)
     ["-600", "-609"].iter().any(|code| said.contains(&format!("({code})")) || said.contains(&format!("error {code} ")))
+}
+
+/// What our scripts say of an app that runs and answers, but to which "every document" means nothing.
+const KNOWS_NO_DOCUMENTS: &str = "It knows no documents.";
+
+/// How often one like that is started again.
+const STARTED_AGAIN: usize = 3;
+
+/// Asks an app by `ask`, once more if it wasn't there, and again where it knew no documents and
+/// `quit` could quit it.
+fn asked(ask: impl Fn() -> Result<(), String>, quit: impl Fn() -> bool) -> Result<(), String> {
+    let (mut gone, mut unknowing) = (0, 0);
+    loop {
+        match ask() {
+            Err(said) if wasnt_there(&said) && gone == 0 => {
+                gone += 1;
+                crate::applog::event("slides", &format!("The app wasn't there ({said}): asked once more"));
+            }
+            Err(said) if said.contains(KNOWS_NO_DOCUMENTS) && unknowing < STARTED_AGAIN && quit() => {
+                unknowing += 1;
+                crate::applog::event("slides", "The app came up knowing no documents: started again");
+            }
+            done => return done,
+        }
+    }
 }
 
 /// Opens an app by `open`, again every `pause` for at most `allowed` while macOS says that it isn't
@@ -797,9 +825,18 @@ fn exporting_script(id: &'static str) -> String {
     tell application id "EXPORTER"
         if (item 4 of argv) is "open" then open inFile
         set ourId to missing value
+        set unknowing to 0
         repeat 500 times
             if application id "EXPORTER" is not running then error "It went away. (-600)"
-            set openNow to id of every document
+            set openNow to {}
+            try
+                set openNow to id of every document
+                set unknowing to 0
+            on error said number code
+                if code is not -1728 and code is not -1708 then error said number code
+                set unknowing to unknowing + 1
+                if unknowing is 10 then error "It knows no documents."
+            end try
             repeat with place from 1 to count of openNow
                 set docId to item place of openNow
                 try
@@ -829,7 +866,14 @@ fn tidying_script(program: Program) -> Option<String> {
     set ourName to item 1 of argv
     if application id "EXPORTER" is not running then return
     tell application id "EXPORTER"
-        set openNow to id of every document
+        try
+            set openNow to id of every document
+        on error said number code
+            if code is not -1728 and code is not -1708 then error said number code
+            if (item 2 of argv) is not "quit" then error "It knows no documents."
+            quit
+            return
+        end try
         repeat with place from 1 to count of openNow
             set docId to item place of openNow
             set theName to ""
@@ -1149,6 +1193,32 @@ mod tests {
         };
         assert!(wasnt_there(&of_open(-600)) && wasnt_there(&of_open(-609)));
         assert!(!wasnt_there(&of_open(-6001)) && !wasnt_there(&of_open(-10810)));
+    }
+
+    /// One that came up knowing no documents is quit and started again, a few times, and only if it is ours.
+    #[test]
+    fn an_app_that_knows_no_documents_is_started_again() {
+        let unknowing = || Err(format!("424:426: execution error: {KNOWS_NO_DOCUMENTS} (-2700)"));
+        let gone = || Err("execution error: It went away. (-600)".to_owned());
+        let run = |answers: &[Result<(), String>], ours: bool| {
+            let (asks, quits) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
+            let ask = || answers[asks.replace(asks.get() + 1).min(answers.len() - 1)].clone();
+            let quit = || {
+                quits.set(quits.get() + 1);
+                ours
+            };
+            let done = asked(ask, quit).is_ok();
+            (done, asks.get(), quits.get())
+        };
+        assert_eq!(run(&[Ok(())], true), (true, 1, 0));
+        assert_eq!(run(&[unknowing(), unknowing(), Ok(())], true), (true, 3, 2));
+        assert_eq!(run(&[unknowing(), gone(), Ok(())], true), (true, 3, 1));
+        assert_eq!(run(&[unknowing()], true), (false, 1 + STARTED_AGAIN, STARTED_AGAIN), "not for ever");
+        assert_eq!(run(&[unknowing(), Ok(())], false), (false, 1, 1), "the person's own is left as it is");
+        assert_eq!(run(&[gone()], true), (false, 2, 0));
+        for id in [Program::ScriptExports, Program::ScriptExportsNewer].map(|app| app.exporter_id().unwrap()) {
+            assert!(exporting_script(id).contains(KNOWS_NO_DOCUMENTS), "the script says it in these words");
+        }
     }
 
     /// One that quit after the file before is opened again until macOS lets it, and no longer than allowed.
