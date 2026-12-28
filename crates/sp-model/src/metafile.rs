@@ -235,7 +235,7 @@ pub fn read(bytes: &[u8], stop: &dyn Fn() -> bool) -> Option<Result<Drawing, Ref
             true => Err(refused((None, Why::Empty))),
             // (A frame a hundred times as wide as high, or the other way, is no picture's.)
             false if !(0.01..=100.0).contains(&shape) => Err(refused((None, Why::Damaged))),
-            false => Some(work_of(&steps))
+            false => Some(work_of(&steps, shape))
                 .filter(|work| *work <= MOST_WORK)
                 .map(|work| Drawing { steps, shape, work })
                 .ok_or(refused((None, Why::TooMuch))),
@@ -243,7 +243,7 @@ pub fn read(bytes: &[u8], stop: &dyn Fn() -> bool) -> Option<Result<Drawing, Ref
     }))
 }
 
-fn work_of(steps: &[Step]) -> f64 {
+fn work_of(steps: &[Step], shape: f64) -> f64 {
     let area = |[x0, y0, x1, y1]: [f64; 4]| (x1.min(1.0) - x0.max(0.0)).max(0.0) * (y1.min(1.0) - y0.max(0.0)).max(0.0);
     // (What is beyond the frame isn't painted.)
     let far = |from: [f64; 2], to: [f64; 2]| (to[0] - from[0]).abs().min(1.0) + (to[1] - from[1]).abs().min(1.0);
@@ -259,13 +259,19 @@ fn work_of(steps: &[Step]) -> f64 {
         all += match step {
             Step::Bitmap { at, .. } => area(*at),
             Step::Form { path, line, .. } => {
-                let (mut over, mut long, mut last) = ([f64::MAX, f64::MAX, f64::MIN, f64::MIN], 0.0, None);
+                let (mut over, mut long, mut last) = ([f64::MAX, f64::MAX, f64::MIN, f64::MIN], [0.0; 2], None);
                 for [x, y] in path.iter().flat_map(Go::points).copied() {
                     over = [over[0].min(x), over[1].min(y), over[2].max(x), over[3].max(y)];
-                    long += far(last.replace([x, y]).unwrap_or([x, y]), [x, y]);
+                    let from: [f64; 2] = last.replace([x, y]).unwrap_or([x, y]);
+                    long[0] += far(from, [x, y]);
+                    long[1] += (x - from[0]).abs() + (y - from[1]).abs();
                 }
-                let dashed = line.as_ref().is_some_and(|line| !line.dashes.is_empty());
-                area(over) + long * if dashed { 1.0 } else { 0.1 }
+                // (Dashes are made all along the line, beyond the frame too: some 170 for each 1.)
+                let dashes = line.as_ref().filter(|line| !line.dashes.is_empty()).map_or(0.0, |line| {
+                    let one = (line.width * shape.min(1.0)).max(0.003);
+                    long[1] * 0.006 / (line.dashes.iter().sum::<f64>() * one).max(1e-9)
+                });
+                area(over) + long[0] * 0.1 + dashes
             }
             Step::Words(words) => {
                 let (High::Letters(high) | High::Line(high)) = words.high;

@@ -61,11 +61,33 @@ impl Reader<'_> {
 
     /// The bytes of a part that wasn't read with the others.
     fn unpacked(&self, path: &str) -> Option<Vec<u8>> {
-        let mut zip = zip::ZipArchive::new(Cursor::new(self.zip)).ok()?;
-        let at = (0..zip.len()).find(|at| {
-            zip.by_index_raw(*at)
-                .is_ok_and(|entry| sp_model::zip_entry_name(entry.name_raw()).to_ascii_lowercase() == path)
-        })?;
-        sp_model::bounded_zip::read_entry(&mut zip, at, sp_model::metafile::LARGEST as u64).ok()
+        let mut parts = self.parts.borrow_mut();
+        if parts.is_none() {
+            *parts = Some(Parts::of(self.zip)?);
+        }
+        let Parts { zip, at } = parts.as_mut()?;
+        let at = *at.get(path)?;
+        let bytes = sp_model::bounded_zip::read_entry(zip, at, sp_model::metafile::LARGEST as u64).ok()?;
+        // (Counted as a picture's dots are, four bytes for each.)
+        self.counts.add(|now| &mut now.unpacked, bytes.len().div_ceil(4_000)).then_some(bytes)
+    }
+}
+
+/// The parts of a file by their names, in small letters, and where each is.
+pub(super) struct Parts<'p> {
+    zip: zip::ZipArchive<Cursor<&'p [u8]>>,
+    at: HashMap<String, usize>,
+}
+
+impl<'p> Parts<'p> {
+    fn of(file: &'p [u8]) -> Option<Parts<'p>> {
+        let mut zip = zip::ZipArchive::new(Cursor::new(file)).ok()?;
+        let mut all = HashMap::new();
+        for at in 0..zip.len() {
+            let Ok(entry) = zip.by_index_raw(at) else { continue };
+            // (Of two of one name, the first.)
+            all.entry(sp_model::zip_entry_name(entry.name_raw()).to_ascii_lowercase()).or_insert(at);
+        }
+        Some(Parts { zip, at: all })
     }
 }

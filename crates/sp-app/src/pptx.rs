@@ -1222,6 +1222,8 @@ struct Reader<'p> {
     /// The pictures that stand before lines, by the picture's part.
     signs: RefCell<HashMap<String, Option<sp_model::MarkPicture>>>,
     made: RefCell<drawn::Pictures>,
+    /// The file's zip, opened once a slide asks for a part that wasn't read with the others.
+    parts: RefCell<Option<metafiles::Parts<'p>>>,
     /// The videos in the file, where they are to come in.
     videos: Option<&'p Videos<'p>>,
 }
@@ -1241,6 +1243,7 @@ impl<'p> Reader<'p> {
             drawings: RefCell::default(),
             signs: RefCell::default(),
             made: RefCell::default(),
+            parts: RefCell::default(),
             videos: None,
         }
     }

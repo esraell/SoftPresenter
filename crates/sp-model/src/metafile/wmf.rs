@@ -185,6 +185,7 @@ fn record(canvas: &mut Canvas<Window>, kind: u16, all: Numbers) -> Result<(), Wh
             let (mut from, mut path) = (1 + count, Vec::new());
             for one in 0..count {
                 let long = usize::from(all.word(1 + one)?);
+                canvas.room_for(path.len() + long)?;
                 path.extend(through(all.points(from, long)?.into_iter().map(|at| place.of(at)), true));
                 from += long * 2;
             }
