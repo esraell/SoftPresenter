@@ -138,6 +138,40 @@ impl Moment {
     }
 }
 
+/// A paragraph on its way in or out.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MovingParagraph {
+    /// Which, counted from 0.
+    pub paragraph: usize,
+    pub effect: BuildEffect,
+    pub direction: Direction,
+    /// How much of it is there, between 0 and 1.
+    pub amount: f32,
+}
+
+/// Where something whose place is `rect` is when so much of it is there, from 0 to 1, and how much of its
+/// colours shows.
+pub fn on_its_way(effect: BuildEffect, direction: Direction, amount: f32, rect: SlideRect) -> (SlideRect, f32) {
+    match effect {
+        BuildEffect::Fly => {
+            let away = 1.0 - amount;
+            let moved = match direction {
+                Direction::FromLeft => SlideRect { x: rect.x - (rect.x + rect.w) * away, ..rect },
+                Direction::FromRight => SlideRect { x: rect.x + (SLIDE_WIDTH - rect.x) * away, ..rect },
+                Direction::FromTop => SlideRect { y: rect.y - (rect.y + rect.h) * away, ..rect },
+                Direction::FromBottom => SlideRect { y: rect.y + (SLIDE_HEIGHT - rect.y) * away, ..rect },
+            };
+            (moved, 1.0)
+        }
+        BuildEffect::Zoom => {
+            let scale = 0.3 + 0.7 * amount;
+            let (w, h) = (rect.w * scale, rect.h * scale);
+            (SlideRect { x: rect.x + (rect.w - w) / 2.0, y: rect.y + (rect.h - h) / 2.0, w, h }, amount)
+        }
+        _ => (rect, amount),
+    }
+}
+
 /// How much of a part of an object shows, from 0 (none) to 1 (all), and the moment doing it.
 #[derive(Clone, Copy)]
 struct Showing {
@@ -302,8 +336,9 @@ impl Slide {
             let (ground, ground_moves) = track(&moments, MomentPart::Ground, clock);
             moving |= whole_moves || ground_moves;
             if let Some(count) = paragraphs(object) {
-                let (shown, words_move) = paragraphs_shown(&moments, count, clock);
+                let (shown, on_their_way, words_move) = paragraphs_shown(&moments, count, clock);
                 moving |= words_move;
+                object.moving_paragraphs = on_their_way;
                 object.shown_paragraphs = shown.iter().any(|shown| *shown < 1.0).then_some(shown);
             }
             fade_ground(object, ground.amount);
@@ -346,8 +381,9 @@ fn track(moments: &[Moment], part: MomentPart, clock: BuildClock) -> (Showing, b
     (showing, moving)
 }
 
-/// How much of each of so many paragraphs shows, and whether any is still moving or waits to.
-fn paragraphs_shown(moments: &[Moment], count: usize, clock: BuildClock) -> (Vec<f32>, bool) {
+/// How much of each of so many paragraphs shows in its place, those on their way there or from there, and
+/// whether any is still moving or waits to.
+fn paragraphs_shown(moments: &[Moment], count: usize, clock: BuildClock) -> (Vec<f32>, Vec<MovingParagraph>, bool) {
     let mut shown: Vec<Option<Showing>> = vec![None; count];
     let mut moving = false;
     for moment in moments {
@@ -359,7 +395,17 @@ fn paragraphs_shown(moments: &[Moment], count: usize, clock: BuildClock) -> (Vec
             shown.get_or_insert_with(|| Showing::before(Some(moment))).pass(moment, elapsed);
         }
     }
-    (shown.into_iter().map(|shown| shown.map_or(1.0, |shown| shown.amount)).collect(), moving)
+    let mut on_their_way = Vec::new();
+    let mut in_place = |(paragraph, shown): (usize, Option<Showing>)| {
+        let Some(Showing { amount, by }) = shown else { return 1.0 };
+        if let Some(Moment { effect, direction, .. }) = by.filter(|_| amount > 0.0 && amount < 1.0) {
+            on_their_way.push(MovingParagraph { paragraph, effect, direction, amount });
+            return 0.0;
+        }
+        amount
+    };
+    let shown = shown.into_iter().enumerate().map(&mut in_place).collect();
+    (shown, on_their_way, moving)
 }
 
 /// Shows so much of a text object's own fill, line and shadow, its words left as they are.
@@ -395,25 +441,16 @@ fn apply(object: &mut Object, build: Moment, amount: f32, rect: Option<SlideRect
     if amount >= 1.0 {
         return;
     }
-    match (build.effect, rect) {
-        (BuildEffect::Fly, Some(rect)) => {
-            let away = 1.0 - amount;
-            let moved = match build.direction {
-                Direction::FromLeft => SlideRect { x: rect.x - (rect.x + rect.w) * away, ..rect },
-                Direction::FromRight => SlideRect { x: rect.x + (SLIDE_WIDTH - rect.x) * away, ..rect },
-                Direction::FromTop => SlideRect { y: rect.y - (rect.y + rect.h) * away, ..rect },
-                Direction::FromBottom => SlideRect { y: rect.y + (SLIDE_HEIGHT - rect.y) * away, ..rect },
-            };
-            object.frame = Some(moved);
-        }
-        (BuildEffect::Zoom, Some(rect)) => {
-            let scale = 0.3 + 0.7 * amount;
-            let (w, h) = (rect.w * scale, rect.h * scale);
-            object.frame = Some(SlideRect { x: rect.x + (rect.w - w) / 2.0, y: rect.y + (rect.h - h) / 2.0, w, h });
-            object.opacity *= amount;
-        }
-        _ => object.opacity *= amount,
+    // (With no place of its own to move from, it only fades.)
+    let Some(place) = rect else {
+        object.opacity *= amount;
+        return;
+    };
+    let (moved, shows) = on_its_way(build.effect, build.direction, amount, place);
+    if moved != place {
+        object.frame = Some(moved);
     }
+    object.opacity *= shows;
 }
 
 #[cfg(test)]
@@ -474,6 +511,26 @@ mod tests {
         assert_eq!(after(0.5).0.objects[0].shown_paragraphs, Some(vec![1.0, 0.0]));
         assert!(after(0.5).1, "still to come");
         assert_eq!((after(1.5).0.objects[0].shown_paragraphs.clone(), after(1.5).1), (None, false));
+    }
+
+    /// A paragraph on its way isn't in its place yet: it is given with how it comes and how much of it is there.
+    #[test]
+    fn a_paragraph_moves_by_its_own_effect_while_the_others_stay() {
+        let mut words = Object::text(Role::primary(), "One\nTwo\nThree");
+        let fly = Moment::of(Build { seconds: 1.0, ..Build::of(BuildEffect::Fly) }, 1, false);
+        words.moments = vec![Moment { part: MomentPart::Paragraphs(1, 2), ..fly }];
+        let slide = Slide::new(vec![words]);
+        let at = |since_step| {
+            let (built, moving) =
+                slide.built(&Theme::builtin(), BuildClock { step: 1, since_on: Some(9.0), since_step });
+            let object = &built.objects[0];
+            let way: Vec<_> = object.moving_paragraphs.iter().map(|p| (p.paragraph, p.effect, p.amount)).collect();
+            (object.shown_paragraphs.clone(), way, moving)
+        };
+        assert_eq!(at(0.0), (Some(vec![1.0, 0.0, 0.0]), vec![], true));
+        let way = vec![(1, BuildEffect::Fly, 0.5), (2, BuildEffect::Fly, 0.5)];
+        assert_eq!(at(0.5), (Some(vec![1.0, 0.0, 0.0]), way, true));
+        assert_eq!(at(1.0), (None, vec![], false));
     }
 
     #[test]

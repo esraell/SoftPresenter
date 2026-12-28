@@ -409,7 +409,7 @@ pub fn with_slide(layout: &ThemeTemplate, slide: &Slide) -> ThemeTemplate {
     for object in &slide.objects {
         let mut kept = object.clone();
         link_item(&mut kept);
-        kept.shown_paragraphs = None;
+        (kept.shown_paragraphs, kept.moving_paragraphs) = (None, Vec::new());
         let item = item_of(object);
         if let ObjectKind::Text { text, style, spans, paragraphs } = &mut kept.kind {
             let role = object.role.clone().unwrap_or_else(Role::primary);
