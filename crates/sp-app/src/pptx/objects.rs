@@ -117,12 +117,12 @@ impl SlideCx<'_, '_> {
 
     /// The picture inside the object's element, which is one like any other on the slide.
     fn picture_inside(&mut self, frame: Node, picture: Node, boxed: [f64; 4], parts: &Parts, place: Place) -> bool {
-        // (Where the two don't say the same place, or it lies on a colour, it comes in marked.)
-        let own = child(picture, "spPr");
-        let filled = own.is_some_and(|own| {
-            own.children().any(|n| matches!(n.tag_name().name(), "solidFill" | "gradFill" | "blipFill" | "pattFill"))
-        });
-        if filled || xfrm_of(picture).and_then(box_of) != Some(boxed) {
+        // (Where the two don't say the same place, or it lies on more than a colour, it comes in marked.)
+        let on = |name| child(picture, "spPr").is_some_and(|own| child(own, name).is_some());
+        let faint = child(picture, "blipFill").is_some_and(|fill| shown(fill, &self.colours()).opacity < 1.0);
+        let on_colour = on("solidFill") || on("gradFill");
+        if on("blipFill") || on("pattFill") || (on_colour && faint) || xfrm_of(picture).and_then(box_of) != Some(boxed)
+        {
             return false;
         }
         let from = self.objects.len();

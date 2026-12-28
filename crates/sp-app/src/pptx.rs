@@ -2826,6 +2826,17 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         let look = self.look(&[shape], false);
         // (Ours is the shadow of the whole box, which one with clear parts doesn't fill.)
         (object.stroke, object.shadow) = (look.stroke, look.shadow.filter(|_| solid));
+        // The colour a picture with clear parts lies on. (A faint one would have it as faint as itself.)
+        if !solid && object.opacity >= 1.0 {
+            let shadow = look.shadow_of_fill();
+            match look.fill {
+                Some(Fill::Solid(colour)) => (object.fill, object.shadow) = (Some(colour), shadow),
+                Some(Fill::Gradient(from, gradient)) => {
+                    (object.fill, object.gradient, object.shadow) = (Some(from), Some(gradient), shadow);
+                }
+                _ => {}
+            }
+        }
         let line = self.line_look(&[shape], object.stroke.as_ref());
         if !self.cut_picture(&mut object, form_of(&chain), rect, (boxed[2], boxed[3])) {
             self.flag(t("notices.pptx.picture_not_cut", "a picture isn't cut to its shape"));

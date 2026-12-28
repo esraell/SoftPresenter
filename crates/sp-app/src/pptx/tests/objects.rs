@@ -81,12 +81,52 @@ fn an_object_comes_in_as_the_picture_kept_in_it_with_nothing_to_check() {
         &format!("</p:oleObj><mc:Fallback><p:oleObj>{}</p:oleObj></mc:Fallback>", inside(x, "")),
     );
     assert_eq!(came(&deck(&both, "image1.png", "<xml/>")), (vec!["Budget".to_owned()], vec![]));
-    // One on a colour, which isn't drawn.
-    let filled = of("<a:solidFill><a:srgbClr val=\"FFFF00\"/></a:solidFill>", "image1.png");
+    // One on a colour, and one on a pattern, which isn't drawn.
+    let yellow = "<a:solidFill><a:srgbClr val=\"FFFF00\"/></a:solidFill>";
+    assert_eq!(of(yellow, "image1.png"), (vec!["Budget".to_owned()], vec![]));
+    let filled = of("<a:pattFill prst=\"pct50\"/>", "image1.png");
     assert_eq!(filled.1, [AS_PICTURE]);
     assert_eq!(filled.0.len(), 1);
     // One in a form that isn't read is said once, as what it is.
     assert_eq!(of("", "image2.emf"), (vec![], vec![LEFT_OUT.to_owned()]));
+}
+
+#[test]
+fn a_picture_with_clear_parts_lies_on_its_own_colour() {
+    let mut clear = Vec::new();
+    let mut encoder = png::Encoder::new(&mut clear, 2, 2);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.write_header().unwrap().write_image_data(&[0; 16]).unwrap();
+    let of = |picture: Vec<u8>, blip: &str, look: &str| {
+        let shape = inside(BOX[0], look).replace("<a:blip r:embed=\"rId2\"/>", blip);
+        let links = vec![("rId2", "image", "../media/image1.png")];
+        let deck =
+            frame(&[(String::new(), slide("", "", &shape), links)], vec![("ppt/media/image1.png".to_owned(), picture)]);
+        let read = read(&deck, "D.pptx", 300, &mut numbered_saver(), &on).unwrap();
+        assert!(read.check.is_empty(), "{:?}", read.check);
+        let mut objects = read.slides[0].objects.iter();
+        let object = objects.find(|object| matches!(object.kind, ObjectKind::Image { .. })).unwrap().clone();
+        (object.fill, object.gradient.is_some(), object.shadow.map(|shadow| shadow.opacity))
+    };
+    let plain = "<a:blip r:embed=\"rId2\"/>";
+    let yellow = "<a:solidFill><a:srgbClr val=\"FFFF00\"/></a:solidFill>";
+    let on_yellow = Some(Rgba::rgb(255, 255, 0));
+    assert_eq!(of(clear.clone(), plain, yellow), (on_yellow, false, None));
+    assert_eq!(of(clear.clone(), plain, "<a:noFill/>"), (None, false, None));
+    let stops =
+        "<a:gs pos=\"0\"><a:srgbClr val=\"FFFF00\"/></a:gs><a:gs pos=\"100000\"><a:srgbClr val=\"0000FF\"/></a:gs>";
+    let running = format!("<a:gradFill><a:gsLst>{stops}</a:gsLst><a:lin ang=\"0\"/></a:gradFill>");
+    let (from, runs, _) = of(clear.clone(), plain, &running);
+    assert!(from.is_some() && runs);
+    // Its box is full then, and casts the shadow.
+    let cast = "<a:effectLst><a:outerShdw dist=\"50000\"><a:srgbClr val=\"000000\"/></a:outerShdw></a:effectLst>";
+    assert_eq!(of(clear.clone(), plain, cast).2, None);
+    assert!(of(clear.clone(), plain, &format!("{yellow}{cast}")).2.is_some());
+    // Behind one without clear parts nothing is seen; a faint one would make its colour faint too.
+    assert_eq!(of(picture_bytes(), plain, yellow).0, None);
+    let faint = "<a:blip r:embed=\"rId2\"><a:alphaModFix amt=\"50000\"/></a:blip>";
+    assert_eq!(of(clear, faint, yellow).0, None);
 }
 
 #[test]
