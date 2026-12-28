@@ -14860,7 +14860,7 @@ mod tests {
 
     #[test]
     fn a_slide_gone_back_to_does_not_move_again() {
-        use sp_model::{Build, BuildClock, BuildEffect, Object, Shape};
+        use sp_model::{Build, BuildEffect, Object, Shape};
         let build = Build { seconds: 5.0, ..Build::of(BuildEffect::Dissolve) };
         let shape = |build_in| Object { build_in: Some(build_in), ..Object::shape(Shape::Rectangle) };
         let slide = Slide::new(vec![shape(build), shape(Build { on_click: true, ..build })]);

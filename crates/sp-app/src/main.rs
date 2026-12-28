@@ -11079,7 +11079,7 @@ impl App {
         // software (`Output::only_cuts`).
         if let Some(running) = &self.running {
             let transition = slide_transition(&self.show, running.home_state.transition);
-            let cuts = running.home_state.drawn_in_software;
+            let cuts = running.home_state.drawn_in_software.is_some();
             self.show.comes_on_over(if cuts { 0.0 } else { transition.duration() });
         }
         self.sync_slide_video();
