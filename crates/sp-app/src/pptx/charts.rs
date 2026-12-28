@@ -2114,7 +2114,9 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
             } else {
                 room.h * 0.9 / (self.line_height(&axes[at].look) * 1.05)
             };
-            let most = most.clamp(2.0, 10.0) as usize;
+            // (Along the bottom PowerPoint takes the next larger step sooner: 0, 1, … 5 where there would
+            // be room for 0.5 too, and 0, 10, … 50 for 5. Up to 100 % wasn't seen.)
+            let most = most.clamp(2.0, if axes[at].flat && !shares { 8.0 } else { 10.0 }) as usize;
             let zero = on_it.iter().any(|group| matches!(group.kind, Kind::Bars | Kind::Area));
             let scale = if shares {
                 Scale::shares(low, high, most, asked)
@@ -2488,10 +2490,11 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
             let stand = Stand { fit: of_names, made: *made, ..MIDDLE };
             let (area, stand) = if !axis.flat {
                 let high = if of_names { (band * plot.h).max(line) } else { line };
-                // (As wide as they may come out in another typeface, where there is the room.)
+                // (As wide as they may come out in another typeface, a little over the chart's edge too:
+                // a name that breaks for that says itself worse.)
                 let widest =
                     axis.labels.iter().map(|(_, words, _)| broken(words, f64::MAX, size).0).fold(0.0, f64::max);
-                let left = if far { self.space.right() - x } else { x - self.space.x } - gap;
+                let left = if far { self.space.right() - x } else { x - self.space.x } - gap + size;
                 let wide = axis.fit.thick.max(if free { (widest * 1.12).min(left) } else { 0.0 }).max(size);
                 let x = if far { x + gap } else { x - gap - wide };
                 let align = if far { Align::Left } else { Align::Right };

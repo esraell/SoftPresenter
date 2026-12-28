@@ -549,6 +549,12 @@ fn a_plot_the_file_has_no_place_for_is_where_powerpoint_has_it() {
         "<c:lineChart><c:grouping val=\"standard\"/>{quarters}<c:axId val=\"1\"/><c:axId val=\"2\"/></c:lineChart>"
     );
     let accounts = "_-* #,##0_-;\\-* #,##0_-";
+    let sales = format!(
+        "<c:tx><c:strRef><c:strCache><c:ptCount val=\"1\"/><c:pt idx=\"0\"><c:v>Sales</c:v></c:pt></c:strCache></c:strRef></c:tx>{}{}",
+        numbered("xVal", &["1", "2", "3", "4"], "General"),
+        numbered("yVal", &["8.2", "3.2", "1.4", "1.2"], "General")
+    );
+    let points = scatter(&sales, ACROSS).replace("<c:crossAx", &format!("{large}<c:crossAx"));
     let charts = [
         (
             "a legend under it",
@@ -599,6 +605,7 @@ fn a_plot_the_file_has_no_place_for_is_where_powerpoint_has_it() {
             legend("r", 18.0),
             [33.0, 52.0, 389.0, 279.2],
         ),
+        ("points", (480.0, 320.0), title(&["Sales"], 21.6), points, legend("r", 18.0), [33.0, 52.0, 389.0, 279.2]),
     ];
     for (what, (w, h), title, plot, legend, theirs) in charts {
         let shown = "<c:spPr><a:solidFill><a:srgbClr val=\"EEEEEE\"/></a:solidFill></c:spPr></c:plotArea>";
@@ -619,6 +626,15 @@ fn a_plot_the_file_has_no_place_for_is_where_powerpoint_has_it() {
         // A pixel of those pictures is 3.75 points wide.
         let near = ours.iter().zip(theirs).all(|(ours, theirs)| (ours - theirs).abs() < 3.0);
         assert!(near, "{what}: {ours:.1?} for {theirs:?}");
+        // The names beside lying bars stay in one line in a typeface a quarter wider than Calibri.
+        if what == "lying bars" {
+            let name = read.slides[0].objects.iter().find(|o| words_of(o) == Some("2nd Qtr")).unwrap();
+            let wide = f64::from(name.frame.unwrap().w) / unit;
+            assert!(wide > 58.6 * 1.2, "{wide}");
+        }
+        if what == "points" {
+            assert!(has(&read.slides[0], "5") && !has(&read.slides[0], "0.5"), "{:?}", words_on(&read.slides[0]));
+        }
     }
 }
 
