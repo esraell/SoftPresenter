@@ -556,8 +556,9 @@ fn left_out() -> Vec<Case> {
         Case::new("A3b", "line chart", &["LineTitle", "LineSeries", "LineCatOne", "LineCatTwo", "LineAxis", "731"], chart_frame("rId2"), Came::In)
             .links(&[("rId2", "chart", "../charts/chart2.xml")])
             .look(|seen| lost_unless(seen.slide.objects.iter().any(|o| o.name == "Chart, LineSeries"), "the line")),
-        Case::new("A3c", "pie chart", &["PieTitle", "PieCatOne", "PieCatTwo", "731"], chart_frame("rId2"), Came::Marked)
-            .links(&[("rId2", "chart", "../charts/chart3.xml")]),
+        Case::new("A3c", "pie chart", &["PieTitle", "PieCatOne", "PieCatTwo", "731"], chart_frame("rId2"), Came::In)
+            .links(&[("rId2", "chart", "../charts/chart3.xml")])
+            .look(|seen| lost_unless(seen.slide.objects.iter().filter(|o| o.outline.is_some()).count() == 2, "the slices")),
         Case::new("A3d", "chart with a picture kept", &["BarTitle", "BarCatOne"], choice("c14", &chart_frame("rId2"), &picture(23, "rId3", "", &form("rect"))), Came::In)
             .links(&[("rId2", "chart", "../charts/chart1.xml"), ("rId3", "image", "../media/green.png")])
             .look(|seen| wrong_unless(as_high_as_731_and_942(seen) && seen.pictures().is_empty(), "drawn, with no picture")),
@@ -1678,7 +1679,6 @@ fn files_table() -> Vec<Line> {
 #[rustfmt::skip]
 const SAID: &[(&str, &str)] = &[
     ("A1b", "a diagram's points came in as boxes, not in its own form"),
-    ("A3c", "a chart couldn't come in"),
     ("A4e", "a shape couldn't be drawn"),
     ("A5a", "a picture couldn't be read"),
     ("A5b", "a picture couldn't be read"),

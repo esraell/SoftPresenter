@@ -2,7 +2,6 @@
 //! make of them.
 
 use super::*;
-use crate::pptx::charts::FILLED;
 
 const C: &str = "xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" \
     xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" \
@@ -438,7 +437,7 @@ fn a_single_series_names_the_chart_unless_the_file_says_not() {
 
 #[test]
 fn a_chart_of_a_kind_not_drawn_leaves_nothing_half_done_and_says_so() {
-    let pie = format!("<c:pieChart>{}</c:pieChart>", series(0, "Budget", &["Missions", "Rent"], &["3", "1"], ""));
+    let pie = format!("<c:ofPieChart>{}</c:ofPieChart>", series(0, "Budget", &["Missions", "Rent"], &["3", "1"], ""));
     let radar = format!("<c:radarChart>{}</c:radarChart>", series(0, "Budget", &["Missions"], &["3"], ""));
     for plot in [pie, radar] {
         let (slide, check) = drawn(&space("", &plot, LEGEND));
@@ -456,52 +455,746 @@ fn left_out(chart: &str) {
     assert_eq!((slide.objects.len(), check), (1, NOT_IN.map(str::to_owned).to_vec()), "{chart}");
 }
 
-#[test]
-fn pies_rings_and_areas_are_left_out_however_they_are_filled() {
-    let line = "<a:ln w=\"9525\"><a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill></a:ln>";
-    let axes = "<c:axId val=\"1\"/><c:axId val=\"2\"/>";
-    for look in ["", "<c:spPr><a:noFill/></c:spPr>", &format!("<c:spPr><a:noFill/>{line}</c:spPr>")] {
-        for kind in ["pieChart", "pie3DChart", "doughnutChart", "areaChart", "area3DChart"] {
-            for values in [["3", "1"], ["0", "0"]] {
-                let one = series(0, "Budget", &["Missions", "Rent"], &values, &(look.to_owned() + VALUES));
-                let (axes, after) = if kind.starts_with("area") {
-                    (axes, CATEGORY_AXIS.to_owned() + VALUE_AXIS)
-                } else {
-                    ("", String::new())
-                };
-                left_out(&space("", &format!("<c:{kind}>{one}{axes}</c:{kind}>{after}"), LEGEND));
+/// The corners of an object's outline on the slide, each curve as many short lines: one list for
+/// each piece of it.
+fn corners(object: &Object) -> Vec<Vec<(f64, f64)>> {
+    use sp_model::OutlineStep::{Close, Curve, Line, Move};
+    let at = object.frame.unwrap();
+    let on = |[x, y]: [f32; 2]| (f64::from(at.x + x * at.w), f64::from(at.y + y * at.h));
+    let mut pieces: Vec<Vec<(f64, f64)>> = Vec::new();
+    for step in object.outline.iter().flat_map(|outline| outline.paths()).flat_map(|path| &path.steps) {
+        match *step {
+            Move(to) => pieces.push(vec![on(to)]),
+            Line(to) => pieces.last_mut().unwrap().push(on(to)),
+            Curve(a, b, to) => {
+                let piece = pieces.last_mut().unwrap();
+                let (from, a, b, to) = (*piece.last().unwrap(), on(a), on(b), on(to));
+                piece.extend((1..=64).map(|n| {
+                    let (t, u) = (f64::from(n) / 64.0, 1.0 - f64::from(n) / 64.0);
+                    let mix = |p: f64, q: f64, r: f64, s: f64| {
+                        u * u * u * p + 3.0 * u * u * t * q + 3.0 * u * t * t * r + t * t * t * s
+                    };
+                    (mix(from.0, a.0, b.0, to.0), mix(from.1, a.1, b.1, to.1))
+                }));
             }
+            Close => {}
         }
     }
+    pieces
 }
 
-/// With an outline of its own form filled in some way, a pie is whole.
+/// How large what is inside an outline is, less its holes, and the middle of it.
+fn inside(object: &Object) -> (f64, (f64, f64)) {
+    let (mut size, mut x, mut y) = (0.0, 0.0, 0.0);
+    for piece in corners(object) {
+        for (at, a) in piece.iter().enumerate() {
+            let b = piece[(at + 1) % piece.len()];
+            let two = a.0 * b.1 - b.0 * a.1;
+            (size, x, y) = (size + two / 2.0, x + (a.0 + b.0) * two / 6.0, y + (a.1 + b.1) * two / 6.0);
+        }
+    }
+    (size.abs(), (x / size, y / size))
+}
+
+const COMPARE: &str = "a chart was drawn from the file's numbers; compare it with the original";
+
+/// What `drawn` gives for a chart, without the words that say to compare it, which one test looks at.
+fn rounded(chart: &str) -> (Slide, Vec<String>) {
+    let (slide, mut check) = drawn(chart);
+    check.retain(|why| why != COMPARE);
+    (slide, check)
+}
+
+/// A pie, or a ring, of these series, with what is said of it.
+fn round(kind: &str, series: &str, more: &str) -> String {
+    format!("<c:{kind}><c:varyColors val=\"1\"/>{series}{more}</c:{kind}>")
+}
+
+/// The slices of a chart, its middle and its radius.
+fn slices<'a>(slide: &'a Slide, start: &str) -> (Vec<&'a Object>, (f64, f64), f64) {
+    let all: Vec<&Object> = named(slide, start).into_iter().map(|(.., o)| o).filter(|o| o.outline.is_some()).collect();
+    let points: Vec<(f64, f64)> = all.iter().flat_map(|o| corners(o)).flatten().collect();
+    let reach = |of: fn(&(f64, f64)) -> f64| {
+        let all = points.iter().map(of);
+        (all.clone().fold(f64::INFINITY, f64::min), all.fold(f64::NEG_INFINITY, f64::max))
+    };
+    let (across, down) = (reach(|p| p.0), reach(|p| p.1));
+    (all, ((across.0 + across.1) / 2.0, (down.0 + down.1) / 2.0), (across.1 - across.0) / 2.0)
+}
+
+fn about(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 0.5 + b.abs() * 0.005
+}
+
+const NAMES_AND_SHARES: &str =
+    "<c:dLbls><c:showCatName val=\"1\"/><c:showPercent val=\"1\"/><c:separator>: </c:separator></c:dLbls>";
+
 #[test]
 fn a_pies_slices_are_its_shares_with_their_names_and_percents() {
-    FILLED.with(|filled| filled.set(true));
-    let labels = "<c:dLbls><c:showCatName val=\"1\"/><c:showPercent val=\"1\"/><c:separator>: </c:separator></c:dLbls>";
-    let pie = |kind: &str| {
-        let one = series(0, "Budget", &["Missions", "Rent"], &["3", "1"], labels);
-        drawn(&space("", &format!("<c:{kind}>{one}</c:{kind}>"), LEGEND))
-    };
     for kind in ["pieChart", "pie3DChart", "doughnutChart"] {
-        let (slide, check) = pie(kind);
+        let one = series(0, "Budget", &["Missions", "Rent"], &["3", "1"], NAMES_AND_SHARES);
+        let (slide, check) = rounded(&space("", &round(kind, &one, ""), LEGEND));
         assert!(check.is_empty(), "{kind}: {check:?}");
         let words = words_on(&slide);
         assert!(words.contains(&"Missions: 75%") && words.contains(&"Rent: 25%"), "{words:?}");
+        assert!(words.contains(&"Missions") && words.contains(&"Rent"), "the legend: {words:?}");
         let start = if kind == "doughnutChart" { "Chart, Budget, " } else { "Chart, " };
-        let size =
-            |name: &str| named(&slide, &format!("{start}{name}")).iter().map(|(_, at, _)| at.w * at.h).sum::<f32>();
-        let (three, one) = (size("Missions"), size("Rent"));
-        assert!((three / one - 3.0).abs() < 0.1, "{kind}: {three} {one}");
+        let of = |name: &str| {
+            let all = named(&slide, &format!("{start}{name}"));
+            assert_eq!(all.len(), 1, "one object for a slice of a {kind}");
+            (inside(all[0].2).0, all[0].2.fill.unwrap())
+        };
+        let ((three, first), (one, second)) = (of("Missions"), of("Rent"));
+        assert!(about(three, one * 3.0), "{kind}: {three} {one}");
+        assert!(first != second, "each has a colour of its own");
+        // The legend has the same ones.
+        assert_eq!(named(&slide, "Chart, legend, Rent")[0].2.fill, Some(second));
     }
-    let area = format!(
-        "<c:areaChart><c:grouping val=\"standard\"/>{}<c:axId val=\"1\"/><c:axId val=\"2\"/></c:areaChart>{CATEGORY_AXIS}{VALUE_AXIS}",
-        series(0, "Growth", &["a", "b"], &["2", "4"], "")
+}
+
+/// Four slices of the same size, with the first beginning at an angle.
+fn quarters(kind: &str, before: &str, more: &str) -> Vec<(f64, f64)> {
+    let one = series(0, "Us", &["a", "b", "c", "d"], &["2", "2", "2", "2"], "");
+    let (slide, check) = rounded(&space(before, &round(kind, &one, more), ""));
+    assert!(check.is_empty(), "{check:?}");
+    let (all, middle, _) = slices(&slide, "Chart, ");
+    all.iter().map(|o| inside(o).1).map(|(x, y)| ((x - middle.0).signum(), (y - middle.1).signum())).collect()
+}
+
+#[test]
+fn slices_go_round_with_the_clock_from_the_top_or_from_the_angle_the_file_says() {
+    let from_the_top = [(1.0, -1.0), (1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0)];
+    let from_the_right = [from_the_top[1], from_the_top[2], from_the_top[3], from_the_top[0]];
+    for kind in ["pieChart", "doughnutChart"] {
+        assert_eq!(quarters(kind, "", ""), from_the_top);
+        assert_eq!(quarters(kind, "", "<c:firstSliceAng val=\"90\"/>"), from_the_right);
+    }
+    // One in 3-D is turned by where it is looked at from.
+    let view = "<c:view3D><c:rotX val=\"30\"/><c:rotY val=\"90\"/></c:view3D>";
+    assert_eq!(quarters("pie3DChart", view, ""), from_the_right);
+    assert_eq!(quarters("pie3DChart", "", ""), from_the_top);
+}
+
+#[test]
+fn a_ring_has_its_hole_and_each_series_round_the_one_before() {
+    let two = series(0, "In", &["a", "b"], &["1", "1"], "") + &series(1, "Out", &["a", "b"], &["1", "3"], "");
+    for (hole, more) in [(0.5, ""), (0.2, "<c:holeSize val=\"20\"/>"), (0.8, "<c:holeSize val=\"80\"/>")] {
+        let (slide, check) = rounded(&space("", &round("doughnutChart", &two, more), LEGEND));
+        assert!(check.is_empty(), "{check:?}");
+        let (_, middle, radius) = slices(&slide, "Chart, Out, ");
+        let far = |name: &str| {
+            let all: Vec<f64> = slices(&slide, name)
+                .0
+                .iter()
+                .flat_map(|o| corners(o))
+                .flatten()
+                .map(|(x, y)| (x - middle.0).hypot(y - middle.1))
+                .collect();
+            (all.iter().copied().fold(f64::INFINITY, f64::min), all.iter().copied().fold(0.0, f64::max))
+        };
+        let (inner, outer) = (far("Chart, In, "), far("Chart, Out, "));
+        assert!(about(outer.1, radius) && about(inner.0, radius * hole), "{hole}: {inner:?} {outer:?}");
+        assert!(about(inner.1, outer.0) && about(inner.1, radius * (1.0 + hole) / 2.0), "{hole}: {inner:?} {outer:?}");
+    }
+}
+
+#[test]
+fn a_whole_circle_a_sliver_and_a_nothing_are_what_they_are() {
+    for (kind, start) in [("pieChart", "Chart, "), ("doughnutChart", "Chart, Us, ")] {
+        // The whole of it, without a line to its middle, and with the hole left open.
+        let one = series(0, "Us", &["a", "b", "c"], &["0", "7", ""], VALUES);
+        let (slide, check) = rounded(&space("", &round(kind, &one, ""), ""));
+        assert!(check.is_empty(), "{check:?}");
+        let (all, middle, radius) = slices(&slide, start);
+        assert_eq!(all.len(), 1, "nothing to see of a share of nothing");
+        let hole = if kind == "pieChart" { 0.0 } else { 0.25 };
+        assert!(about(inside(all[0]).0, std::f64::consts::PI * radius * radius * (1.0 - hole)));
+        let nearest = corners(all[0]).into_iter().flatten().map(|(x, y)| (x - middle.0).hypot(y - middle.1));
+        assert!(nearest.fold(f64::INFINITY, f64::min) > radius * 0.49);
+        // It still says its nothing; one that isn't there says none.
+        assert!(has(&slide, "0") && has(&slide, "7") && words_on(&slide).len() == 2, "{:?}", words_on(&slide));
+
+        let one = series(0, "Us", &["a", "b"], &["0.000001", "1000000"], "");
+        let (slide, check) = rounded(&space("", &round(kind, &one, ""), ""));
+        assert!(check.is_empty() && slices(&slide, start).0.len() == 2, "{check:?}");
+    }
+}
+
+#[test]
+fn numbers_that_are_no_shares_leave_a_pie_out() {
+    let of = |kind: &str, values: &[&str]| {
+        space("", &round(kind, &series(0, "Us", &["a", "b"], values, NAMES_AND_SHARES), ""), LEGEND)
+    };
+    for kind in ["pieChart", "pie3DChart", "doughnutChart"] {
+        assert!(rounded(&of(kind, &["3", "1"])).1.is_empty());
+        for values in [["0", "0"], ["3", "-1"], ["3", "one"], ["3", "#N/A"], ["", ""]] {
+            left_out(&of(kind, &values));
+        }
+        left_out(&of(kind, &["3", "1"]).replace("numCache", "was"));
+    }
+    // Nor is a ring drawn without one of its rings.
+    let two = series(0, "In", &["a", "b"], &["1", "1"], "") + &series(1, "Out", &["a", "b"], &["0", "0"], "");
+    left_out(&space("", &round("doughnutChart", &two, ""), LEGEND));
+}
+
+#[test]
+fn what_a_pie_says_and_is_not_known_leaves_it_out() {
+    let one = series(0, "Us", &["a", "b"], &["3", "1"], "");
+    let two = one.clone() + &series(1, "Them", &["a", "b"], &["1", "3"], "");
+    let away = |series: &str| series.replacen("<c:cat>", "<c:explosion val=\"20\"/><c:cat>", 1);
+    let with = |kind: &str, series: &str, more: &str| space("", &round(kind, series, more), LEGEND);
+    for (kind, more) in [
+        ("pieChart", "<c:firstSliceAng val=\"far\"/>"),
+        ("pieChart", "<c:firstSliceAng val=\"400\"/>"),
+        ("doughnutChart", "<c:holeSize val=\"100\"/>"),
+        ("doughnutChart", "<c:holeSize val=\"wide\"/>"),
+    ] {
+        left_out(&with(kind, &one, more));
+    }
+    left_out(&with("pieChart", &one.replace("<c:cat>", "<c:explosion val=\"much\"/><c:cat>"), ""));
+    left_out(&with("doughnutChart", &away(&two), ""));
+    left_out(&with("ofPieChart", &one, ""));
+    // One over the other, and a legend of slices that are all alike.
+    left_out(&space("", &(round("pieChart", &one, "") + &round("doughnutChart", &two, "")), LEGEND));
+    left_out(&space("", &round("pieChart", &one, "").repeat(2), LEGEND));
+    let alike = |legend: &str| {
+        space("", &round("pieChart", &one, "").replace("val=\"1\"/><c:ser>", "val=\"0\"/><c:ser>"), legend)
+    };
+    left_out(&alike(LEGEND));
+    let (slide, check) = rounded(&alike(""));
+    let fills: Vec<_> = slices(&slide, "Chart, ").0.iter().map(|o| o.fill.unwrap()).collect();
+    assert!(check.is_empty() && fills.len() == 2 && fills[0] == fills[1], "{check:?} {fills:?}");
+    // Without a word on it the slices each have their colour.
+    let unsaid = space("", &round("pieChart", &one, "").replace("<c:varyColors val=\"1\"/>", ""), LEGEND);
+    let (slide, check) = rounded(&unsaid);
+    let fills: Vec<_> = slices(&slide, "Chart, ").0.iter().map(|o| o.fill.unwrap()).collect();
+    assert!(check.is_empty() && fills.len() == 2 && fills[0] != fills[1], "{check:?} {fills:?}");
+}
+
+#[test]
+fn a_slice_without_a_fill_is_its_edge_or_nothing_as_the_file_says() {
+    let line =
+        "<a:ln w=\"19050\"><a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill><a:prstDash val=\"dash\"/></a:ln>";
+    let look = |of: &str| format!("<c:dPt><c:idx val=\"0\"/><c:spPr><a:noFill/>{of}</c:spPr></c:dPt>");
+    for kind in ["pieChart", "doughnutChart"] {
+        let with = |of: &str| {
+            let one = series(0, "Us", &["a", "b"], &["3", "1"], &look(of));
+            let (slide, check) = rounded(&space("", &round(kind, &one, ""), LEGEND));
+            assert!(check.is_empty() && has(&slide, "a") && has(&slide, "b"), "{check:?}");
+            slide
+        };
+        let start = if kind == "pieChart" { "Chart, a" } else { "Chart, Us, a" };
+        assert!(named(&with(""), start).is_empty(), "neither fill nor edge");
+        let slide = with(line);
+        let all = named(&slide, start);
+        assert_eq!(all.len(), 1, "one object, round all of it");
+        let (object, outline) = (all[0].2, all[0].2.outline.as_ref().unwrap());
+        assert_eq!((object.fill, object.stroke.unwrap().color), (None, Rgba::rgb(255, 0, 0)));
+        assert!(outline.paths()[0].line && !outline.look().unwrap().dashes.is_empty());
+        assert_eq!(corners(object).len(), 1);
+    }
+}
+
+#[test]
+fn slices_moved_out_stand_as_far_from_the_middle_as_the_file_says() {
+    let pie = |more: &str| {
+        let one = series(0, "Us", &["a", "b", "c", "d"], &["2", "2", "2", "2"], more);
+        let (slide, check) = rounded(&space("", &round("pieChart", &one, ""), ""));
+        assert!(check.is_empty(), "{check:?}");
+        // The point of each slice, which is the corner before it closes, and its radius.
+        let all = slices(&slide, "Chart, ").0.into_iter();
+        let found = all.map(|o| {
+            let points = corners(o).remove(0);
+            let tip = *points.last().unwrap();
+            (tip, (points[0].0 - tip.0).hypot(points[0].1 - tip.1))
+        });
+        found.collect::<Vec<_>>()
+    };
+    let still = pie("");
+    let one = pie("<c:dPt><c:idx val=\"0\"/><c:explosion val=\"50\"/></c:dPt>");
+    let (middle, radius) = (one[1].0, one[1].1);
+    assert!(still.iter().all(|(tip, _)| about(tip.0, still[0].0.0) && about(tip.1, still[0].0.1)));
+    // One slice moved out leaves the others as they are; all of them moved out are smaller by that.
+    assert!(about(radius, still[0].1), "{radius}");
+    let by = std::f64::consts::FRAC_1_SQRT_2 * radius * 0.5;
+    assert!(about(one[0].0.0 - middle.0, by) && about(middle.1 - one[0].0.1, by), "{one:?}");
+    assert!(one[1..].iter().all(|(tip, _)| about(tip.0, middle.0) && about(tip.1, middle.1)));
+    // All of them, but for the one that says it isn't.
+    let all = pie("<c:explosion val=\"50\"/><c:dPt><c:idx val=\"0\"/><c:explosion val=\"0\"/></c:dPt>");
+    assert!(about(all[1].1 * 1.5, still[0].1), "so that they have the room: {all:?}");
+    let by = by / 1.5;
+    assert!(about(all[1].0.0 - all[0].0.0, by) && about(all[1].0.1 - all[0].0.1, by), "{all:?}");
+}
+
+#[test]
+fn the_labels_of_a_pie_are_in_its_slices_or_beside_them() {
+    let of = |values: &[&str], place: &str, more: &str| {
+        let place = if place.is_empty() { String::new() } else { format!("<c:dLblPos val=\"{place}\"/>") };
+        let labels = format!("<c:dLbls>{more}{place}<c:showVal val=\"1\"/><c:showLeaderLines val=\"1\"/></c:dLbls>");
+        let names = &["a", "b", "c", "d"][..values.len()];
+        let chart = space("", &round("pieChart", &series(0, "Us", names, values, &labels), ""), LEGEND);
+        let (slide, check) = rounded(&chart);
+        assert!(check.is_empty(), "{check:?}");
+        let (_, middle, radius) = slices(&slide, "Chart, ");
+        let of_values = slide.objects.iter().filter(|o| words_of(o).is_some_and(|words| values.contains(&words)));
+        let label = |o: &Object| {
+            let at = o.frame.unwrap();
+            let (x, y) = (f64::from(at.x + at.w / 2.0) - middle.0, f64::from(at.y + at.h / 2.0) - middle.1);
+            (x.hypot(y) / radius, x.atan2(-y).rem_euclid(std::f64::consts::TAU), at)
+        };
+        let labels: Vec<(f64, f64, SlideRect)> = of_values.map(label).collect();
+        assert_eq!(labels.len(), values.len());
+        let lines = named(&slide, "Chart label line").len();
+        (labels, lines, radius, slide)
+    };
+    let even = ["11", "12", "13", "14"];
+    let far = |place: &str| of(&even, place, "").0.iter().map(|label| label.0).collect::<Vec<_>>();
+    assert!(far("ctr").iter().all(|far| (far - 0.5).abs() < 0.01), "{:?}", far("ctr"));
+    assert!(far("inEnd").iter().all(|far| *far > 0.6 && *far < 1.0), "{:?}", far("inEnd"));
+    assert!(far("outEnd").iter().all(|far| *far > 1.0), "{:?}", far("outEnd"));
+    // Both are as near the edge as all of the label is still in the pie, which is smaller when labels
+    // may be beside it: the corner that is the furthest out is on its edge.
+    for place in ["inEnd", "bestFit"] {
+        let (labels, _, radius, slide) = of(&even, place, "");
+        let (_, middle, _) = slices(&slide, "Chart, ");
+        for (.., at) in labels {
+            let (x, y) = (f64::from(at.x + at.w / 2.0) - middle.0, f64::from(at.y + at.h / 2.0) - middle.1);
+            let corner = (x.abs() + f64::from(at.w) / 2.0).hypot(y.abs() + f64::from(at.h) / 2.0);
+            assert!((corner / radius - 1.0).abs() < 0.01, "{place}: {corner} {radius}");
+        }
+    }
+    assert_eq!(far(""), far("bestFit"));
+    // Each at the middle of its own slice.
+    let (labels, lines, ..) = of(&even, "ctr", "");
+    let mut before = 0.0;
+    for (label, value) in labels.iter().zip([11.0, 12.0, 13.0, 14.0]) {
+        let share = value / 50.0 * std::f64::consts::TAU;
+        assert!((label.1 - (before + share / 2.0)).abs() < 0.02, "{labels:?}");
+        before += share;
+    }
+    assert_eq!(lines, 0, "none of them was moved away");
+    // One too small for its label has it beside it, and all of them are on the chart.
+    let (labels, _, radius, slide) = of(&["1", "99"], "", "");
+    assert!(labels[0].0 > 1.0 && labels[1].0 < 1.0, "{labels:?}");
+    let on_slide = |at: &SlideRect| at.y >= 0.0 && at.x >= 0.0 && at.x + at.w <= 1920.0 && at.y + at.h <= 1080.0;
+    assert!(labels.iter().all(|(.., at)| on_slide(at)) && radius > 50.0, "{:?}", slide.objects);
+    // Somebody moved one away: it has a line to its slice, in the look the file gives such lines.
+    let moved = "<c:dLbl><c:idx val=\"0\"/><c:layout><c:manualLayout><c:x val=\"0.3\"/><c:y val=\"0\"/></c:manualLayout></c:layout><c:dLblPos val=\"outEnd\"/><c:showVal val=\"1\"/></c:dLbl>";
+    let (labels, lines, ..) = of(&even, "outEnd", moved);
+    assert_eq!((lines, labels[0].0 > 1.5), (1, true), "{labels:?}");
+    // From beside its slice, also one that would be in it had nobody moved it. (In PowerPoint's own
+    // pictures of four charts; counted from in the slice, one was on another slice.)
+    let place = |place: &str| {
+        let own = moved.replace("<c:dLblPos val=\"outEnd\"/>", place).replace("\"0.3\"", "\"0.02\"");
+        let (labels, _, radius, _) = of(&even, "outEnd", &own);
+        (labels[0].0 * radius, labels[0].1)
+    };
+    let beside = place("<c:dLblPos val=\"outEnd\"/>");
+    assert_eq!(place("<c:dLblPos val=\"bestFit\"/>"), beside);
+    assert!(place("<c:dLblPos val=\"ctr\"/>").0 < beside.0 * 0.8);
+    // Those beside their slices have none as long as nobody moved them.
+    assert_eq!(of(&even, "outEnd", "").1, 0);
+}
+
+/// Small slices one after the other: the labels go along the edge until each can be read, with a line
+/// back, and the slide is named.
+#[test]
+fn labels_beside_small_slices_make_way_for_each_other() {
+    let of = |lines: &str| {
+        let labels = format!(
+            "<c:dLbls><c:txPr><a:bodyPr/><a:p><a:pPr><a:defRPr sz=\"1800\"/></a:pPr></a:p></c:txPr><c:dLblPos val=\"bestFit\"/><c:showCatName val=\"1\"/>{lines}</c:dLbls>"
+        );
+        let names = ["One of them", "Two of them", "Three of them", "Four of them", "All the others"];
+        let one = series(0, "Us", &names, &["1", "1", "1", "1", "96"], &labels);
+        let turned = "<c:firstSliceAng val=\"80\"/>";
+        drawn(&space("", &round("pieChart", &one, turned), ""))
+    };
+    let (slide, check) = of("<c:showLeaderLines val=\"1\"/>");
+    assert_eq!(check, [COMPARE]);
+    assert!(!named(&slide, "Chart label line").is_empty());
+    let mut high: Vec<(f32, f32)> = slide
+        .objects
+        .iter()
+        .filter(|o| words_of(o).is_some_and(|words| words.ends_with("of them")))
+        .map(|o| (o.frame.unwrap().y, o.frame.unwrap().h))
+        .collect();
+    high.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert_eq!(high.len(), 4);
+    assert!(high.windows(2).all(|two| two[0].0 + two[0].1 * 0.8 < two[1].0), "{high:?}");
+}
+
+/// What a label of a pie or a ring says, and how large PowerPoint draws one that has some.
+#[test]
+fn a_slices_number_has_its_own_format_and_its_share_is_rounded_as_powerpoint_does() {
+    let of = |labels: &str, values: &[&str]| {
+        let labels = format!("<c:dLbls>{labels}<c:showLeaderLines val=\"1\"/></c:dLbls>");
+        let one = series(0, "Us", &["a", "b", "c", "d", "e"][..values.len()], values, &labels);
+        rounded(&space("", &round("doughnutChart", &one, ""), "")).0
+    };
+    let code = "<c:numFmt formatCode=\"0%\" sourceLinked=\"0\"/>";
+    let slide = of(&format!("{code}<c:showVal val=\"1\"/><c:showPercent val=\"0\"/>"), &["0.41", "0.59"]);
+    assert!(has(&slide, "41%") && has(&slide, "59%"), "{:?}", words_on(&slide));
+    // With the share beside it the format is the share's.
+    let slide = of(&format!("{code}<c:showVal val=\"1\"/><c:showPercent val=\"1\"/>"), &["2", "6"]);
+    assert!(has(&slide, "2, 25%") && has(&slide, "6, 75%"), "{:?}", words_on(&slide));
+    // As in a picture it kept of such a ring.
+    let slide = of("<c:showPercent val=\"1\"/>", &["0.3375", "0.225", "0.175", "0.1375", "0.125"]);
+    for share in ["34%", "22%", "17%", "14%", "13%"] {
+        assert!(has(&slide, share), "{share}: {:?}", words_on(&slide));
+    }
+}
+
+#[test]
+fn a_pie_is_no_smaller_for_labels_that_are_a_little_over_the_edge() {
+    let labels = "<c:dLbls><c:txPr><a:bodyPr/><a:p><a:pPr><a:defRPr sz=\"2400\"/></a:pPr></a:p></c:txPr><c:dLblPos val=\"outEnd\"/><c:showVal val=\"1\"/></c:dLbls>";
+    let of = |kind: &str, values: &[&str], labels: &str| {
+        let one = series(0, "Us", &["a", "b", "c", "d"], values, labels);
+        let plot = seen(&space("", &round(kind, &one, ""), ""));
+        let slide = rounded(&plot).0;
+        // What is behind the plot is as large as the pie.
+        let (_, middle, radius) = slices(&slide, "Chart, ");
+        let square = named(&slide, "Chart plot background")[0].1;
+        assert!(about(f64::from(square.w), 2.0 * radius) && about(f64::from(square.h), 2.0 * radius), "{square:?}");
+        assert!(about(f64::from(square.x + square.w / 2.0), middle.0), "{square:?}");
+        radius
+    };
+    let (even, none) = (["20", "20", "20", "20"], "");
+    let whole = of("pieChart", &even, none);
+    // (One label is at the foot, a little higher than the room there.)
+    let turned = ["10", "20", "20", "30"];
+    assert!(about(of("pieChart", &turned, labels), whole * 0.866));
+    // A ring has its labels in it, however large they are.
+    let large = labels.replace("2400", "6000");
+    assert!(about(of("doughnutChart", &even, &large), whole * 0.866));
+    // So is a pie of four quarters: its labels are beside its corners, where there is room for them.
+    assert!(about(of("pieChart", &even, &large), whole * 0.866));
+    // One far over the edge at its foot makes it smaller.
+    assert!(of("pieChart", &turned, &labels.replace("2400", "9000")) < whole * 0.8);
+}
+
+/// A chart of areas on names and numbers, with a scale from 0 to 10.
+fn areas(kind: &str, grouping: &str, series: &str) -> String {
+    let scale = VALUE_AXIS
+        .replace("<c:delete", "<c:scaling><c:max val=\"10\"/><c:min val=\"0\"/></c:scaling><c:delete")
+        .replace("\"between\"", "\"midCat\"");
+    format!(
+        "<c:{kind}><c:grouping val=\"{grouping}\"/>{series}<c:axId val=\"1\"/><c:axId val=\"2\"/></c:{kind}>{CATEGORY_AXIS}{scale}"
+    )
+}
+
+/// The one area of a series: its corners as shares of the plot, from its left and from its foot.
+fn area_of(slide: &Slide, name: &str) -> Vec<(f64, f64)> {
+    let plot = named(slide, "Chart plot background")[0].1;
+    let all = named(slide, &format!("Chart, {name}"));
+    assert_eq!(all.len(), 1, "one object for {name}");
+    let share = |(x, y): (f64, f64)| {
+        ((x - f64::from(plot.x)) / f64::from(plot.w), 1.0 - (y - f64::from(plot.y)) / f64::from(plot.h))
+    };
+    let mut corners = corners(all[0].2);
+    assert_eq!(corners.len(), 1);
+    corners.remove(0).into_iter().map(share).collect()
+}
+
+/// Whether an area has all these corners and no others. (One on the way between its neighbours is none.)
+fn has_corners(found: &[(f64, f64)], wanted: &[(f64, f64)]) {
+    let mut found = found.to_vec();
+    let mut at = 0;
+    while at < found.len() {
+        let (before, next) = (found[(at + found.len() - 1) % found.len()], found[(at + 1) % found.len()]);
+        let long = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).hypot(a.1 - b.1);
+        if long(before, found[at]) + long(found[at], next) - long(before, next) < 1e-6 {
+            found.remove(at);
+        } else {
+            at += 1;
+        }
+    }
+    let found = &found[..];
+    let near = |a: &(f64, f64), b: &(f64, f64)| (a.0 - b.0).abs() < 0.002 && (a.1 - b.1).abs() < 0.002;
+    let all = |of: &[(f64, f64)], on: &[(f64, f64)]| of.iter().all(|a| on.iter().any(|b| near(a, b)));
+    assert!(all(found, wanted) && all(wanted, found), "{found:.3?} for {wanted:?}");
+}
+
+/// A plot with a look of its own, so that where it is can be seen.
+fn seen(chart: &str) -> String {
+    let look = "<c:spPr><a:solidFill><a:srgbClr val=\"EEEEEE\"/></a:solidFill></c:spPr></c:plotArea>";
+    chart.replace("</c:plotArea>", look)
+}
+
+#[test]
+fn areas_reach_from_their_foot_to_their_numbers_and_on_each_other_when_stacked() {
+    let names = ["a", "b", "c"];
+    let two = series(0, "In", &names, &["2", "6", "4"], "") + &series(1, "Out", &names, &["1", "2", "4"], "");
+    let of = |kind: &str, grouping: &str| {
+        let (slide, check) = rounded(&seen(&space("", &areas(kind, grouping, &two), LEGEND)));
+        assert!(check.is_empty(), "{check:?}");
+        assert!(has(&slide, "In") && has(&slide, "Out"), "the legend");
+        slide
+    };
+    // Side by side each stands on the axis, the later ones before the earlier.
+    let slide = of("areaChart", "standard");
+    has_corners(&area_of(&slide, "In"), &[(0.0, 0.0), (0.0, 0.2), (0.5, 0.6), (1.0, 0.4), (1.0, 0.0)]);
+    has_corners(&area_of(&slide, "Out"), &[(0.0, 0.0), (0.0, 0.1), (0.5, 0.2), (1.0, 0.4), (1.0, 0.0)]);
+    let at = |name: &str| slide.objects.iter().position(|o| o.name.starts_with(&format!("Chart, {name}"))).unwrap();
+    assert!(at("In") < at("Out"));
+    assert!(area(&slide, "In").fill.is_some() && area(&slide, "In").fill != area(&slide, "Out").fill);
+    for kind in ["areaChart", "area3DChart"] {
+        let slide = of(kind, "stacked");
+        has_corners(&area_of(&slide, "In"), &[(0.0, 0.0), (0.0, 0.2), (0.5, 0.6), (1.0, 0.4), (1.0, 0.0)]);
+        has_corners(&area_of(&slide, "Out"), &[(0.0, 0.2), (0.0, 0.3), (0.5, 0.8), (1.0, 0.8), (1.0, 0.4), (0.5, 0.6)]);
+    }
+    // From where the names' axis crosses, and with the names of a stack in its order.
+    let crossed = areas("areaChart", "standard", &two).replace("</c:catAx>", "<c:crossesAt val=\"3\"/></c:catAx>");
+    let slide = rounded(&seen(&space("", &crossed, LEGEND))).0;
+    has_corners(&area_of(&slide, "In"), &[(0.0, 0.3), (0.0, 0.2), (0.5, 0.6), (1.0, 0.4), (1.0, 0.3)]);
+    let beside = LEGEND.replace("\"b\"", "\"r\"");
+    for (grouping, turned) in [("standard", false), ("stacked", true)] {
+        let slide = rounded(&space("", &areas("areaChart", grouping, &two), &beside)).0;
+        let high = |name: &str| named(&slide, &format!("Chart, legend, {name}"))[0].1.y;
+        assert_eq!(high("In") > high("Out"), turned);
+    }
+    // As shares of all, on an axis that ends at one.
+    let shares = areas("areaChart", "percentStacked", &two).replace("<c:max val=\"10\"/>", "<c:max val=\"1\"/>");
+    let (slide, check) = rounded(&seen(&space("", &shares, LEGEND)));
+    assert!(check.is_empty() && has(&slide, "100%"), "{check:?}");
+    let (first, second) = (2.0 / 3.0, 0.75);
+    has_corners(&area_of(&slide, "In"), &[(0.0, 0.0), (0.0, first), (0.5, second), (1.0, 0.5), (1.0, 0.0)]);
+    has_corners(
+        &area_of(&slide, "Out"),
+        // (All shares together are the whole, so its upper side is one straight line.)
+        &[(0.0, first), (0.0, 1.0), (1.0, 1.0), (1.0, 0.5), (0.5, second)],
     );
-    let (slide, check) = drawn(&space("", &area, ""));
-    FILLED.with(|filled| filled.set(false));
-    assert!(check.is_empty() && !named(&slide, "Chart, Growth").is_empty(), "{check:?}");
+}
+
+fn area<'a>(slide: &'a Slide, name: &str) -> &'a Object {
+    named(slide, &format!("Chart, {name}"))[0].2
+}
+
+#[test]
+fn an_area_comes_down_where_a_number_is_missing_and_ends_with_its_axis() {
+    let names = ["a", "b", "c"];
+    let one = |values: &[&str]| {
+        seen(&space("", &areas("areaChart", "standard", &series(0, "Us", &names, values, VALUES)), ""))
+    };
+    for blanks in ["", "<c:dispBlanksAs val=\"gap\"/>", "<c:dispBlanksAs val=\"zero\"/>"] {
+        let (slide, check) = rounded(&one(&["5", "", "5"]).replace("</c:chart>", &format!("{blanks}</c:chart>")));
+        assert!(check.is_empty(), "{check:?}");
+        has_corners(&area_of(&slide, "Us"), &[(0.0, 0.0), (0.0, 0.5), (0.5, 0.0), (1.0, 0.5), (1.0, 0.0)]);
+        assert_eq!(words_on(&slide).iter().filter(|words| **words == "0").count(), 1, "only the axis says a nothing");
+    }
+    // How a line would go on over it isn't known for an area. With all numbers there it is no matter.
+    let over = |values: &[&str]| one(values).replace("</c:chart>", "<c:dispBlanksAs val=\"span\"/></c:chart>");
+    left_out(&over(&["5", "", "5"]));
+    assert!(rounded(&over(&["5", "5", "5"])).1.is_empty());
+    // Past the end of the axis it is cut where it crosses that, not bent.
+    let (slide, _) = rounded(&one(&["0", "20", "0"]));
+    has_corners(&area_of(&slide, "Us"), &[(0.0, 0.0), (0.25, 1.0), (0.75, 1.0), (1.0, 0.0)]);
+}
+
+#[test]
+fn an_area_on_dates_stands_at_each_of_them() {
+    // Out of order, and the last one four days after the second.
+    let list =
+        numbered("cat", &["45294", "45292", "45297"], "m/d/yyyy") + &numbered("val", &["4", "2", "6"], "General");
+    let one = format!("<c:ser><c:idx val=\"0\"/><c:order val=\"0\"/>{list}</c:ser>");
+    let dates = areas("areaChart", "standard", &one).replace("c:catAx", "c:dateAx");
+    let (slide, check) = rounded(&seen(&space("", &dates, "")));
+    assert!(check.is_empty(), "{check:?}");
+    has_corners(&area_of(&slide, "Series 1"), &[(0.0, 0.0), (0.0, 0.2), (0.4, 0.4), (1.0, 0.6), (1.0, 0.0)]);
+}
+
+#[test]
+fn an_areas_numbers_stand_in_the_middle_of_it() {
+    let names = ["a", "b", "c"];
+    let two = series(0, "In", &names, &["2", "6", "4"], "") + &series(1, "Out", &names, &["1", "3", "1"], VALUES);
+    let (slide, check) = rounded(&seen(&space("", &areas("areaChart", "stacked", &two), "")));
+    assert!(check.is_empty(), "{check:?}");
+    let plot = named(&slide, "Chart plot background")[0].1;
+    let label =
+        slide.objects.iter().find(|o| o.name.contains("Out") && words_of(o) == Some("3")).unwrap().frame.unwrap();
+    assert!(close(label.x + label.w / 2.0, plot.x + plot.w / 2.0));
+    assert!(close(label.y + label.h / 2.0, plot.y + plot.h * 0.25), "from 6 to 9: {label:?} {plot:?}");
+}
+
+#[test]
+fn an_area_with_a_line_is_drawn_and_with_columns_it_is_not() {
+    let names = ["a", "b"];
+    let area = areas("areaChart", "standard", &series(0, "In", &names, &["2", "6"], ""));
+    let other = |kind: &str, more: &str| {
+        let ser = series(1, "Out", &names, &["3", "4"], "");
+        format!("<c:{kind}>{more}{ser}<c:axId val=\"1\"/><c:axId val=\"2\"/></c:{kind}><c:catAx>")
+    };
+    let with = |more: String| space("", &area.replacen("<c:catAx>", &more, 1), LEGEND);
+    let (slide, check) = rounded(&with(other("lineChart", "<c:grouping val=\"standard\"/>")));
+    assert!(check.is_empty(), "{check:?}");
+    let at = |name: &str| slide.objects.iter().position(|o| o.name.starts_with(name)).unwrap();
+    assert!(at("Chart, In") < at("Chart, Out"), "the line is over the area");
+    left_out(&with(other("barChart", "<c:barDir val=\"col\"/>")));
+}
+
+#[test]
+fn what_an_area_says_and_is_not_known_leaves_it_out() {
+    let names = ["a", "b"];
+    let of = |kind: &str, grouping: &str, values: &[&str], more: &str| {
+        space("", &areas(kind, grouping, &series(0, "Us", &names[..values.len()], values, more)), LEGEND)
+    };
+    assert!(rounded(&of("areaChart", "standard", &["3", "1"], "")).1.is_empty());
+    // One behind the other, in 3-D.
+    left_out(&of("area3DChart", "standard", &["3", "1"], ""));
+    left_out(&of("area3DChart", "standard", &["3", "1"], "").replace("<c:grouping val=\"standard\"/>", ""));
+    left_out(&of("areaChart", "standard", &["3"], ""));
+    left_out(&of("areaChart", "standard", &["3", "one"], ""));
+    left_out(&of("areaChart", "standard", &["3", "#N/A"], ""));
+    left_out(&of("areaChart", "percentStacked", &["3", "-1"], "").replace("<c:max val=\"10\"/><c:min val=\"0\"/>", ""));
+    left_out(&of("areaChart", "standard", &["3", "1"], "<c:dLbls><c:showSerName val=\"1\"/></c:dLbls>"));
+    left_out(&of("areaChart", "standard", &["3", "1"], "<c:dropLines/>"));
+    let piece =
+        "<c:dPt><c:idx val=\"1\"/><c:spPr><a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill></c:spPr></c:dPt>";
+    left_out(&of("areaChart", "standard", &["3", "1"], piece));
+    let powers = of("areaChart", "standard", &["3", "1"], "")
+        .replace("<c:max val=\"10\"/><c:min val=\"0\"/>", "<c:logBase val=\"10\"/>");
+    left_out(&powers);
+}
+
+/// What was not seen beside an original of the same kind is named.
+#[test]
+fn a_slide_with_an_area_or_an_unusual_pie_or_ring_is_to_be_compared_with_the_original() {
+    let of = |kind: &str, many: usize, more: &str| {
+        let names: Vec<String> = (0..many).map(|at| format!("n{at}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        drawn(&space("", &round(kind, &series(0, "Us", &names, &vec!["3"; many], more), ""), LEGEND)).1
+    };
+    let out = "<c:explosion val=\"20\"/>";
+    let moved = "<c:dLbls><c:dLbl><c:idx val=\"0\"/><c:layout><c:manualLayout><c:x val=\"0.1\"/></c:manualLayout></c:layout><c:showVal val=\"1\"/></c:dLbl></c:dLbls>";
+    for more in ["", out, moved, VALUES] {
+        assert!(of("pieChart", 4, more).is_empty(), "{more}");
+        assert_eq!(of("pie3DChart", 4, more), [COMPARE], "{more}");
+        assert_eq!(of("doughnutChart", 4, more).is_empty(), more != out && more != moved, "{more}");
+    }
+    // The colours past a theme's six are the program's own.
+    assert!(of("pieChart", 6, "").is_empty());
+    assert_eq!(of("pieChart", 7, ""), [COMPARE]);
+    let one = series(0, "Us", &["a", "b"], &["3", "1"], "");
+    for grouping in ["standard", "stacked"] {
+        assert_eq!(drawn(&space("", &areas("areaChart", grouping, &one), LEGEND)).1, [COMPARE]);
+    }
+    let columns = bars("clustered", &one) + CATEGORY_AXIS + VALUE_AXIS;
+    assert!(drawn(&space("", &columns, LEGEND)).1.is_empty());
+    // One that is left out has nothing to compare, and two on a slide say it once.
+    left_out(&space("", &round("ofPieChart", &one, ""), LEGEND));
+    left_out(&space("", &round("pieChart", &series(0, "Us", &["a", "b"], &["3", "-1"], ""), ""), LEGEND));
+    let deck = chart_deck(2, vec![part("ppt/charts/chart1.xml", &space("", &round("pie3DChart", &one, ""), LEGEND))]);
+    let said = read(&deck, "Deck.pptx", 9, &mut numbered_saver(), &on).unwrap().check.remove(0).1;
+    assert_eq!(said.iter().filter(|said| **said == COMPARE).count(), 1);
+    assert_eq!(said.len(), 2, "and that the second lies on the first: {said:?}");
+}
+
+/// The circle in PowerPoint's own pictures of some whose file has no place for it: the frame, then
+/// its middle and its radius from the frame's corner, in points.
+#[test]
+fn a_pie_the_file_has_no_place_for_is_where_powerpoint_has_it() {
+    let look = |size: u32| {
+        format!(
+            "<c:txPr><a:bodyPr/><a:p><a:pPr><a:defRPr sz=\"{size}\"><a:latin typeface=\"Calibri\"/></a:defRPr></a:pPr></a:p></c:txPr>"
+        )
+    };
+    let legend = |place: &str, size: u32| {
+        format!("<c:legend><c:legendPos val=\"{place}\"/><c:overlay val=\"0\"/>{}</c:legend>", look(size))
+    };
+    let title = |size: u32| {
+        format!(
+            "<c:title><c:tx><c:rich><a:bodyPr/><a:p><a:r><a:rPr sz=\"{size}\"/><a:t>Sales</a:t></a:r></a:p></c:rich></c:tx><c:overlay val=\"0\"/></c:title>"
+        )
+    };
+    let moved = |of: String, to: &str| {
+        let place = format!(
+            "<c:layout><c:manualLayout><c:xMode val=\"edge\"/><c:yMode val=\"edge\"/>{to}</c:manualLayout></c:layout><c:overlay"
+        );
+        of.replace("<c:overlay", &place)
+    };
+    let labels =
+        |place: &str| format!("<c:dLbls>{}<c:dLblPos val=\"{place}\"/><c:showVal val=\"1\"/></c:dLbls>", look(1197));
+    let none = "<c:autoTitleDeleted val=\"1\"/>".to_owned();
+    let names = ["1st Qtr", "2nd Qtr", "3rd Qtr", "4th Qtr"];
+    let long = ["kozepesen hosszu szoveg", "aranylag hosszu", "qa", "es"];
+    let far = "<c:x val=\"0.07\"/><c:y val=\"0.035\"/>";
+    let charts = [
+        ("alone", (640.0, 426.7), none.clone(), names, String::new(), String::new(), [320.0, 213.7, 203.2]),
+        ("alone, and high", (278.6, 306.2), none.clone(), names, String::new(), String::new(), [139.4, 153.1, 128.6]),
+        (
+            "with a legend beside it",
+            (480.0, 320.0),
+            title(2160),
+            names,
+            String::new(),
+            legend("r", 1800),
+            [197.1, 177.8, 131.5],
+        ),
+        (
+            "with a legend under it",
+            (353.4, 216.7),
+            title(1862),
+            names,
+            String::new(),
+            legend("b", 1197),
+            [176.6, 110.7, 68.2],
+        ),
+        ("labels in it", (640.0, 426.7), none, names, labels("ctr"), legend("b", 1197), [320.0, 200.1, 189.5]),
+        (
+            "labels beside it",
+            (640.0, 426.7),
+            title(1862),
+            names,
+            labels("outEnd"),
+            legend("b", 1197),
+            [320.0, 215.9, 150.0],
+        ),
+        (
+            "both moved",
+            (848.5, 555.0),
+            moved(title(3200), far),
+            long,
+            labels("bestFit"),
+            moved(legend("l", 1400), "<c:x val=\"0.135\"/><c:y val=\"0.46\"/>"),
+            [509.8, 301.5, 210.5],
+        ),
+    ];
+    for (what, (w, h), title, names, labels, legend, theirs) in charts {
+        let one = series(0, "Sales", &names, &["8.2", "3.2", "1.4", "1.2"], &labels);
+        let emu = |points: f64| (points * 12_700.0) as i64;
+        let place = format!("<a:off x=\"0\" y=\"0\"/><a:ext cx=\"{}\" cy=\"{}\"/>", emu(w), emu(h));
+        let frame_of =
+            graphic("rId9").replace("<a:off x=\"500000\" y=\"500000\"/><a:ext cx=\"8000000\" cy=\"4000000\"/>", &place);
+        let links = vec![("rId9", "chart", "../charts/chart1.xml")];
+        let chart = part("ppt/charts/chart1.xml", &space(&title, &round("pieChart", &one, ""), &legend));
+        let deck = frame(&[(String::new(), slide("", "", &frame_of), links)], vec![chart]);
+        let read = read(&deck, "Deck.pptx", 9, &mut numbered_saver(), &on).unwrap();
+        assert!(read.check.is_empty(), "{what}: {:?}", read.check);
+        let (_, middle, radius) = slices(&read.slides[0], "Chart, ");
+        let unit = 12_700.0 * 1920.0 / 9_144_000.0;
+        let ours = [middle.0, middle.1, radius].map(|v| v / unit);
+        assert!(
+            ours.iter().zip(theirs).all(|(ours, theirs)| (ours - theirs).abs() < 1.5),
+            "{what}: {ours:.1?} for {theirs:?}"
+        );
+    }
+}
+
+/// Slices count towards what a slide may have in outlines, arcs and all: a chart past it is left out
+/// whole.
+#[test]
+fn slices_count_towards_the_most_steps_a_slide_may_have() {
+    let many = vec!["1"; 600];
+    let names = vec!["a"; 600];
+    let ring = space("", &round("doughnutChart", &series(0, "Us", &names, &many, ""), ""), "");
+    let of = |frames: usize| read_counted(&chart_deck(frames, vec![part("ppt/charts/chart1.xml", &ring)]), MOST, &on);
+    let one = of(1);
+    // (To its start, an arc, a line, an arc back, the end, and what a path counts as besides.)
+    assert_eq!(one.1.steps, 600 * (5 + 3));
+    assert_eq!(one.0.unwrap().check[0].1, [COMPARE]);
+    let two = of(2);
+    let why = two.0.unwrap().check.remove(0).1;
+    assert!(why.len() == 2 && NOT_IN.iter().all(|not_in| why.iter().any(|w| w == not_in)), "{why:?}");
+    assert_eq!(two.1.steps, one.1.steps);
 }
 
 /// Where the plot is in charts of PowerPoint's own whose file has no place for it, measured in the

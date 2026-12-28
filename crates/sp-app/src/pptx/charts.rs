@@ -25,6 +25,9 @@ const MOST_SIDE_BY_SIDE: usize = MOST_POINTS + 100;
 const MOST_NODES: usize = 60_000;
 /// How large the labels are tried, one after the other, until none runs into another.
 const LABELS: [f64; 3] = [1.0, 0.85, 0.7];
+/// How large a pie is tried, as a share of what it should be, and its labels, until they are on the chart and
+/// none runs into another.
+const PIES: [(f64, f64); 5] = [(1.0, 1.0), (0.85, 1.0), (0.75, 0.85), (0.65, 0.7), (0.5, 0.7)];
 /// The most levels of names under one another.
 const MOST_NAME_LEVELS: usize = 4;
 /// Room between words and what they stand by, and the height of a line, as shares of their size.
@@ -94,6 +97,11 @@ fn says<'a>(node: Node<'a, '_>, name: &str) -> Option<&'a str> {
 
 fn number(node: Node, name: &str) -> Option<f64> {
     child(node, name).and_then(|found| num(found, "val")).filter(|v| v.is_finite() && v.abs() < 1e100)
+}
+
+/// A number the file may leave out, for `otherwise`. `None` when what it says is none of these.
+fn in_range(node: Node, name: &str, most: std::ops::RangeInclusive<f64>, otherwise: f64) -> Option<f64> {
+    if child(node, name).is_none() { Some(otherwise) } else { number(node, name).filter(|v| most.contains(v)) }
 }
 
 /// Whether a scale has this set to something that can't be read as a number.
@@ -748,6 +756,10 @@ struct Plot<'x, 'b, 'p> {
     /// Where the labels' words are, and whether some of them run into each other.
     labelled: Vec<Area>,
     crowded: bool,
+    /// Whether a label had to be moved to stay on the chart.
+    outside: bool,
+    /// Whether one was moved along the edge of a pie to be read.
+    slid: bool,
     /// How much smaller the labels are than the file says, so that they don't.
     less: f64,
     /// The labels of their own that numbers on the plot have (one can stay in the file after its
@@ -781,60 +793,22 @@ mod own {
     /// What a name in a legend takes besides its letters, and a legend under the plot besides its lines.
     pub const KEY: f64 = 2.4;
     pub const LEGEND_UNDER: f64 = 1.03;
+    /// Round a pie or a ring, over a title besides its lines, and beside a legend besides its words and
+    /// their keys, each of which takes so much there.
+    pub const ROUND: f64 = 10.7;
+    pub const ROUND_TITLE: f64 = 9.25;
+    pub const ROUND_LEGEND: f64 = 15.5;
+    pub const ROUND_KEY: f64 = 0.78;
+    /// How large one is, as a share of its room, when labels may be beside it.
+    pub const LABELLED: f64 = 0.866;
 }
 
-#[cfg(test)]
-thread_local! {
-    /// Fills an outline with rows, so that the tests see where it is while no object can be one.
-    pub(super) static FILLED: Cell<bool> = const { Cell::new(false) };
-}
-
-/// Whether the kinds that need a filled outline (pies, rings and areas) are drawn: not yet, but in
-/// the tests of where their parts are.
-fn outlines_filled() -> bool {
-    #[cfg(test)]
-    return FILLED.with(Cell::get);
-    #[cfg(not(test))]
-    false
-}
-
-#[cfg(test)]
-fn in_rows(name: &str, path: &Path, paint: &Paint) -> Vec<Object> {
-    const ROW: f64 = 2.0;
-    let lines = straight(path, 24);
-    let colour = match paint.fill {
-        Some(Fill::Solid(colour) | Fill::Gradient(colour, _)) => colour,
-        _ => Rgba::BLACK,
-    };
-    let mut rows = Vec::new();
-    for row in 0..(f64::from(sp_model::SLIDE_HEIGHT) / ROW) as usize {
-        let y = (row as f64 + 0.5) * ROW;
-        let mut across: Vec<f64> = lines
-            .iter()
-            .filter(|(a, b)| (a.1 <= y) != (b.1 <= y))
-            .map(|(a, b)| a.0 + (y - a.1) / (b.1 - a.1) * (b.0 - a.0))
-            .collect();
-        across.sort_by(f64::total_cmp);
-        for two in across.as_chunks::<2>().0 {
-            let area = Area { x: two[0], y: y - ROW / 2.0, w: two[1] - two[0], h: ROW };
-            let mut object = base_object(name, area.rect());
-            object.fill = Some(colour);
-            rows.push(object);
-        }
-    }
-    rows
-}
-
-/// An outline as objects of the slide. A line comes in as straight pieces with round ends. One that
-/// is filled (a pie's slice, the area under a line) can't come in yet: the slide has no object of a
-/// free outline. This is the one place to say how, once it has.
+/// An outline as objects of the slide. An open line comes in as straight pieces with round ends, one
+/// that closes (a pie's slice) as one object with its fill and its edge. `None` for one that can't be
+/// drawn as the file says.
 fn outlined(name: &str, path: &Path, paint: &Paint, pieces: usize) -> Option<Vec<Object>> {
-    if !matches!(paint.fill, None | Some(Fill::None)) {
-        #[cfg(test)]
-        if outlines_filled() {
-            return Some(in_rows(name, path, paint));
-        }
-        return None;
+    if closed(path) {
+        return enclosed(name, path, paint).map(|object| vec![object]);
     }
     let Some(stroke) = paint.stroke else { return Some(Vec::new()) };
     if paint.look != sp_model::LineLook::default() {
@@ -843,20 +817,47 @@ fn outlined(name: &str, path: &Path, paint: &Paint, pieces: usize) -> Option<Vec
     Some(straight(path, pieces).into_iter().map(|(from, to)| line_object(name, from, to, stroke, true)).collect())
 }
 
+fn closed(path: &Path) -> bool {
+    path.0.contains(&Step::Close)
+}
+
+fn enclosed(name: &str, path: &Path, paint: &Paint) -> Option<Object> {
+    // (Its fill is the object's own, so that one can be chosen for a slice that has none too.)
+    let mut object = formed(name, path, sp_model::PathFill::Own, &paint.look)?;
+    match &paint.fill {
+        None | Some(Fill::None) => {}
+        Some(Fill::Solid(colour)) => object.fill = Some(*colour),
+        Some(Fill::Gradient(from, gradient)) => (object.fill, object.gradient) = (Some(*from), Some(gradient.clone())),
+        // (An object with an outline has no picture in it.)
+        Some(Fill::Picture(..)) => return None,
+    }
+    object.stroke = paint.stroke;
+    Some(object)
+}
+
 /// A line that is dashed, or has arrowheads, is one object, so that the dashes run on round its
 /// corners.
 fn dashed(name: &str, path: &Path, stroke: StrokeLook, look: &sp_model::LineLook) -> Option<Object> {
-    use sp_model::OutlineStep;
-    if let [Step::Move(from), Step::Line(to)] = path.0[..] {
+    let mut object = if let [Step::Move(from), Step::Line(to)] = path.0[..] {
         // A straight one lies in a box of no height, turned.
         let (dx, dy) = (to.0 - from.0, to.1 - from.1);
         let long = dx.hypot(dy);
         let (x, y) = ((from.0 + to.0 - long) / 2.0, (from.1 + to.1) / 2.0);
         let mut object = base_object(name, SlideRect { x: x as f32, y: y as f32, w: long as f32, h: 0.0 });
         object.rotation = dy.atan2(dx).to_degrees() as f32;
-        let steps = vec![OutlineStep::Move([0.0, 0.0]), OutlineStep::Line([1.0, 0.0])];
-        return with_line(object, steps, stroke, look);
-    }
+        let steps = vec![sp_model::OutlineStep::Move([0.0, 0.0]), sp_model::OutlineStep::Line([1.0, 0.0])];
+        object.outline = Some(one_path(steps, sp_model::PathFill::None, look)?);
+        object
+    } else {
+        formed(name, path, sp_model::PathFill::None, look)?
+    };
+    object.stroke = Some(stroke);
+    Some(object)
+}
+
+/// An object with this outline, in the box that is around it.
+fn formed(name: &str, path: &Path, fill: sp_model::PathFill, look: &sp_model::LineLook) -> Option<Object> {
+    use sp_model::OutlineStep;
     let (mut from, mut to) = ((f64::INFINITY, f64::INFINITY), (f64::NEG_INFINITY, f64::NEG_INFINITY));
     for (x, y) in straight(path, 16).into_iter().flat_map(|(start, end)| [start, end]) {
         (from, to) = ((from.0.min(x), from.1.min(y)), (to.0.max(x), to.1.max(y)));
@@ -872,7 +873,18 @@ fn dashed(name: &str, path: &Path, stroke: StrokeLook, look: &sp_model::LineLook
         Step::Curve(first, second, to) => OutlineStep::Curve(share(first), share(second), share(to)),
         Step::Close => OutlineStep::Close,
     });
-    with_line(base_object(name, area.rect()), steps.collect(), stroke, look)
+    let mut object = base_object(name, area.rect());
+    object.outline = Some(one_path(steps.collect(), fill, look)?);
+    Some(object)
+}
+
+fn one_path(
+    steps: Vec<sp_model::OutlineStep>,
+    fill: sp_model::PathFill,
+    look: &sp_model::LineLook,
+) -> Option<sp_model::Outline> {
+    let path = sp_model::OutlinePath { steps, fill, line: true };
+    Some(sp_model::Outline::new(vec![path])?.with_look(look.clone()))
 }
 
 /// The outline of a shape, a rectangle's too, for an edge that is dashed.
@@ -882,18 +894,6 @@ fn edged(shape: Shape) -> Option<sp_model::Outline> {
         let steps = vec![Move([0.0, 0.0]), Line([1.0, 0.0]), Line([1.0, 1.0]), Line([0.0, 1.0]), Close];
         sp_model::Outline::new(vec![sp_model::OutlinePath { steps, fill: sp_model::PathFill::Own, line: true }])
     })
-}
-
-fn with_line(
-    mut object: Object,
-    steps: Vec<sp_model::OutlineStep>,
-    stroke: StrokeLook,
-    look: &sp_model::LineLook,
-) -> Option<Object> {
-    let path = sp_model::OutlinePath { steps, fill: sp_model::PathFill::None, line: true };
-    object.outline = Some(sp_model::Outline::new(vec![path])?.with_look(look.clone()));
-    object.stroke = Some(stroke);
-    Some(object)
 }
 
 /// A straight line: a thin box, turned, with round ends when it is one of several that join.
@@ -1168,8 +1168,13 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         let title = self.title(chart, &groups, &mut room);
         let titled = room;
         let mut legend = child(chart, "legend").map(|legend| self.legend(legend, &groups, &mut room));
-        self.free =
-            self.left_free(chart, title.as_ref().map(|title| title.2.h), legend.as_ref(), [whole, titled, room]);
+        let round = groups.iter().any(|group| matches!(group.kind, Kind::Pie | Kind::Ring));
+        let (high, rooms) = (title.as_ref().map(|title| title.2.h), [whole, titled, room]);
+        self.free = if round {
+            self.free_round(chart, high, legend.as_ref(), [titled, room])
+        } else {
+            self.left_free(chart, high, legend.as_ref(), rooms)
+        };
         // Under a plot the file has a place for, a legend without one stands in the room that leaves.
         if let Some((node, _, words, _)) = &mut legend
             && says(*node, "legendPos") == Some("b")
@@ -1181,12 +1186,19 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
                 words.y = plot.bottom() + (under - words.h) / 2.0;
             }
         }
-        if groups.iter().any(|group| matches!(group.kind, Kind::Pie | Kind::Ring)) {
-            self.pies(area, &groups, room);
+        if round {
+            // (A legend somebody moved may be where a label would be.)
+            let taken = legend.as_ref().filter(|(node, ..)| manual(*node).is_some()).map(|legend| legend.2);
+            self.pies(area, &groups, room, taken)?;
         } else {
             self.plot(area, &groups, &mut axes, room)?;
         }
-        if self.unsaid {
+        // (Whether an area says its name at each number or once is not known.)
+        let names_itself = |node: Node| {
+            let mut all = node.descendants().filter(|n| is(*n, "showSerName"));
+            all.any(|shown| flag(shown, "val") != Some(false))
+        };
+        if self.unsaid || groups.iter().any(|group| group.kind == Kind::Area && names_itself(group.node)) {
             return None;
         }
         if self.crowded {
@@ -1240,6 +1252,41 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
             }
         }
         Area { x: left, y: top, w: right - left, h: bottom - top }.kept(whole)
+    }
+
+    /// The same for a pie or a ring, which stands in the middle of its room. A title or a legend
+    /// somebody moved takes as much as if it were still in its place.
+    fn free_round(
+        &self,
+        chart: Node,
+        title: Option<f64>,
+        legend: Option<&(Node<'n, 'p>, Vec<Key<'n>>, Area, Level)>,
+        [titled, both]: [Area; 2],
+    ) -> Area {
+        let point = |points: f64| points * self.unit;
+        let mut free = self.space;
+        let over = child(chart, "title").is_some_and(|title| on(title, "overlay") == Some(true));
+        if let Some(high) = title.filter(|_| !over) {
+            let high = point(own::ROUND_TITLE) + high / LINE * own::LINE;
+            (free.y, free.h) = (free.y + high, free.h - high);
+        }
+        if let Some((_, _, area, look)) = legend {
+            let size = points(look) * self.unit;
+            let high = area.h / (self.line_height(look) * 1.15) * size * own::LINE + size * own::LEGEND_UNDER;
+            let beside = area.w - size * (own::KEY - own::ROUND_KEY) + point(own::ROUND_LEGEND);
+            if both.right() < titled.right() {
+                free.w -= beside;
+            } else if both.x > titled.x {
+                (free.x, free.w) = (free.x + beside, free.w - beside);
+            } else if both.y > titled.y {
+                (free.y, free.h) = (free.y + high, free.h - high);
+            } else if both.bottom() < titled.bottom() {
+                free.h -= high;
+            }
+        }
+        let edge = point(own::ROUND);
+        let room = Area { x: free.x + edge, y: free.y + edge, w: free.w - 2.0 * edge, h: free.h - 2.0 * edge };
+        room.kept(self.space)
     }
 
     /// How wide words come out in the typeface the file names, as near as can be said without it.
@@ -1323,8 +1370,14 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
                 "doughnutChart" => Kind::Ring,
                 _ => return None,
             };
-            if matches!(kind, Kind::Area | Kind::Pie | Kind::Ring) && !outlines_filled() {
+            // (In 3-D those that aren't on each other stand one behind the other.)
+            if is(node, "area3DChart") && !matches!(says(node, "grouping"), Some("stacked" | "percentStacked")) {
                 return None;
+            }
+            let round = matches!(kind, Kind::Pie | Kind::Ring);
+            // (Of areas only one was seen beside a good picture of the original program's.)
+            if kind == Kind::Area {
+                self.ask_to_compare();
             }
             count += children(node, "ser").take(MOST_SERIES + 1).count();
             if groups.len() == MOST_GROUPS || count > MOST_SERIES {
@@ -1335,7 +1388,7 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
                 let values = cache(child(ser, if kind == Kind::Scatter { "yVal" } else { "val" }));
                 numbers += values.count.max(1);
                 // (For each number its series is looked through, and its label, in each size, is held against the others.)
-                let labels = LABELS.len() * numbers.min(MOST_POINTS);
+                let labels = if round { PIES.len() } else { LABELS.len() } * numbers.min(MOST_POINTS);
                 let work = values.count.min(MOST_POINTS) * (ser.children().count() + labels);
                 if !self.cx.reader.counts.may_draw(work) {
                     return None;
@@ -1347,7 +1400,7 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
                 // down, and shares change. (A list with nothing in it is a column nobody filled in;
                 // none at all is one that wasn't kept. Whether a line goes on past a cell with an
                 // error in it depends on the error.)
-                if !values.kept || values.unread(matches!(kind, Kind::Lines | Kind::Scatter)) {
+                if !values.kept || values.unread(kind != Kind::Bars) {
                     return None;
                 }
                 let refers = |name| child(ser, name).filter(|list| !cache(Some(*list)).kept).is_some();
@@ -1365,7 +1418,6 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
                 series.push(read);
             }
             series.sort_by_key(|ser| ser.order);
-            let round = matches!(kind, Kind::Pie | Kind::Ring);
             let lying = kind == Kind::Bars && says(node, "barDir") == Some("bar");
             let (along, up) = if round { (0, 0) } else { self.axes_of(node, kind, axes) };
             groups.push(Group {
@@ -1378,7 +1430,7 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
                     _ => Stack::None,
                 },
                 lying,
-                varied: on(node, "varyColors").unwrap_or(round),
+                varied: kind != Kind::Area && on(node, "varyColors").unwrap_or(round),
                 series,
                 along,
                 up,
@@ -1389,11 +1441,13 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         if !groups.iter().flat_map(|group: &Group| &group.series).any(|s| s.values.iter().any(Option::is_some)) {
             return None;
         }
-        // Of charts laid over each other only columns with a line, or with points, are drawn. (Lying
-        // bars run the other way than a line, and a chart has one way for all.)
+        // Of charts laid over each other only columns with a line, or with points, and areas with a
+        // line are drawn. (Lying bars run the other way than a line, and a chart has one way for all.)
         let alike = |group: &Group| (group.kind, group.lying) == (groups[0].kind, groups[0].lying);
         let columns_with = |other: Kind| groups.iter().all(|g| (g.kind == Kind::Bars && !g.lying) || g.kind == other);
-        if !groups.iter().all(alike) && !columns_with(Kind::Lines) && !columns_with(Kind::Scatter) {
+        let areas_with_lines = groups.iter().all(|group| matches!(group.kind, Kind::Area | Kind::Lines));
+        if !groups.iter().all(alike) && !areas_with_lines && !columns_with(Kind::Lines) && !columns_with(Kind::Scatter)
+        {
             return None;
         }
         // (One series' names are enough for all.)
@@ -1583,7 +1637,7 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
             });
             keys.append(&mut kept);
             // Beside the plot, a stack's names are in the order of the stack.
-            if beside && group.kind == Kind::Bars && !group.lying && group.stack != Stack::None {
+            if beside && matches!(group.kind, Kind::Bars | Kind::Area) && !group.lying && group.stack != Stack::None {
                 keys[start..].reverse();
             }
         }
@@ -1686,7 +1740,8 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         names
     }
 
-    /// The label of one number, if it has one: put beside a point, on the side that is `toward`.
+    /// The label of one number, if it has one: put beside a point, on the side that is `toward`. Gives
+    /// where its words are, and whether they are away from there.
     #[allow(clippy::too_many_arguments)]
     fn label(
         &mut self,
@@ -1696,11 +1751,12 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         name: &str,
         value: f64,
         share: f64,
-        place: impl Fn(&str) -> (Point, Point),
-    ) {
+        around: Option<Area>,
+        place: impl Fn(&str, (f64, f64)) -> (Point, Point),
+    ) -> Option<(Area, bool)> {
         let own = series.labels.get(&at).copied();
         let of_series = child(series.node, "dLbls");
-        let Some(all) = of_series.or_else(|| child(group.node, "dLbls")) else { return };
+        let all = of_series.or_else(|| child(group.node, "dLbls"))?;
         let speaks = own.filter(|own| on(*own, "delete").is_some() || SHOWS.iter().any(|s| child(*own, s).is_some()));
         let from = speaks.unwrap_or(all);
         let cell = series.cells.get(&at).copied();
@@ -1709,7 +1765,7 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
             list.filter_map(|ext| on(ext, "showDataLabelsRange")).any(|shown| shown)
         };
         if !shows_something(from) && !(on(from, "delete") != Some(true) && of_cells(from) && cell.is_some()) {
-            return;
+            return None;
         }
         self.own_labels.extend(own.map(|own| own.id()));
         self.unsaid |= own.is_some_and(unsaid);
@@ -1717,7 +1773,11 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         let code = first("numFmt").filter(|f| flag(*f, "sourceLinked") != Some(true));
         let code = code.and_then(|f| f.attribute("formatCode"));
         let source = series.codes.get(&at).copied().unwrap_or(series.code);
-        let of_number = code.filter(|c| share.is_nan() || !in_percent(c)).unwrap_or(source);
+        // (Where the label says both, one for shares is the share's.)
+        let shares = !share.is_nan() && on(from, "showPercent") == Some(true);
+        let of_number = code.filter(|c| !shares || !in_percent(c)).unwrap_or(source);
+        // (PowerPoint has shares in single precision: 22.5 % is a little less in it, and says 22 %.)
+        let share = f64::from(share as f32);
         let number = shown(value / group.unit, of_number, self.calendar);
         let percent = shown(share, code.filter(|c| in_percent(c)).unwrap_or("0%"), self.calendar);
         let mut look = self.look(own, &self.look(Some(all), &self.base));
@@ -1726,7 +1786,7 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         let stand = Stand { made: true, ..MIDDLE };
         let (said, stand) = match rich {
             Some(tx) if !tx.descendants().any(stands_for) => {
-                let Some(said) = Self::said(tx) else { return };
+                let said = Self::said(tx)?;
                 (said, Stand { made: false, ..stand })
             }
             Some(tx) => {
@@ -1766,33 +1826,78 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
             }
         };
         if matches!(&said, Said::Plain(words) if words.trim().is_empty()) {
-            return;
+            return None;
         }
-        let (point, toward) = place(first("dLblPos").and_then(|p| p.attribute("val")).unwrap_or(""));
         let shift = own.and_then(manual);
         let moved = |by: Option<f64>, long: f64| by.unwrap_or(0.0) * long;
         look.size = Some(points(&look) * self.less);
         let (wide, high) = self.measured(&said, &look, self.space.w * 0.25);
         let size = self.size(&look);
         let (box_wide, box_high, gap) = (wide * 1.1 + size * 0.5, high * 1.05, size * 0.2);
-        let middle = (
+        let said_place = first("dLblPos").and_then(|p| p.attribute("val")).unwrap_or("");
+        // (Where somebody moved the label of a slice to is counted from beside the slice, also when it
+        // would otherwise be in it.)
+        let fitted = !share.is_nan() && matches!(said_place, "" | "bestFit");
+        let said_place = if fitted && shift.is_some() { "outEnd" } else { said_place };
+        let (point, toward) = place(said_place, (box_wide, box_high));
+        let mut middle = (
             point.0 + toward.0 * (box_wide / 2.0 + gap) + moved(shift.as_ref().and_then(|s| s.x), self.space.w),
             point.1 + toward.1 * (box_high / 2.0 + gap) + moved(shift.as_ref().and_then(|s| s.y), self.space.h),
         );
-        let area = Area::around(middle, box_wide, box_high);
+        // One nobody moved stays on the chart.
+        if let Some(around) = around.filter(|_| shift.is_none()) {
+            let kept = |at: f64, long: f64, from: f64, to: f64| at.min(to - long / 2.0).max(from + long / 2.0);
+            let on_it = (
+                kept(middle.0, box_wide, around.x, around.right()),
+                kept(middle.1, box_high, around.y, around.bottom()),
+            );
+            // (A little beside its place is no matter.)
+            self.outside |= (on_it.0 - middle.0).abs().max((on_it.1 - middle.1).abs()) > size * 0.75;
+            middle = on_it;
+        }
         // "3.3" and "3.2" with nothing between them read as one number. Side by side in one line
-        // they need as much room between them as two words have.
-        let words = Area::around(middle, wide + size * 0.15, high * 0.7);
-        let apart = Area::around(middle, wide + size * 0.45, high * 0.7);
-        self.crowded |= self.labelled.iter().any(|other| {
-            let in_line = (other.middle().1 - middle.1).abs() < size * 0.3;
-            other.meets(if in_line { apart } else { words })
-        });
+        // they need as much room between them as two words have. (Of a slice's label only what is over
+        // its first line and under its last is no matter.)
+        let inked = if share.is_nan() { high * 0.7 } else { high - self.line_height(&look) * 0.3 };
+        let words_at = |middle: Point| Area::around(middle, wide + size * 0.15, inked);
+        let meets = |middle: Point| {
+            let apart = Area::around(middle, wide + size * 0.45, inked);
+            self.labelled.iter().any(|other| {
+                let in_line = (other.middle().1 - middle.1).abs() < size * 0.3;
+                other.meets(if in_line { apart } else { words_at(middle) })
+            })
+        };
+        let (mut crowded, mut away) = (meets(middle), shift.is_some());
+        // Beside a slice it goes along the edge until it is free, as long as a line can lead back to it.
+        if crowded && fitted && shift.is_none() && toward != (0.0, 0.0) && on(all, "showLeaderLines") == Some(true) {
+            let step = self.line_height(&look) * 0.25;
+            let along = |far: f64| (middle.0 - toward.1 * far, middle.1 + toward.0 * far);
+            let on_it = |at: Point| {
+                around.is_none_or(|around| {
+                    let area = Area::around(at, box_wide, box_high);
+                    area.x >= around.x
+                        && area.right() <= around.right()
+                        && area.y >= around.y
+                        && area.bottom() <= around.bottom()
+                })
+            };
+            let free = (1..=16)
+                .flat_map(|n| [f64::from(n) * step, -f64::from(n) * step])
+                .map(along)
+                .find(|at| on_it(*at) && !meets(*at));
+            if let Some(free) = free {
+                (middle, crowded, away) = (free, false, true);
+                self.slid = true;
+            }
+        }
+        self.crowded |= crowded;
+        let (area, words) = (Area::around(middle, box_wide, box_high), words_at(middle));
         self.labelled.push(words);
         let called = Self::named(&["label", &series.name, name]);
         let behind = self.cx.look(&own.into_iter().chain([all]).collect::<Vec<_>>(), false);
         self.rectangle(&called, area, &Paint { fill: behind.fill, stroke: behind.stroke, ..Paint::default() });
         self.say(called, &said, &look, area, stand);
+        Some((words, away))
     }
 
     /// A series' own line, if it shows.
@@ -2347,7 +2452,7 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         }
         for wanted in [Kind::Area, Kind::Bars] {
             for group in groups.iter().filter(|group| group.kind == wanted) {
-                if wanted == Kind::Area { self.bands(group, axes, plot) } else { self.bars(group, axes, plot) }
+                if wanted == Kind::Area { self.bands(group, axes, plot)? } else { self.bars(group, axes, plot) }
             }
         }
         for &at in &used {
@@ -2635,28 +2740,47 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
     }
 
     /// The areas under lines.
-    fn bands(&mut self, group: &Group<'n, 'p>, axes: &[Axis<'n, 'p>], plot: Area) {
+    fn bands(&mut self, group: &Group<'n, 'p>, axes: &[Axis<'n, 'p>], plot: Area) -> Option<()> {
         let (along, up) = (&axes[group.along], &axes[group.up]);
+        let Along::Names { count, .. } = along.along else { return None };
+        // (On an axis of dates it runs from date to date, in whatever order they are.)
+        let mut order: Vec<usize> = (0..group.series.iter().map(|s| s.values.len()).max()?).collect();
+        if along.dates.is_some() {
+            order.sort_by(|a, b| along.place(*a).total_cmp(&along.place(*b)));
+        }
+        let blank = |series: &Series| series.values.len() < order.len() || series.values.contains(&None);
+        let below = |series: &Series| series.values.iter().flatten().any(|value| *value < 0.0);
+        let looked = |series: &Series| series.points.values().any(|point| child(*point, "spPr").is_some());
+        // Not known: how it goes on over a number that isn't there; what is a share of numbers below
+        // zero; where a piece with a look of its own ends. One place is no area, nor has the axis of
+        // powers a foot for one.
+        if count < 2
+            || order.len() < 2
+            || matches!(up.along, Along::Numbers(scale) if scale.log.is_some())
+            || self.blanks == "span" && group.series.iter().any(blank)
+            || group.stack == Stack::Shares && group.series.iter().any(below)
+            || group.series.iter().any(looked)
+        {
+            return None;
+        }
         for (series, spans) in group.series.iter().zip(spans(group, true)) {
-            let whole: Vec<(usize, (f64, f64))> =
-                spans.iter().enumerate().map(|(at, span)| (at, span.unwrap_or((0.0, 0.0)))).collect();
+            // What isn't there is nothing: the area comes down to its foot.
             let row = |upper: bool| -> Vec<Point> {
                 let across = |span: (f64, f64)| match (upper, group.stack) {
-                    (true, _) => up.within(span.1),
+                    (true, _) => up.at(span.1),
                     (false, Stack::None) => along.crossing,
-                    (false, _) => up.within(span.0),
+                    (false, _) => up.at(span.0),
                 };
-                whole
-                    .iter()
-                    .map(|(at, span)| Self::point(along, plot, along.at(along.place(*at)), across(*span)))
-                    .collect()
+                let there = order.iter().filter_map(|at| Some((*at, (*spans.get(*at)?)?)));
+                there.map(|(at, span)| Self::point(along, plot, along.at(along.place(at)), across(span))).collect()
             };
             let paint = self.paint(&[series.node], self.own_colour(group, series, 0));
-            if paint.visible() && !whole.is_empty() {
-                let path = between(&row(true), &row(false));
+            let path = between(&row(true), &row(false), ((plot.x, plot.y), (plot.right(), plot.bottom())));
+            if paint.visible() && !path.0.is_empty() {
                 self.items.push(Item::Path(Self::named(&[&series.name]), path, Box::new(paint)));
             }
         }
+        Some(())
     }
 
     /// Where a series' numbers are on the plot, `None` for one that isn't there.
@@ -2779,7 +2903,7 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
                         (false, true) => (-1.0, 0.0),
                     };
                     let stacked = group.stack != Stack::None;
-                    self.label(group, series, at, name, *value, f64::NAN, |place| match place {
+                    self.label(group, series, at, name, *value, f64::NAN, None, |place, _| match place {
                         "inEnd" => (head, (-way.0, -way.1)),
                         "inBase" => (foot, way),
                         "outEnd" => (head, way),
@@ -2790,7 +2914,14 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
                     continue;
                 }
                 let Some(spot) = spots.get(at).copied().flatten().filter(|spot| spot.inside) else { continue };
-                self.label(group, series, at, name, *value, f64::NAN, |place| {
+                if group.kind == Kind::Area {
+                    // In the middle of what is there of the area, and all of it over the plot.
+                    let foot = if group.stack == Stack::None { along.crossing } else { up.within(span.0) };
+                    let middle = Self::point(along, plot, along.at(along.place(at)), (foot + up.within(span.1)) / 2.0);
+                    self.label(group, series, at, name, *value, f64::NAN, Some(plot), |_, _| (middle, (0.0, 0.0)));
+                    continue;
+                }
+                self.label(group, series, at, name, *value, f64::NAN, None, |place, _| {
                     let way = match place {
                         "t" => (0.0, -1.0),
                         "b" => (0.0, 1.0),
@@ -2804,74 +2935,192 @@ impl<'n, 'p: 'n> Plot<'_, '_, 'p> {
         }
     }
 
-    /// Pies and rings.
-    fn pies(&mut self, area: Node<'n, 'p>, groups: &[Group<'n, 'p>], room: Area) {
-        let room = manual(area).map_or(room, |place| place.over(room, self.space));
-        self.boxed("Chart plot background", area, room);
-        for group in groups {
-            let names = self.names(&[group], None);
-            let middle = room.middle();
-            let ring = group.kind == Kind::Ring;
-            // A pie shows its first series only, a ring each inside the next.
-            let shown = &group.series[..group.series.len().min(if ring { MOST_SERIES } else { 1 })];
-            let out = |node: Node| number(node, "explosion").unwrap_or(0.0).clamp(0.0, 400.0) / 100.0;
-            let furthest =
-                shown.iter().flat_map(|s| s.points.values().copied().chain([s.node])).map(out).fold(0.0, f64::max);
-            let outside = shown.iter().any(|series| {
-                let all = child(series.node, "dLbls").or_else(|| child(group.node, "dLbls"));
-                all.is_some_and(|all| says(all, "dLblPos") == Some("outEnd") && shows_something(all))
-            });
-            let whole = room.w.min(room.h) / 2.0 * if outside { 0.8 } else { 0.96 };
-            let radius = whole / (1.0 + furthest);
-            let hole = if ring { number(group.node, "holeSize").unwrap_or(50.0).clamp(1.0, 90.0) / 100.0 } else { 0.0 };
-            let wide = radius * (1.0 - hole) / shown.len().max(1) as f64;
-            for (nth, series) in shown.iter().enumerate() {
+    /// Names the slide, for a chart of a kind, or with something in it, that wasn't seen beside the
+    /// original program's own picture of one like it.
+    fn ask_to_compare(&mut self) {
+        self.cx.flag(t(
+            "notices.pptx.compare_chart",
+            "a chart was drawn from the file's numbers; compare it with the original",
+        ));
+    }
+
+    /// Pies and rings. `None` for one whose slices can't be shown as the file says.
+    fn pies(&mut self, area: Node<'n, 'p>, groups: &[Group<'n, 'p>], room: Area, taken: Option<Area>) -> Option<()> {
+        // (One laid over another, and what a legend says of slices that are all of one colour, are
+        // not known.)
+        let [group] = groups else { return None };
+        let chart = area.parent()?;
+        if !group.varied && child(chart, "legend").is_some() {
+            return None;
+        }
+        let ring = group.kind == Kind::Ring;
+        let first = if is(group.node, "pie3DChart") {
+            // (In 3-D it is turned by the way it is looked at.)
+            child(chart, "view3D").map_or(Some(0.0), |view| in_range(view, "rotY", 0.0..=360.0, 0.0))?
+        } else {
+            in_range(group.node, "firstSliceAng", 0.0..=360.0, 0.0)?
+        };
+        let hole = if ring { in_range(group.node, "holeSize", 1.0..=90.0, 50.0)? / 100.0 } else { 0.0 };
+        // A pie shows its first series only, a ring each around the one before.
+        let shown = if ring { &group.series[..] } else { group.series.get(..1)? };
+        let rings = shown.iter().map(|series| Self::slices(series, first)).collect::<Option<Vec<_>>>()?;
+        // It is smaller by as much as all of its slices are moved out, but not by what one alone is.
+        let all_out = shown.first().and_then(|series| number(series.node, "explosion")).unwrap_or(0.0) / 100.0;
+        // (Which of several rings the slices would leave isn't known.)
+        if rings.iter().flatten().any(|slice| slice.out > 0.0) && shown.len() > 1 {
+            return None;
+        }
+        let placed = manual(area);
+        let plot = placed.as_ref().map_or(self.free, |place| place.over(room, self.space));
+        let own_plot = placed.as_ref().is_none_or(|place| place.w.is_none() || place.h.is_none());
+        // Labels stay beside the title and the legend, or on the chart when the file has a place for
+        // the pie. In that place it is as large as there is room for.
+        let margin = self.space.w.min(self.space.h) * 0.026;
+        let edge = |of_room: f64, of_all: f64| if (of_room - of_all).abs() <= margin { of_all } else { of_room };
+        let (left, top) = (edge(room.x, self.space.x), edge(room.y, self.space.y));
+        let (right, bottom) = (edge(room.right(), self.space.right()), edge(room.bottom(), self.space.bottom()));
+        let beside = Area { x: left, y: top, w: right - left, h: bottom - top };
+        let around = if placed.is_some() { self.space } else { beside };
+        let filled = placed.is_some_and(|place| place.inner);
+        let labelled = shown.iter().any(|series| {
+            let all = child(series.node, "dLbls").or_else(|| child(group.node, "dLbls"));
+            all.is_some_and(|all| shows_something(all) && !matches!(says(all, "dLblPos"), Some("ctr" | "inEnd")))
+        });
+        let whole = plot.w.min(plot.h) / 2.0 * if labelled && !filled { own::LABELLED } else { 1.0 };
+        let names = self.names(&[group], None);
+        let name_of = |at: usize| names.get(at).map_or_else(|| (at + 1).to_string(), |(name, _)| name.clone());
+        let (before, made) = (self.items.len(), self.made.clone());
+        let mut unlike = true;
+        for (part, less) in PIES {
+            self.items.truncate(before);
+            self.made.clone_from(&made);
+            self.labelled.clear();
+            self.labelled.extend(taken);
+            (self.less, self.crowded, self.outside, self.slid) = (less, false, false, false);
+            let radius = whole * if filled || ring { 1.0 } else { part } / (1.0 + all_out);
+            // What is behind it is as large as it is, unless the file has a place for it.
+            let square = Area::around(plot.middle(), 2.0 * radius * (1.0 + all_out), 2.0 * radius * (1.0 + all_out));
+            let plot = if filled { plot } else { square };
+            self.own_plot = own_plot.then_some(plot);
+            self.boxed("Chart plot background", area, plot);
+            let wide = radius * (1.0 - hole) / shown.len() as f64;
+            let edges = |nth: usize| {
                 let inner = radius * hole + wide * nth as f64;
-                let outer = if ring { inner + wide } else { radius };
-                let sizes: Vec<f64> = series.values.iter().map(|value| value.unwrap_or(0.0).abs()).collect();
-                let all: f64 = sizes.iter().sum();
-                if all <= 0.0 {
-                    continue;
-                }
-                let mut angle = number(group.node, "firstSliceAng").unwrap_or(0.0).rem_euclid(360.0).to_radians();
-                let mut labels = Vec::new();
-                for (at, size) in sizes.iter().enumerate().filter(|(_, size)| **size > 0.0) {
-                    let share = size / all;
-                    let (from, to) = (angle, angle + share * std::f64::consts::TAU);
-                    angle = to;
-                    let half = (from + to) / 2.0;
-                    let point = series.points.get(&at).copied();
-                    let moved = point.map(out).filter(|by| *by > 0.0).unwrap_or_else(|| out(series.node));
-                    let middle = on_circle(middle, moved * radius, half);
-                    let chain: Vec<Node> = point.into_iter().chain([series.node]).collect();
-                    let paint = self.paint(&chain, self.own_colour(group, series, at));
-                    let name = names.get(at).map_or("", |(name, _)| name.as_str());
-                    let said = if ring { Self::named(&[&series.name, name]) } else { Self::named(&[name]) };
+                if ring { (inner, inner + wide) } else { (0.0, radius) }
+            };
+            let middle_of = |slice: &Slice| on_circle(plot.middle(), slice.out * radius, slice.half());
+            for (nth, (series, slices)) in shown.iter().zip(&rings).enumerate() {
+                let (inner, outer) = edges(nth);
+                for one in slices.iter().filter(|one| one.share > 0.0) {
+                    let chain: Vec<Node> =
+                        series.points.get(&one.at).copied().into_iter().chain([series.node]).collect();
+                    let paint = self.paint(&chain, self.own_colour(group, series, one.at));
                     if paint.visible() {
-                        self.items.push(Item::Path(
-                            said,
-                            slice(middle, outer, if ring { inner } else { 0.0 }, from, to),
-                            Box::new(paint),
-                        ));
+                        let name = name_of(one.at);
+                        let said = if ring { Self::named(&[&series.name, &name]) } else { Self::named(&[&name]) };
+                        let path = slice(middle_of(one), outer, inner, one.from, one.to);
+                        self.items.push(Item::Path(said, path, Box::new(paint)));
                     }
-                    labels.push((at, share, middle, half));
                 }
-                for (at, share, middle, half) in labels {
-                    let name = names.get(at).map_or("", |(name, _)| name.as_str());
-                    let Some(value) = series.values[at] else { continue };
-                    self.label(group, series, at, name, value, share, |place| {
-                        let beside = (on_circle(middle, outer, half), (half.sin(), -half.cos()));
-                        let within = |far: f64| (on_circle(middle, inner + (outer - inner) * far, half), (0.0, 0.0));
-                        match place {
-                            _ if ring => within(0.5),
-                            "outEnd" => beside,
-                            "ctr" => (on_circle(middle, outer * 0.5, half), (0.0, 0.0)),
-                            "inEnd" => (on_circle(middle, outer * 0.8, half), (0.0, 0.0)),
-                            _ if share < 0.06 => beside,
-                            _ => (on_circle(middle, outer * 0.7, half), (0.0, 0.0)),
-                        }
-                    });
+            }
+            for (nth, (series, slices)) in shown.iter().zip(&rings).enumerate() {
+                for one in slices {
+                    self.slice_label(group, series, one, &name_of(one.at), middle_of(one), edges(nth), around);
                 }
+            }
+            if !self.crowded && !self.outside {
+                unlike = (part, less) != PIES[0] || self.slid;
+                break;
+            }
+        }
+        // Flat pies and rings were seen beside pictures of the original program's, and are right. These
+        // were not: one in 3-D, a slice of a ring moved out, or its label, the colours of more slices than
+        // a theme has when the file leaves them to the program, and labels that had to make way.
+        let bare = |series: &Series| {
+            let own = |at: usize| series.points.get(&at).is_some_and(|point| child(*point, "spPr").is_some());
+            series.values.len() > 6 && child(series.node, "spPr").is_none() && !(0..series.values.len()).all(own)
+        };
+        let ring_moved = ring
+            && (rings.iter().flatten().any(|slice| slice.out > 0.0)
+                || shown.iter().any(|series| series.labels.values().any(|own| manual(*own).is_some())));
+        if unlike || ring_moved || is(group.node, "pie3DChart") || shown.iter().any(bare) {
+            self.ask_to_compare();
+        }
+        Some(())
+    }
+
+    /// The shares of a series, clockwise from an angle in degrees. `None` when its numbers are no
+    /// shares of a whole.
+    fn slices(series: &Series, first: f64) -> Option<Vec<Slice>> {
+        let sizes = series.values.iter().flatten();
+        let all: f64 = sizes.clone().sum();
+        if !(all > 0.0 && all.is_finite()) || sizes.clone().any(|size| *size < 0.0) {
+            return None;
+        }
+        let of_all = in_range(series.node, "explosion", 0.0..=400.0, 0.0)?;
+        let mut angle = first.rem_euclid(360.0).to_radians();
+        let mut slices = Vec::new();
+        for (at, size) in series.values.iter().enumerate() {
+            let Some(value) = *size else { continue };
+            let (share, from) = (value / all, angle);
+            angle += share * std::f64::consts::TAU;
+            let own =
+                series.points.get(&at).map_or(Some(of_all), |own| in_range(*own, "explosion", 0.0..=400.0, of_all));
+            slices.push(Slice { at, value, share, from, to: angle, out: own? / 100.0 });
+        }
+        Some(slices)
+    }
+
+    /// What a slice says: in it, at its edge or beside it, with a line to it when somebody moved it away.
+    #[allow(clippy::too_many_arguments)]
+    fn slice_label(
+        &mut self,
+        group: &Group<'n, 'p>,
+        series: &Series<'n, 'p>,
+        one: &Slice,
+        name: &str,
+        middle: Point,
+        (inner, outer): (f64, f64),
+        around: Area,
+    ) {
+        let half = one.half();
+        let still = |at: Point| (at, (0.0, 0.0));
+        let beside = (on_circle(middle, outer, half), (half.sin(), -half.cos()));
+        let place = |place: &str, (wide, high): (f64, f64)| {
+            // As near its edge as all of it is still inside, up to the corner that is the furthest out.
+            let out = (wide * half.sin().abs() + high * half.cos().abs()) / 2.0;
+            let aside = out * out - (wide * wide + high * high) / 4.0;
+            let far = (outer * outer + aside).max(0.0).sqrt() - out;
+            let within = on_circle(middle, far.max(0.0), half);
+            let has = |x: f64, y: f64| {
+                let (x, y) = (within.0 + x * wide / 2.0 - middle.0, within.1 + y * high / 2.0 - middle.1);
+                x.hypot(y) <= outer * 1.001
+                    && (x.atan2(-y) - one.from).rem_euclid(std::f64::consts::TAU) <= one.to - one.from
+            };
+            match place {
+                _ if group.kind == Kind::Ring => still(on_circle(middle, (inner + outer) / 2.0, half)),
+                "outEnd" => beside,
+                "ctr" => still(on_circle(middle, outer / 2.0, half)),
+                "inEnd" => still(within),
+                _ if far > 0.0
+                    && [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)].iter().all(|c| has(c.0, c.1)) =>
+                {
+                    still(within)
+                }
+                _ => beside,
+            }
+        };
+        let words = self.label(group, series, one.at, name, one.value, one.share, Some(around), place);
+        let Some((words, true)) = words.filter(|_| group.kind == Kind::Pie) else { return };
+        let Some(all) = child(series.node, "dLbls").or_else(|| child(group.node, "dLbls")) else { return };
+        let from = on_circle(middle, outer, half);
+        let to = (from.0.clamp(words.x, words.right()), from.1.clamp(words.y, words.bottom()));
+        let away =
+            (to.0 - middle.0).hypot(to.1 - middle.1) > outer && (to.0 - from.0).hypot(to.1 - from.1) > 6.0 * self.unit;
+        if away && on(all, "showLeaderLines") == Some(true) {
+            let look: Vec<Node> = child(all, "leaderLines").into_iter().collect();
+            if let Some(pen) = self.stroke(&look, self.faint(), 0.75) {
+                self.line("Chart label line", from, to, &pen);
             }
         }
     }
@@ -2882,6 +3131,24 @@ struct Spot {
     at: Point,
     /// Not past the end of an axis.
     inside: bool,
+}
+
+/// A part of a pie or a ring.
+struct Slice {
+    at: usize,
+    value: f64,
+    share: f64,
+    /// Clockwise from the top.
+    from: f64,
+    to: f64,
+    /// How far it is moved out, in shares of the pie's radius.
+    out: f64,
+}
+
+impl Slice {
+    fn half(&self) -> f64 {
+        (self.from + self.to) / 2.0
+    }
 }
 
 /// The part of a line that is inside an area.
@@ -3037,6 +3304,8 @@ impl SlideCx<'_, '_> {
             blanks: child(root, "chart").and_then(|chart| says(chart, "dispBlanksAs")).unwrap_or("gap").to_owned(),
             labelled: Vec::new(),
             crowded: false,
+            outside: false,
+            slid: false,
             less: 1.0,
             own_labels: HashSet::new(),
             unsaid: false,
@@ -3052,7 +3321,7 @@ impl SlideCx<'_, '_> {
             typed_words(label, &mut letters);
         }
         let outlines = items.iter().filter_map(|item| match item {
-            Item::Path(_, path, paint) if paint.look != sp_model::LineLook::default() => {
+            Item::Path(_, path, paint) if closed(path) || paint.look != sp_model::LineLook::default() => {
                 Some(path.0.len() + PATH_STEPS)
             }
             Item::Object(object, _) => {
@@ -3065,7 +3334,11 @@ impl SlideCx<'_, '_> {
             return None;
         }
         // (Curves are drawn in pieces as long as there aren't too many.)
-        let curved = items.iter().map(|item| if let Item::Path(_, path, _) = item { path.0.len() } else { 0 }).sum();
+        let curved = items.iter().map(|item| match item {
+            Item::Path(_, path, _) if !closed(path) => path.0.len(),
+            _ => 0,
+        });
+        let curved = curved.sum();
         let pieces = (MOST_POINTS * 2).checked_div(curved).unwrap_or(1).clamp(1, 8);
         let mut objects = Vec::new();
         for item in items {

@@ -42,10 +42,29 @@ pub fn through(points: &[Point], smooth: bool) -> Path {
     Path(steps)
 }
 
-/// What is between a line and the one under it, each from left to right.
-pub fn between(over: &[Point], under: &[Point]) -> Path {
+/// What is between a line and the one under it, each from left to right, as far as it is in a box
+/// between these corners.
+pub fn between(over: &[Point], under: &[Point], (from, to): (Point, Point)) -> Path {
     let mut around = over.to_vec();
     around.extend(under.iter().rev());
+    // Cut off along each side in turn, where one of the edges crosses it.
+    for (at, end, more) in [(0, from.0, true), (0, to.0, false), (1, from.1, true), (1, to.1, false)] {
+        let of = |point: Point| if at == 0 { point.0 } else { point.1 };
+        let inside = |point: Point| if more { of(point) >= end } else { of(point) <= end };
+        let mut kept = Vec::with_capacity(around.len() + 2);
+        for (nth, point) in around.iter().enumerate() {
+            let before = around[(nth + around.len() - 1) % around.len()];
+            if inside(before) != inside(*point) {
+                let share = (end - of(before)) / (of(*point) - of(before));
+                let other = |a: f64, b: f64| a + (b - a) * share;
+                kept.push(if at == 0 { (end, other(before.1, point.1)) } else { (other(before.0, point.0), end) });
+            }
+            if inside(*point) {
+                kept.push(*point);
+            }
+        }
+        around = kept;
+    }
     let mut path = through(&around, false);
     if !path.0.is_empty() {
         path.0.push(Step::Close);
@@ -168,7 +187,7 @@ mod tests {
 
     #[test]
     fn a_band_is_closed_and_as_large_as_what_is_between_the_lines() {
-        let band = between(&[(0.0, 0.0), (10.0, 0.0)], &[(0.0, 5.0), (10.0, 5.0)]);
+        let band = between(&[(0.0, 0.0), (10.0, 0.0)], &[(0.0, 5.0), (10.0, 5.0)], ((0.0, 0.0), (10.0, 10.0)));
         assert!((area(&band) - 50.0).abs() < 1e-9);
         assert_eq!(band.0.last(), Some(&Step::Close));
     }
