@@ -668,7 +668,9 @@ impl SlideCx<'_, '_> {
             let Some(reference) = child(holder, "lnRef") else { return Line::default() };
             let nth = num(reference, "idx").unwrap_or(0.0) as usize;
             let width = nth.checked_sub(1).map(|nth| self.theme.lines.get(nth).copied().unwrap_or(ONE_POINT));
-            Line { width, colour: Some(width.and_then(|_| colours.inside(reference))) }
+            let colour = width.and_then(|_| colours.inside(reference));
+            let made = colour.and_then(|colour| self.theme_line(nth as f64, colour));
+            Line { width, colour: Some(made.map(|(_, colour)| colour)) }
         };
         let mut parts: Vec<Part> = PARTS.iter().map(|_| Part::default()).collect();
         for element in style.children().filter(Node::is_element) {

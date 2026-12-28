@@ -17,6 +17,30 @@ fn themed(formats: &str, turns: &str, own: &str, style: &str) -> Object {
     read.slides[0].objects.iter().find(|object| object.name == "S").unwrap().clone()
 }
 
+/// PowerPoint's own shapes have a line a little darker than their colour: the theme's line says so.
+#[test]
+fn a_line_of_the_themes_has_the_colour_and_the_dashes_the_theme_makes_of_it() {
+    let lines = "<a:lnStyleLst>\
+        <a:ln w=\"9525\"><a:solidFill><a:schemeClr val=\"phClr\"><a:shade val=\"95000\"/><a:satMod val=\"105000\"/></a:schemeClr></a:solidFill><a:prstDash val=\"solid\"/></a:ln>\
+        <a:ln w=\"25400\"><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill><a:prstDash val=\"dash\"/></a:ln>\
+        <a:ln w=\"25400\"><a:noFill/></a:ln></a:lnStyleLst>";
+    let line = |idx: u32, own: &str| {
+        let style = format!("<a:lnRef idx=\"{idx}\"><a:srgbClr val=\"4F81BD\"/></a:lnRef>");
+        let object = themed(lines, "", own, &style);
+        (object.stroke.map(|line| line.color), object.line_look.map_or(0, |look| look.dashes.len()))
+    };
+    // What PowerPoint makes of the blue of its theme of 2007.
+    let (Some(made), 0) = line(1, "") else { panic!("a line") };
+    let wanted = [0x4A, 0x7E, 0xBB];
+    assert!([made.r, made.g, made.b].iter().zip(wanted).all(|(is, was)| is.abs_diff(was) <= 1), "{made:?}");
+    let blue = Some(Rgba::rgb(0x4F, 0x81, 0xBD));
+    assert_eq!(line(2, ""), (blue, 2));
+    assert_eq!(line(2, "<a:ln><a:prstDash val=\"solid\"/></a:ln>"), (blue, 0), "the shape says it isn't dashed");
+    assert_eq!(line(3, RED_FILL), (None, 0));
+    let own = "<a:ln><a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill></a:ln>";
+    assert_eq!(line(1, own).0, Some(Rgba::rgb(255, 0, 0)));
+}
+
 /// Some gradient from black on the left to white, `more` about it.
 fn run(angle: u32, scaled: bool, more: &str) -> String {
     format!(

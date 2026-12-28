@@ -2256,6 +2256,18 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         self.reader.counts.add(|now| &mut now.again, style.descendants().len()).then(|| read(style))?
     }
 
+    /// The theme's line number `idx` in a colour: how wide it says it is, and the colour it makes of
+    /// that one. `None` where it shows none.
+    fn theme_line(&self, idx: f64, colour: Rgba) -> Option<(Option<f64>, Rgba)> {
+        let own = Colours { placeholder: Some(colour), ..self.colours() };
+        let style = self.theme_style("lnStyleLst", idx, |style| Some((num(style, "w"), read_fill(style, &own))));
+        match style {
+            Some((_, Some(Fill::None))) => None,
+            Some((wide, Some(Fill::Solid(made) | Fill::Gradient(made, _)))) => Some((wide, made)),
+            other => Some((other.and_then(|(wide, _)| wide), colour)),
+        }
+    }
+
     /// A shape's fill, line and shadow.
     fn look(&self, chain: &[Node], uses_style: bool) -> Look {
         let colours = self.colours();
@@ -2279,8 +2291,8 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         let from_style = |wide: Option<f64>| {
             let reference = child(style?, "lnRef")?;
             let idx = num(reference, "idx").filter(|idx| *idx > 0.0)?;
-            let own = || self.theme_style("lnStyleLst", idx, |style| num(style, "w"));
-            colours.inside(reference).map(|colour| (wide.or_else(own).unwrap_or(9525.0), colour))
+            let (own, colour) = self.theme_line(idx, colours.inside(reference)?)?;
+            Some((wide.or(own).unwrap_or(9525.0), colour))
         };
         let stroke = match line {
             Some(line) => {

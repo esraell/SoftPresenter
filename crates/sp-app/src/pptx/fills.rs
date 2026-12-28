@@ -195,7 +195,19 @@ impl SlideCx<'_, '_> {
         let thin = stroke.map_or(1.0, |stroke| self.geometry.units(25_400.0) / stroke.width);
         let line = chain.iter().find_map(|n| child(child(*n, "spPr")?, "ln"));
         let mut look = line.map(|line| crate::pptx_outline::line_look(line, thin)).unwrap_or_default();
-        if let Some(Fill::Gradient(_, gradient)) = line.and_then(|line| read_fill(line, &self.colours())) {
+        let own = line.and_then(|line| read_fill(line, &self.colours()));
+        // (The theme's line has its dashes, and few have any. Its gradients are drawn as one colour.)
+        let says = |name: &str| line.is_some_and(|line| child(line, name).is_some());
+        if stroke.is_some() && !says("prstDash") && !says("custDash") {
+            let reference = chain.first().and_then(|n| child(child(*n, "style")?, "lnRef"));
+            let theirs = reference.and_then(|reference| num(reference, "idx")).and_then(|idx| {
+                self.theme_style("lnStyleLst", idx, |style| Some(crate::pptx_outline::line_look(style, thin)))
+            });
+            if let Some(theirs) = theirs.filter(|theirs| !theirs.dashes.is_empty()) {
+                (look.dashes, look.cap) = (theirs.dashes, theirs.cap);
+            }
+        }
+        if let Some(Fill::Gradient(_, gradient)) = own {
             look.gradient = Some(gradient);
         }
         if stroke.is_some_and(|stroke| stroke.width >= CORNERS_SEEN) {
