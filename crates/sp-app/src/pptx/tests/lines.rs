@@ -195,7 +195,15 @@ fn every_line_has_the_number_its_level_gives_it() {
             Some(way) => (Some(Bullet::Numbers), (first_number(ways[way].0), ways[way].1)),
             None => (Some(Bullet::None), (None, 1)),
         };
-        Laid { level: own, depth: level, size: 18.0, least: 18.0, worded: true, begins_empty: false }
+        Laid {
+            level: own,
+            depth: level,
+            size: 18.0,
+            least: 18.0,
+            ahead: (Rgba::BLACK, 18.0),
+            worded: true,
+            begins_empty: false,
+        }
     };
     let shown_as = |lines: &[(usize, usize, Option<usize>)]| {
         let laid: Vec<Laid> = lines.iter().map(|(level, indent, way)| line(*level, *indent, *way)).collect();
@@ -247,4 +255,26 @@ fn a_line_with_smaller_letters_is_lower() {
     assert_eq!(heights(&broken), [true, true], "a row of a paragraph can be lower too");
     let larger = of(&line(5400, "Love"));
     assert_eq!(heights(&format!("{large}{larger}{large}")), [false; 0], "larger ones are higher anyway");
+}
+
+#[test]
+fn a_dot_keeps_its_own_colour_and_size() {
+    let red = "<a:buClr><a:srgbClr val=\"FF0000\"/></a:buClr>";
+    let look = |inside: &str| {
+        let words = "<a:r><a:rPr sz=\"2000\"><a:solidFill><a:srgbClr val=\"00FF00\"/></a:solidFill></a:rPr><a:t>Faith</a:t></a:r>";
+        let body = format!("<a:p><a:pPr>{inside}{ROUND_DOT}</a:pPr>{words}</a:p><a:p><a:r><a:t>Hope</a:t></a:r></a:p>");
+        let own = lines_of(&body).2;
+        assert_eq!((own[1].marker_color, own[1].marker_size), (None, None), "no dot, no look of one");
+        (own[0].marker_color, own[0].marker_size)
+    };
+    assert_eq!(look(red), (Some(Rgba::rgb(255, 0, 0)), None));
+    assert_eq!(look(&format!("{red}<a:buClrTx/>")), (None, None), "as the words");
+    assert_eq!(look("<a:buClr><a:srgbClr val=\"00FF00\"/></a:buClr>"), (None, None), "as they are anyway");
+    assert_eq!(look("<a:buSzPct val=\"50000\"/>"), (None, Some(0.5)));
+    assert_eq!(look("<a:buSzPct val=\"100000\"/>"), (None, None));
+    assert_eq!(look("<a:buSzPts val=\"3000\"/>"), (None, Some(1.5)), "against the words' 20 points");
+    assert_eq!(look("<a:buSzPts val=\"3000\"/><a:buSzTx/>"), (None, None));
+    for (odd, share) in [("0", 0.25), ("-50000", 0.25), ("99999999", 4.0)] {
+        assert_eq!(look(&format!("<a:buSzPct val=\"{odd}\"/>")).1, Some(share), "{odd}");
+    }
 }

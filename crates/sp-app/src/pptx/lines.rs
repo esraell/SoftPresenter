@@ -93,9 +93,18 @@ pub(super) struct Laid {
     pub(super) size: f64,
     /// How large its smallest letters are.
     pub(super) least: f64,
+    /// The colour of its first words and their size.
+    pub(super) ahead: (Rgba, f64),
     pub(super) worded: bool,
     /// Its first row has none: no dot or number shows there, but it is counted.
     pub(super) begins_empty: bool,
+}
+
+/// How large a dot or a number is: against the words after it, or in points.
+#[derive(Clone, Copy)]
+pub(super) enum SignSize {
+    Share(f64),
+    Points(f64),
 }
 
 impl Laid {
@@ -106,6 +115,23 @@ impl Laid {
             Some((false, points)) => points.max(0.0),
             None => 0.0,
         })
+    }
+
+    /// What its dot or number has other than its first words have: a colour, and a size against theirs.
+    fn sign_look(&self) -> (Option<Rgba>, Option<f32>) {
+        if self.list() == ListStyle::None {
+            return (None, None);
+        }
+        let (colour, size) = self.ahead;
+        let share = self.level.sign_size.map(|own| match own {
+            SignSize::Share(share) => share,
+            SignSize::Points(points) => points / size.max(1.0),
+        });
+        let share = share.map(|share| (share as f32).clamp(0.25, 4.0)).filter(|share| (share - 1.0).abs() > 0.01);
+        // (Before a link: the file's own, or the one its words would have without it.)
+        let unlinked = self.level.unlinked;
+        let own = self.level.sign_colour.filter(|own| unlinked.is_some() || *own != colour);
+        (own.or(unlinked), share)
     }
 
     fn list(&self) -> ListStyle {
@@ -164,6 +190,7 @@ pub(super) fn looks_of_lines(
         };
         let own_height = (own_height as f32).clamp(0.5, 4.0);
         let own_align = level.align.unwrap_or(Align::Left);
+        let (marker_color, marker_size) = laid[*at].sign_look();
         ParagraphStyle {
             align: (own_align != align).then_some(own_align),
             list: (own_list != list).then_some(own_list),
@@ -174,7 +201,8 @@ pub(super) fn looks_of_lines(
                 ListStyle::Numbers => level.count.0.map(str::to_owned),
                 ListStyle::None => None,
             },
-            marker_color: level.unlinked.filter(|_| own_list != ListStyle::None),
+            marker_color,
+            marker_size,
             start: Some(level.count.1).filter(|start| own_list == ListStyle::Numbers && *start > 1),
             indent: (indent >= 0.5).then_some(indent),
             hang: (hang.abs() >= 0.5).then_some(hang),

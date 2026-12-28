@@ -2678,24 +2678,24 @@ impl<'a> Lines<'a> {
                 let first = starts + line.chars().take_while(|c| c.is_whitespace()).count();
                 starts += line.chars().count() + 1;
                 let mark = mark?;
-                // It looks as the first word after it does, but for lines drawn along that, what
-                // only words have, and a colour of its own.
-                let word = sp_model::style_at(spans, first);
-                let other = word.is_some() || own.marker_color.is_some() || style.underline || style.strike;
-                let word = word.map(SpanStyle::without_word_looks).unwrap_or_default();
-                let look = other.then(|| SpanStyle {
-                    underline: Some(false),
-                    strike: Some(false),
-                    fill: own.marker_color.or(word.fill),
-                    ..word
-                });
                 // (A sign is taken from the slides' own typeface: few others have it.)
                 let sign = mark.chars().any(|c| matches!(c, '\u{2023}' | '\u{2190}'..='\u{27bf}'));
                 let family = sign.then(|| sp_model::DEFAULT_FONT_FAMILY.to_owned());
-                let look = match look {
-                    Some(look) => Some(SpanStyle { font_family: family.or(look.font_family), ..look }),
-                    None => family.map(|family| SpanStyle { font_family: Some(family), ..SpanStyle::default() }),
-                };
+                // It looks as the first word after it does, but for lines drawn along that, what
+                // only words have, and a colour and size of its own.
+                let word = sp_model::style_at(spans, first);
+                let own_look = sign || own.marker_color.is_some() || own.marker_size.is_some();
+                let other = own_look || word.is_some() || style.underline || style.strike;
+                let word = word.map(SpanStyle::without_word_looks).unwrap_or_default();
+                let size = own.marker_size.map(|share| word.size.unwrap_or(style.size) * share);
+                let look = other.then(|| SpanStyle {
+                    font_family: family.or(word.font_family),
+                    size: size.or(word.size),
+                    fill: own.marker_color.or(word.fill),
+                    underline: Some(false),
+                    strike: Some(false),
+                    ..word
+                });
                 let look: Vec<TextSpan> =
                     look.into_iter().map(|look| TextSpan::new(0, mark.chars().count(), look)).collect();
                 // The two spaces are the room a mark has had since boxes had lists.

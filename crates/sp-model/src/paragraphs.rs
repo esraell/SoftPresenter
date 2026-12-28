@@ -34,6 +34,9 @@ pub struct ParagraphStyle {
     /// The mark's colour, where it isn't the one of the first word after it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub marker_color: Option<Rgba>,
+    /// How large its dot or number is against the words after it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marker_size: Option<f32>,
     /// The number a numbered list starts with here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<u32>,
@@ -75,6 +78,7 @@ impl ParagraphStyle {
             && [self.indent, self.before, self.after].into_iter().all(|length| within(length, 0.0, LONGEST))
             && within(self.hang, -LONGEST, LONGEST)
             && within(self.line_height, 0.5, 4.0)
+            && within(self.marker_size, 0.25, 4.0)
     }
 }
 
@@ -301,6 +305,7 @@ pub fn follow_box(paragraphs: &mut Vec<ParagraphStyle>, set: WholeBox, list: Lis
         }
         if set.list {
             (own.list, own.marker, own.start, own.anew) = (None, None, None, false);
+            own.marker_size = None;
             if list == ListStyle::None {
                 (own.indent, own.hang) = (None, None);
             }

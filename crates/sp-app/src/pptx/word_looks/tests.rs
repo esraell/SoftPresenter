@@ -116,6 +116,16 @@ fn the_mark_of_a_line_that_starts_with_a_link_is_no_link() {
     assert_eq!(marks(&(line(link, "One") + &line(link, "Two"))), [Some(Rgba::BLACK); 2]);
     let some = line("", "One") + &line(&format!("{GREEN}{link}"), "Two");
     assert_eq!(marks(&some), [None, Some(green)]);
+    // A colour the file gives the mark is before that one, also where it is the link's.
+    let own = |colour: &str| line(link, "One").replacen("<a:pPr>", &format!("<a:pPr><a:buClr>{colour}</a:buClr>"), 1);
+    assert_eq!(marks(&own("<a:srgbClr val=\"FF0000\"/>")), [Some(Rgba::rgb(255, 0, 0))]);
+    let as_words = own("<a:srgbClr val=\"FF0000\"/>").replacen("</a:buClr>", "</a:buClr><a:buClrTx/>", 1);
+    assert_eq!(marks(&as_words), [Some(Rgba::BLACK)]);
+    let links = one_slide(&boxed(&own("<a:schemeClr val=\"hlink\"/>")));
+    let read = read(&links, "Looks.pptx", 300, &mut numbered_saver(), &on).unwrap();
+    let words = read.slides[0].objects.iter().find(|object| matches!(object.kind, ObjectKind::Text { .. })).unwrap();
+    let ObjectKind::Text { style, .. } = &words.kind else { panic!() };
+    assert_eq!(words.paragraphs()[0].marker_color, style.fill, "as the link");
     let later = format!(
         "<a:p><a:pPr><a:buChar char=\"\u{2022}\"/></a:pPr>{}{}</a:p>",
         run("", "", "See "),

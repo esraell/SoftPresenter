@@ -455,3 +455,26 @@ fn an_empty_line_can_be_lower_than_the_words_around_it() {
     assert_eq!(heights(&[plain(), low.clone(), low, plain()]), [50.0, 10.0, 10.0, 50.0]);
     assert_eq!(heights(&[]), [50.0; 4], "as it has been for boxes without");
 }
+
+/// A mark's own colour and size are its alone: the words stay where they are and as they are.
+#[test]
+fn a_mark_has_its_own_colour_and_size() {
+    let theme = themed(|_| {});
+    let own = ParagraphStyle { list: Some(ListStyle::Bullets), indent: Some(100.0), hang: Some(90.0), ..plain() };
+    let looks = |own: &ParagraphStyle| {
+        let (text, own) = ("One and two", std::slice::from_ref(own));
+        let style = theme.templates[0].style_for(&Role::primary()).expect("the main box");
+        let lines = Lines::new(&mut Fonts::bundled_only(), (text, &[], own), style);
+        let sign = lines.marks[0].as_ref().expect("a mark");
+        (sign.look.first().map(|span| (span.style.fill, span.style.size)), sign.alone, laid(&theme, text, own).lines())
+    };
+    let red = Rgba::rgb(255, 0, 0);
+    let (_, wide, rows) = looks(&own);
+    let (look, same, there) = looks(&ParagraphStyle { marker_color: Some(red), ..own.clone() });
+    assert_eq!((look, same), (Some((Some(red), None)), wide));
+    assert_eq!(format!("{there:?}"), format!("{rows:?}"));
+    let (look, half, there) = looks(&ParagraphStyle { marker_size: Some(0.5), ..own.clone() });
+    assert_eq!(look, Some((None, Some(25.0))));
+    near(half, wide / 2.0, "half as wide");
+    assert_eq!(format!("{there:?}"), format!("{rows:?}"));
+}

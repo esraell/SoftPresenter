@@ -923,6 +923,9 @@ struct Level {
     /// The sign it has as its dot, and the typeface that sign is meant in.
     sign: Option<String>,
     sign_font: Option<String>,
+    /// The colour of its dot or number, and how large that is, where the words' own aren't taken.
+    sign_colour: Option<Rgba>,
+    sign_size: Option<SignSize>,
     /// How the first of its numbers is written, if not as "1.", and which number that is.
     count: Count,
     /// How far in its words start, and how much further its first row does, in EMU.
@@ -1049,6 +1052,17 @@ impl Level {
                     self.sign_font = named.map(str::to_owned);
                 }
                 "buFontTx" => self.sign_font = None,
+                "buClr" => self.sign_colour = colours.inside(element).or(self.sign_colour),
+                "buClrTx" => self.sign_colour = None,
+                "buSzPct" => {
+                    self.sign_size =
+                        num(element, "val").map(|share| SignSize::Share(share / 100_000.0)).or(self.sign_size)
+                }
+                "buSzPts" => {
+                    self.sign_size =
+                        num(element, "val").map(|points| SignSize::Points(points / 100.0)).or(self.sign_size)
+                }
+                "buSzTx" => self.sign_size = None,
                 "buAutoNum" => {
                     self.bullet = Some(Bullet::Numbers);
                     let first = num(element, "startAt").unwrap_or(1.0).clamp(1.0, 32_767.0) as u32;
@@ -3243,6 +3257,10 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             pos += 1;
             let worded = lined.iter().any(|l| !l.trim().is_empty());
             let begins_empty = lined[0].split('\n').next().is_none_or(|row| row.trim().is_empty());
+            // (A dot goes by the first of the words after it.)
+            let ahead = runs.partition_point(|(from, ..)| *from < start);
+            let ahead = runs.get(ahead).map_or((level.colour, level.size), |(.., run)| (run.colour, run.size));
+            let ahead = (ahead.0.unwrap_or(Rgba::BLACK), ahead.1.unwrap_or(18.0));
             let (size, least) = if worded {
                 first.get_or_insert_with(|| level.clone());
                 // The paragraph's rows are as high as its largest letters.
@@ -3264,7 +3282,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             // (Past so many, lines have no looks of their own.)
             if laid.len() < MOST_PARAGRAPHS {
                 level.unlinked = runs.iter().find(|(from, ..)| *from >= start).and_then(|(.., run)| run.unlinked);
-                laid.push(Laid { level, depth: at, size, least, worded, begins_empty });
+                laid.push(Laid { level, depth: at, size, least, ahead, worded, begins_empty });
             }
             lines.extend(lined);
         }
