@@ -1269,7 +1269,8 @@ fn draw_objects(
         let mirror = Affine::translate(centre)
             * Affine::scale_non_uniform(if object.flip_h { -1.0 } else { 1.0 }, if object.flip_v { -1.0 } else { 1.0 })
             * Affine::translate((-centre.0, -centre.1));
-        let placed = to_target * Affine::rotate_about(f64::from(object.rotation).to_radians(), centre) * mirror;
+        let turned = Affine::rotate_about(f64::from(object.rotation).to_radians(), centre) * mirror;
+        let placed = to_target * turned;
         let faded = object.opacity < 1.0;
         if faded {
             let whole_slide = Rect::new(0.0, 0.0, f64::from(SLIDE_WIDTH), f64::from(SLIDE_HEIGHT));
@@ -1418,12 +1419,15 @@ fn draw_objects(
                     Some(_) => None,
                     None => measure_text_box(fonts, shown, &style, words_rect, time, Some(&only)).1,
                 };
-                let lies = lies.map_or(rect, |laid| SlideRect {
-                    x: laid.left,
-                    y: laid.top,
-                    w: laid.right - laid.left,
-                    h: laid.bottom - laid.top,
-                });
+                let (left, top, right, bottom) = lies
+                    .map_or((rect.x, rect.y, rect.x + rect.w, rect.y + rect.h), |laid| {
+                        (laid.left, laid.top, laid.right, laid.bottom)
+                    });
+                // (It moves over the slide: in a box that is turned, from where it lies there.)
+                let lies = Rect::new(f64::from(left), f64::from(top), f64::from(right), f64::from(bottom));
+                let lies = turned.transform_rect_bbox(lies);
+                let lies =
+                    SlideRect { x: lies.x0 as f32, y: lies.y0 as f32, w: lies.width() as f32, h: lies.height() as f32 };
                 let (at, shows) = sp_model::on_its_way(moving.effect, moving.direction, moving.amount, lies);
                 let scale = if lies.w > 0.0 { f64::from(at.w / lies.w) } else { 1.0 };
                 let moved = Affine::translate((f64::from(at.x), f64::from(at.y)))
@@ -1431,7 +1435,7 @@ fn draw_objects(
                     * Affine::translate((-f64::from(lies.x), -f64::from(lies.y)));
                 let whole_slide = Rect::new(0.0, 0.0, f64::from(SLIDE_WIDTH), f64::from(SLIDE_HEIGHT));
                 scene.push_layer(Fill::NonZero, Mix::Normal, shows, to_target, &whole_slide);
-                draw(scene, fonts, placed * moved, Some(&only));
+                draw(scene, fonts, to_target * moved * turned, Some(&only));
                 scene.pop_layer();
             }
             overflow |= spilt;

@@ -304,6 +304,12 @@ fn only_hides(was: Option<&Slide>, now: Option<&Slide>) -> bool {
     as_now == *now
 }
 
+/// Whether other videos play in the slide's boxes than before.
+fn box_videos_change(was: &Frame, now: &Frame) -> bool {
+    let files = |frame: &Frame| frame.slide_video.iter().map(|(file, _)| file.clone()).collect::<Vec<_>>();
+    files(was) != files(now)
+}
+
 /// How the screens go on from the frame they show (`was`) to a new one (`now`): a slide whose
 /// words are only hidden or shown again is the same slide, so its builds stay where they are.
 fn going_on(was: &Frame, now: &Frame) -> GoingOn {
@@ -457,15 +463,32 @@ pub(crate) fn drawn_slide(
     Arc::new(drawn)
 }
 
-/// From when the builds that start with a slide just going on count, and those of its last click. They
-/// wait for its transition, so many seconds. One that is `finished` was gone back to, or shown again: it is
-/// as it was left, and nothing on it moves once more.
-fn clocks_of_a_new_slide(finished: bool, transition: f32, now: Instant) -> (Instant, Instant) {
-    if finished {
-        let long_ago = now.checked_sub(Duration::from_secs(3600)).unwrap_or(now);
-        return (long_ago, long_ago);
+/// What of the slide on screen is all there, with nothing to wait for or to move, whatever the time: it was
+/// gone back to or shown again, or Next came while something still waited.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct BuildsDone {
+    /// What comes with the slide.
+    with_slide: bool,
+    /// What its last click set going.
+    last_click: bool,
+}
+
+impl BuildsDone {
+    fn all(done: bool) -> BuildsDone {
+        BuildsDone { with_slide: done, last_click: done }
     }
-    (now + Duration::from_secs_f32(transition), now)
+}
+
+/// Where a slide is in its builds, after so many clicks: `slide_on` is when it is fully on, which those
+/// that come with it wait for, and `step_at` when the last click came.
+fn clock_of(step: usize, slide_on: Instant, step_at: Instant, done: BuildsDone, now: Instant) -> sp_model::BuildClock {
+    let settled = sp_model::BuildClock::settled(step);
+    let since_on = now.checked_duration_since(slide_on).map(|since| since.as_secs_f32());
+    sp_model::BuildClock {
+        step,
+        since_on: if done.with_slide { settled.since_on } else { since_on },
+        since_step: if done.last_click { settled.since_step } else { now.duration_since(step_at).as_secs_f32() },
+    }
 }
 
 /// Whether every build on a slide has been set going: each click it waits for has come, and
@@ -4139,6 +4162,7 @@ struct Output {
     /// it; and when its last click build was set going.
     slide_on: Instant,
     step_at: Instant,
+    builds_done: BuildsDone,
     overlay: Overlay,
     next_live_values: Option<crate::live_values::Shown>,
     live_values_after: Option<Instant>,
@@ -4961,6 +4985,7 @@ struct Kept {
     wall_since: Instant,
     slide_on: Instant,
     step_at: Instant,
+    builds_done: BuildsDone,
     end_mark_left_out: Option<Uuid>,
     preview_screen: Option<Uuid>,
     ndi: Vec<(Uuid, NdiOutput)>,
@@ -5545,22 +5570,34 @@ impl Output {
             (self.waits_wasted, self.no_waiting) = (0, false);
             // Builds that start with the slide wait for its transition to end.
             let seconds = if self.only_cuts() { 0.0 } else { frame.transition.duration() };
-            (self.slide_on, self.step_at) =
-                clocks_of_a_new_slide(frame.build_finished || frame.build_step > 0, seconds, now);
+            (self.slide_on, self.step_at) = (now + Duration::from_secs_f32(seconds), now);
+            self.builds_done = BuildsDone::all(frame.build_finished || frame.build_step > 0);
             new = true;
             // Testing aid: SOFTPRESENTER_OUTPUT_PANIC (see `PretendPanic`).
             self.pretend_panic.iter_mut().for_each(PretendPanic::new_slide);
             crate::graphics_lost::new_slide();
-        } else if frame.build_finished && !self.frame.build_finished {
-            // What was still to come is there now.
-            (self.slide_on, self.step_at) = clocks_of_a_new_slide(true, 0.0, now);
+        } else if frame.build_finished && (!self.frame.build_finished || frame.build_step != self.frame.build_step)
+            || frame.build_step < self.frame.build_step
+        {
+            // What was still to come is there now; stepping back shows the builds still done as they
+            // were, without moving them again.
+            self.builds_done = BuildsDone::all(true);
         } else if frame.build_step > self.frame.build_step {
             // A click build is drawn moving on the slide already there, not faded to.
             self.step_at = now;
-        } else if frame.build_step < self.frame.build_step {
-            // Stepping back shows the builds still done as they were, without moving
-            // them again.
-            self.step_at = now.checked_sub(Duration::from_secs(3600)).unwrap_or(now);
+            self.builds_done.last_click = false;
+            // What comes with the slide has started by a click: here too, where the time before it was
+            // not seen (a box that follows a main computer has only its newest state).
+            if let Some(slide) = frame.slide.as_deref().filter(|slide| slide.starts_by_itself())
+                && let Ok(waits) = Duration::try_from_secs_f32(slide.waits(0))
+            {
+                match now.checked_sub(waits) {
+                    Some(started) => self.slide_on = self.slide_on.min(started),
+                    None => self.builds_done.with_slide = true,
+                }
+            }
+        } else if box_videos_change(&self.frame, &frame) {
+            // A video in a box that comes, or left, by itself: the slide around it stays as it is.
         } else {
             new = true;
         }
@@ -5793,6 +5830,7 @@ impl Output {
             voxlive_free: Default::default(),
             slide_on: Instant::now(),
             step_at: Instant::now(),
+            builds_done: BuildsDone::default(),
             overlay: Overlay { clock_12: true, ..Overlay::default() },
             next_live_values: None,
             live_values_after: None,
@@ -7255,6 +7293,7 @@ impl Output {
             // The builds already played stay played.
             slide_on: self.slide_on,
             step_at: self.step_at,
+            builds_done: self.builds_done,
             end_mark_left_out: self.end_mark_left_out,
             preview_screen: self.preview_screen,
             // The sources and outputs, with the sound they are handed.
@@ -7296,6 +7335,7 @@ impl Output {
             wall_since,
             slide_on,
             step_at,
+            builds_done,
             end_mark_left_out,
             preview_screen,
             ndi,
@@ -7317,7 +7357,8 @@ impl Output {
         (self.placings, self.wall_test, self.wall_since) = (placings, wall_test, wall_since);
         // (The displays shown on through their planes are here before what was kept is.)
         self.settle_parts();
-        (self.slide_on, self.step_at, self.end_mark_left_out) = (slide_on, step_at, end_mark_left_out);
+        (self.slide_on, self.step_at, self.builds_done) = (slide_on, step_at, builds_done);
+        self.end_mark_left_out = end_mark_left_out;
         self.preview_screen = preview_screen;
         (self.ndi, self.ndi_silent, self.ndi_sound, self.decklink) = (ndi, ndi_silent, ndi_sound, decklink);
         (self.pretend_lost, self.pretend_never_back) = (pretend_lost, pretend_never_back);
@@ -7777,12 +7818,7 @@ impl Output {
 
     /// Where the slide on screen is in its builds now.
     fn build_clock(&self) -> sp_model::BuildClock {
-        let now = Instant::now();
-        sp_model::BuildClock {
-            step: self.frame.build_step,
-            since_on: now.checked_duration_since(self.slide_on).map(|since| since.as_secs_f32()),
-            since_step: now.duration_since(self.step_at).as_secs_f32(),
-        }
+        clock_of(self.frame.build_step, self.slide_on, self.step_at, self.builds_done, Instant::now())
     }
 
     /// True while a build on the slide on screen is moving, or waiting to, so it is drawn again
@@ -14828,12 +14864,10 @@ mod tests {
         let build = Build { seconds: 5.0, ..Build::of(BuildEffect::Dissolve) };
         let shape = |build_in| Object { build_in: Some(build_in), ..Object::shape(Shape::Rectangle) };
         let slide = Slide::new(vec![shape(build), shape(Build { on_click: true, ..build })]);
-        let now = Instant::now() + Duration::from_secs(7200);
+        let now = Instant::now();
         // As the screens show it as it comes on with so many clicks done, fading in over a second.
         let comes_on = |step, finished| {
-            let (on, step_at) = clocks_of_a_new_slide(finished, 1.0, now);
-            let since_on = now.checked_duration_since(on).map(|since| since.as_secs_f32());
-            let clock = BuildClock { step, since_on, since_step: now.duration_since(step_at).as_secs_f32() };
+            let clock = clock_of(step, now + Duration::from_secs(1), now, BuildsDone::all(finished), now);
             let (built, moving) = slide.built(&Theme::builtin(), clock);
             (built.objects.iter().map(|object| object.hidden).collect::<Vec<_>>(), moving, clock.since_on.is_some())
         };

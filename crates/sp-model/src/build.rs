@@ -114,6 +114,19 @@ pub(crate) fn lenient<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<M
     Ok(raw.as_array().map(|all| all.iter().filter_map(read).collect()).unwrap_or_default())
 }
 
+impl MomentPart {
+    /// What of the object both of them are.
+    fn shared_with(self, other: MomentPart) -> Option<MomentPart> {
+        match (self, other) {
+            (MomentPart::Paragraphs(first, last), MomentPart::Paragraphs(from, to)) => {
+                let (first, last) = (first.max(from), last.min(to));
+                (first <= last).then_some(MomentPart::Paragraphs(first, last))
+            }
+            _ => (self == other).then_some(self),
+        }
+    }
+}
+
 /// The most moments of one object that are followed, far more than any has.
 const MOST_MOMENTS: usize = 500;
 
@@ -250,6 +263,62 @@ impl Object {
     }
 }
 
+/// The words of a text object paragraph by paragraph, noted before they change ([`Object::moments_follow`]).
+pub(crate) struct WordsWere(Vec<String>);
+
+impl Object {
+    /// Its paragraphs, when it has moments for single ones, for these to follow a change of its words.
+    pub(crate) fn words_were(&self) -> Option<WordsWere> {
+        let single = self.moments.iter().any(|moment| matches!(moment.part, MomentPart::Paragraphs(..)));
+        single.then(|| WordsWere(self.words_by_paragraph()))
+    }
+
+    fn words_by_paragraph(&self) -> Vec<String> {
+        let own = self.paragraphs();
+        let mut all: Vec<String> = Vec::new();
+        for (at, line) in self.as_text().unwrap_or_default().split('\n').enumerate() {
+            match all.last_mut().filter(|_| own.get(at).is_some_and(|own| own.continued)) {
+                Some(above) => *above = format!("{above}\n{line}"),
+                None => all.push(line.to_owned()),
+            }
+        }
+        all
+    }
+
+    /// Its words were changed: each moment stays with the paragraph it was for, and goes with one that is
+    /// gone. A paragraph put in has none: it is there from the start.
+    pub(crate) fn moments_follow(&mut self, was: Option<WordsWere>) {
+        let Some(WordsWere(was)) = was else { return };
+        let now = self.words_by_paragraph();
+        if was.len() == now.len() {
+            return;
+        }
+        // The same above the change and under it; those between take the places there are, in order.
+        let above = was.iter().zip(&now).take_while(|(was, now)| was == now).count();
+        let most = was.len().min(now.len()) - above;
+        let under = was.iter().rev().zip(now.iter().rev()).take(most).take_while(|(was, now)| was == now).count();
+        let place = |at: usize| {
+            if at >= was.len() - under {
+                Some(at + now.len() - was.len())
+            } else {
+                (at < now.len() - under).then_some(at)
+            }
+        };
+        self.moments.retain_mut(|moment| {
+            let MomentPart::Paragraphs(first, last) = moment.part else { return true };
+            if usize::from(first) >= was.len() || first > last {
+                return true;
+            }
+            let mut stay = (usize::from(first)..=usize::from(last).min(was.len() - 1)).filter_map(place);
+            let Some(from) = stay.next() else { return false };
+            let to = stay.last().unwrap_or(from);
+            let number = |at: usize| u16::try_from(at).unwrap_or(u16::MAX);
+            moment.part = MomentPart::Paragraphs(number(from), number(to));
+            true
+        });
+    }
+}
+
 impl Presentation {
     /// Whether its slides with clicks come whole (Everything at Once): `None` when it has none, or
     /// when they differ.
@@ -276,13 +345,8 @@ impl Slide {
     /// how many clicks there are.
     fn moments(&self) -> (Vec<Vec<Moment>>, usize) {
         let own = |object: &Object| {
-            let mut moments: Vec<Moment> = object.moments.iter().take(MOST_MOMENTS).copied().collect();
-            if self.all_at_once {
-                // What comes again after it left still does.
-                let leaves = moments.iter().filter(|moment| moment.leaves).map(|moment| moment.click).min();
-                moments.retain(|moment| leaves.is_some_and(|first| moment.leaves || moment.click > first));
-            }
-            moments
+            let moments: Vec<Moment> = object.moments.iter().take(MOST_MOMENTS).copied().collect();
+            if self.all_at_once { at_once(moments) } else { moments }
         };
         let mut all: Vec<Vec<Moment>> = self.objects.iter().map(own).collect();
         let mut numbers: Vec<u16> =
@@ -368,11 +432,8 @@ impl Slide {
         let (all, count) = Slide { all_at_once: false, ..self.clone() }.moments();
         let mut stays = vec![false; count];
         for moments in all {
-            let gone = moments.iter().filter(|moment| moment.leaves).map(|moment| moment.click).min();
-            for moment in moments.iter().filter(|moment| moment.click > 0) {
-                if gone.is_some_and(|first| moment.leaves || moment.click > first)
-                    && let Some(stays) = stays.get_mut(usize::from(moment.click) - 1)
-                {
+            for moment in at_once(moments).iter().filter(|moment| moment.click > 0) {
+                if let Some(stays) = stays.get_mut(usize::from(moment.click) - 1) {
                     *stays = true;
                 }
             }
@@ -398,11 +459,42 @@ impl Slide {
         self.moments().0.iter().flatten().filter(of_it).fold(0.0, |most, moment| most.max(moment.after))
     }
 
+    /// How long after this many clicks all they bring or take away is done, by itself; 0 with nothing
+    /// that waits or moves.
+    pub fn lasts(&self, clicks: usize) -> f32 {
+        let (all, _) = self.moments();
+        let of_object = |(object, moments): (&Object, &Vec<Moment>)| {
+            // (The last of the paragraphs that follow each other has its time to be seen, as the others.)
+            let build = object.build_in.filter(|build| build.by_paragraph && !build.on_click && clicks == 0);
+            let pace = build.filter(|_| object.goes_by_its_builds()).map_or(0.0, |build| build.seconds.max(0.1));
+            let of_it = |moment: &&Moment| usize::from(moment.click) == clicks && moment.part != MomentPart::Nothing;
+            let end = |moment: &Moment| moment.after + moment.seconds.max(pace);
+            moments.iter().filter(of_it).map(end).fold(0.0, f32::max)
+        };
+        self.objects.iter().zip(&all).map(of_object).fold(0.0, f32::max)
+    }
+
+    /// When, after this many clicks, something they bring or take away starts or is done: seconds, in no
+    /// order.
+    pub fn changes_after(&self, clicks: usize) -> Vec<f32> {
+        let of_it = |moment: &Moment| usize::from(moment.click) == clicks && moment.part != MomentPart::Nothing;
+        let times = |moment: Moment| [moment.after, moment.after + moment.seconds.max(0.0)];
+        self.moments().0.into_iter().flatten().filter(of_it).flat_map(times).collect()
+    }
+
     /// The places among the objects of those not on the slide after this many clicks: they come in at a
     /// later one, or left at one of these.
     pub fn away_at(&self, clicks: usize) -> Vec<usize> {
-        let clock = BuildClock::settled(clicks);
-        let away = |moments: &Vec<Moment>| track(moments, MomentPart::Whole, clock).0.amount <= 0.0;
+        self.away_in(BuildClock::settled(clicks))
+    }
+
+    /// The same at a point in its builds: one that comes is away until it starts to, and one that leaves
+    /// only once it is gone.
+    pub fn away_in(&self, clock: BuildClock) -> Vec<usize> {
+        let away = |moments: &Vec<Moment>| {
+            let Showing { amount, by } = track(moments, MomentPart::Whole, clock).0;
+            amount <= 0.0 && by.is_none_or(|by| by.leaves)
+        };
         self.moments().0.iter().enumerate().filter(|(_, moments)| away(moments)).map(|(at, _)| at).collect()
     }
 
@@ -445,6 +537,24 @@ impl Slide {
         }
         (slide, moving)
     }
+}
+
+/// What is left of an object's moments with everything at once: what leaves, and what comes again after
+/// it left.
+fn at_once(mut moments: Vec<Moment>) -> Vec<Moment> {
+    moments.sort_by(|a, b| a.click.cmp(&b.click).then(a.after.total_cmp(&b.after)));
+    let mut left = Vec::new();
+    let stays = |moment: Moment| {
+        if moment.part == MomentPart::Nothing {
+            return None;
+        }
+        if moment.leaves {
+            left.push(moment.part);
+            return Some(moment);
+        }
+        left.iter().find_map(|gone| moment.part.shared_with(*gone)).map(|part| Moment { part, ..moment })
+    };
+    moments.into_iter().filter_map(stays).collect()
 }
 
 /// How long ago a moment's click came; `None` while it is yet to.
@@ -795,6 +905,50 @@ mod tests {
         assert!(slide.built(&Theme::builtin(), BuildClock { step: 0, since_on: None, since_step: 0.0 }).0 == slide);
     }
 
+    /// Each part by itself: a paragraph that leaves keeps no other waiting, and what comes again at the
+    /// click it left at is there again.
+    #[test]
+    fn all_at_once_looks_at_each_part_of_an_object() {
+        use MomentPart::{Paragraphs, Whole};
+        let gone = |click, part| Moment { leaves: true, ..comes(click, part) };
+        let mut slide = Slide::new(vec![
+            words("a\nb", &[comes(1, Paragraphs(0, 0)), gone(2, Paragraphs(0, 0)), comes(3, Paragraphs(1, 1))]),
+            words("c", &[comes(1, Whole), gone(4, Whole), Moment { after: 1.0, ..comes(4, Whole) }]),
+            words("d\ne", &[gone(2, Paragraphs(0, 0)), comes(5, Paragraphs(0, 1))]),
+        ]);
+        slide.all_at_once = true;
+        assert_eq!(all_seen(&slide), ["[a b / [c / [d e", "[b / [c / [e", "[b / [c / [e", "[b / [c / [d e"]);
+    }
+
+    #[test]
+    fn moments_stay_with_their_paragraphs_when_the_words_change() {
+        let line = |click, at| comes(click, MomentPart::Paragraphs(at, at));
+        let object = words("one\ntwo\nthree", &[line(1, 0), line(2, 1), line(3, 2), comes(4, MomentPart::Ground)]);
+        let after = |change: &dyn Fn(&mut Object)| {
+            let mut object = object.clone();
+            change(&mut object);
+            all_seen(&Slide::new(vec![object])).join("|")
+        };
+        assert_eq!(after(&|_| ()), "|one|one two|one two three|[one two three");
+        assert_eq!(after(&|o| o.set_text("One\nTWO!\nthree")), "|One|One TWO!|One TWO! three|[One TWO! three");
+        assert_eq!(
+            after(&|o| o.set_text("new\none\ntwo\nthree")),
+            "new|new one|new one two|new one two three|[new one two three"
+        );
+        assert_eq!(
+            after(&|o| o.set_text("one\ntwo\nthirty\nthree")),
+            "thirty|one thirty|one two thirty|one two thirty three|[one two thirty three"
+        );
+        assert_eq!(after(&|o| o.set_text("one\nthree")), "|one|one three|[one three");
+        assert_eq!(after(&|o| o.set_text("one\ntwo")), "|one|one two|[one two");
+        // Parted and joined by a key in the editor.
+        assert_eq!(after(&|o| o.replace_text(5, 5, "\n")), "wo|one wo|one t wo|one t wo three|[one t wo three");
+        assert_eq!(after(&|o| o.replace_text(3, 4, "")), "|onetwo|onetwo three|[onetwo three");
+        let mut range = words("a\nb\nc", &[comes(1, MomentPart::Paragraphs(0, 1))]);
+        range.set_text("a\nx\nb\nc");
+        assert_eq!(range.moments, [comes(1, MomentPart::Paragraphs(0, 2))]);
+    }
+
     #[test]
     fn everything_at_once_set_while_the_slide_is_up_takes_nothing_off_it() {
         use MomentPart::Whole;
@@ -866,6 +1020,15 @@ mod tests {
         assert_eq!(look(2.5), (false, 0.5, Some(128), true));
         assert_eq!(look(3.0), (false, 1.0, Some(255), false));
         assert_eq!([0, 1, 2].map(|clicks| slide.waits(clicks)), [0.0, 2.0, 0.0]);
+        assert_eq!([0, 1, 2].map(|clicks| slide.lasts(clicks)), [0.0, 3.0, 0.0]);
+        assert_eq!(slide.changes_after(1), [2.0, 3.0, 2.0, 3.0]);
+        let mut by_line = words("a\nb\nc", &[]);
+        by_line.build_in = Some(Build { by_paragraph: true, seconds: 2.0, ..Build::of(BuildEffect::Dissolve) });
+        assert_eq!(Slide::new(vec![by_line]).lasts(0), 6.0, "each paragraph its two seconds");
+        // Away until it starts to come, and there until it is gone.
+        let leaving = Slide::new(vec![words("a", &[slow]), words("b", &[Moment { leaves: true, ..slow }])]);
+        let away = |since_step| leaving.away_in(BuildClock { step: 1, since_on: Some(9.0), since_step });
+        assert_eq!([1.9, 2.0, 2.5, 3.0].map(away), [vec![0], vec![], vec![], vec![1]]);
         let with = Slide::new(vec![words("a", &[Moment { click: 0, ..slow }])]);
         assert!(with.starts_by_itself() && with.click_steps().is_empty());
         let on = |since_on| with.built(&Theme::builtin(), BuildClock { step: 0, since_on, since_step: 0.0 }).0;

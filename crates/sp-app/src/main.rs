@@ -5412,6 +5412,8 @@ struct App {
     /// Where the show is (the slide on screen, its builds, its place in the play order) and
     /// since when, for a slide that goes on to the next by itself; and true once it has.
     live_since: Option<(AdvanceAt, Instant)>,
+    /// When something on the slide on screen next comes, or is gone, by itself.
+    build_change_at: Option<Instant>,
     /// When something was last on the screens (`HomeState::pack_to_go_on_with`).
     last_up: on_screen::LastUp,
     advanced: bool,
@@ -6535,9 +6537,15 @@ impl App {
             }
             self.advanced = cancelled;
         }
-        // What Next does is another thing once nothing waits: the window says so then.
-        if let (Some(until), Some(running)) = (self.show.waits_until(), self.running.as_mut()) {
-            repaints::wake_at(&mut running.next_repaint, until, repaints::Timer::Advance);
+        // Something comes, or is gone, by itself: the window says what Next does then, and a video in a
+        // box that comes (or left) starts, or stops.
+        let changed = self.build_change_at.is_some_and(|at| at <= Instant::now());
+        self.build_change_at = self.show.next_build_change();
+        if changed && self.live_slide_has_a_video_that_builds() {
+            self.refresh_output();
+        }
+        if let (Some(at), Some(running)) = (self.build_change_at, self.running.as_mut()) {
+            repaints::wake_at(&mut running.next_repaint, at, repaints::Timer::Advance);
         }
         let Some(due) = self.advance_due() else { return };
         if Instant::now() >= due {
@@ -6560,8 +6568,17 @@ impl App {
         }
         let (_, since) = self.live_since?;
         let due = since + self.show.live_slide()?.1.goes_on_after()?;
-        // (Not before all of it is there, which Next would only bring sooner.)
-        Some(self.show.waits_until().map_or(due, |until| due.max(until)))
+        // (Not before all of it has come, and stands.)
+        Some(self.show.moves_until().map_or(due, |until| due.max(until)))
+    }
+
+    /// Whether a video in a box of the slide on screen comes, or leaves, by a build.
+    fn live_slide_has_a_video_that_builds(&self) -> bool {
+        let builds = |object: &sp_model::Object| {
+            matches!(&object.kind, sp_model::ObjectKind::Image { file, .. } if media::is_video(std::path::Path::new(file)))
+                && (object.build_in.is_some() || object.build_out.is_some() || object.goes_by_its_file())
+        };
+        self.show.live_slide().is_some_and(|(_, slide)| slide.objects.iter().any(builds))
     }
 
     /// Where the show is, for a slide that goes on to the next by itself: any step counts (a new
@@ -8197,8 +8214,8 @@ impl App {
         // Behind the gate of a box that follows a main computer, its own slide's videos don't
         // play (nor are heard): they start again with its own show (`room::follow`).
         if let Some((_, slide)) = self.show.live_slide().filter(|_| !self.room_following()) {
-            // (One whose box comes in, or leaves, at a click starts, or stops, with that click.)
-            videos_in(&slide.objects, &slide.away_at(self.show.build_step()), slide.id, &mut on_slide);
+            // (One whose box comes in starts with it, and one whose box leaves stops once it is gone.)
+            videos_in(&slide.objects, &slide.away_in(self.show.build_clock()), slide.id, &mut on_slide);
             if let Some(behind) = self.live_layout_objects() {
                 videos_in(&behind.objects, &[], slide.id, &mut on_slide);
             }
@@ -11058,6 +11075,13 @@ impl App {
         self.fit_playing_video();
         // Whether the screens still keep what they showed for the video's first picture.
         self.look_at_first_picture();
+        // What comes with a slide waits for its transition, which is a cut where the screens are drawn in
+        // software (`Output::only_cuts`).
+        if let Some(running) = &self.running {
+            let transition = slide_transition(&self.show, running.home_state.transition);
+            let cuts = running.home_state.drawn_in_software;
+            self.show.comes_on_over(if cuts { 0.0 } else { transition.duration() });
+        }
         self.sync_slide_video();
         self.sync_announcement_video();
         self.sync_web_pages();
@@ -11112,7 +11136,6 @@ impl App {
         };
         redraw_video_sound(running);
         running.end_mark_sent = end_mark;
-        self.show.comes_on_over(slide_transition(&self.show, running.home_state.transition).duration());
         let slide = frame_slide(&self.show).map(|slide| left_out(&running.home_state, &slide).map_or(slide, Arc::new));
         // The slide Next would show, in the song's play order, for the stage screens.
         let next = self.show.upcoming_slide().cloned().map(Arc::new);
@@ -23951,6 +23974,7 @@ fn main() -> ExitCode {
         edit_mark: 0,
         action_depth: None,
         live_since: None,
+        build_change_at: None,
         last_up: on_screen::LastUp::default(),
         advanced: false,
         step_cancelled: None,
