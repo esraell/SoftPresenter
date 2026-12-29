@@ -6,6 +6,10 @@ use std::time::{Duration, Instant};
 use sp_model::{Slide, Theme, Uuid};
 use sp_render::{Fonts, Layers, Painter, Picture, build_layers, target_texture, wgpu};
 
+mod turns;
+
+use self::turns::Turns;
+pub use self::turns::Who;
 use crate::Gpu;
 use crate::thumb_scenes::{Answer, Asked, Made, Scenes};
 
@@ -93,8 +97,32 @@ impl<Texture> SlidePictures<Texture> {
 /// How long a thumbnail that couldn't be drawn waits before it is tried again.
 const RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// The window's pictures left out for this long are said in the log once there is room for them.
+/// What one of the window's two large pictures is of: a picture of anything else is never shown in its place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Big {
+    AudiencePreview,
+    /// This stage screen's, or the first's.
+    StagePreview(Option<Uuid>),
+    /// The slide being edited: its place, its own id, and the theme whose editor is open.
+    Canvas(sp_engine::SlideRef, Uuid, Option<usize>),
+}
+
+/// What to do for a large picture now ([`Thumbs::turn_for`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Turn {
+    Paint,
+    /// It waits, and what is shown is the same as it was a moment ago.
+    Stays,
+    /// It waits, and what is shown is of something else: nothing is better.
+    Blank,
+}
+
+/// A picture of the window's that waited for this long is said in the log, at most this often.
 const LATE: Duration = Duration::from_secs(1);
+const LATE_SAID_EVERY: Duration = Duration::from_secs(60);
+
+/// So are graphics that let one wait this long and still haven't finished.
+const STUCK: Duration = Duration::from_secs(15);
 
 /// Testing aid: with SOFTPRESENTER_HOLD_WINDOW_PICTURES_UNTIL=<file> the graphics count as busy with the
 /// window's own small pictures from the start until that file is there, and the renderer waits for them as
@@ -158,9 +186,15 @@ pub struct Thumbs {
     /// A thumbnail of the size before was shown in this frame, or a slide's is being worked
     /// out: the window is drawn again, so the new one is shown soon.
     stale_shown: bool,
-    /// Since when a picture is left out, the graphics being still at the window's pictures before:
-    /// whoever wants it asks again once there is room (see [`Thumbs::has_room`]).
-    behind: Option<Instant>,
+    /// Who waits for a picture, the graphics being still at one before (see [`Thumbs::room_for`]).
+    turns: Turns,
+    /// What the preview and the canvas show, or nothing (see [`Thumbs::turn_for`]).
+    big_shown: [Option<Big>; 2],
+    /// The graphics were not found to have finished since they were asked for longer than a moment.
+    busy: bool,
+    /// When a late picture was last said in the log, and whether it says that they wait without end.
+    late_said: Option<Instant>,
+    waits_told: bool,
     /// The timers a thumbnail's boxes show the time of ([`crate::links::at_rest`]), and what
     /// that time was worked out from ([`crate::links::timers_said`]).
     timers: Vec<crate::timers::Timer>,
@@ -195,7 +229,11 @@ impl Thumbs {
             preview_size: (PREVIEW_W, PREVIEW_H),
             max_cached: MAX_CACHED,
             stale_shown: false,
-            behind: None,
+            turns: Turns::default(),
+            big_shown: [Some(Big::AudiencePreview), None],
+            busy: false,
+            late_said: None,
+            waits_told: false,
             timers: Vec::new(),
             timers_said: None,
         })
@@ -245,35 +283,63 @@ impl Thumbs {
         self.drawn_this_frame = 0;
         self.spent_this_frame = Duration::ZERO;
         self.frame += 1;
+        self.turns.frame_begins(self.frame);
         self.stale_shown = false;
         self.pictures.deferred = false;
         self.scenes.begin_frame();
     }
 
-    /// Whether a picture may be painted now without the window waiting for the graphics: they have
-    /// finished the ones before, or do within what is left of the frame's [`FRAME_BUDGET`]. Where they draw in software one can take them seconds, and waiting for
-    /// it stood the whole window still. Without room the picture is left out, and [`Thumbs::room_came`]
-    /// says when to ask again. (Always, where the graphics work pictures out by themselves:
+    /// Whether `who` may paint its picture now, with the window waiting for nothing: it is its turn, and the
+    /// graphics have finished the one before, or do within what is left of the frame's [`FRAME_BUDGET`].
+    /// Where they draw in software one can take them seconds, and waiting for it stood the whole window
+    /// still. Who may not has a place in the line from now on ([`turns`]), and asks again when its turn is
+    /// called ([`Thumbs::call_next`]). (Always, where the graphics work pictures out by themselves:
     /// `Painter::set_aside`.)
-    pub fn has_room(&mut self) -> bool {
-        // Quick graphics have one done in a moment, which this frame's time for new pictures goes on.
+    pub fn room_for(&mut self, who: Who) -> bool {
+        let may = self.turns.is_next(who) && self.room_soon();
+        let now = Instant::now();
+        if !may {
+            self.turns.wait(who, self.frame, now);
+        } else if let Some(since) = self.turns.took(who) {
+            self.waits_told = false;
+            self.say_late(now, since);
+        }
+        may
+    }
+
+    /// [`Thumbs::room_for`] one of the two large pictures, and what is shown in its place if not.
+    pub fn turn_for(&mut self, of: Big) -> Turn {
+        let canvas = matches!(of, Big::Canvas(..));
+        let may = self.room_for(if canvas { Who::Canvas } else { Who::Preview });
+        let shown = &mut self.big_shown[usize::from(canvas)];
+        if may {
+            *shown = Some(of);
+            Turn::Paint
+        } else if *shown == Some(of) {
+            Turn::Stays
+        } else {
+            *shown = None;
+            Turn::Blank
+        }
+    }
+
+    /// `who` wants no picture any more.
+    pub fn leave(&mut self, who: Who) {
+        self.turns.leave(who);
+    }
+
+    /// Whether the graphics have finished the picture before, or do in a moment: quick ones have, and that
+    /// goes on this frame's time for new pictures. Those found slow aren't waited for again until they have.
+    fn room_soon(&mut self) -> bool {
         let asked = Instant::now();
         let mut room = self.room();
-        while !room && !self.behind() && self.spent_this_frame + asked.elapsed() < FRAME_BUDGET {
+        while !room && !self.busy && self.spent_this_frame + asked.elapsed() < FRAME_BUDGET {
             std::thread::sleep(Duration::from_micros(250));
             room = self.room();
         }
         self.spent_this_frame += asked.elapsed();
-        if !room {
-            self.behind.get_or_insert_with(Instant::now);
-        }
+        self.busy = !room;
         room
-    }
-
-    /// The same for a picture the window doesn't show (a page's, a Stream Deck key's): the window's own
-    /// that were left out come first.
-    pub fn has_room_to_spare(&self) -> bool {
-        !self.behind() && self.room()
     }
 
     /// (A lost device paints nothing, and is not to be asked: what is left out then is drawn by the next.)
@@ -281,25 +347,40 @@ impl Thumbs {
         sp_render::unless_lost(|| self.painter.room_aside(&self.device)).unwrap_or(true)
     }
 
-    /// Whether a picture was left out and there has been no room since.
+    /// Whether anybody waits for a picture.
     pub fn behind(&self) -> bool {
-        self.behind.is_some()
+        !self.turns.is_empty()
     }
 
-    /// Says once that there is room again for what was left out. Only asks, never waits.
-    pub fn room_came(&mut self) -> bool {
-        let Some(since) = self.behind.filter(|_| self.room()) else { return false };
-        self.behind = None;
-        if since.elapsed() >= LATE {
-            let ms = since.elapsed().as_millis();
+    /// Says once whose turn it is, when somebody waits and there is room. Only asks, never waits.
+    pub fn call_next(&mut self, now: Instant) -> Option<Who> {
+        if !self.behind() {
+            return None;
+        }
+        self.busy = !self.room();
+        if !self.busy {
+            return self.turns.call(now);
+        }
+        if !self.waits_told && self.turns.longest(now) >= STUCK {
+            self.waits_told = true;
+            crate::applog::problem("window", "The window's small pictures wait: the graphics are still at one of them");
+        }
+        None
+    }
+
+    /// Says in the log that a picture comes late: now and then, as where one does the next does too.
+    fn say_late(&mut self, now: Instant, since: Instant) {
+        let late = now.saturating_duration_since(since);
+        if late >= LATE && self.late_said.is_none_or(|at| now.saturating_duration_since(at) >= LATE_SAID_EVERY) {
+            self.late_said = Some(now);
+            let ms = late.as_millis();
             crate::applog::event(
                 "window",
                 &format!(
-                    "The window's small pictures come {ms} ms late: the graphics were busy. It waited for none of them"
+                    "One of the window's small pictures comes {ms} ms late: the graphics were busy. It waited for none"
                 ),
             );
         }
-        true
     }
 
     /// Paints on the window's thread, which the log names if it takes long.
@@ -474,7 +555,7 @@ impl Thumbs {
         if let Some((_, id)) = &self.waiting {
             return Some(*id);
         }
-        if !self.has_room() {
+        if !self.room_for(Who::Tile(Uuid::nil())) {
             return None;
         }
         const W: u32 = 16;
@@ -539,7 +620,10 @@ impl Thumbs {
         };
         // Room is asked for only where one is to be painted.
         let stays = self.pictures.cache.get(&key).is_some_and(|thumb| matches!(kept(thumb, true), Kept::Shown { .. }));
-        let may_draw = may_draw && (stays || self.has_room());
+        let may_draw = may_draw && (stays || self.room_for(Who::Tile(key)));
+        if !may_draw && !stays {
+            self.turns.still_waits(Who::Tile(key), self.frame);
+        }
         if let Some(thumb) = self.pictures.cache.get_mut(&key) {
             match kept(thumb, may_draw) {
                 Kept::Shown { stale } => {
@@ -659,7 +743,7 @@ impl Thumbs {
     /// its own that the window never shows and the cache never keeps: for Remote Control, which
     /// reads it back on its own thread. `None` when it couldn't be drawn, or the pending files
     /// when it must wait before the finished thumbnail can be sent and cached.
-    /// Ask [`Thumbs::has_room_to_spare`] first.
+    /// Ask [`Thumbs::room_for`] first.
     pub fn draw_alone(
         &mut self,
         gpu: &Gpu,
@@ -721,7 +805,7 @@ impl Thumbs {
     /// Redraws the Edit view's large picture of the slide being edited and returns its texture.
     /// `backdrop` is what shows where the slide is see-through or plain black (`None`: as on a
     /// screen), and `media` the picture on the media layer, when the backdrop is that.
-    /// Ask [`Thumbs::has_room`] first.
+    /// Ask [`Thumbs::turn_for`] first.
     pub fn canvas(
         &mut self,
         gpu: &Gpu,
@@ -776,7 +860,7 @@ impl Thumbs {
     /// was there before, which is kept so the new one can fade in over it.
     /// If a stage layout shows an audience screen, that screen's layers are drawn first and
     /// shown in its place.
-    /// Ask [`Thumbs::has_room`] first.
+    /// Ask [`Thumbs::turn_for`] first.
     pub fn preview(
         &mut self,
         gpu: &Gpu,
@@ -963,7 +1047,7 @@ mod tests {
         for _ in 0..40 {
             assert_eq!(frame(&mut thumbs, slides[0]), Some(first), "shown as it was");
             assert_eq!(frame(&mut thumbs, slides[1]), None);
-            assert!(thumbs.behind() && !thumbs.has_room() && !thumbs.has_room_to_spare() && !thumbs.room_came());
+            assert!(thumbs.behind() && thumbs.call_next(Instant::now()).is_none());
         }
         assert_eq!(thumbs.painter.paints(), paints, "nothing more is asked of the graphics");
         // One drawn all the same (the start's first picture is) isn't waited for in vain.
@@ -971,18 +1055,64 @@ mod tests {
         assert!(picture.is_ok_and(|drawn| drawn.is_some()));
         drop(stuck);
         let until = Instant::now() + Duration::from_secs(60);
-        while !thumbs.room_came() {
+        while thumbs.call_next(Instant::now()) != Some(Who::Tile(Uuid::nil())) {
             assert!(Instant::now() < until, "there is room again");
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(!thumbs.behind() && !thumbs.room_came(), "said once");
+        assert_eq!(thumbs.call_next(Instant::now()), None, "said once");
         comes(|| frame(&mut thumbs, slides[1]));
         thumbs.forget(slides[0].id);
         let until = Instant::now() + Duration::from_secs(60);
         while frame(&mut thumbs, slides[0]) == Some(first) {
             assert!(Instant::now() < until, "drawn again");
-            thumbs.room_came();
+            thumbs.call_next(Instant::now());
         }
+    }
+
+    /// Slow graphics, and a clock that has the preview ask before anybody else at every turn, the tile of a
+    /// live input after it: each of the others has its picture within one round. (What is shown meanwhile is
+    /// never another's picture.)
+    #[test]
+    fn every_picture_has_its_turn_and_none_stands_in_for_another() {
+        let Some((device, queue)) = crate::test_gpu::gpu() else { return };
+        let mut thumbs = Thumbs::new(&device, &queue).expect("thumbs");
+        let slide =
+            |n: usize| Big::Canvas(sp_engine::SlideRef { presentation: 0, slide: n }, Uuid::from_u128(n as u128), None);
+        assert_eq!(thumbs.turn_for(slide(1)), Turn::Paint, "nothing before it");
+        let tile = |n: u128| Who::Tile(Uuid::from_u128(n));
+        let mut had = Vec::new();
+        let mut slow = Some(thumbs.painter.pretend_unfinished(0, 1));
+        for round in 0..13 {
+            thumbs.begin_frame();
+            // Each asks, always in this order; the first to paint has the graphics busy for the rest.
+            for name in ["preview", "live tile", "slide's tile", "canvas", "page", "deck"] {
+                let may = match name {
+                    "preview" | "canvas" => {
+                        let of = if name == "canvas" { slide(2) } else { Big::StagePreview(None) };
+                        let turn = thumbs.turn_for(of);
+                        assert!(round > 0 || turn == Turn::Blank, "{name}: another's picture never stays");
+                        turn == Turn::Paint
+                    }
+                    "live tile" => thumbs.room_for(tile(1)),
+                    "slide's tile" => thumbs.room_for(tile(2)),
+                    "page" => thumbs.room_for(Who::Page),
+                    _ => thumbs.room_for(Who::Deck),
+                };
+                if may {
+                    assert!(slow.is_none(), "{name} has the window wait");
+                    slow = Some(thumbs.painter.pretend_unfinished(0, 1));
+                    had.push(name);
+                }
+            }
+            slow = None;
+        }
+        let kinds = |tile| ["preview", tile, "canvas", "page", "deck"];
+        assert_eq!(had[..10], [kinds("live tile"), kinds("slide's tile")].concat(), "one each, in turn");
+        // The same slide's picture as it was stays while its words change.
+        slow = Some(thumbs.painter.pretend_unfinished(0, 1));
+        assert_eq!((thumbs.turn_for(slide(2)), thumbs.turn_for(slide(3))), (Turn::Stays, Turn::Blank));
+        assert_eq!(thumbs.turn_for(slide(2)), Turn::Blank, "gone is gone");
+        drop(slow);
     }
 
     /// While a slide's words wait for the disk (a font no slide has used yet), the window's

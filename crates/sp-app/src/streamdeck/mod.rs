@@ -48,6 +48,7 @@ use crate::commands::codes::Code;
 use crate::control::Reply;
 use crate::i18n::tf;
 use crate::remote::policy;
+use crate::thumbs::Who;
 use crate::{App, AppEvent, By, applog, testing_aids};
 use face::Face;
 use layout::{Facts, Feedback, Key, Layout, Page};
@@ -56,6 +57,9 @@ use layout::{Facts, Feedback, Key, Layout, Page};
 const LOOK_EVERY: Duration = Duration::from_secs(2);
 /// The keys are brought up to date at most this often.
 const REFRESH: Duration = Duration::from_millis(16);
+/// How long a face's picture is waited for once it is drawn: graphics that work in software take seconds
+/// for one. (Only the deck's own thread waits.)
+const DRAWN_WITHIN: Duration = Duration::from_secs(10);
 /// The most faces drawn in one go, so the window never waits long for a deck just plugged in.
 const DRAW_AT_ONCE: usize = 8;
 /// How soon the rest are drawn.
@@ -326,9 +330,9 @@ fn paint(
             Paint::Key { key, face, drawn } => {
                 if let Some(Drawn { texture, device, queue }) = drawn {
                     let jpeg =
-                        sp_render::read_pixels_gently(&device, &queue, &texture, Duration::from_secs(2)).ok().and_then(
-                            |rgba| face::key_jpeg(rgba, texture.width(), texture.height(), model.key_size, model.flip),
-                        );
+                        sp_render::read_pixels_gently(&device, &queue, &texture, DRAWN_WITHIN).ok().and_then(|rgba| {
+                            face::key_jpeg(rgba, texture.width(), texture.height(), model.key_size, model.flip)
+                        });
                     match jpeg {
                         Some(jpeg) => {
                             failed.remove(&face);
@@ -1136,9 +1140,9 @@ impl App {
         Some(Drawn { texture, device: running.gpu.device.clone(), queue: running.gpu.queue.clone() })
     }
 
-    /// Whether a face may be drawn now with the window waiting for nothing (`Thumbs::has_room_to_spare`).
-    fn room_for_a_face(&self) -> bool {
-        self.running.as_ref().is_none_or(|running| running.thumbs.has_room_to_spare())
+    /// Whether a face may be drawn now (`Thumbs::room_for`).
+    fn turn_for_a_face(&mut self) -> bool {
+        self.running.as_mut().is_none_or(|running| running.thumbs.room_for(Who::Deck))
     }
 
     /// Brings the decks' keys up to date with the show: each key whose face changed is sent its
@@ -1180,7 +1184,7 @@ impl App {
                 }
                 let drawn = if deck.sent.contains(&number) {
                     None
-                } else if drew >= DRAW_AT_ONCE || !self.room_for_a_face() {
+                } else if drew >= DRAW_AT_ONCE || !self.turn_for_a_face() {
                     more = true;
                     continue;
                 } else if let Some(drawn) = self.draw_streamdeck_face(&face) {
@@ -1197,6 +1201,9 @@ impl App {
             }
         }
         self.streamdeck.decks = decks;
+        if let Some(running) = self.running.as_mut().filter(|_| !more) {
+            running.thumbs.leave(Who::Deck);
+        }
         match (more, for_pictures) {
             (true, _) => Some(now + AGAIN),
             (false, true) => Some(now + PICTURE_AGAIN),

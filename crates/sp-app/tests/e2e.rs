@@ -3537,7 +3537,7 @@ fn a_window_whose_small_pictures_are_late_goes_on() {
         copy.ok(&["next"]);
         assert!(copy.status().to_string().contains(&format!("Bring the boats home {round}")), "{}", run.context());
     }
-    const LATE: &str = "The window's small pictures come ";
+    const LATE: &str = "One of the window's small pictures comes ";
     std::thread::sleep(Duration::from_millis(1100));
     let log = run.log();
     assert!(!log.contains(LATE), "still held{}", run.context());

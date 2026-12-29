@@ -247,7 +247,7 @@ use crate::output::next_picture::Next;
 use crate::output::{Frame, OutputHandle, OutputMsg};
 use crate::put_song::{Change, Kind, SongShow, Who};
 use crate::screens::Placed;
-use crate::thumbs::Thumbs;
+use crate::thumbs::{Big, Thumbs, Turn};
 
 /// The GPU device and its queue: one per process, shared with the output thread.
 pub struct Gpu {
@@ -4779,8 +4779,8 @@ struct Running {
     /// fades as the output does.
     preview_before: Option<egui::TextureId>,
     preview_changed: Instant,
-    /// The preview is still to be painted, once the graphics have room for it (`Thumbs::has_room`), and
-    /// whether it then fades.
+    /// The preview is still to be painted, once its turn comes (`Thumbs::room_for`), and whether it then
+    /// fades.
     preview_owed: Option<bool>,
     /// True when the Program preview last drew the stage picture, and when it did.
     preview_shows_stage: bool,
@@ -11209,12 +11209,18 @@ impl App {
         let Some(running) = self.running.as_mut() else {
             return;
         };
-        // No room for it yet: it is painted as things are once there is (`tick_window_pictures`).
-        let owed = running.preview_owed.take();
-        if !running.thumbs.has_room() {
-            running.preview_owed = Some(fade || owed == Some(true));
-            (running.stage_preview_at, running.preview_shows_stage) =
-                (Instant::now(), running.home_state.preview_stage);
+        // Not its turn yet: it is painted as things are once it is (`tick_window_pictures`).
+        let state = &running.home_state;
+        let of = if state.preview_stage { Big::StagePreview(state.preview_screen) } else { Big::AudiencePreview };
+        let fade = fade || running.preview_owed.take() == Some(true);
+        let turn = running.thumbs.turn_for(of);
+        if turn != Turn::Paint {
+            running.preview_owed = Some(fade);
+            (running.stage_preview_at, running.preview_shows_stage) = (Instant::now(), state.preview_stage);
+            if turn == Turn::Blank {
+                (running.preview, running.preview_before) = (None, None);
+                running.home_window.request_redraw();
+            }
             return;
         }
         let backdrop = running.home_state.backdrop.as_ref().map(|backdrop| (backdrop.id, backdrop.drawn_fit()));
@@ -11335,32 +11341,38 @@ impl App {
                 &layout,
                 shown_screen.map(|screen| (screen, &audience, &*theme)),
             );
+            running.preview_before = before.filter(|_| running.preview.is_some());
             running.preview = now;
-            running.preview_before = before;
             let now = Instant::now();
             running.preview_changed = if fade { now } else { now.checked_sub(Duration::from_secs(60)).unwrap_or(now) };
             running.stage_preview_at = now;
             return;
         }
         let (now, before) = running.thumbs.preview(&running.gpu, &mut running.egui_renderer, &audience, &theme, None);
+        // (With none shown while it waited there is nothing to fade from.)
+        running.preview_before = before.filter(|_| running.preview.is_some());
         running.preview = now;
-        running.preview_before = before;
         let now = Instant::now();
         running.preview_changed = if fade { now } else { now.checked_sub(Duration::from_secs(60)).unwrap_or(now) };
     }
 
-    /// The window's own pictures that were left out while the graphics were at the ones before: painted
-    /// once there is room, the preview first and the others as the window is drawn again. Says when to
-    /// look again.
+    /// The pictures that wait while the graphics are at the ones before: tells whoever's turn has come. The
+    /// preview is painted here; tiles and the slide being edited ask as the window is drawn, and pages and
+    /// Stream Decks each time round. Says when to look again.
     fn tick_window_pictures(&mut self) -> Option<Instant> {
         /// How often the graphics are asked how far they have got.
         const LOOK_AGAIN: Duration = Duration::from_millis(20);
         let running = self.running.as_mut()?;
-        if running.thumbs.room_came() {
-            running.home_window.request_redraw();
-            if let Some(fade) = running.preview_owed {
-                self.refresh_preview(fade);
-            }
+        if running.preview_owed.is_some() && !running.thumbs.behind() {
+            // (The graphics were lost meanwhile, and the line with them.)
+            self.refresh_preview(false);
+            return self.running.as_ref()?.thumbs.behind().then(|| Instant::now() + LOOK_AGAIN);
+        }
+        match running.thumbs.call_next(Instant::now()) {
+            Some(thumbs::Who::Preview) if running.preview_owed.is_some() => self.refresh_preview(false),
+            Some(thumbs::Who::Preview) => running.thumbs.leave(thumbs::Who::Preview),
+            Some(thumbs::Who::Tile(_) | thumbs::Who::Canvas) => running.home_window.request_redraw(),
+            Some(thumbs::Who::Page | thumbs::Who::Deck) | None => {}
         }
         let behind = self.running.as_ref().is_some_and(|running| running.thumbs.behind());
         behind.then(|| Instant::now() + LOOK_AGAIN)
@@ -17811,9 +17823,16 @@ impl App {
         if editing == running.canvas_for && same_look {
             return;
         }
-        // (No room for it yet: the window is drawn again, and this asked again, once there is.)
-        if editing.is_some() && !running.thumbs.has_room() {
-            return;
+        // (Not its turn yet: the window is drawn again, and this asked again, once it is.)
+        if let Some((at, slide)) = &editing {
+            let theme = running.home_state.theme_edit.as_ref().map(|edit| edit.index);
+            let turn = running.thumbs.turn_for(Big::Canvas(*at, slide.id, theme));
+            if turn == Turn::Blank && running.canvas.take().is_some() {
+                running.home_window.request_redraw();
+            }
+            if turn != Turn::Paint {
+                return;
+            }
         }
         if let Some((at, slide)) = &editing {
             // A stage layout is drawn with the stage's plain look, as the editor works with it.

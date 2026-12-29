@@ -18,6 +18,7 @@ use sp_model::{MediaItem, Slide, Theme, Uuid};
 use super::server::{Drawn, Rgba, Thumbed};
 use crate::i18n::Language;
 use crate::service::Services;
+use crate::thumbs::Who;
 
 /// The state is published at most this often while anything reads it.
 pub const PUBLISH_EVERY: Duration = Duration::from_millis(50);
@@ -1214,15 +1215,18 @@ impl crate::App {
         let timers_at = timers_at.filter(|_| self.show_state.subscribers() > 0);
         let state_at = self.publish_state(if force { Pass::Connected } else { Pass::Loop });
         // Slides waiting to be drawn: a few each time round, so the window never waits long.
+        // (One whose page has gone, or asked again, is wanted no more.)
+        self.remote.thumbs_waiting.retain(|request| !request.reply.is_closed());
         for _ in 0..super::DRAW_AT_ONCE {
-            // (None while the graphics are at a picture before: the window never waits for them.)
-            if self.running.as_ref().is_some_and(|running| !running.thumbs.has_room_to_spare()) {
-                break;
+            let wanted = !self.remote.thumbs_waiting.is_empty();
+            if let Some(running) = self.running.as_mut() {
+                if !wanted {
+                    running.thumbs.leave(Who::Page);
+                } else if !running.thumbs.room_for(Who::Page) {
+                    break;
+                }
             }
             let Some(request) = self.remote.thumbs_waiting.pop_front() else { break };
-            if request.reply.is_closed() {
-                continue;
-            }
             match self.remote_draw(request.slide, request.version, &request.look) {
                 Ok(drawn) => {
                     let _ = request.reply.send(drawn);
@@ -1230,7 +1234,9 @@ impl crate::App {
                 Err(pending) => self.remote.thumbs_reading.push((request, pending)),
             }
         }
-        let thumbs_at = (!self.remote.thumbs_waiting.is_empty()).then(|| Instant::now() + Duration::from_millis(5));
+        let behind = self.running.as_ref().is_some_and(|running| running.thumbs.behind());
+        let again = Duration::from_millis(if behind { 20 } else { 5 });
+        let thumbs_at = (!self.remote.thumbs_waiting.is_empty()).then(|| Instant::now() + again);
         [state_at, thumbs_at, timers_at].into_iter().flatten().min()
     }
 
