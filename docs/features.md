@@ -3290,11 +3290,14 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   with Latin, Cyrillic (Russian, Ukrainian) and Greek, so slides wrap the same on a Mac, Windows
   and Linux. New themes, the built-in theme and new stage layouts use it; a saved theme, slide or layout
   that names another font keeps it. It comes first in the Text tab's font list.
-- **Calibri, where the computer hasn't got it:** its words are set in Carlito, whose letters are as wide,
-  so the lines of a PowerPoint file break where they did (an open licence,
+- **Calibri and Calibri Light, where the computer hasn't got them:** their words are set in Carlito,
+  whose letters are as wide as Calibri's, so the lines of a PowerPoint file break where they did;
+  words in Calibri Light come out heavier (an open licence,
   [docs/licences/carlito.md](licences/carlito.md)). It is built into the program and isn't in the
-  font list; the slide keeps the name Calibri, and the app still says that the font is missing. A
-  Calibri that is on the computer is used, and other missing fonts are replaced as before.
+  font list; the slide keeps the typeface's name, and the app still says that the font is missing. A
+  Calibri that is on the computer is used, and so is a Calibri Light the computer knows by that name
+  (Windows counts it among Calibri's weights, so there it is set in Carlito too). Other missing fonts
+  are replaced as before.
 - **The window's own typefaces** are built into the program too: Inter for ordinary words and
   JetBrains Mono for numbers, clocks and key labels (open licences,
   [docs/licences/interface-fonts.md](licences/interface-fonts.md)), with Latin and Cyrillic. The

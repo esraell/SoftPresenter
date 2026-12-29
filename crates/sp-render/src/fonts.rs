@@ -77,9 +77,9 @@ fn add_bundled(collection: &mut Collection) {
     }
 }
 
-/// The typeface most PowerPoint files name. It comes with Microsoft's programs, so many computers
-/// haven't got it.
-const CALIBRI: &str = "Calibri";
+/// The typefaces most PowerPoint files name, for the words and for the titles. They come with
+/// Microsoft's programs, so many computers haven't got them.
+const CALIBRIS: [&str; 2] = ["Calibri", "Calibri Light"];
 
 /// Carlito, whose letters are as wide as Calibri's: Regular, Bold, Italic and Bold Italic, built into
 /// the program as their project released them, licensed under the SIL Open Font License 1.1
@@ -92,16 +92,22 @@ static CARLITO: [&[u8]; 4] = [
 ];
 
 /// Where a collection has no Calibri, has Carlito answer to that name, so that words set in Calibri
-/// break into the same lines. All text is laid out by families looked up in a collection, so this is
-/// the one place that decides it. Nothing answers to "Carlito" by this, and
-/// [`Fonts::family_names`] goes on leaving Calibri out.
+/// break into the same lines; and the same for Calibri Light, which comes out heavier, and its bold in
+/// Carlito's. (Windows counts Calibri Light among Calibri's weights and knows no family of that name,
+/// so there Carlito is used beside it.) All text is laid out by families looked up in a
+/// collection, so this is the one place that decides it. Nothing answers to "Carlito" by this, and
+/// [`Fonts::family_names`] goes on leaving out what the computer hasn't got.
 fn stand_in_for_calibri(collection: &mut Collection) {
-    if collection.family_id(CALIBRI).is_some() {
-        return;
-    }
-    for data in &CARLITO {
-        let named = FontInfoOverride { family_name: Some(CALIBRI), ..FontInfoOverride::default() };
-        collection.register_fonts(Blob::new(Arc::new(*data)), Some(named));
+    // (The same four for both names: a letter drawn for one is there for the other.)
+    let files = CARLITO.map(|data| Blob::new(Arc::new(data)));
+    for name in CALIBRIS {
+        if collection.family_id(name).is_some() {
+            continue;
+        }
+        for file in &files {
+            let named = FontInfoOverride { family_name: Some(name), ..FontInfoOverride::default() };
+            collection.register_fonts(file.clone(), Some(named));
+        }
     }
 }
 
@@ -746,16 +752,19 @@ impl Fonts {
     }
 
     /// The names of the font families installed on this computer, sorted, with the default
-    /// typeface first. Calibri is there only where the computer has it, not where another stands in
-    /// for it.
+    /// typeface first. Calibri and Calibri Light are there only where the computer has them, not where
+    /// another stands in for them.
     pub fn family_names(&mut self) -> Vec<String> {
         let collection = &mut self.font_cx.collection;
-        let stood_in = collection.family_by_name(CALIBRI).is_some_and(|family| family.fonts().iter().any(is_stand_in));
+        let stood_in = CALIBRIS.map(|name| {
+            let family = collection.family_by_name(name);
+            family.is_some_and(|family| family.fonts().iter().any(is_stand_in)).then_some(name)
+        });
         // A name beginning with a dot is one of the system's own private faces (a Mac lists
         // ".Aqua Kana", ".Apple Color Emoji UI"…), not for choosing.
         let mut names: Vec<String> = collection
             .family_names()
-            .filter(|name| !name.starts_with('.') && !(stood_in && *name == CALIBRI))
+            .filter(|name| !name.starts_with('.') && !stood_in.contains(&Some(*name)))
             .map(str::to_owned)
             .collect();
         names.sort_by_key(|name| name.to_lowercase());
@@ -1005,8 +1014,8 @@ mod tests {
 
     const WORDS: &str = "Свет во тьме светит, і темрява його не здолала. ¿Quién? Größe, grace and truth.";
 
-    /// Words in Calibri, on a computer without it, are in the letters as wide as Calibri's, in each of
-    /// its four faces, whether the whole box is set in it or a few words, and however it is written.
+    /// Words in Calibri or Calibri Light, on a computer without them, are in the letters as wide as
+    /// Calibri's, in each of the four faces (a bold Calibri Light in the bold), whether the whole box is set in it or a few words, and however it is written.
     #[test]
     fn words_in_a_calibri_the_computer_lacks_are_as_wide_as_in_calibri() {
         let mut fonts = Fonts::bundled_only();
@@ -1017,26 +1026,29 @@ mod tests {
             (400, true, [463, 1053, 1823, 1610, 1038]),
             (700, true, [463, 1081, 1857, 1695, 1038]),
         ];
+        let faces = |family| widths.map(|(weight, italic, widths)| (family, weight, italic, widths));
         let mut files = Vec::new();
-        for (weight, italic, widths) in widths {
+        for (family, weight, italic, widths) in CALIBRIS.into_iter().flat_map(faces) {
             for (letter, wide) in [' ', 'a', 'W', 'ж', '0'].into_iter().zip(widths) {
-                let style = in_family("Calibri", weight, italic);
+                let style = in_family(family, weight, italic);
                 let layout = lay_out(&mut fonts, &format!("{letter}|"), &[], &style, 2048.0, 100_000.0);
                 let bar = lay_out(&mut fonts, "|", &[], &style, 2048.0, 100_000.0);
                 assert_eq!(
                     (layout.full_width() - bar.full_width()).round(),
                     wide as f32,
-                    "{letter:?} {weight} {italic}"
+                    "{letter:?} {family} {weight} {italic}"
                 );
             }
-            let lines = lines_of(&mut fonts, WORDS, &[], &in_family("Calibri", weight, italic));
+            let lines = lines_of(&mut fonts, WORDS, &[], &in_family(family, weight, italic));
             assert!(lines.len() > 1 && lines.iter().flatten().all(|letter| letter.1 != 0), "every letter is there");
             let mut from: Vec<u64> = lines.iter().flatten().map(|letter| letter.0).collect();
             from.dedup();
             assert_eq!(from.len(), 1, "all from one file");
             files.extend(from);
-            assert_eq!(lines_of(&mut fonts, WORDS, &[], &in_family("cAlIbRi", weight, italic)), lines);
+            assert_eq!(lines_of(&mut fonts, WORDS, &[], &in_family(&family.to_uppercase(), weight, italic)), lines);
         }
+        let light = files.split_off(4);
+        assert_eq!(light, files, "the same files, not a second set of them");
         files.sort_unstable();
         files.dedup();
         assert_eq!(files.len(), 4, "a file for each face");
@@ -1053,40 +1065,46 @@ mod tests {
     #[test]
     fn a_stood_in_calibri_is_not_listed_as_installed() {
         let mut fonts = Fonts::bundled_only();
-        assert!(fonts.font_cx.collection.family_id("Calibri").is_some(), "it is stood in for");
+        for name in CALIBRIS {
+            assert!(fonts.font_cx.collection.family_id(name).is_some(), "{name} is stood in for");
+        }
         assert!(fonts.font_cx.collection.family_id("Carlito").is_none());
         assert_eq!(fonts.family_names(), [DEFAULT_FONT_FAMILY]);
-        let used = ["Calibri".to_owned()];
+        let used = CALIBRIS.map(str::to_owned);
         assert_eq!(sp_model::missing_fonts(&used, &fonts.family_names()), used);
         // Nor on this computer, unless it has them itself.
         let mut own = Collection::new(CollectionOptions { shared: false, system_fonts: true });
         let mut now = Fonts::with(found().clone(), true);
-        for name in ["Calibri", "Carlito"] {
+        for name in ["Calibri", "Calibri Light", "Carlito"] {
             let listed = now.family_names().iter().any(|listed| listed.eq_ignore_ascii_case(name));
             assert_eq!(listed, own.family_id(name).is_some(), "{name}");
         }
     }
 
-    /// A Calibri that is on the computer is left as it is, and listed.
+    /// A Calibri or a Calibri Light that is on the computer is left as it is, and listed; where only
+    /// one of them is there, the other is stood in for.
     #[test]
     fn a_calibri_the_computer_has_is_the_one_used() {
-        let own = FontInfoOverride { family_name: Some("Calibri"), ..FontInfoOverride::default() };
-        let mut collection = bundled_only();
-        collection.register_fonts(Blob::new(Arc::new(BUNDLED[0])), Some(own));
-        let mut before = Fonts::with(collection.clone(), true);
-        stand_in_for_calibri(&mut collection);
-        let mut after = Fonts::with(collection, true);
-        let file = files_of(&mut before, "Calibri");
-        assert_eq!((file.len(), files_of(&mut after, "Calibri")), (1, file));
-        for (weight, italic) in [(400, false), (700, true)] {
-            let style = in_family("Calibri", weight, italic);
-            let lines = lines_of(&mut after, WORDS, &[], &style);
-            assert_eq!(lines, lines_of(&mut before, WORDS, &[], &style));
+        for (has, lacks) in [("Calibri", "Calibri Light"), ("Calibri Light", "Calibri")] {
+            let own = FontInfoOverride { family_name: Some(has), ..FontInfoOverride::default() };
+            let mut collection = bundled_only();
+            collection.register_fonts(Blob::new(Arc::new(BUNDLED[0])), Some(own));
+            let mut before = Fonts::with(collection.clone(), true);
+            stand_in_for_calibri(&mut collection);
+            let mut after = Fonts::with(collection, true);
+            let file = files_of(&mut before, has);
+            assert_eq!((file.len(), files_of(&mut after, has)), (1, file));
+            for (weight, italic) in [(400, false), (700, true)] {
+                let style = in_family(has, weight, italic);
+                let lines = lines_of(&mut after, WORDS, &[], &style);
+                assert_eq!(lines, lines_of(&mut before, WORDS, &[], &style));
+            }
+            assert_eq!(files_of(&mut after, lacks).len(), 4, "{lacks} is stood in for");
+            assert_eq!(after.family_names(), [DEFAULT_FONT_FAMILY, has]);
         }
-        assert_eq!(after.family_names(), [DEFAULT_FONT_FAMILY, "Calibri"]);
     }
 
-    /// Words in every typeface but Calibri come out as they did: in our own, in others the computer
+    /// Words in every typeface but the two come out as they did: in our own, in others the computer
     /// hasn't got (Calibri's sisters too), and in one it has, with letters that typeface lacks.
     #[test]
     fn what_stands_in_for_calibri_changes_no_other_words() {
@@ -1095,7 +1113,7 @@ mod tests {
         let mut after = before.clone();
         stand_in_for_calibri(&mut after);
         let (mut before, mut after) = (Fonts::with(before, true), Fonts::with(after, true));
-        let mut families: Vec<String> = [DEFAULT_FONT_FAMILY, "Calibri Light", "Carlito", "Aptos", "No Such Face"]
+        let mut families: Vec<String> = [DEFAULT_FONT_FAMILY, "Candara Light", "Carlito", "Aptos", "No Such Face"]
             .into_iter()
             .chain(["Arial", "DejaVu Sans"])
             .map(str::to_owned)
