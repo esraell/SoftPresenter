@@ -21943,7 +21943,8 @@ impl AimingPage<'_> {
                         && words.split(" / ").next().map(str::trim) == said["words"].as_str()
                 }
                 Some("build") => {
-                    live["live"] == before["live"]
+                    // (Its own click counts too, in the slide's part.)
+                    ["id", "slide", "item", "words"].iter().all(|key| live["live"][*key] == before["live"][*key])
                         && live["build"].as_u64() == before["build"].as_u64().map(|at| at + 1)
                 }
                 Some("end") => live["live"] == before["live"] && reply["data"]["at_end"] == true,
