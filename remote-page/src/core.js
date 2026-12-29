@@ -371,6 +371,10 @@ function buildSteps(slide) {
   for (const o of slide.objects) if (o.build && o.build.out && o.build.out !== 'None') out.push({ id: o.id, phase: 'out' });
   return out;
 }
+// How many steps Next goes through on a slide: the app's own count, which knows what a presentation's file says; the sample's are counted here
+const stepCount = slide => !slide ? 0 : Number.isInteger(slide.steps) ? slide.steps : buildSteps(slide).length;
+const stepsWord = n => n === 1 ? '1 step' : `${n} steps`;
+const stepSays = () => { const of = state.on && !state.vox ? stepCount(state.on.slide) : 0; return of ? { at: Math.min(state.build, of), of } : null; };
 /* ───────── words styled inside a box (the owner, 23 November) ───────── */
 // A box's words are plain text (o.text); o.spans says where some of them differ from the box: { from, to, ...look }, offsets
 // being this page's own string positions (the app's unit is turned into these where its data comes in). A span's look overrides
@@ -640,7 +644,7 @@ function aimed(dir = 1) {
   // …and at the reading's last slide, Next goes on to the open item (the app, 34e61d7): Next moves what the audience sees;
   // opening an item only lines it up. Previous at its first slide still stays.
   if (!all.some(x => x.key === state.live.deck) && state.on) { const d = deckByKey(state.live.deck);
-    if (!(dir > 0 && d && d.seq && state.live.q >= d.seq.length - 1 && state.build >= buildSteps(state.on.slide).length)) return null; }
+    if (!(dir > 0 && d && d.seq && state.live.q >= d.seq.length - 1 && state.build >= stepCount(state.on.slide))) return null; }
   return (open.slides && open.seq.length) || (open.kind === 'media' && open.media) || (open.kind === 'mediaPlaylist' && open.mp) ? open : null;
 }
 // The cue: a slide or verse picked by the keyboard (a search, or Up and Down), ready to go on screen. It is never orange:
@@ -708,7 +712,7 @@ function step(dir) {
     return start && go(start.key, 0);
   }
   if (state.on && !state.vox) {      // Next sets a slide's click builds going in order before it moves on; Previous takes them back
-    const total = buildSteps(state.on.slide).length;
+    const total = stepCount(state.on.slide);
     if (dir > 0 && state.build < total) { state.build++; return renderMonitor(); }
     if (dir < 0 && state.build > 0) { state.build--; return renderMonitor(); }
   }
@@ -728,7 +732,7 @@ function nextWhat() {
   if (typeof REMOTE === 'object' && REMOTE.on) return '';      // the app decides what Next does; the page doesn't guess
   if (state.mode !== 'show' && state.mode !== 'bible') return '';
   if (cueHere() && !state.on) return '';
-  if (state.on && !state.vox && state.build < buildSteps(state.on.slide).length) return '';
+  if (state.on && !state.vox && state.build < stepCount(state.on.slide)) return '';
   const start = x => x.slides ? `${x.title}, slide 1` : x.kind === 'media' && x.media ? x.media.name : x.mp ? x.mp.name : '';
   /* A picture or video on screen by itself (the owner, 10 December): no "Next:", since nothing is waiting behind it. Only a
      media playlist, which moves on by its own timer, names what its timer brings. */
@@ -757,7 +761,7 @@ function nextPeek() {
   const aim = cueHere() ? null : aimed(1); if (aim) return start(aim);
   const d = state.live && deckByKey(state.live.deck);
   if (!d || !d.slides) { if (state.mode === 'bible') return null; const st = decks().find(x => x.key === (state.src.type === 'lib' ? 'lib-' + state.openSong : state.openItem) && x.slides) || decks().find(x => x.slides && x.slides.length); return st ? at(st, 0) : { end: true }; }
-  if (state.on && !state.vox && state.build < buildSteps(state.on.slide).length) return { build: true, title: d.title || '', group: state.on.group || '', words: '' };
+  if (state.on && !state.vox && state.build < stepCount(state.on.slide)) return { build: true, title: d.title || '', group: state.on.group || '', words: '' };
   const q = (state.live.q >= 0 ? state.live.q : d.seq.findIndex(i => i > state.live.s) - 1) + 1;
   if (q >= 0 && q < d.seq.length) return at(d, q);
   if (d.song && d.song.loop) return at(d, 0);

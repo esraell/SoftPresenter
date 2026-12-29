@@ -819,13 +819,30 @@ const REMOTE_WORDS = {
    "All timers": "Alle Timer",
    "Sound On": "Ton an",
    "Sound Off": "Ton aus",
-   "Add": "Hinzufügen"
+   "Add": "Hinzufügen",
+   "Show All": "Alles zeigen",
+   "Show the slide as after its last step": "Die Folie wie nach dem letzten Schritt zeigen"
   },
   "patterns": [
    {
     "re": "^Waiting for a picture from (.+)$",
     "to": "Wartet auf ein Bild von {1}",
     "key": "page.input_waiting"
+   },
+   {
+    "re": "^(\\d*(?:[05-9]|1[1-4])) steps$",
+    "to": "{1} Schritte",
+    "key": "slides.tag.steps"
+   },
+   {
+    "re": "^((?:\\d*[02-9])?[2-4]) steps$",
+    "to": "{1} Schritte",
+    "key": "slides.tag.steps"
+   },
+   {
+    "re": "^((?:\\d*[02-9])?1) steps$",
+    "to": "{1} Schritte",
+    "key": "slides.tag.steps"
    },
    {
     "re": "^No picture from (.+)$",
@@ -948,6 +965,11 @@ const REMOTE_WORDS = {
     "key": "page.song.ccli"
    },
    {
+    "re": "^Step (.+?) of (.+?)$",
+    "to": "Schritt {1}/{2}",
+    "key": "right.preview.build"
+   },
+   {
     "re": "^(\\d+(?:\\.\\d+)?) s$",
     "to": "{1} s",
     "key": "common.seconds_unit"
@@ -966,6 +988,11 @@ const REMOTE_WORDS = {
     "re": "^(.+) · details$",
     "to": "{1} · Details",
     "key": "page.song.details"
+   },
+   {
+    "re": "^(\\d+) of (\\d+)$",
+    "to": "{1} von {2}",
+    "key": "slides.tag.step_of"
    },
    {
     "re": "^Bible · (.+)$",
@@ -1056,6 +1083,11 @@ const REMOTE_WORDS = {
     "re": "^Another playlist has the same name\\. This one is number (\\d+) in the list; items in it: (\\d+)\\.$",
     "to": "Ein anderer Ablauf heißt genauso. Dieser ist Nummer {1} in der Liste; Einträge darin: {2}.",
     "key": "page.playlist.which_of_two"
+   },
+   {
+    "re": "^1 step$",
+    "to": "1 Schritt",
+    "key": "slides.tag.steps"
    }
   ],
   "keys": {
@@ -1886,13 +1918,30 @@ const REMOTE_WORDS = {
    "All timers": "Todos los temporizadores",
    "Sound On": "Con sonido",
    "Sound Off": "Sin sonido",
-   "Add": "Añadir"
+   "Add": "Añadir",
+   "Show All": "Mostrar todo",
+   "Show the slide as after its last step": "Mostrar la diapositiva como tras su último paso"
   },
   "patterns": [
    {
     "re": "^Waiting for a picture from (.+)$",
     "to": "Esperando una imagen de {1}",
     "key": "page.input_waiting"
+   },
+   {
+    "re": "^(\\d*(?:[05-9]|1[1-4])) steps$",
+    "to": "{1} pasos",
+    "key": "slides.tag.steps"
+   },
+   {
+    "re": "^((?:\\d*[02-9])?[2-4]) steps$",
+    "to": "{1} pasos",
+    "key": "slides.tag.steps"
+   },
+   {
+    "re": "^((?:\\d*[02-9])?1) steps$",
+    "to": "{1} pasos",
+    "key": "slides.tag.steps"
    },
    {
     "re": "^No picture from (.+)$",
@@ -2015,6 +2064,11 @@ const REMOTE_WORDS = {
     "key": "page.song.ccli"
    },
    {
+    "re": "^Step (.+?) of (.+?)$",
+    "to": "Paso {1} de {2}",
+    "key": "right.preview.build"
+   },
+   {
     "re": "^(\\d+(?:\\.\\d+)?) s$",
     "to": "{1} s",
     "key": "common.seconds_unit"
@@ -2033,6 +2087,11 @@ const REMOTE_WORDS = {
     "re": "^(.+) · details$",
     "to": "{1} · detalles",
     "key": "page.song.details"
+   },
+   {
+    "re": "^(\\d+) of (\\d+)$",
+    "to": "{1} de {2}",
+    "key": "slides.tag.step_of"
    },
    {
     "re": "^Bible · (.+)$",
@@ -2123,6 +2182,11 @@ const REMOTE_WORDS = {
     "re": "^Another playlist has the same name\\. This one is number (\\d+) in the list; items in it: (\\d+)\\.$",
     "to": "Otra lista se llama igual. Esta es la número {1}; elementos que contiene: {2}.",
     "key": "page.playlist.which_of_two"
+   },
+   {
+    "re": "^1 step$",
+    "to": "1 paso",
+    "key": "slides.tag.steps"
    }
   ],
   "keys": {
@@ -2953,13 +3017,30 @@ const REMOTE_WORDS = {
    "All timers": "Все таймеры",
    "Sound On": "Включить звук",
    "Sound Off": "Выключить звук",
-   "Add": "Добавить"
+   "Add": "Добавить",
+   "Show All": "Показать всё",
+   "Show the slide as after its last step": "Показать слайд как после последнего шага"
   },
   "patterns": [
    {
     "re": "^Waiting for a picture from (.+)$",
     "to": "Ожидание изображения от {1}",
     "key": "page.input_waiting"
+   },
+   {
+    "re": "^(\\d*(?:[05-9]|1[1-4])) steps$",
+    "to": "{1} шагов",
+    "key": "slides.tag.steps"
+   },
+   {
+    "re": "^((?:\\d*[02-9])?[2-4]) steps$",
+    "to": "{1} шага",
+    "key": "slides.tag.steps"
+   },
+   {
+    "re": "^((?:\\d*[02-9])?1) steps$",
+    "to": "{1} шаг",
+    "key": "slides.tag.steps"
    },
    {
     "re": "^No picture from (.+)$",
@@ -3082,6 +3163,11 @@ const REMOTE_WORDS = {
     "key": "page.song.ccli"
    },
    {
+    "re": "^Step (.+?) of (.+?)$",
+    "to": "Шаг {1} из {2}",
+    "key": "right.preview.build"
+   },
+   {
     "re": "^(\\d+(?:\\.\\d+)?) s$",
     "to": "{1} с",
     "key": "common.seconds_unit"
@@ -3100,6 +3186,11 @@ const REMOTE_WORDS = {
     "re": "^(.+) · details$",
     "to": "{1} · сведения",
     "key": "page.song.details"
+   },
+   {
+    "re": "^(\\d+) of (\\d+)$",
+    "to": "{1} из {2}",
+    "key": "slides.tag.step_of"
    },
    {
     "re": "^Bible · (.+)$",
@@ -3190,6 +3281,11 @@ const REMOTE_WORDS = {
     "re": "^Another playlist has the same name\\. This one is number (\\d+) in the list; items in it: (\\d+)\\.$",
     "to": "Есть ещё один список с таким названием. Этот — номер {1} по порядку; пунктов в нём: {2}.",
     "key": "page.playlist.which_of_two"
+   },
+   {
+    "re": "^1 step$",
+    "to": "1 шаг",
+    "key": "slides.tag.steps"
    }
   ],
   "keys": {
@@ -4020,13 +4116,30 @@ const REMOTE_WORDS = {
    "All timers": "Усі таймери",
    "Sound On": "Увімкнути звук",
    "Sound Off": "Вимкнути звук",
-   "Add": "Додати"
+   "Add": "Додати",
+   "Show All": "Показати все",
+   "Show the slide as after its last step": "Показати слайд як після останнього кроку"
   },
   "patterns": [
    {
     "re": "^Waiting for a picture from (.+)$",
     "to": "Очікування зображення від {1}",
     "key": "page.input_waiting"
+   },
+   {
+    "re": "^(\\d*(?:[05-9]|1[1-4])) steps$",
+    "to": "{1} кроків",
+    "key": "slides.tag.steps"
+   },
+   {
+    "re": "^((?:\\d*[02-9])?[2-4]) steps$",
+    "to": "{1} кроки",
+    "key": "slides.tag.steps"
+   },
+   {
+    "re": "^((?:\\d*[02-9])?1) steps$",
+    "to": "{1} крок",
+    "key": "slides.tag.steps"
    },
    {
     "re": "^No picture from (.+)$",
@@ -4149,6 +4262,11 @@ const REMOTE_WORDS = {
     "key": "page.song.ccli"
    },
    {
+    "re": "^Step (.+?) of (.+?)$",
+    "to": "Крок {1} із {2}",
+    "key": "right.preview.build"
+   },
+   {
     "re": "^(\\d+(?:\\.\\d+)?) s$",
     "to": "{1} с",
     "key": "common.seconds_unit"
@@ -4167,6 +4285,11 @@ const REMOTE_WORDS = {
     "re": "^(.+) · details$",
     "to": "{1} · відомості",
     "key": "page.song.details"
+   },
+   {
+    "re": "^(\\d+) of (\\d+)$",
+    "to": "{1} з {2}",
+    "key": "slides.tag.step_of"
    },
    {
     "re": "^Bible · (.+)$",
@@ -4257,6 +4380,11 @@ const REMOTE_WORDS = {
     "re": "^Another playlist has the same name\\. This one is number (\\d+) in the list; items in it: (\\d+)\\.$",
     "to": "Є ще один список із такою назвою. Цей — номер {1} за порядком; пунктів у ньому: {2}.",
     "key": "page.playlist.which_of_two"
+   },
+   {
+    "re": "^1 step$",
+    "to": "1 крок",
+    "key": "slides.tag.steps"
    }
   ],
   "keys": {
