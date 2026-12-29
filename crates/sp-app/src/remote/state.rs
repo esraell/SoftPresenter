@@ -19,6 +19,7 @@ use super::server::Rgba;
 use super::server::pictures::Key;
 use crate::i18n::Language;
 use crate::service::Services;
+use crate::thumbs::small::Try;
 use crate::thumbs::{Alone, Who};
 
 /// The state is published at most this often while anything reads it.
@@ -458,14 +459,15 @@ impl crate::App {
         }
         for _ in 0..super::DRAW_AT_ONCE {
             let next = pictures.next(Instant::now());
+            let at = next.as_ref().map(|(key, _)| pictures.next_try(*key));
             if let Some(running) = self.running.as_mut() {
-                if next.is_none() {
-                    running.thumbs.leave(Who::Page);
-                } else if !running.thumbs.may_be_drawn(Who::Page) {
-                    break;
+                match at {
+                    None => running.thumbs.leave(Who::Page),
+                    Some(at) if !running.thumbs.may_be_drawn(Who::Page, at) => break,
+                    Some(_) => {}
                 }
             }
-            let Some((key, look)) = next else { break };
+            let (Some((key, look)), Some(at)) = (next, at) else { break };
             let found = match self.page_picture(key) {
                 Some((found, now)) if now == look => found,
                 other => {
@@ -473,7 +475,7 @@ impl crate::App {
                     continue;
                 }
             };
-            match self.draw_for_page(key, found) {
+            match self.draw_for_page(key, at, found) {
                 None => pictures.look_is(key, None, Instant::now()),
                 Some(Alone::NoRoom) => break,
                 Some(Alone::Reading(files)) => pictures.reading(key, files),
@@ -498,7 +500,7 @@ impl crate::App {
 
     /// Draws a page's picture as the window's thumbnails are drawn, with the window's own painter, into a
     /// texture of its own. `None` for an item of the media bin whose picture hasn't been read yet.
-    fn draw_for_page(&mut self, (id, version): Key, found: Option<(usize, Slide)>) -> Option<Alone> {
+    fn draw_for_page(&mut self, (id, version): Key, at: Try, found: Option<(usize, Slide)>) -> Option<Alone> {
         let (theme, shown, media) = match &found {
             Some((at, slide)) => {
                 let theme = self.theme_of(*at).clone();
@@ -534,7 +536,7 @@ impl crate::App {
             waiting: None,
             placement: sp_render::Placement::default(),
         };
-        Some(running.thumbs.draw_alone(&running.gpu, Who::Page, &layers, &theme))
+        Some(running.thumbs.draw_alone(&running.gpu, (Who::Page, id, at), &layers, &theme))
     }
 
     /// The state as pages are sent it, part by part, each written as JSON once.

@@ -12,7 +12,7 @@ use sp_render::PaintError;
 use tokio::sync::oneshot;
 
 use super::{Rgba, Shared, read_as_jpeg};
-use crate::thumbs::small::{Small, Why};
+use crate::thumbs::small::{Small, Try, Why};
 
 /// How long a request waits for its picture; past that the page asks again.
 pub const ANSWER_WITHIN: Duration = Duration::from_secs(5);
@@ -246,7 +246,7 @@ impl Pictures {
         }
     }
 
-    /// The next to be drawn now, and in which look. `None` too while as many are being drawn as may be.
+    /// The next to be drawn now, and in which look: those not tried yet first. `None` too while as many are being drawn as may be.
     pub fn next(&self, now: Instant) -> Option<(Key, String)> {
         let mut map = self.map();
         if !map.wanted {
@@ -257,8 +257,12 @@ impl Pictures {
             return None;
         }
         let due = map.kept.iter().filter(|(_, kept)| kept.in_hand.is_none() && kept.small.due(now));
-        let (key, kept) = due.min_by_key(|(_, kept)| kept.turn)?;
+        let (key, kept) = due.min_by_key(|(_, kept)| (kept.small.next_try() != Try::First, kept.turn))?;
         Some((*key, kept.small.look()?.clone()))
+    }
+
+    pub fn next_try(&self, key: Key) -> Try {
+        self.map().kept.get(&key).map_or(Try::First, |kept| kept.small.next_try())
     }
 
     /// When to look again for something to do, if nothing happens before.
@@ -472,6 +476,27 @@ mod tests {
         assert!(pictures.next(after(70_000)).is_some(), "the page may still ask again");
         assert!(pictures.next(after(80_250)).is_none() && pictures.next_at(after(80_250)).is_none());
         assert!(pictures.map().kept.is_empty(), "nothing is kept of it");
+    }
+
+    /// A picture that failed is behind one not tried yet, asked for after it.
+    #[test]
+    fn a_picture_that_failed_goes_behind_those_not_tried_yet() {
+        let (pictures, now) = (Pictures::default(), Instant::now());
+        let later_on = now + Duration::from_secs(1);
+        let keys = [1, 2].map(|slide| (Uuid::from_u128(slide), None));
+        let ask = |key, at| {
+            let asked = later(pictures.ask(key, "a", at));
+            pictures.look_is(key, Some("a".to_owned()), at);
+            asked
+        };
+        let _one = ask(keys[0], now);
+        assert_eq!(pictures.next(now).map(|(key, _)| (key, pictures.next_try(key))), Some((keys[0], Try::First)));
+        pictures.not_come(keys[0], &PaintError::NotNow("slow".to_owned()), now);
+        let _two = ask(keys[1], later_on);
+        assert_eq!(pictures.next(later_on).map(|(key, _)| key), Some(keys[1]));
+        pictures.not_come(keys[1], &PaintError::TooHeavy, later_on);
+        let next = pictures.next(later_on).map(|(key, _)| (key, pictures.next_try(key)));
+        assert_eq!(next, Some((keys[0], Try::Failed)));
     }
 
     /// Files that never come hold no place, and one that comes has its picture drawn, whole.

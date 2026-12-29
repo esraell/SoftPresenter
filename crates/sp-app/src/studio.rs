@@ -2586,16 +2586,11 @@ pub fn own_picture(
     let again = ui.data(|data| data.get_temp::<u64>(drawn)) != Some(said);
     let kept = sp_model::Slide { id: key, ..slide.clone() };
     ui.painter().rect_filled(rect, corner, Color32::BLACK);
-    match thumb(ThumbOf::Own(&kept, theme, again)) {
-        Some((texture, _)) => {
-            ui.data_mut(|data| data.insert_temp(drawn, said));
-            egui::Image::from_texture((texture, rect.size())).corner_radius(corner).paint_at(ui, rect);
-        }
-        None => {
-            // Forgotten already: the next frame draws it from fresh.
-            ui.data_mut(|data| data.insert_temp(drawn, said));
-            ui.ctx().request_repaint();
-        }
+    let shown = thumb(ThumbOf::Own(&kept, theme, again));
+    // (With none yet it is forgotten already: it is drawn from fresh.)
+    ui.data_mut(|data| data.insert_temp(drawn, said));
+    if let Some((texture, _)) = shown {
+        egui::Image::from_texture((texture, rect.size())).corner_radius(corner).paint_at(ui, rect);
     }
 }
 
@@ -9849,7 +9844,6 @@ pub fn media_strip(
                                         .corner_radius(RADIUS)
                                         .paint_at(ui, image);
                                 }
-                                (None, None) if item.ndi.is_none() => ui.ctx().request_repaint(),
                                 (None, None) => {}
                             }
                             // With no picture it is dimmed, and its badge says why.

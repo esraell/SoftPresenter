@@ -3233,7 +3233,8 @@ pub struct Preview {
     pub undrawn: Option<crate::output::Undrawn>,
 }
 
-/// Which thumbnail the window is asking for.
+/// Which thumbnail the window is asking for. There is none until it has come: then the window is drawn for it
+/// ([`crate::thumbs::Thumbs::drawn_again_in`]), so nothing that shows one asks for that.
 #[derive(Clone, Copy)]
 pub enum ThumbOf<'a> {
     /// A slide of a Bible passage, drawn with the theme Bible slides use.
@@ -8121,16 +8122,13 @@ fn slide_list(
                 if ui.is_rect_visible(places.picture) {
                     ui.painter().rect_filled(places.picture, LIST_PICTURE_CORNER, Color32::BLACK);
                     let of = if movable { ThumbOf::Slide(slide) } else { ThumbOf::BibleSlide(slide) };
-                    match thumb(of) {
-                        Some((texture, overflow)) => {
-                            egui::Image::from_texture((texture, places.picture.size()))
-                                .corner_radius(LIST_PICTURE_CORNER)
-                                .paint_at(ui, places.picture);
-                            if overflow {
-                                mark_does_not_fit(ui, places.picture, false);
-                            }
+                    if let Some((texture, overflow)) = thumb(of) {
+                        egui::Image::from_texture((texture, places.picture.size()))
+                            .corner_radius(LIST_PICTURE_CORNER)
+                            .paint_at(ui, places.picture);
+                        if overflow {
+                            mark_does_not_fit(ui, places.picture, false);
                         }
-                        None => ui.ctx().request_repaint(),
                     }
                     // A slide switched off stays in the song but is stepped over: it is dimmed.
                     if !slide.enabled {
@@ -11957,13 +11955,8 @@ fn template_pictures(
                         Some(texture) => Some(texture),
                         None => thumb(ThumbOf::Layout(index, slide)).map(|(texture, _)| texture),
                     };
-                    match picture {
-                        Some(texture) => {
-                            egui::Image::from_texture((texture, image.size()))
-                                .corner_radius(corner)
-                                .paint_at(ui, image);
-                        }
-                        None => ui.ctx().request_repaint(),
+                    if let Some(texture) = picture {
+                        egui::Image::from_texture((texture, image.size())).corner_radius(corner).paint_at(ui, image);
                     }
                 }
                 if renaming && let Some((_, typed)) = state.renaming_template.as_mut() {
@@ -27544,6 +27537,37 @@ mod tests {
                     output.drop_without_applying_deltas();
                 }
                 assert_eq!(marked, usize::from(spills), "{view:?}");
+            }
+        }
+    }
+
+    /// Thumbnails that are still to come have the window drawn as they come (`Thumbs::drawn_again_in`): what
+    /// shows them doesn't ask for it, over and over.
+    #[test]
+    fn a_thumbnail_still_to_come_asks_for_no_drawing_itself() {
+        let show = show(3);
+        let preview = Preview { amount: 1.0, ..Preview::default() };
+        for view in [SlideView::Grid, SlideView::Easy, SlideView::Table] {
+            for edited in [false, true] {
+                let at = SlideRef { presentation: 0, slide: 0 };
+                let editing = EditDraft::of(&show, at).filter(|_| edited);
+                let mut state = HomeState { slide_view: view, editing, window_hidden: true, ..HomeState::default() };
+                let ctx = egui::Context::default();
+                let (mut asked, mut again) = (0, std::time::Duration::ZERO);
+                for frame in 0..40 {
+                    let raw = RawInput { time: Some(f64::from(frame) * 0.1), ..input(None) };
+                    let output = ctx.run_ui(raw, |ui| {
+                        let mut thumb = |_: ThumbOf| {
+                            asked += 1;
+                            None
+                        };
+                        home_ui(ui, &show, &mut state, &Theme::builtin(), &mut thumb, preview, None);
+                    });
+                    again = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+                    output.drop_without_applying_deltas();
+                }
+                assert!(asked >= 40, "{view:?}, {edited}: {asked} asked for");
+                assert!(again > std::time::Duration::ZERO, "{view:?}, {edited}: {again:?}: {:?}", ctx.repaint_causes());
             }
         }
     }

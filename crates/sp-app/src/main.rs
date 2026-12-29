@@ -18366,9 +18366,10 @@ impl App {
         // showing does not wait for the screen, and would otherwise be drawn thousands of times
         // a second while the preview fades.
         let delay = delay.max(FRAME);
-        // (A picture that waits for the graphics asks for the next frame at once: they aren't kept busy with
-        // the window itself meanwhile.)
-        let delay = if thumbs.behind() { delay.max(Duration::from_millis(100)) } else { delay };
+        // (While a picture waits for the graphics they aren't kept busy with the window itself. When they
+        // rest it is drawn as ever, and nothing of the picture's asks for that: `Thumbs::drawn_again_in`.)
+        let busy = thumbs.behind() && !thumbs.rests(Instant::now());
+        let delay = if busy { delay.max(Duration::from_millis(100)) } else { delay };
         // Testing aid: redraw continuously, to check that memory stays flat under load.
         // (Not while the window's picture is still to come: nothing paces the drawings then.)
         let delay =

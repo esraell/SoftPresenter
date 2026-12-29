@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use sp_render::PaintError;
 
 use super::face::Face;
-use crate::thumbs::small::{FAILED_AGAIN, Small, Why};
+use crate::thumbs::small::{FAILED_AGAIN, Small, Try, Why};
 
 /// How long a face waits for its picture's file to be read before it is drawn without (a file that isn't there
 /// is never read).
@@ -82,6 +82,10 @@ impl Faces {
         } else {
             Do::Wait(known.small.tried_again_at())
         }
+    }
+
+    pub fn next_try(&self, number: u64) -> Try {
+        self.known.get(&number).map_or(Try::First, |known| known.small.next_try())
     }
 
     /// Its picture's files are being read: it is drawn once they have been, or without it after a while.

@@ -3590,6 +3590,56 @@ fn an_idle_window_is_left_alone_after_a_themes_version_has_gone() {
     copy.quit().assert_clean(&run);
 }
 
+/// The graphics fail at every one of the window's small pictures, a dozen in sight: the window is hardly drawn
+/// while they are left alone, and the pictures come once they work. (Testing aids:
+/// SOFTPRESENTER_FAIL_WINDOW_PICTURES_UNTIL, and SOFTPRESENTER_LOG_REPAINTS says what the window is drawn for.)
+#[test]
+fn a_window_whose_small_pictures_all_fail_is_left_alone() {
+    let Some(run) = Run::new("a_window_whose_small_pictures_all_fail_is_left_alone") else { return };
+    let go_on = run.file("go-on");
+    let until = go_on.to_string_lossy().into_owned();
+    let copy = run.start(&[
+        ("SOFTPRESENTER_FAIL_WINDOW_PICTURES_UNTIL", until.as_str()),
+        ("SOFTPRESENTER_LOG_REPAINTS", "4"),
+        ("SOFTPRESENTER_HOME_ON_TOP", "1"),
+    ]);
+    let file = run.file("Harbour Lights.txt");
+    let verses: Vec<(String, String)> =
+        (1..=12).map(|n| (format!("Verse {n}"), format!("Lantern {n} on the water"))).collect();
+    let verses: Vec<(&str, &str)> = verses.iter().map(|(name, words)| (name.as_str(), words.as_str())).collect();
+    std::fs::write(&file, song_text(&verses)).expect("the song's file");
+    copy.ok(&["song", "import", &file.to_string_lossy()]);
+    copy.ok(&["go", "Harbour Lights", "1"]);
+    wait_for_log(&run, 0, "[window] Could not draw a thumbnail", Duration::from_secs(60));
+    std::thread::sleep(Duration::from_secs(10));
+    let reports = || -> Vec<String> {
+        let log = run.log();
+        let said = log.lines().filter_map(|line| line.split_once("[repaints] ").map(|(_, words)| words));
+        said.filter(|words| words.contains(" drawings of the operator's window in ")).map(str::to_owned).collect()
+    };
+    let before = reports().len();
+    wait_until(&run, "two reports more", Duration::from_secs(60), || reports().len() >= before + 3);
+    let resting = reports()[before + 1..before + 3].to_vec();
+    say(&format!("resting: {resting:?}"));
+    for report in resting {
+        let drawings: u32 = report.split(' ').next().and_then(|n| n.parse().ok()).expect("a number");
+        assert!(drawings <= 16, "{report}{}", run.context());
+    }
+    // What the log says last of the editor.
+    let editor_says = |words: &str| {
+        run.log()
+            .lines()
+            .rev()
+            .find_map(|line| line.split_once("the editor "))
+            .is_some_and(|(_, said)| said.split(';').next().is_some_and(|editor| editor.ends_with(words)))
+    };
+    copy.ok(&["view", "edit"]);
+    wait_until(&run, "the editor", Duration::from_secs(30), || editor_says(": nothing yet"));
+    std::fs::write(&go_on, "").expect("the file");
+    wait_until(&run, "the slide in the editor", Duration::from_secs(30), || editor_says(": shown"));
+    copy.quit().assert_clean(&run);
+}
+
 /// A slide is open in the editor when the graphics come late, a theme's is opened there, and then the slide
 /// again: another's is never shown for either, and none stays blank until it is edited.
 /// (Testing aids: as above.)

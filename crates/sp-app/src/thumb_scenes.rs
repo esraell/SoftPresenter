@@ -261,6 +261,11 @@ pub(crate) mod tests {
         (scenes, go)
     }
 
+    /// Scenes whose thread has gone: the window works them out itself, at once.
+    pub(crate) fn by_the_window() -> Scenes {
+        Scenes { asked: None, ..slow(&[]).0 }
+    }
+
     fn ask(scenes: &mut Scenes, key: Uuid) -> Answer {
         scenes.get((key, key), SIZE, true, Vec::new, asked)
     }

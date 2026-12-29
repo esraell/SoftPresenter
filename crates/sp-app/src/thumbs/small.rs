@@ -25,6 +25,16 @@ pub enum Why {
     Cannot { again: Option<Instant> },
 }
 
+/// Which try a picture is at, for its place among those that wait: one that failed goes behind those not tried
+/// yet, which are soon all tried; not behind those that come again and again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Try {
+    First,
+    /// There is one already.
+    Again,
+    Failed,
+}
+
 /// What is wanted: whose picture, showing what.
 struct Want<Who, Look> {
     who: Who,
@@ -221,6 +231,15 @@ impl<Who: PartialEq + Clone, Look: PartialEq + Clone, Picture> Small<Who, Look, 
 
     pub fn why(&self) -> Option<Why> {
         self.want.as_ref()?.why
+    }
+
+    /// Which try it is at.
+    pub fn next_try(&self) -> Try {
+        match self.why() {
+            Some(Why::NotNow { .. } | Why::Cannot { .. }) => Try::Failed,
+            _ if self.is_there() => Try::Again,
+            _ => Try::First,
+        }
     }
 
     /// The picture to show: the last that came, if it is of who is wanted.

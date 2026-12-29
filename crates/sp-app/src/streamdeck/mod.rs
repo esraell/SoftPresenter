@@ -49,6 +49,7 @@ use crate::commands::codes::Code;
 use crate::control::Reply;
 use crate::i18n::tf;
 use crate::remote::policy;
+use crate::thumbs::small::Try;
 use crate::thumbs::{Alone, Who};
 use crate::{App, AppEvent, By, applog, testing_aids};
 use face::Face;
@@ -1118,7 +1119,7 @@ impl App {
     }
 
     /// Draws a face with the app's painter, as a thumbnail is drawn; without its picture, its words alone.
-    fn draw_streamdeck_face(&mut self, face: &Face, picture: bool) -> Alone {
+    fn draw_streamdeck_face(&mut self, face: &Face, number: u64, at: Try, picture: bool) -> Alone {
         let face = &Face { picture: face.picture.clone().filter(|_| picture), ..face.clone() };
         static THEME: std::sync::OnceLock<sp_model::Theme> = std::sync::OnceLock::new();
         let theme = THEME.get_or_init(sp_model::Theme::builtin);
@@ -1140,12 +1141,17 @@ impl App {
             waiting: None,
             placement: sp_render::Placement::default(),
         };
-        running.thumbs.draw_alone(&running.gpu, Who::Deck, &layers, theme)
+        running.thumbs.draw_alone(
+            &running.gpu,
+            (Who::Deck, sp_model::Uuid::from_u128(number.into()), at),
+            &layers,
+            theme,
+        )
     }
 
     /// Whether a face may be drawn now (`Thumbs::room_for`).
-    fn turn_for_a_face(&mut self) -> bool {
-        self.running.as_mut().is_none_or(|running| running.thumbs.may_be_drawn(Who::Deck))
+    fn turn_for_a_face(&mut self, at: Try) -> bool {
+        self.running.as_mut().is_none_or(|running| running.thumbs.may_be_drawn(Who::Deck, at))
     }
 
     /// Brings the decks' keys up to date with the show: each key whose face changed is sent its
@@ -1167,7 +1173,7 @@ impl App {
         let facts = self.streamdeck_facts();
         let mut decks = std::mem::take(&mut self.streamdeck.decks);
         let (mut more, mut again) = (false, None::<Instant>);
-        let mut drew = 0;
+        let (mut drew, mut refused) = (0, false);
         for deck in &mut decks {
             let brightness = self.streamdeck.layout.brightness;
             if deck.brightness != Some(brightness) && deck.to_painter.send(Paint::Brightness(brightness)).is_ok() {
@@ -1179,15 +1185,19 @@ impl App {
             let (whole, then) = deck.faces.tried_whole(now);
             deck.show_anew(&whole);
             again = again.into_iter().chain(then).min();
-            for key in 0..deck.model.keys {
+            let face = |key: usize| {
                 let face = match page.and_then(|page| page.key(key)) {
                     Some(key) => Face::of(key, facts.on(&key.feedback)),
                     None => Face::empty(),
                 };
-                let number = face.number();
-                if deck.shown[key] == Some(number) {
-                    continue;
-                }
+                (key, face.number(), face)
+            };
+            let mut changed: Vec<(usize, u64, Face)> =
+                (0..deck.model.keys).map(face).filter(|(key, number, _)| deck.shown[*key] != Some(*number)).collect();
+            // (Those that failed after those not tried yet.)
+            changed.sort_by_key(|(_, number, _)| deck.faces.next_try(*number) != Try::First);
+            for (key, number, face) in changed {
+                let at = deck.faces.next_try(number);
                 let drawn = match deck.faces.next(&face, number, now) {
                     faces::Do::Show => None,
                     faces::Do::Wait(then) => {
@@ -1195,12 +1205,14 @@ impl App {
                         continue;
                     }
                     faces::Do::Draw { picture } => {
-                        if drew >= DRAW_AT_ONCE || !self.turn_for_a_face() {
+                        // (Refused, the first has the decks' place in the line, not those after it.)
+                        refused = refused || drew >= DRAW_AT_ONCE || !self.turn_for_a_face(at);
+                        if refused {
                             more = true;
                             continue;
                         }
                         drew += 1;
-                        match self.draw_streamdeck_face(&face, picture) {
+                        match self.draw_streamdeck_face(&face, number, at, picture) {
                             Alone::Tried(Ok(texture)) => self.running.as_ref().map(|running| {
                                 let (device, queue) = (running.gpu.device.clone(), running.gpu.queue.clone());
                                 let (model, drawing) = (deck.model, deck.faces.in_hand(number));
