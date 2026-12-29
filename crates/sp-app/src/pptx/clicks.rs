@@ -242,6 +242,12 @@ impl Effect<'_> {
     }
 }
 
+/// Whether the slide gives way to the next one by itself, after a time. (A transition of a newer kind is
+/// in the file in two forms, each with the time.)
+pub(super) fn goes_on_by_time(slide: &Document) -> bool {
+    slide.descendants().any(|n| is(n, "transition") && n.attribute("advTm").is_some())
+}
+
 /// The id a shape has in the file, which its animation names it by.
 pub(super) fn id_of<'a>(shape: Node<'a, '_>) -> Option<&'a str> {
     // (A newer chart or an equation has two forms, of which the first says what it is.)

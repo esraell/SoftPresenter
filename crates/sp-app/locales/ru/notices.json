@@ -265,6 +265,7 @@
   "notices.pptx.words_missing": "некоторые слова не удалось добавить",
   "notices.pptx.animated": "то, что появляется и исчезает с анимацией, видно всё сразу",
   "notices.pptx.animated_change": "движение или изменение с анимацией не вошло",
+  "notices.pptx.goes_on": "в файле сменяется сам через некоторое время; здесь ждёт «Далее»",
   "notices.pptx.equation_plain": "формула добавлена обычными буквами",
   "notices.pptx.kind.equation": "формула",
   "notices.pptx.background_unread": "не удалось прочитать фоновую картинку",
