@@ -616,14 +616,18 @@ pub struct Packed<'a> {
     /// Which lent room the picture is in.
     pub room: usize,
     pub(crate) unpack: &'a dyn Fn(&mut Vec<u8>) -> bool,
-    pub(crate) pixel: &'a dyn Fn(u32, u32) -> Option<[u8; 3]>,
+    pub(crate) line: &'a ReadLine<'a>,
 }
 
+/// Reads a line of a [`Packed`] picture ([`Packed::line`]).
+type ReadLine<'a> = dyn Fn(u32, &mut [u8], &mut [u8]) -> bool + 'a;
+
 impl Packed<'_> {
-    /// One pixel of the picture, as its brightness, Cb and Cr: for whoever needs a few of
-    /// them (a small still), without the whole picture unpacked. `None` outside the picture.
-    pub fn pixel(&self, x: u32, y: u32) -> Option<[u8; 3]> {
-        (self.pixel)(x, y)
+    /// Line `y` of the picture, its brightness and the Cb and Cr pairs that go with it, each as
+    /// long as the picture is wide: for whoever needs a few of them (a small still), without the
+    /// whole picture unpacked. False outside the picture.
+    pub fn line(&self, y: u32, luma: &mut [u8], pairs: &mut [u8]) -> bool {
+        (self.line)(y, luma, pairs)
     }
 
     /// The picture as plain planes for whoever reads its pixels, unpacked into `scratch` (a

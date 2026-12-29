@@ -3882,8 +3882,8 @@ impl Frames {
             Some((PlaneLayout::Packed, colours)) => {
                 let room = decoded.bytes.lent()?;
                 let unpack = |into: &mut Vec<u8>| decoded.bytes.unpack(into);
-                let pixel = |x, y| decoded.bytes.pixel(x, y);
-                let packed = crate::Packed { width, height, colours, room, unpack: &unpack, pixel: &pixel };
+                let line = |y, luma: &mut [u8], pairs: &mut [u8]| decoded.bytes.line(y, luma, pairs);
+                let packed = crate::Packed { width, height, colours, room, unpack: &unpack, line: &line };
                 show(Lending::Packed(&packed))
             }
             Some((layout, colours)) => {

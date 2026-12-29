@@ -2071,9 +2071,8 @@ fn sample_small(planes: &sp_video::Planes<'_>, size: (u32, u32), into: &mut [u8]
     }
 }
 
-/// [`sample_small`] for a picture packed a decoder's own way, read a pixel at a time where it
-/// lies (made plain whole, a 2160p picture is 12 MB copied for a still of a few thousand
-/// pixels).
+/// [`sample_small`] for a picture packed a decoder's own way: only the lines the still has are
+/// made plain (whole, a 2160p picture is 12 MB copied).
 fn sample_small_packed(packed: &sp_video::Packed<'_>, size: (u32, u32), into: &mut [u8]) {
     let (w, h) = (packed.width as usize, packed.height as usize);
     let (small_w, small_h) = (size.0 as usize, size.1 as usize);
@@ -2081,12 +2080,15 @@ fn sample_small_packed(packed: &sp_video::Packed<'_>, size: (u32, u32), into: &m
         return;
     }
     let whole = super::yuv_colours(packed.colours).whole();
+    let (mut luma, mut pairs) = (vec![0; w], vec![0; w]);
     for (row, pixels) in into.chunks_exact_mut(small_w * 4).take(small_h).enumerate() {
         let y = (row * 2 + 1) * h / (small_h * 2);
+        if !packed.line(y as u32, &mut luma, &mut pairs) {
+            continue;
+        }
         for (column, pixel) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let x = (column * 2 + 1) * w / (small_w * 2);
-            let Some([luma, cb, cr]) = packed.pixel(x as u32, y as u32) else { continue };
-            let [red, green, blue] = whole.rgb(luma, whole.of_colour(cb, cr));
+            let [red, green, blue] = whole.rgb(luma[x], whole.of_colour(pairs[x / 2 * 2], pairs[x / 2 * 2 + 1]));
             *pixel = [red, green, blue, 255];
         }
     }

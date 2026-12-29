@@ -304,8 +304,8 @@ impl sp_video::LentRoom for DecodedRoom {
     fn unpack(&self, into: &mut Vec<u8>) -> bool {
         self.0.unpack(into)
     }
-    fn pixel(&self, x: u32, y: u32) -> Option<[u8; 3]> {
-        self.0.pixel(x, y)
+    fn line(&self, y: u32, luma: &mut [u8], pairs: &mut [u8]) -> bool {
+        self.0.line(y, luma, pairs)
     }
 }
 

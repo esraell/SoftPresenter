@@ -37,9 +37,10 @@ pub trait LentRoom: Send {
     fn unpack(&self, _into: &mut Vec<u8>) -> bool {
         false
     }
-    /// For such a room: one pixel of the picture, as its brightness and its colour pair.
-    fn pixel(&self, _x: u32, _y: u32) -> Option<[u8; 3]> {
-        None
+    /// For such a room: line `y` of the picture, its brightness and the colour pairs that go with
+    /// it, each as long as the picture is wide. False where that can't be done.
+    fn line(&self, _y: u32, _luma: &mut [u8], _pairs: &mut [u8]) -> bool {
+        false
     }
 }
 
@@ -217,9 +218,9 @@ impl Room {
         self.lent.as_ref().is_some_and(|(room, _)| room.unpack(into))
     }
 
-    /// [`LentRoom::pixel`], for a decoder's packed picture.
-    pub(crate) fn pixel(&self, x: u32, y: u32) -> Option<[u8; 3]> {
-        self.lent.as_ref().and_then(|(room, _)| room.pixel(x, y))
+    /// [`LentRoom::line`], for a decoder's packed picture.
+    pub(crate) fn line(&self, y: u32, luma: &mut [u8], pairs: &mut [u8]) -> bool {
+        self.lent.as_ref().is_some_and(|(room, _)| room.line(y, luma, pairs))
     }
 
     /// Which of the lender's rooms this is, if it is lent.
