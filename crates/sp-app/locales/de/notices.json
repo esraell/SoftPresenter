@@ -264,6 +264,7 @@
   "notices.pptx.words_bent_nearly": "gebogener Text kann etwas anders aussehen",
   "notices.pptx.words_missing": "einige Wörter konnten nicht übernommen werden",
   "notices.pptx.animated": "was durch Animation kommt und geht, ist gleichzeitig zu sehen",
+  "notices.pptx.animated_change": "eine Bewegung oder Änderung durch Animation fehlt",
   "notices.pptx.equation_plain": "eine Formel wurde als einfache Buchstaben übernommen",
   "notices.pptx.kind.equation": "eine Formel",
   "notices.pptx.background_unread": "ein Hintergrundbild konnte nicht gelesen werden",

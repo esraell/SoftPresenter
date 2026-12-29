@@ -268,6 +268,11 @@ pub(super) type Count = (Option<&'static str>, u32);
 /// Words, the looks of runs in them and those of their lines.
 pub(super) type Worded = (String, Vec<sp_model::TextSpan>, Vec<ParagraphStyle>);
 
+/// How many empty lines a text object has above its words.
+pub(super) fn empty_above(object: &Object) -> usize {
+    object.as_text().map_or(0, |text| text.split('\n').take_while(|line| line.trim().is_empty()).count())
+}
+
 /// The words without the empty lines above and below them. `None` when there are none.
 pub(super) fn without_lines_around(
     text: &str,
