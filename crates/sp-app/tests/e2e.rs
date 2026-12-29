@@ -22289,7 +22289,10 @@ fn a_page_is_told_what_next_will_do_in_a_passage_a_command_put_up() {
     phone.until("the verse, from no item", |parts| {
         parts["live"]["live"]["slide"] == 2 && parts["live"]["live_item"].is_null()
     });
-    assert_eq!(phone.parts["live"]["next"], serde_json::json!({"kind": "end", "of": "item"}));
+    // (The item opened above goes into the Bible page as the window is drawn next. Until then the
+    // page is told that Next isn't known: `App::page_next`.)
+    let end = serde_json::json!({"kind": "end", "of": "item"});
+    phone.until("the end told", |parts| parts["live"]["next"] == end);
     // (Not `next_as_said`: the Bible page's Next steps the show, and its reply has no `at_end`.)
     let said = phone.page.command(&mut phone.socket, 900, &["next"]);
     assert_eq!(said["ok"], true, "{said}");
