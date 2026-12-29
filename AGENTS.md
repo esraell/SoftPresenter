@@ -297,6 +297,8 @@ process, and nextest gives each test a process of its own). One test alone:
     read by the tests, never by the app: `1` judges on GitHub too, `0` nowhere). Before a release the
     list runs on a quiet computer, once with its graphics card and once drawing in software, by
     `scripts/speed-tests.sh E2E_PROGRAM`; there a test that skipped itself or judged nothing has failed.
+    A whole run that draws in software sets `SOFTPRESENTER_JUDGE_SPEED=0`, and this script runs after it,
+    alone, with a verdict of its own; a whole run on a real graphics card judges as it goes.
     A limit that is not kept is the app's fault to mend, not a limit to raise.
 - **Skipped, out loud:** `SOFTPRESENTER_E2E=off` (or `off (why)`) skips them all, as does a Linux computer with
   no display; a part a computer can't do (sound, with no sound output) is skipped with the

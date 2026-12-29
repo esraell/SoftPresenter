@@ -28,6 +28,8 @@ for name in $(cat "$list"); do
   grep -aE '^e2e: (speed judged|skipped)|^too slow:' "$out"
   if [ $code != 0 ]; then
     echo "FAILED: $name"; grep -a -A2 'panicked at' "$out"; failed=$((failed + 1))
+  elif grep -qa "^e2e: skipped $name:" "$out"; then
+    echo "FAILED (skipped itself, so not judged on this computer): $name"; failed=$((failed + 1))
   elif ! grep -qa "^e2e: speed judged: $name:" "$out"; then
     echo "FAILED (judged nothing): $name"; failed=$((failed + 1))
   else
