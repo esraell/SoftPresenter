@@ -159,7 +159,7 @@ impl crate::App {
             let mut entry = serde_json::json!({
                 "slide": index + 1, "group": group.name, "words": words, "on_screen": live,
                 "enabled": slide.enabled, "label": slide.label, "hot_key": slide.hot_key,
-                "check": slide.check, "id": slide.id, "thumb": thumb,
+                "check": slide.check, "steps": slide.click_steps().len(), "id": slide.id, "thumb": thumb,
             });
             // Words styled one by one: for each text object that has any, its number and spans.
             let styled: Vec<serde_json::Value> = slide

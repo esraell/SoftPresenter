@@ -815,6 +815,10 @@ function buildSteps(slide) {
   for (const o of slide.objects) if (o.build && o.build.out && o.build.out !== 'None') out.push({ id: o.id, phase: 'out' });
   return out;
 }
+// How many steps Next goes through on a slide: the app's own count, which knows what a presentation's file says; the sample's are counted here
+const stepCount = slide => !slide ? 0 : Number.isInteger(slide.steps) ? slide.steps : buildSteps(slide).length;
+const stepsWord = n => n === 1 ? '1 step' : `${n} steps`;
+const stepSays = () => { const of = state.on && !state.vox ? stepCount(state.on.slide) : 0; return of ? { at: Math.min(state.build, of), of } : null; };
 /* ───────── words styled inside a box (the owner, 23 November) ───────── */
 // A box's words are plain text (o.text); o.spans says where some of them differ from the box: { from, to, ...look }, offsets
 // being this page's own string positions (the app's unit is turned into these where its data comes in). A span's look overrides
@@ -1084,7 +1088,7 @@ function aimed(dir = 1) {
   // …and at the reading's last slide, Next goes on to the open item (the app, 34e61d7): Next moves what the audience sees;
   // opening an item only lines it up. Previous at its first slide still stays.
   if (!all.some(x => x.key === state.live.deck) && state.on) { const d = deckByKey(state.live.deck);
-    if (!(dir > 0 && d && d.seq && state.live.q >= d.seq.length - 1 && state.build >= buildSteps(state.on.slide).length)) return null; }
+    if (!(dir > 0 && d && d.seq && state.live.q >= d.seq.length - 1 && state.build >= stepCount(state.on.slide))) return null; }
   return (open.slides && open.seq.length) || (open.kind === 'media' && open.media) || (open.kind === 'mediaPlaylist' && open.mp) ? open : null;
 }
 // The cue: a slide or verse picked by the keyboard (a search, or Up and Down), ready to go on screen. It is never orange:
@@ -1152,7 +1156,7 @@ function step(dir) {
     return start && go(start.key, 0);
   }
   if (state.on && !state.vox) {      // Next sets a slide's click builds going in order before it moves on; Previous takes them back
-    const total = buildSteps(state.on.slide).length;
+    const total = stepCount(state.on.slide);
     if (dir > 0 && state.build < total) { state.build++; return renderMonitor(); }
     if (dir < 0 && state.build > 0) { state.build--; return renderMonitor(); }
   }
@@ -1172,7 +1176,7 @@ function nextWhat() {
   if (typeof REMOTE === 'object' && REMOTE.on) return '';      // the app decides what Next does; the page doesn't guess
   if (state.mode !== 'show' && state.mode !== 'bible') return '';
   if (cueHere() && !state.on) return '';
-  if (state.on && !state.vox && state.build < buildSteps(state.on.slide).length) return '';
+  if (state.on && !state.vox && state.build < stepCount(state.on.slide)) return '';
   const start = x => x.slides ? `${x.title}, slide 1` : x.kind === 'media' && x.media ? x.media.name : x.mp ? x.mp.name : '';
   /* A picture or video on screen by itself (the owner, 10 December): no "Next:", since nothing is waiting behind it. Only a
      media playlist, which moves on by its own timer, names what its timer brings. */
@@ -1201,7 +1205,7 @@ function nextPeek() {
   const aim = cueHere() ? null : aimed(1); if (aim) return start(aim);
   const d = state.live && deckByKey(state.live.deck);
   if (!d || !d.slides) { if (state.mode === 'bible') return null; const st = decks().find(x => x.key === (state.src.type === 'lib' ? 'lib-' + state.openSong : state.openItem) && x.slides) || decks().find(x => x.slides && x.slides.length); return st ? at(st, 0) : { end: true }; }
-  if (state.on && !state.vox && state.build < buildSteps(state.on.slide).length) return { build: true, title: d.title || '', group: state.on.group || '', words: '' };
+  if (state.on && !state.vox && state.build < stepCount(state.on.slide)) return { build: true, title: d.title || '', group: state.on.group || '', words: '' };
   const q = (state.live.q >= 0 ? state.live.q : d.seq.findIndex(i => i > state.live.s) - 1) + 1;
   if (q >= 0 && q < d.seq.length) return at(d, q);
   if (d.song && d.song.loop) return at(d, 0);
@@ -1984,7 +1988,8 @@ function slideTile(d, sl, s, at) {      // `at`, when the song has an arrangemen
   const q = at ? at.q : -1, again = !!(at && at.again), num = two((q >= 0 ? q : s) + 1);
   const first = at ? at.prev !== sl.group : s === 0 || d.slides[s - 1].group !== sl.group, name = [sl.group, sl.label].filter(Boolean).join(' · ');
   const picked = state.picked.deck === d.key && state.picked.set.includes(s);
-  const badges = [sl.check ? html`<i class="sh-b chk" title="${sl.check}. Its menu has Mark as Checked">Check</i>` : '', sl.hotkey ? html`<i class="sh-b key">${sl.hotkey}</i>` : '', sl.advance ? html`<i class="sh-b">${sl.advance}s</i>` : '', sl.actions && sl.actions.length ? html`<i class="sh-b">${sl.actions.length} act</i>` : '', sl.transition ? html`<i class="sh-b">${sl.transition.kind}</i>` : ''];
+  const steps = stepCount(sl), up = (q >= 0 ? !!state.live && !!state.on && state.live.deck === d.key && state.live.q === q : isLive(d.key, s)) ? stepSays() : null;
+  const badges = [up ? html`<i class="sh-b steps up">${`${up.at} of ${up.of}`}</i>` : steps ? html`<i class="sh-b steps">${stepsWord(steps)}</i>` : '', sl.check ? html`<i class="sh-b chk" title="${sl.check}. Its menu has Mark as Checked">Check</i>` : '', sl.hotkey ? html`<i class="sh-b key">${sl.hotkey}</i>` : '', sl.advance ? html`<i class="sh-b">${sl.advance}s</i>` : '', sl.actions && sl.actions.length ? html`<i class="sh-b">${sl.actions.length} act</i>` : '', sl.transition ? html`<i class="sh-b">${sl.transition.kind}</i>` : ''];
   const colour = sl.bible || sl.vox ? 'var(--c-bible)' : groupColour(sl.group), cued = isCued(d.key, q, s), cls = `${(q >= 0 ? !!state.live && !!state.on && state.live.deck === d.key && state.live.q === q : isLive(d.key, s)) ? 'live' : ''} ${cued ? 'cued' : ''} ${again ? 'again' : ''} ${at && at.out ? 'out' : ''} ${picked ? 'pickd' : ''} ${sl.enabled === false ? 'off' : ''} ${first || !d.song ? '' : 'cont'} ${state.flash === sl.id ? 'sl-new' : ''}`;
   const drag = d.song && !again && !d.key.startsWith('cat-'), a = { 'data-a': again ? `goAt:${d.key},${q}` : `go:${d.key},${s}`, 'data-m': `slide:${d.key},${s}`, draggable: drag ? 'true' : null, 'data-drag': drag ? `slide:${d.key},${s}` : null }, v = DOC.settings.view;
   const id = slideId(d, sl), ref = id ? { 'data-ref': `${d.song.same || d.key} ${id}` } : {};      // its own small keys are this slide's, whatever its number by the time of the click
@@ -2467,8 +2472,9 @@ function renderRight() {
     : vm ? { big: html`<span id="roBig">${mmss(Math.max(0, vidEndAt(vm) - v.pos))}</span>`, l2: `${mmss(vidEndAt(vm) - (vm.in || 0))} long · ${({ stop: 'then stops', clear: 'then clears', loop: 'loops', next: v.goesOn === false ? 'then clears' : 'then the next item' })[vidEnd(vm, v)]}` }
     : ri ? { big: ri.x.live && inputSince() != null ? html`<span id="roBig">${mmss(inputSecs())}</span>` : html`--`, l2: ri.x.live ? ri.x.fmt : ri.x.gone || (onApp() ? '' : 'Nothing is coming in') }
     : { big: html`--<small>/--</small>`, l2: m.scaling || '' };
+  const steps = s ? stepSays() : null;
   put('pgFoot', html`<div class="readout ${state.ndiMedia ? 'ro-fix' : ''}" ${s ? { 'data-a': 'goLiveSlide', title: 'Go to the slide on screen', role: 'button', tabindex: '0' } : {}}><span class="big">${ro ? ro.big : html`${s ? two(s.n) : '--'}<small>/${s ? two(s.total) : '--'}</small>`}</span>
-      <span class="txtline"><span class="l1">${s ? html`${s.group ? html`<b>${s.group}</b> · ` : ''}${s.title}` : state.ann && annName() ? html`<b>Announcements</b> · ${annName()}` : state.mediaOn && mediaById(state.mediaOn) ? html`<b>${mp ? mp.name : mediaById(state.mediaOn).video ? 'Video' : mediaById(state.mediaOn).input ? 'Video input' : 'Picture'}</b> · ${mediaLabel(mediaById(state.mediaOn))}` : backdrop() && state.monitor !== 'Stage' ? html`<b>Backdrop</b> · ${bareName(backdrop().name)}` : html`<span class="say" data-say>Nothing on screen</span>`}</span><span class="l2">${[s && s.hidden ? 'Words hidden' : '', monScreen() ? 'Looking at ' + monScreen().name : '', s && buildSteps(s.slide).length ? `build ${state.build}/${buildSteps(s.slide).length}` : ''].filter(Boolean).join(' · ')}${state.advanceLeft ? html`${monScreen() || (s && buildSteps(s.slide).length) ? ' · ' : ''}next in <span id="lvAdv">${state.advanceLeft}</span>s` : ''}</span><span class="l3" id="lvNext">${(nx => nx ? `Next: ${nx}` : ro ? ro.l2 : '')(nextWhat())}</span></span></div>
+      <span class="txtline"><span class="l1">${s ? html`${s.group ? html`<b>${s.group}</b> · ` : ''}${s.title}` : state.ann && annName() ? html`<b>Announcements</b> · ${annName()}` : state.mediaOn && mediaById(state.mediaOn) ? html`<b>${mp ? mp.name : mediaById(state.mediaOn).video ? 'Video' : mediaById(state.mediaOn).input ? 'Video input' : 'Picture'}</b> · ${mediaLabel(mediaById(state.mediaOn))}` : backdrop() && state.monitor !== 'Stage' ? html`<b>Backdrop</b> · ${bareName(backdrop().name)}` : html`<span class="say" data-say>Nothing on screen</span>`}</span><span class="l2">${[s && s.hidden ? 'Words hidden' : '', monScreen() ? 'Looking at ' + monScreen().name : '', steps ? `Step ${steps.at} of ${steps.of}` : ''].filter(Boolean).map((w, i) => html`${i ? ' · ' : ''}<span ${/^Looking at /.test(w) ? {} : { 'data-say': '' }}>${w}</span>`)}${state.advanceLeft ? html`${monScreen() || steps ? ' · ' : ''}next in <span id="lvAdv">${state.advanceLeft}</span>s` : ''}</span><span class="l3" id="lvNext">${(nx => nx ? `Next: ${nx}` : ro ? ro.l2 : '')(nextWhat())}</span></span>${steps && steps.at < steps.of ? html`<button class="ro-all" data-a="showAll" title="Show the slide as after its last step">Show All</button>` : ''}</div>
     <div class="pg-ctx">${vm ? html`<div class="lv-vid"><button class="vk big" data-a="${vk}:play" data-ref="${vm.id}" title="${v.playing ? 'Pause' : 'Play'}" aria-label="${v.playing ? 'Pause' : 'Play'}">${v.playing ? I.pause : I.play}</button>${state.vidLook === 'a' ? '' : html`<button class="vk" data-a="${vk}:restart" data-ref="${vm.id}" title="Start over">${I.prev}</button>`}${state.vidLook === 'a' ? '' : html`<button class="vk" data-a="${vk}:fwd" data-ref="${vm.id}" title="Forward 10 seconds">${I.fwd}</button>`}
         <span class="tm" id="vGone" hidden>${mmss(v.pos)}</span><input type="range" id="vSeek" data-i="vseek" min="0" max="${vm.length}" value="${v.pos}" style="--p:${vm.length ? v.pos / vm.length * 100 : 0}%;--in:${vm.length ? (vm.in || 0) / vm.length * 100 : 0}%;--out:${vm.length ? vidEndAt(vm) / vm.length * 100 : 100}%" aria-label="Place in the video"><span class="tm" id="vLeft" ${{ hidden: !!videoCountdown }}>-${mmss(Math.max(0, vidEndAt(vm) - v.pos))}</span>${videoCountdown ? html`<span class="tm" id="mediaCountdown" hidden></span>` : ''}
         ${state.vidLook === 'a' ? '' : html`<button class="vk ${v.loop ? 'act' : ''}" data-a="${vk}:loop" data-ref="${vm.id}" title="Loop">${I.loop}</button>`}${state.vidLook === 'a' ? html`<button class="vk wide vd-snd ${v.mute ? '' : 'act'}" data-a="${vk}:mute" data-ref="${vm.id}" title="The video's sound, on or off"><i class="lamp ${v.mute ? '' : 'run'}"></i>Sound</button>` : html`<button class="vk ${v.mute ? '' : 'act'}" data-a="${vk}:mute" data-ref="${vm.id}" title="Sound">${v.mute ? I.mute : I.sound}</button>`}${mp ? html`<button class="vk wide" data-a="clear:media" title="Stop the media playlist ${mp.name}">Stop</button>` : ''}${state.vidLook === 'a' && state.vidMore !== 2 ? html`<button class="vk wide vd-more ${state.vidOpen ? 'act' : ''}" data-a="vidFold" title="More control of the video" aria-expanded="${!!state.vidOpen}">${state.vidMore === 1 ? 'Controls' : 'More'}<span class="sc-chev">${I.chev}</span></button>` : ''}</div>`
@@ -2557,6 +2563,8 @@ const TAB_ICON = { Timers: svg('M6.500 3.300a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM6.500 
   VoxLive: svg('M1.500 3.500h5M4 2v1.500M5.600 3.500c-.400 2-1.800 3.600-3.800 4.600M2.600 5.200c.600 1.200 1.700 2.200 3 2.800M6.800 11.500l2.300-5.500 2.300 5.500M7.600 9.800h3', 1.2) };
 A.clear = ([k]) => clear(k);
 A.step = ([d]) => step(+d);
+// Everything of the slide on screen at once, as after its last step
+A.showAll = () => { const s = stepSays(); if (!s) return; state.build = s.of; renderMonitor(); };
 A.test = ([k]) => { state.test = k; render(); };
 A.toScreens = () => { state.mode = 'settings'; state.section = 'Screens'; render(); };      // where Option-Command-1, “Set up screens…” and the Screens menu now land
 A.annVideo = ([what]) => { const r = rowVideo(); if (r && r.key === 'annVideo') videoDo(r.v, r.m, what); renderRight(); };      // a video announcement's own player
@@ -6818,13 +6826,30 @@ const REMOTE_WORDS = {
    "All timers": "Alle Timer",
    "Sound On": "Ton an",
    "Sound Off": "Ton aus",
-   "Add": "Hinzufügen"
+   "Add": "Hinzufügen",
+   "Show All": "Alles zeigen",
+   "Show the slide as after its last step": "Die Folie wie nach dem letzten Schritt zeigen"
   },
   "patterns": [
    {
     "re": "^Waiting for a picture from (.+)$",
     "to": "Wartet auf ein Bild von {1}",
     "key": "page.input_waiting"
+   },
+   {
+    "re": "^(\\d*(?:[05-9]|1[1-4])) steps$",
+    "to": "{1} Schritte",
+    "key": "slides.tag.steps"
+   },
+   {
+    "re": "^((?:\\d*[02-9])?[2-4]) steps$",
+    "to": "{1} Schritte",
+    "key": "slides.tag.steps"
+   },
+   {
+    "re": "^((?:\\d*[02-9])?1) steps$",
+    "to": "{1} Schritte",
+    "key": "slides.tag.steps"
    },
    {
     "re": "^No picture from (.+)$",
@@ -6947,6 +6972,11 @@ const REMOTE_WORDS = {
     "key": "page.song.ccli"
    },
    {
+    "re": "^Step (.+?) of (.+?)$",
+    "to": "Schritt {1}/{2}",
+    "key": "right.preview.build"
+   },
+   {
     "re": "^(\\d+(?:\\.\\d+)?) s$",
     "to": "{1} s",
     "key": "common.seconds_unit"
@@ -6965,6 +6995,11 @@ const REMOTE_WORDS = {
     "re": "^(.+) · details$",
     "to": "{1} · Details",
     "key": "page.song.details"
+   },
+   {
+    "re": "^(\\d+) of (\\d+)$",
+    "to": "{1} von {2}",
+    "key": "slides.tag.step_of"
    },
    {
     "re": "^Bible · (.+)$",
@@ -7055,6 +7090,11 @@ const REMOTE_WORDS = {
     "re": "^Another playlist has the same name\\. This one is number (\\d+) in the list; items in it: (\\d+)\\.$",
     "to": "Ein anderer Ablauf heißt genauso. Dieser ist Nummer {1} in der Liste; Einträge darin: {2}.",
     "key": "page.playlist.which_of_two"
+   },
+   {
+    "re": "^1 step$",
+    "to": "1 Schritt",
+    "key": "slides.tag.steps"
    }
   ],
   "keys": {
@@ -7885,13 +7925,30 @@ const REMOTE_WORDS = {
    "All timers": "Todos los temporizadores",
    "Sound On": "Con sonido",
    "Sound Off": "Sin sonido",
-   "Add": "Añadir"
+   "Add": "Añadir",
+   "Show All": "Mostrar todo",
+   "Show the slide as after its last step": "Mostrar la diapositiva como tras su último paso"
   },
   "patterns": [
    {
     "re": "^Waiting for a picture from (.+)$",
     "to": "Esperando una imagen de {1}",
     "key": "page.input_waiting"
+   },
+   {
+    "re": "^(\\d*(?:[05-9]|1[1-4])) steps$",
+    "to": "{1} pasos",
+    "key": "slides.tag.steps"
+   },
+   {
+    "re": "^((?:\\d*[02-9])?[2-4]) steps$",
+    "to": "{1} pasos",
+    "key": "slides.tag.steps"
+   },
+   {
+    "re": "^((?:\\d*[02-9])?1) steps$",
+    "to": "{1} pasos",
+    "key": "slides.tag.steps"
    },
    {
     "re": "^No picture from (.+)$",
@@ -8014,6 +8071,11 @@ const REMOTE_WORDS = {
     "key": "page.song.ccli"
    },
    {
+    "re": "^Step (.+?) of (.+?)$",
+    "to": "Paso {1} de {2}",
+    "key": "right.preview.build"
+   },
+   {
     "re": "^(\\d+(?:\\.\\d+)?) s$",
     "to": "{1} s",
     "key": "common.seconds_unit"
@@ -8032,6 +8094,11 @@ const REMOTE_WORDS = {
     "re": "^(.+) · details$",
     "to": "{1} · detalles",
     "key": "page.song.details"
+   },
+   {
+    "re": "^(\\d+) of (\\d+)$",
+    "to": "{1} de {2}",
+    "key": "slides.tag.step_of"
    },
    {
     "re": "^Bible · (.+)$",
@@ -8122,6 +8189,11 @@ const REMOTE_WORDS = {
     "re": "^Another playlist has the same name\\. This one is number (\\d+) in the list; items in it: (\\d+)\\.$",
     "to": "Otra lista se llama igual. Esta es la número {1}; elementos que contiene: {2}.",
     "key": "page.playlist.which_of_two"
+   },
+   {
+    "re": "^1 step$",
+    "to": "1 paso",
+    "key": "slides.tag.steps"
    }
   ],
   "keys": {
@@ -8952,13 +9024,30 @@ const REMOTE_WORDS = {
    "All timers": "Все таймеры",
    "Sound On": "Включить звук",
    "Sound Off": "Выключить звук",
-   "Add": "Добавить"
+   "Add": "Добавить",
+   "Show All": "Показать всё",
+   "Show the slide as after its last step": "Показать слайд как после последнего шага"
   },
   "patterns": [
    {
     "re": "^Waiting for a picture from (.+)$",
     "to": "Ожидание изображения от {1}",
     "key": "page.input_waiting"
+   },
+   {
+    "re": "^(\\d*(?:[05-9]|1[1-4])) steps$",
+    "to": "{1} шагов",
+    "key": "slides.tag.steps"
+   },
+   {
+    "re": "^((?:\\d*[02-9])?[2-4]) steps$",
+    "to": "{1} шага",
+    "key": "slides.tag.steps"
+   },
+   {
+    "re": "^((?:\\d*[02-9])?1) steps$",
+    "to": "{1} шаг",
+    "key": "slides.tag.steps"
    },
    {
     "re": "^No picture from (.+)$",
@@ -9081,6 +9170,11 @@ const REMOTE_WORDS = {
     "key": "page.song.ccli"
    },
    {
+    "re": "^Step (.+?) of (.+?)$",
+    "to": "Шаг {1} из {2}",
+    "key": "right.preview.build"
+   },
+   {
     "re": "^(\\d+(?:\\.\\d+)?) s$",
     "to": "{1} с",
     "key": "common.seconds_unit"
@@ -9099,6 +9193,11 @@ const REMOTE_WORDS = {
     "re": "^(.+) · details$",
     "to": "{1} · сведения",
     "key": "page.song.details"
+   },
+   {
+    "re": "^(\\d+) of (\\d+)$",
+    "to": "{1} из {2}",
+    "key": "slides.tag.step_of"
    },
    {
     "re": "^Bible · (.+)$",
@@ -9189,6 +9288,11 @@ const REMOTE_WORDS = {
     "re": "^Another playlist has the same name\\. This one is number (\\d+) in the list; items in it: (\\d+)\\.$",
     "to": "Есть ещё один список с таким названием. Этот — номер {1} по порядку; пунктов в нём: {2}.",
     "key": "page.playlist.which_of_two"
+   },
+   {
+    "re": "^1 step$",
+    "to": "1 шаг",
+    "key": "slides.tag.steps"
    }
   ],
   "keys": {
@@ -10019,13 +10123,30 @@ const REMOTE_WORDS = {
    "All timers": "Усі таймери",
    "Sound On": "Увімкнути звук",
    "Sound Off": "Вимкнути звук",
-   "Add": "Додати"
+   "Add": "Додати",
+   "Show All": "Показати все",
+   "Show the slide as after its last step": "Показати слайд як після останнього кроку"
   },
   "patterns": [
    {
     "re": "^Waiting for a picture from (.+)$",
     "to": "Очікування зображення від {1}",
     "key": "page.input_waiting"
+   },
+   {
+    "re": "^(\\d*(?:[05-9]|1[1-4])) steps$",
+    "to": "{1} кроків",
+    "key": "slides.tag.steps"
+   },
+   {
+    "re": "^((?:\\d*[02-9])?[2-4]) steps$",
+    "to": "{1} кроки",
+    "key": "slides.tag.steps"
+   },
+   {
+    "re": "^((?:\\d*[02-9])?1) steps$",
+    "to": "{1} крок",
+    "key": "slides.tag.steps"
    },
    {
     "re": "^No picture from (.+)$",
@@ -10148,6 +10269,11 @@ const REMOTE_WORDS = {
     "key": "page.song.ccli"
    },
    {
+    "re": "^Step (.+?) of (.+?)$",
+    "to": "Крок {1} із {2}",
+    "key": "right.preview.build"
+   },
+   {
     "re": "^(\\d+(?:\\.\\d+)?) s$",
     "to": "{1} с",
     "key": "common.seconds_unit"
@@ -10166,6 +10292,11 @@ const REMOTE_WORDS = {
     "re": "^(.+) · details$",
     "to": "{1} · відомості",
     "key": "page.song.details"
+   },
+   {
+    "re": "^(\\d+) of (\\d+)$",
+    "to": "{1} з {2}",
+    "key": "slides.tag.step_of"
    },
    {
     "re": "^Bible · (.+)$",
@@ -10256,6 +10387,11 @@ const REMOTE_WORDS = {
     "re": "^Another playlist has the same name\\. This one is number (\\d+) in the list; items in it: (\\d+)\\.$",
     "to": "Є ще один список із такою назвою. Цей — номер {1} за порядком; пунктів у ньому: {2}.",
     "key": "page.playlist.which_of_two"
+   },
+   {
+    "re": "^1 step$",
+    "to": "1 крок",
+    "key": "slides.tag.steps"
    }
   ],
   "keys": {
@@ -10650,13 +10786,13 @@ function emptyDoc() {      // never through clear(): only reads go to the app un
   NOTES.length = 0;
 }
 const TEST_PATTERNS = { ColorBars: 'bars', Grid: 'grid', White: 'white' };
-const wordsSlideFrom = (s, img) => ({ id: s.id || newId('rs'), group: s.group || '', label: s.label || '', notes: '', enabled: s.enabled !== false, hotkey: s.hot_key || '', advance: 0, transition: null, template: null, actions: [], media: null, img: img || s.thumb || null,
+const wordsSlideFrom = (s, img) => ({ id: s.id || newId('rs'), group: s.group || '', label: s.label || '', notes: '', enabled: s.enabled !== false, hotkey: s.hot_key || '', advance: 0, transition: null, template: null, actions: [], media: null, img: img || s.thumb || null, steps: s.steps || 0,
   objects: [obj('text', 'Words', { role: 'main', text: String(s.words || '').split(' / ').join('\n'), frame: { x: 120, y: 140, w: 1680, h: 800 }, style: { size: 80 } })] });
 // Read again after a change, a song or passage keeps the slides it had until the new ones come (`same`: what it is, whatever its key is by now): with none
 // the list would close up and stand at its top under the finger. A passage split another way loses its own at once. A tap on one goes by its id; one with none sends nothing until they are read (go).
 let slidesBefore = new Map();
 // The same slides, to look at and to name: a song's by their ids too; a passage's are made anew at each reading
-const sameSlides = (a, b, passage) => a.length > 0 && a.length === b.length && a.every((x, i) => ['group', 'label', 'enabled', 'hotkey', 'img', passage ? 'group' : 'id'].every(k => x[k] === b[i][k]) && slideWords(x) === slideWords(b[i]));
+const sameSlides = (a, b, passage) => a.length > 0 && a.length === b.length && a.every((x, i) => ['group', 'label', 'enabled', 'hotkey', 'img', 'steps', passage ? 'group' : 'id'].every(k => x[k] === b[i][k]) && slideWords(x) === slideWords(b[i]));
 function songObject(key, title, more) {
   const cached = REMOTE.slides.get(key);
   return { id: key, title, info: { artist: '', author: '', publisher: '', year: '', ccli: '' }, notes: '', theme: null, transition: null, loop: false, arrangements: [], arrangement: null,
@@ -10860,7 +10996,7 @@ function remoteLive() {
     const was = state.on;
     state.on = { slide: sl ? clone(sl) : wordsSlideFrom({ words: on.words, group: '' }, L.thumb), songId: song ? song.id : null, kind: on.kind === 'passage' ? 'bible' : 'songs', raw: true, bg: '#000000',
       title: on.song || '', group: sl ? sl.group : '', n: on.slide, total: on.slides, hidden: !!L.words_hidden, tr: DOC.settings.transition, stamp: was && was.title === on.song && was.n === on.slide ? was.stamp : Date.now() };
-    state.on.slide.img = L.thumb || state.on.slide.img;
+    state.on.slide.img = L.thumb || state.on.slide.img; state.on.slide.steps = L.builds || 0;      // at the step it is at: the app's picture and count of the slide that is up
   }
   const media = REMOTE.parts.media || {};
   state.mediaOn = media.showing ? media.showing.id : null;
@@ -11150,6 +11286,7 @@ remoteWrap('clear', (orig, layer) => { remoteSend(['clear', layer || 'all']); if
 // Hide the Words and Show Again are the app's to carry out: what is hidden, and what a clear took off, only it knows. The page's
 // picture changes when the app says the words are hidden (remoteLive), and stays as it is when it says no (its why is shown, as for any press).
 const WORDS_KEYS = { hideWords: 'hide', showAgain: 'show' };
+A.showAll = () => remoteSend(['show-all']);
 remoteWrap('runKeyAction', (orig, does, e) => { const word = WORDS_KEYS[does]; if (!word) return orig(does, e); if (e) e.preventDefault(); remoteSend(['words', word]); return true; });
 // A media item is named to the app by its own id where the app takes one (its bin part says by_id), never by its place in the
 // bin: with tiles dragged to new places a number can be a second stale, and a tap would show a different picture (the app's
@@ -13290,13 +13427,16 @@ function phNextBrings() {
   const slide = (g, w) => [g, first(w)].filter(Boolean).join(' · '), start = d => d && phShowAct(d) ? d.title || (d.media && d.media.name) || (d.mp && d.mp.name) || '' : '';
   if (phBHere()) { if (!state.on) return ''; const nx = phBNext(); if (nx) return nx.end ? '' : slide(nx.name, nx.words); }
   if (cueHere() && !state.on) { const d = deckByKey(state.cue.deck), sl = d && d.slides[d.seq[state.cue.q]]; if (sl) return slide(sl.group || d.title, slideWords(sl)); }
-  if (!remote) { const nx = nextPeek(); return !nx || nx.end ? '' : nx.title && !(state.on && state.on.title === nx.title) ? nx.title : slide(nx.group, nx.words); }
+  if (!remote) { const nx = nextPeek(); if (nx && nx.build) return phStepNext(); return !nx || nx.end ? '' : nx.title && !(state.on && state.on.title === nx.title) ? nx.title : slide(nx.group, nx.words); }
   if (REMOTE.lined) return start(deckByKey(state.openItem));
   const L = REMOTE.parts.live || {}, nx = L.next; if (nx && nx.kind === 'end') return '';
+  if (nx && nx.kind === 'build') return phStepNext();
   if (nx && nx.title && !(L.live && L.live.song === nx.title)) return nx.title;      // another item's start is named by the item
   if (nx && (nx.group || nx.words)) return slide(nx.group, nx.words);
   return state.on || state.mediaOn ? null : start(deckByKey(state.openItem));
 }
+// (These are the page's own words, in a place that holds content: put in the language here.)
+function phStepNext() { const s = stepSays(); return s ? UI.say(`Step ${Math.min(s.at + 1, s.of)} of ${s.of}`) : null; }      // at the last one still, while something of it waits for its time
 function phNextDraw() {
   const el = $('pnNext'); if (!el) return; const says = phNextBrings(), words = says || ''; if (el.textContent !== words) { el.className = 'pn-nw rm-content'; el.textContent = words; }
   // Dim, but still a key: this phone may be a moment behind the computer, which decides what Next does
@@ -13341,8 +13481,10 @@ function phLines(d) {
   if (!d.slides || !d.seq.length) return html`<p class="ph-empty">${d.song && d.song.loaded === false ? 'Looking…' : 'Nothing found'}</p>`;
   return html`<div class="pn-lines">${d.seq.map((s, q) => { const sl = d.slides[s]; if (!sl || sl.enabled === false) return '';
     const live = !!state.on && !!state.live && state.live.deck === d.key && (state.live.q >= 0 ? state.live.q === q : state.live.s === s), name = [sl.group, sl.label].filter(Boolean).join(' · ') || `Slide ${q + 1}`;
-    return html`<button class="pn-line ${live ? 'live' : ''}" style="--g:${sl.bible || sl.vox ? 'var(--c-bible)' : groupColour(sl.group)}" data-a="goAt:${d.key},${q}"><span class="pn-lg"><i class="dot"></i><span class="rm-content">${name}</span></span><span class="pn-lw rm-content">${slideWords(sl)}</span></button>`; })}</div>`;
+    return html`<button class="pn-line ${live ? 'live' : ''}" style="--g:${sl.bible || sl.vox ? 'var(--c-bible)' : groupColour(sl.group)}" data-a="goAt:${d.key},${q}"><span class="pn-lg"><i class="dot"></i><span class="rm-content">${name}</span>${phSteps(sl, live)}</span><span class="pn-lw rm-content">${slideWords(sl)}</span></button>`; })}</div>`;
 }
+// The steps Next goes through on a slide: how many, and on the one that is up where it is
+function phSteps(sl, live) { const up = live ? stepSays() : null, n = stepCount(sl); return up ? html`<em class="pn-st">${`${up.at} of ${up.of}`}</em>` : n ? html`<em class="pn-st">${stepsWord(n)}</em>` : ''; }
 // The item open on its page: { key } an item of the list, { song } one that was found and is in no list here
 function phPageOf() { const p = phLinesHere() && state.mode === 'show' && state.phTab === 'playlist' && !state.phEdit ? state.pnPage : null; return p && (p.song ? byId(DOC.songs, p.song) : deckByKey(p.key)) ? p : null; }
 const phPageTop = () => { const box = $('left'); svcMoved = Date.now(); box.scrollTop = 0; };
@@ -13359,10 +13501,12 @@ function phAfter(d) {
   if (state.src.type !== 'pl') return ''; const all = decks(), n = all.slice(all.findIndex(x => x.key === d.key) + 1).find(x => phShowAct(x)); if (!n) return '';
   return html`<div class="pn-after"><div class="cap ph-cap">${d.kind === 'song' ? 'After this song' : 'After this'}</div><div class="item"><button class="rowbtn" data-a="openItem:${n.key}"><span class="t"><span class="tt">${n.title}</span></span>${phRowEnd(n)}</button></div></div>`;
 }
+// Show All stands over the slides of what is on screen, away from Next, while its slide has steps left
+function phAllLeft(so, d) { const s = stepSays(), up = so ? !!state.on && state.on.title === so.title : !!d && phLitDeck() === d.key; return up && !!s && s.at < s.of; }
 function phPageDraw() {
   const p = phPageOf(); document.body.classList.toggle('pn-open', !!p); if (!p) return false;
   const d = p.song ? null : deckByKey(p.key), so = p.song && byId(DOC.songs, p.song), of = p.song || p.key, same = $('left').firstElementChild && $('left').firstElementChild.dataset.of === of, at = $('left').scrollTop;
-  put('left', html`<div class="pn-page" data-of="${of}"><div class="pn-ph"><button class="pn-back" data-a="pnBack">${I.prev}<span>Service</span></button><b class="rm-content">${so ? so.title : d.title || (d.media && d.media.name) || ''}</b></div>
+  put('left', html`<div class="pn-page" data-of="${of}"><div class="pn-ph"><button class="pn-back" data-a="pnBack">${I.prev}<span>Service</span></button><b class="rm-content">${so ? so.title : d.title || (d.media && d.media.name) || ''}</b>${phAllLeft(so, d) ? html`<button class="pn-back pn-all" data-a="showAll">Show All</button>` : ''}</div>
     ${so ? phSongLines(so) : phShowAct(d) === 'media' ? html`${phTile(d)}${phMediaUp(d) ? html`<div class="pn-film" data-film></div>` : ''}` : phLines(d)}${d ? phAfter(d) : ''}</div>`);
   if (same) $('left').scrollTop = at; else phPageTop();
   phFilmDraw(); return true;
@@ -13448,7 +13592,7 @@ const phSong = { id: null, slides: null, failed: false };
 const phSongLine = sl => [sl.group, sl.label].filter(Boolean).join(' · ');
 function phSongLines(so) {
   const up = typeof REMOTE === 'object' && REMOTE.on ? ((REMOTE.parts.live || {}).live || {}) : {}, lit = n => !!state.on && up.song === so.title && +up.slide === n + 1;
-  return phSong.id === so.id && phSong.slides ? html`<div class="pn-lines">${phSong.slides.map((sl, n) => html`<button class="pn-line ${lit(n) ? 'live' : ''}" style="--g:${groupColour(sl.group)}" data-a="phSongShow:${n + 1}"><span class="pn-lg"><i class="dot"></i><span class="rm-content">${phSongLine(sl) || `Slide ${n + 1}`}</span></span><span class="pn-lw rm-content">${slideWords(sl)}</span></button>`)}</div>`
+  return phSong.id === so.id && phSong.slides ? html`<div class="pn-lines">${phSong.slides.map((sl, n) => html`<button class="pn-line ${lit(n) ? 'live' : ''}" style="--g:${groupColour(sl.group)}" data-a="phSongShow:${n + 1}"><span class="pn-lg"><i class="dot"></i><span class="rm-content">${phSongLine(sl) || `Slide ${n + 1}`}</span>${phSteps(sl, lit(n))}</span><span class="pn-lw rm-content">${slideWords(sl)}</span></button>`)}</div>`
     : html`<p class="ph-empty">${phSong.failed ? 'Nothing found' : 'Looking…'}</p>`;
 }
 function phSongOpen(id) {
@@ -13459,7 +13603,7 @@ function phSongOpen(id) {
 A.phSongShow = ([n]) => { const so = byId(DOC.songs, phSong.id); if (!so || !(typeof REMOTE === 'object' && REMOTE.on)) return;
   remoteOpen('shown'); return remoteSend(['go', so.appId || so.num, +n]).then(r => { if (!r.ok) remoteOpen(''); return r; }); };
 // its lit slide follows the screens
-function phSongFollow() { const p = phPageOf(); if (!p || !p.song || !phSong.slides) return; const L = typeof REMOTE === 'object' && REMOTE.on ? (REMOTE.parts.live || {}).live : null, sig = JSON.stringify([!!state.on, L && L.song, L && L.slide]); if (phSong.sig !== sig) { phSong.sig = sig; renderShowLeft(); } }
+function phSongFollow() { const p = phPageOf(); if (!p || !p.song || !phSong.slides) return; const L = typeof REMOTE === 'object' && REMOTE.on ? (REMOTE.parts.live || {}).live : null, sig = JSON.stringify([!!state.on, L && L.song, L && L.slide, state.build]); if (phSong.sig !== sig) { phSong.sig = sig; renderShowLeft(); } }
 { const find0 = A.findSong; A.findSong = (args, el, ev) => { if (!phLinesHere()) return find0(args, el, ev);
     const id = args[0], f = $('find'); f.value = ''; $('found').hidden = true; f.blur(); renderFind();
     const d = state.src.type === 'pl' ? decks().find(x => x.song && x.song.id === id) : null; if (!d) return phSongOpen(id);

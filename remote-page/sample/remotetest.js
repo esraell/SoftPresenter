@@ -2684,6 +2684,28 @@ r0 = refusals; s = await since(() => asRole('buttons', () => { const is = pageRo
 
     state.smooth = smooth; F.snapshot = snap0; answer(); REMOTE.socket.close(1006); await until(() => REMOTE.status === 'on' && !!REMOTE.socket, 4000); await wait(60);
   });
+  await run('A slide whose things come by clicks', async () => {
+    const was = REMOTE.parts.live, tell = async parts => { remoteTake({ type: 'change', version: REMOTE.version + 1, parts }); await wait(120); };
+    const song = byId(DOC.songs, HARB().song), at = song.slides[0], had = at.steps, item = +HARB().num, tab = state.phTab, view = DOC.settings.view;
+    const up = (build, more) => tell({ live: { ...was, live: { ...(was.live || {}), song: 'Harbour Lights', id: song.appId, slide: 1, slides: song.slides.length, kind: 'song' }, live_item: item, words_hidden: false, build, builds: 3, thumb: '/thumb/7f6a1c2e-0000-4000-8000-000000000001/usual/0123456789abcdef000' + build + '.jpg', next: build < 3 ? { kind: 'build' } : { kind: 'slide', title: 'Harbour Lights', group: 'Chorus', words: 'Steady' }, ...more } });
+    const key = () => all('[data-a="showAll"]').find(e => e.getClientRects().length), tag = () => (all('.pn-st, .sh-b.steps').find(e => e.getClientRects().length) || { textContent: '' }).textContent, brings = () => q('#pnNext').textContent;
+    try {
+      at.steps = 3; state.phFrom = null; DOC.settings.view = 'grid'; await up(0);      // the slides as pictures: Table and Easy have no tags
+      if (phNew()) click('phTab:playlist'); A.openItem([HK()]); render(); await wait(150);
+      ok(`its tag says at which step it is (${tag()})`, tag() === '0 of 3');
+      ok('the slide that is up has the picture of its step', state.on.slide.img.endsWith('0000.jpg') && stepSays().of === 3);
+      if (phNew()) ok(`Next says the step it brings (${brings()})`, brings() === 'Step 1 of 3');
+      ok('Show All is there, large enough for a finger on a phone', !!key() && (!phNew() || box(key()).height >= 44));
+      if (phNew()) ok('and stands far from Next', innerHeight < 600 || box(key()).bottom + 100 < box(q('.mobilebar .nextbtn')).top);
+      const i = REMOTE.sent.length; click(key()); await wait(60); ok(`it asks the app for all of the slide (${sentSince(i).join('|')})`, sentSince(i).includes('show-all'));
+      await up(2); ok('the tag and Next go along', tag() === '2 of 3' && (!phNew() || brings() === 'Step 3 of 3') && !!key());
+      for (const [l, says] of [['de', 'Schritt 3/3'], ['es', 'Paso 3 de 3'], ['ru', 'Шаг 3 из 3'], ['uk', 'Крок 3 із 3']]) { await UI.set(l); if (phNew()) phNextDraw(); await wait(60); ok(`in the page’s language too (${l}: ${tag()} · ${key().textContent})`, !/ of /.test(tag()) && key().textContent !== 'Show All' && (!phNew() || brings() === says) && key().scrollWidth <= key().clientWidth + 1); }
+      ok('Russian counts as it speaks', (UI.set('ru'), ['1 step', '3 steps', '7 steps', '11 steps', '21 steps'].map(UI.say).join() === '1 шаг,3 шага,7 шагов,11 шагов,21 шаг')); await UI.set('en'); await wait(60);
+      await up(3); ok('with all of it there Show All goes, and Next names the next slide', !key() && tag() === '3 of 3' && (!phNew() || /^Chorus/.test(brings())));
+      if (phNew()) { await up(3, { next: { kind: 'build' } }); ok(`while something of the last step waits, Next names that step (${brings()})`, brings() === 'Step 3 of 3'); }
+      await tell({ live: { ...was, live: null, live_item: null, build: 0, builds: 0, thumb: null, next: null } }); ok(`off the screens it says how many it has (${tag()})`, tag() === '3 steps' && !key());
+    } finally { at.steps = had; DOC.settings.view = view; await UI.set('en'); await tell({ live: was }); if (phNew()) { A.pnBack(); click('phTab:' + tab); } await wait(80); }
+  });
   await run('A slide with no section name', async () => {
     const on = state.on, line = () => q('.readout .l1').textContent, slide = { ...on.slide, group: '' };
     state.on = { ...on, group: 'Verse 1', title: 'Sermon' }; render(); ok('with one, the line under the preview says it before the title', line() === 'Verse 1 · Sermon');

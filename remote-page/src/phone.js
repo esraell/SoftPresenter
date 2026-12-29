@@ -38,13 +38,16 @@ function phNextBrings() {
   const slide = (g, w) => [g, first(w)].filter(Boolean).join(' · '), start = d => d && phShowAct(d) ? d.title || (d.media && d.media.name) || (d.mp && d.mp.name) || '' : '';
   if (phBHere()) { if (!state.on) return ''; const nx = phBNext(); if (nx) return nx.end ? '' : slide(nx.name, nx.words); }
   if (cueHere() && !state.on) { const d = deckByKey(state.cue.deck), sl = d && d.slides[d.seq[state.cue.q]]; if (sl) return slide(sl.group || d.title, slideWords(sl)); }
-  if (!remote) { const nx = nextPeek(); return !nx || nx.end ? '' : nx.title && !(state.on && state.on.title === nx.title) ? nx.title : slide(nx.group, nx.words); }
+  if (!remote) { const nx = nextPeek(); if (nx && nx.build) return phStepNext(); return !nx || nx.end ? '' : nx.title && !(state.on && state.on.title === nx.title) ? nx.title : slide(nx.group, nx.words); }
   if (REMOTE.lined) return start(deckByKey(state.openItem));
   const L = REMOTE.parts.live || {}, nx = L.next; if (nx && nx.kind === 'end') return '';
+  if (nx && nx.kind === 'build') return phStepNext();
   if (nx && nx.title && !(L.live && L.live.song === nx.title)) return nx.title;      // another item's start is named by the item
   if (nx && (nx.group || nx.words)) return slide(nx.group, nx.words);
   return state.on || state.mediaOn ? null : start(deckByKey(state.openItem));
 }
+// (These are the page's own words, in a place that holds content: put in the language here.)
+function phStepNext() { const s = stepSays(); return s ? UI.say(`Step ${Math.min(s.at + 1, s.of)} of ${s.of}`) : null; }      // at the last one still, while something of it waits for its time
 function phNextDraw() {
   const el = $('pnNext'); if (!el) return; const says = phNextBrings(), words = says || ''; if (el.textContent !== words) { el.className = 'pn-nw rm-content'; el.textContent = words; }
   // Dim, but still a key: this phone may be a moment behind the computer, which decides what Next does
