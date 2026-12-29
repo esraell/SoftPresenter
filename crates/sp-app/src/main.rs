@@ -11324,7 +11324,7 @@ impl App {
         running.preview_shows_stage = state.preview_stage;
         if state.preview_stage {
             // The stage screens' picture: the time, this slide, the next, a timer, the stage message.
-            let (now, next) = stage::at_step(live_slide, next_slide, step);
+            let (now, next) = stage::at_step(live_slide, next_slide, sp_model::BuildClock::settled(step));
             let overlay = output::Overlay {
                 live_values: state.live_values.shared(),
                 ..running.overlay_sent.clone().unwrap_or_default()
@@ -11337,7 +11337,7 @@ impl App {
                 .or_else(|| stage_screens().next())
                 .and_then(|s| s.stage_layout);
             let template = stage::with_sources(&stage::layout_for(&state.stage_layouts, wanted), &state.screens);
-            let picture = stage::slide(now.as_ref(), next.as_ref(), &overlay, &about, &template);
+            let picture = stage::slide(now.as_deref(), next.as_deref(), &overlay, &about, &template);
             let layers = Layers {
                 media_fit: sp_model::ImageFit::Fill,
                 media: None,

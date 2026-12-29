@@ -7576,8 +7576,8 @@ impl Output {
         if let Some((_, layout)) = self.stage.iter().find(|(have, _)| *have == id) {
             let words = self.stage_on.then(|| layout.templates.first()).flatten().map(|template| {
                 let (now, next) =
-                    crate::stage::at_step(frame.slide.as_deref(), frame.next.as_deref(), frame.build_step);
-                Arc::new(crate::stage::slide(now.as_ref(), next.as_ref(), &self.overlay, &frame.about, template))
+                    crate::stage::at_step(frame.slide.as_deref(), frame.next.as_deref(), self.build_clock());
+                Arc::new(crate::stage::slide(now.as_deref(), next.as_deref(), &self.overlay, &frame.about, template))
             });
             return (None, words, None, layout.clone(), None);
         }
@@ -10996,10 +10996,10 @@ impl Output {
             return false;
         }
         if let Some((_, layout)) = self.stage.iter().find(|(have, _)| *have == id) {
-            let (now, next) = crate::stage::at_step(frame.slide.as_deref(), frame.next.as_deref(), frame.build_step);
+            let (now, next) = crate::stage::at_step(frame.slide.as_deref(), frame.next.as_deref(), self.build_clock());
             return self.stage_on
                 && layout.templates.first().is_some_and(|layout| {
-                    crate::stage::value_changes(layout, now.as_ref(), next.as_ref(), changed)
+                    crate::stage::value_changes(layout, now.as_deref(), next.as_deref(), changed)
                         || crate::stage::sources(layout)
                             .into_iter()
                             .any(|source| !self.is_stage(source) && self.screen_reads_values(source, frame, changed))

@@ -28989,10 +28989,15 @@ fn what_is_on_screen_reaches_the_files_and_osc_outputs_and_a_clear_empties_them(
         heard.borrow()
     );
     // Of a slide clicks bring step by step, the words that have come, and what the next click brings.
-    let mut stepped = sp_model::parse_song_text("Steps", "[Verse 1]\nFirst of all\nThen this\n\n[Chorus]\nAt last\n");
+    let mut stepped = sp_model::parse_song_text(
+        "Steps",
+        "[Verse 1]\nFirst of all\nThen this\n\n[Chorus]\nAt last\nAnd then\n\n[Verse 2]\nLate\n",
+    );
     let by_paragraph =
         sp_model::Build { on_click: true, by_paragraph: true, ..sp_model::Build::of(sp_model::BuildEffect::Dissolve) };
-    stepped.groups[0].slides[0].objects[0].build_in = Some(by_paragraph);
+    stepped.groups.iter_mut().for_each(|group| group.slides[0].objects[0].build_in = Some(by_paragraph));
+    const LATE: f32 = 2.0;
+    stepped.groups[2].slides[0].objects[0].build_in = Some(sp_model::Build { delay: LATE, ..by_paragraph });
     let song = run.file("Steps.sppres");
     std::fs::write(&song, sp_model::to_json(&stepped)).expect("the song");
     copy.ok(&["song", "import", &song.to_string_lossy()]);
@@ -29009,6 +29014,15 @@ fn what_is_on_screen_reaches_the_files_and_osc_outputs_and_a_clear_empties_them(
                 && json()["next_words"] == next
         });
     }
+    // Words that wait after their click are told when they come, not before.
+    copy.ok(&["go", "Steps", "3"]);
+    files_say("before the late words", &|| {
+        read("slide.txt").as_deref() == Some("3") && read("words.txt").as_deref() == Some("")
+    });
+    let clicked = Instant::now();
+    copy.ok(&["next"]);
+    files_say("the late words", &|| read("words.txt").as_deref() == Some("Late"));
+    assert!(clicked.elapsed() >= Duration::from_secs_f32(LATE), "told after {:?}", clicked.elapsed());
     copy.ok(&["clear", "all"]);
     files_say("nothing on screen", &|| {
         read("song.txt").as_deref() == Some("")

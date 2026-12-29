@@ -612,21 +612,26 @@ impl crate::App {
             slide.texts().into_iter().map(|(_, text)| text.replace('\n', " / ")).collect::<Vec<_>>().join(" / ")
         };
         // Of a slide clicks bring step by step, what has come so far: a stream's words are never ahead
-        // of the screens.
-        let step = self.show.build_step();
-        let so_far = slide.filter(|(_, slide)| slide.has_clicks()).map(|(_, slide)| slide.words_after(step));
-        let lines: Option<Vec<String>> = so_far
+        // of the screens. With its live values filled in, as the screens have them.
+        let clock = self.show.build_clock();
+        let so_far = self.show.live_slide().map(|(_, slide)| slide.words_in(clock));
+        let values = self.running.as_ref().map(|running| running.home_state.live_values.shared());
+        let lines: Option<Vec<String>> = so_far.as_deref().map(|slide| {
+            let filled = values.as_ref().and_then(|values| crate::links::shown_words(slide, values));
+            filled.unwrap_or_else(|| slide.texts().into_iter().map(|(_, text)| text).collect())
+        });
+        let words = lines
             .as_ref()
-            .or(slide.map(|(_, slide)| slide))
-            .map(|slide| slide.texts().into_iter().map(|(_, text)| text).collect());
-        let words = if on["shown_words"].is_string() { &on["shown_words"] } else { &on["words"] };
-        let words = so_far.as_ref().map_or_else(|| words.clone(), |slide| json!(one_line(slide)));
+            .map(|lines| lines.iter().map(|text| text.replace('\n', " / ")).collect::<Vec<_>>().join(" / "));
         // What Next would put on screen, as the line under the preview says it.
         let (next_kind, next_song, next_slide, next_group, next_words) = match self.next_up() {
             crate::running::NextUp::Slide { name, number } => {
                 let at = self.show.next_on_screen().filter(|at| at.slide + 1 == number);
                 let song = at.and_then(|at| self.show.presentations().get(at.presentation));
-                let words = at.zip(song).and_then(|(at, song)| song.slide(at.slide)).map(|(_, slide)| one_line(slide));
+                let words = at
+                    .zip(song)
+                    .and_then(|(at, song)| song.slide(at.slide))
+                    .map(|(_, slide)| one_line(&slide.first_words()));
                 (json!("slide"), json!(song.map(|song| &song.title)), json!(number), json!(name), json!(words))
             }
             crate::running::NextUp::Item { title, slides } => {
@@ -635,7 +640,8 @@ impl crate::App {
             crate::running::NextUp::Step { .. } => {
                 let on = self.show.live().and_then(|at| Some((self.show.presentations().get(at.presentation)?, at)));
                 let (song, slide) = on.map(|(song, at)| (&song.title, at.slide + 1)).unzip();
-                let words = self.show.live_slide().map(|(_, slide)| one_line(&slide.words_after(step + 1)));
+                let next = self.show.live_slide().and_then(|(_, slide)| slide.words_next(clock));
+                let words = next.map(|slide| one_line(&slide));
                 (json!("step"), json!(song), json!(slide), Value::Null, json!(words))
             }
             crate::running::NextUp::PlaylistEnd => {

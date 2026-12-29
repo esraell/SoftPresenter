@@ -981,19 +981,22 @@ pub fn value_changes(
     })
 }
 
-/// What the stage shows as the words now and the next ones, with so many of the live slide's clicks done
-/// (`step`): the words on the screens, and what the next press brings. That is this slide one click on, and
-/// after its last the slide after it (`next`) as it starts, or with the first words it gets if it starts
-/// without any.
-pub fn at_step(now: Option<&Slide>, next: Option<&Slide>, step: usize) -> (Option<Slide>, Option<Slide>) {
-    let one_on = now.filter(|now| step < now.clicks().len()).map(|now| now.words_after(step + 1));
+/// What the stage shows as the words now and the next ones, at this point in the live slide's clicks: the
+/// words on the screens, and what the next press brings. That is this slide one click on, and after its
+/// last the slide after it (`next`) with the first words it gets.
+pub fn at_step<'a>(
+    now: Option<&'a Slide>,
+    next: Option<&'a Slide>,
+    clock: sp_model::BuildClock,
+) -> (Option<Cow<'a, Slide>>, Option<Cow<'a, Slide>>) {
+    let one_on = now.and_then(|now| now.words_next(clock));
     let next = one_on.or_else(|| {
         let next = next?;
-        let has_words = |slide: &Slide| slide.texts().iter().any(|(_, text)| !text.trim().is_empty());
-        let mut steps = (0..=next.clicks().len()).map(|step| next.words_after(step));
-        Some(steps.find(has_words).unwrap_or_else(|| next.clone()))
+        // (The same slide once more, as a chorus sung twice, stays as it is.)
+        let same = now.filter(|now| now.id == next.id);
+        Some(same.map_or_else(|| next.first_words(), |now| now.words_in(clock)))
     });
-    (now.map(|now| now.words_after(step)), next)
+    (now.map(|now| now.words_in(clock)), next)
 }
 
 /// The stage screen's picture as a slide: the layout's objects, back first, each item showing
@@ -1109,8 +1112,8 @@ mod tests {
         let second = slide("Three\nFour", vec![comes(1, 0), comes(2, 1)]);
         let plain = slide("Five\nSix", Vec::new());
         let said = |now: &Slide, next: Option<&Slide>, step| {
-            let words = |slide: Option<Slide>| slide.map(|slide| slide.texts()[0].1.clone());
-            let (now, next) = at_step(Some(now), next, step);
+            let words = |slide: Option<Cow<Slide>>| slide.map(|slide| slide.texts()[0].1.clone());
+            let (now, next) = at_step(Some(now), next, sp_model::BuildClock::settled(step));
             (words(now).unwrap_or_default(), words(next))
         };
         let is = |now: &str, next: &str| (now.to_owned(), Some(next.to_owned()));
@@ -1120,6 +1123,7 @@ mod tests {
         assert_eq!(said(&first, None, 1), is("One", "One\nTwo"), "the last slide too");
         assert_eq!(said(&first, None, 2), ("One\nTwo".to_owned(), None));
         assert_eq!(said(&plain, Some(&plain), 0), is("Five\nSix", "Five\nSix"));
+        assert_eq!(said(&first, Some(&first), 2), is("One\nTwo", "One\nTwo"), "the same slide sung again");
         let at_once = Slide { all_at_once: true, ..first.clone() };
         assert_eq!(said(&at_once, Some(&plain), 0), is("One\nTwo", "Five\nSix"));
     }
