@@ -1309,6 +1309,10 @@ fn what_comes_with_a_slide_waits_for_its_transition() {
     assert!(s.apply(Command::ShowAll).builds && s.build_finished());
 }
 
+fn objects_of(song: &mut Presentation) -> &mut Vec<sp_model::Object> {
+    &mut song.groups[0].slides[0].objects
+}
+
 /// Everything at Once switched while a slide with clicks is up, and back: what is there stays.
 #[test]
 fn a_slide_set_to_come_whole_while_it_is_up_keeps_what_is_there() {
@@ -1346,6 +1350,17 @@ fn a_slide_set_to_come_whole_while_it_is_up_keeps_what_is_there() {
     s.apply(Command::Next);
     s.apply(Command::GoTo(SlideRef { presentation: 0, slide: 0 }));
     assert_eq!((s.build_step(), up(&s)), (0, vec![0, 1]), "shown anew it has its clicks");
+    // Switched while an edit waits: an edit with Live Edit on then shows, and what is there stays.
+    objects_of(&mut song)[1].moments = vec![sp_model::Moment { click: 2, ..moment() }];
+    objects_of(&mut song)[0].moments = vec![click(false)];
+    let mut s = Show::new(vec![Arc::new(song.with_all_at_once(true))]);
+    s.apply(Command::Next);
+    s.edit_presentation(0, Arc::new(song.clone()), false);
+    assert_eq!(up(&s), vec![0; 0], "as it was");
+    objects_of(&mut song)[1].set_text("edited");
+    s.edit_presentation(0, Arc::new(song), true);
+    let (_, slide) = s.live_slide().unwrap();
+    assert_eq!((slide.objects[1].as_text(), up(&s)), (Some("edited"), vec![]), "both still there");
 }
 
 fn moment() -> sp_model::Moment {
