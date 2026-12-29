@@ -144,7 +144,7 @@ impl crate::App {
         let live = up.map(|at| at.presentation);
         self.with_state(|state| {
             state.services.show(list);
-            state.open_the_item(at, song.is_some(), up, selected);
+            state.open_the_item(at, song.or(Some(selected)), up);
             state.playlist_open = true;
             // As a click on it does, also when it is the open one already: Next goes by it.
             state.opened_here();

@@ -1047,8 +1047,7 @@ fn moved(desk: &impl Desk, planned: &Planned) -> Option<Refusal> {
 fn carry_out(state: &mut HomeState, change: Change) -> Result<Reply, String> {
     match change {
         Change::Open { at, name } => {
-            state.services.show(at);
-            state.playlist_open = true;
+            state.open_playlist(at);
             Ok(Reply::done(format!("Showing the playlist {name}.")))
         }
         Change::New { name } => {

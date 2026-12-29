@@ -4139,16 +4139,25 @@ impl HomeState {
         self.services.chosen.filter(|_| self.playlist_open)
     }
 
-    /// Opens an item of the playlist in front, by a click, a key or a command. `song`: it names one,
-    /// which its caller chooses. What was chosen or went on screen just before is older than this,
-    /// though the window hasn't been drawn since: it doesn't take the open item back at the next
-    /// drawing (`slides::keep_in_step`, and the slides that follow the one on screen).
-    pub fn open_the_item(&mut self, item: usize, song: bool, live: Option<SlideRef>, selected: usize) {
+    /// Opens an item of the playlist in front, by a click, a key or a command. What was chosen or
+    /// went on screen just before is older than this, though the window hasn't been drawn since: it
+    /// doesn't take the open item back at the next drawing (`slides::keep_in_step`, and the slides
+    /// that follow the one on screen, `live`). `selected`: the song chosen once this is done, the
+    /// item's own when the caller chooses it; none when the next drawing is to choose it.
+    pub fn open_the_item(&mut self, item: usize, selected: Option<usize>, live: Option<SlideRef>) {
         self.services.chosen = Some(item);
         self.opened_over = Some(live);
-        if !song {
+        if let Some(selected) = selected {
             self.open_seen = Some((self.services.current, Some(item), selected));
         }
+    }
+
+    /// Brings a playlist to the front, listed in the left column with no item open. A song chosen
+    /// just before opens nothing in it, and doesn't take the window out of it.
+    pub fn open_playlist(&mut self, index: usize) {
+        self.services.show(index);
+        self.playlist_open = true;
+        self.open_seen = None;
     }
 
     /// The open item's `uid`, while the left column lists the playlist in front.

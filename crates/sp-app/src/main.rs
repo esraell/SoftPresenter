@@ -10839,7 +10839,7 @@ impl App {
             if let Some(running) = self.running.as_mut()
                 && open_it
             {
-                running.home_state.services.chosen = Some(item);
+                running.home_state.open_the_item(item, Some(self.show.selected()), self.show.live());
             }
             return self.announce_clicked(what, from);
         }
@@ -10851,7 +10851,7 @@ impl App {
             if let Some(running) = self.running.as_mut()
                 && open_it
             {
-                running.home_state.services.chosen = Some(item);
+                running.home_state.open_the_item(item, Some(self.show.selected()), self.show.live());
             }
             return id.map_or(Ok(()), |id| self.play_media_playlist(id).map(drop));
         }
@@ -10979,7 +10979,9 @@ impl App {
         let running = self.running.as_mut()?;
         if open_it {
             let song = matches!(stops.get(item), Some(running::Stop::Song { .. }));
-            running.home_state.open_the_item(item, song, self.show.live(), self.show.selected());
+            // The next drawing chooses the song.
+            let selected = (!song).then(|| self.show.selected());
+            running.home_state.open_the_item(item, selected, self.show.live());
             // A song opened is chosen.
             if song {
                 running.home_state.song_chosen();

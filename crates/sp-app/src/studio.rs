@@ -4183,8 +4183,7 @@ fn chooser(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
             continue;
         }
         if clicked {
-            state.services.show(index);
-            state.playlist_open = true;
+            state.open_playlist(index);
             state.chooser_open = false;
             state.filter.clear();
         }
@@ -5917,6 +5916,15 @@ pub fn items_to_take_out(state: &mut HomeState) -> Vec<usize> {
     }
 }
 
+/// The song chosen once this drawing's commands are carried out.
+pub fn to_be_selected(show: &Show, commands: &[Command]) -> usize {
+    let asked = commands.iter().rev().find_map(|command| match command {
+        Command::Select(song) => Some(*song),
+        _ => None,
+    });
+    asked.unwrap_or(show.selected())
+}
+
 /// Carries out what a playlist item's row, bar or menu asked for.
 pub fn carry_out_item_ask(show: &Show, state: &mut HomeState, commands: &mut Vec<Command>, ask: ItemAsk) {
     use crate::service::Item;
@@ -5924,7 +5932,12 @@ pub fn carry_out_item_ask(show: &Show, state: &mut HomeState, commands: &mut Vec
         ItemAsk::Rename(index) => state.rename_item(index),
         ItemAsk::Open(index) => {
             let Some(item) = state.services.front().items.get(index).cloned() else { return };
-            state.open_the_item(index, matches!(item, Item::Song { .. }), show.live(), show.selected());
+            let song = match &item {
+                Item::Song { key, .. } => playlist_song(show, state, key),
+                _ => None,
+            };
+            let selected = song.unwrap_or_else(|| to_be_selected(show, commands));
+            state.open_the_item(index, Some(selected), show.live());
             // Opened again, it counts as chosen too: Next goes by it, not by what a command put up.
             state.opened_here();
             // Delete then takes it (or the items picked with it) out of the playlist.
@@ -5932,8 +5945,8 @@ pub fn carry_out_item_ask(show: &Show, state: &mut HomeState, commands: &mut Vec
             // The slides scroll to it, even if it was the one last scrolled to.
             state.slides_jump_to = Some(index);
             match item {
-                Item::Song { key, .. } => {
-                    if let Some(at) = playlist_song(show, state, &key) {
+                Item::Song { .. } => {
+                    if let Some(at) = song {
                         commands.push(Command::Select(at));
                         state.bible_open = false;
                     }
@@ -5950,7 +5963,7 @@ pub fn carry_out_item_ask(show: &Show, state: &mut HomeState, commands: &mut Vec
         }
         ItemAsk::Bible(index) => {
             if let Some(Item::Passage(saved)) = state.services.front().items.get(index).cloned() {
-                state.open_the_item(index, false, show.live(), show.selected());
+                state.open_the_item(index, Some(to_be_selected(show, commands)), show.live());
                 state.opened_here();
                 state.bible_open = true;
                 state.bible.open_saved(&saved, show.live().map(|at| at.presentation), crate::home::SlidesOf::Page);
