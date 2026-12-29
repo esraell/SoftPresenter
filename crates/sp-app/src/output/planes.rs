@@ -348,6 +348,8 @@ impl Output {
             configured: true,
             trouble: crate::applog::Lasting::default(),
             debt: super::Debt::default(),
+            // (A display's planes have no window to lose a first picture.)
+            first: super::debt::First::Past,
             passed_over: None,
             passed_over_said: false,
             minimised: false,
