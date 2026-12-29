@@ -18,12 +18,24 @@ use crate::screens::{Kind, Output, Placed, Screen};
 /// is hidden instead.
 pub const TRIES: u8 = 3;
 
+/// What a screen's window is made as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Made {
+    /// An ordinary window, with a frame.
+    Window,
+    /// One that fills a display, and can be made an ordinary window again.
+    Filling,
+    /// One made only to cover a display (on a Mac): never an ordinary window.
+    Cover,
+}
+
 /// What a screen's window is like now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Seen {
     pub screen: Uuid,
     /// Not hidden.
     pub shown: bool,
+    pub made: Made,
     /// The display the system says it is on, as that display's rectangle.
     pub on: Option<Rect>,
     /// The display's rectangle it was last put on.
@@ -71,7 +83,11 @@ pub enum Step {
     Place(Rect),
     /// Hide the window at once (kept, or closed, as the system suits).
     Hide(Why),
-    /// Not a window on a display (an ordinary window, NDI, DeckLink): handled as before.
+    /// The window it has is shown, and is to be an ordinary one (it may fill a display until now).
+    KeepWindow,
+    /// Open an ordinary window, in place of any it has.
+    OpenWindow,
+    /// Not a window (NDI, DeckLink): one it still has goes.
     Other,
     /// No window is wanted: close the one it has.
     Close,
@@ -111,7 +127,8 @@ pub fn plan(
                             Step::Place(want)
                         };
                     }
-                    if have.put_on != Some(want) {
+                    // Not there yet, or an ordinary window meanwhile, which is still on that display.
+                    if have.put_on != Some(want) || have.made == Made::Window {
                         return Step::Place(want);
                     }
                     match have.on {
@@ -147,7 +164,12 @@ pub fn plan(
                         }
                     }
                 }
-                Placed::Window | Placed::Ndi(_) | Placed::DeckLink(_) => Step::Other,
+                Placed::Window => match window {
+                    // (A hidden one, whose display was away or the main one, is not shown again.)
+                    Some(have) if have.shown && have.made != Made::Cover => Step::KeepWindow,
+                    _ => Step::OpenWindow,
+                },
+                Placed::Ndi(_) | Placed::DeckLink(_) => Step::Other,
             }
         })
         .collect()
@@ -226,6 +248,7 @@ mod tests {
         Seen {
             screen: screen.id,
             shown: true,
+            made: Made::Filling,
             on: Some(rect_of(display)),
             put_on: Some(rect_of(display)),
             tries: 0,
@@ -331,10 +354,44 @@ mod tests {
         let window = shown_on(&screen, &tv);
         let placed = vec![Placed::Nothing("Switched off".to_owned())];
         assert_eq!(plan(one, &placed, &[false], &displays, &[window]), [Step::Hide(Why::Off)]);
-        // A window screen is the old way's.
+        // A window screen opens an ordinary window.
         let plain = Screen::new("Window".to_owned(), Output::Window);
         let steps = plan(std::slice::from_ref(&plain), &[Placed::Window], &[true], &displays, &[]);
-        assert_eq!(steps, [Step::Other]);
+        assert_eq!(steps, [Step::OpenWindow]);
+    }
+
+    /// From a display to a window and back to the same display: it fills that display again, though
+    /// the ordinary window never left it.
+    #[test]
+    fn a_window_sent_back_to_the_display_it_is_on_fills_it_again() {
+        let (main, tv) = (display(0, "Built-in", true, 0), display(1, "3DTV", false, 1920));
+        let displays = [main, tv.clone()];
+        let mut screen = audience("3DTV");
+        let window = shown_on(&screen, &tv);
+        screen.output = Output::Window;
+        assert_eq!(run(std::slice::from_ref(&screen), &displays, &[window]), [Step::KeepWindow]);
+        let window = Seen { made: Made::Window, ..window };
+        screen.output = Output::Display("3DTV".to_owned());
+        assert_eq!(run(std::slice::from_ref(&screen), &displays, &[window]), [Step::Place(rect_of(&tv))]);
+        // Once it fills it, it stays.
+        let window = Seen { made: Made::Filling, ..window };
+        assert_eq!(run(std::slice::from_ref(&screen), &displays, &[window]), [Step::Keep]);
+    }
+
+    /// Sent back to a window, one hidden meanwhile and one that only covers displays are not kept
+    /// (a hidden one was, and the screen was nowhere to be seen).
+    #[test]
+    fn a_hidden_window_and_one_that_covers_a_display_are_opened_anew_as_a_window() {
+        let (main, tv) = (display(0, "Built-in", true, 0), display(1, "3DTV", false, 1920));
+        let screen = Screen::new("Audience".to_owned(), Output::Window);
+        let one = std::slice::from_ref(&screen);
+        let window = Seen { made: Made::Window, put_on: None, ..shown_on(&screen, &main) };
+        let displays = [main, tv];
+        assert_eq!(run(one, &displays, &[window]), [Step::KeepWindow]);
+        for made in [Made::Window, Made::Filling, Made::Cover] {
+            assert_eq!(run(one, &displays, &[Seen { shown: false, made, ..window }]), [Step::OpenWindow]);
+        }
+        assert_eq!(run(one, &displays, &[Seen { made: Made::Cover, ..window }]), [Step::OpenWindow]);
     }
 
     #[test]

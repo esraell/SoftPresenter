@@ -17149,6 +17149,11 @@ impl App {
             .map(|have| window_plan::Seen {
                 screen: have.screen,
                 shown: !have.hidden,
+                made: match have.placed {
+                    _ if have.cover => window_plan::Made::Cover,
+                    Placed::Fullscreen(_) => window_plan::Made::Filling,
+                    _ => window_plan::Made::Window,
+                },
                 on: have.on.note(&have.window).map(|monitor| monitor_rect(&monitor)),
                 put_on: have.put_on,
                 tries: have.tries,
@@ -17220,28 +17225,29 @@ impl App {
                     screen_windows.push(kept);
                     continue;
                 }
-                window_plan::Step::Other => {
-                    if !matches!(place, Placed::Window) {
-                        continue;
+                window_plan::Step::Other => continue,
+                window_plan::Step::KeepWindow => {
+                    let Some(at) = existing else { continue };
+                    let mut kept = old.remove(at);
+                    if kept.placed != *place {
+                        kept.window.set_fullscreen(None);
+                        kept.window.set_cursor_visible(pointer_shown(place));
+                        log_placement(&screen.name, place, &kept.window, &displays);
+                        kept.placed_at = Instant::now();
+                        kept.placed = place.clone();
+                        kept.put_on = None;
+                        kept.tries = 0;
                     }
+                    if kept.name != screen.name {
+                        kept.window.set_title(&format!("{} — SoftPresenter", screen.name));
+                        kept.name = screen.name.clone();
+                    }
+                    screen_windows.push(kept);
+                    continue;
+                }
+                window_plan::Step::OpenWindow => {
                     if let Some(at) = existing {
-                        let mut kept = old.remove(at);
-                        if !kept.cover && !kept.hidden {
-                            if kept.placed != *place {
-                                kept.window.set_fullscreen(None);
-                                log_placement(&screen.name, place, &kept.window, &displays);
-                                kept.placed_at = Instant::now();
-                            }
-                            kept.placed = place.clone();
-                            if kept.name != screen.name {
-                                kept.window.set_title(&format!("{} — SoftPresenter", screen.name));
-                                kept.name = screen.name.clone();
-                            }
-                            screen_windows.push(kept);
-                            continue;
-                        }
-                        // A window that covered a display is not made an ordinary window again, nor is one
-                        // hidden meanwhile (its display not there, or the main one): a new one opens.
+                        let kept = old.remove(at);
                         output.send(OutputMsg::RemoveSurface(screen.id));
                         kept.window.set_visible(false);
                         retired.push((kept.window, Instant::now()));
