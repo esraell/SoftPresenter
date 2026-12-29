@@ -5067,6 +5067,36 @@ fn assistant(copy: &Copy<'_>, token: Option<&str>, tool: &str, args: &[&str]) ->
     copy.raw(&json!({"v": 3, "id": "a", "args": args, "mcp": mcp}))
 }
 
+/// The refusal for too many changes in a second, met by sending this twelve times at the same moment:
+/// the app takes them one straight after another. Sent each after the reply to the one before, they
+/// never come to more than five a second where a reply takes longer than a fifth of one, as it does on a
+/// computer that draws in software. (Sent again if the computer stood still in between.) And how many
+/// were let through before it; any other refusal fails the test.
+fn too_many_at_once(copy: &Copy<'_>, token: &str, tool: &str, args: &[&str]) -> (usize, Value) {
+    const AT_ONCE: usize = 12;
+    let mut through = 0;
+    for _ in 0..10 {
+        let together = std::sync::Barrier::new(AT_ONCE);
+        let send = || {
+            together.wait();
+            assistant(copy, Some(token), tool, args)
+        };
+        let replies: Vec<Value> = std::thread::scope(|scope| {
+            let sent: Vec<_> = (0..AT_ONCE).map(|_| scope.spawn(send)).collect();
+            sent.into_iter().map(|sent| sent.join().expect("a reply")).collect()
+        });
+        let (limited, others): (Vec<_>, Vec<_>) =
+            replies.into_iter().partition(|reply| reply["code"] == "rate_limited");
+        let refused = others.iter().find(|reply| reply["ok"] != true && reply["code"] != "not_found");
+        assert!(refused.is_none(), "{args:?}: {refused:?}{}", copy.run.context());
+        through += others.len();
+        if let Some(limited) = limited.into_iter().next() {
+            return (through, limited);
+        }
+    }
+    panic!("{args:?} is never limited: {through} let through{}", copy.run.context());
+}
+
 /// The names a list gives (`timers`, `messages`, `playlists`).
 fn names(copy: &Copy<'_>, list: &str) -> Vec<String> {
     let listed = copy.ok(&[list]);
@@ -5178,26 +5208,13 @@ fn hold_and_the_rate_bound_an_assistants_changes_to_the_screens() {
     assistants_let_in(&run);
     let Some(copy) = with_full_control(&run) else { return };
     let (token, _) = hello(&copy, "claude-code");
-    let began = Instant::now();
-    let mut through = 0;
-    let limited = loop {
-        let reply = assistant(&copy, Some(&token), "run_command:clear_screens", &["clear", "slide"]);
-        if reply["code"] == "rate_limited" {
-            break reply;
-        }
-        assert_eq!(reply["ok"], true, "{reply}{}", run.context());
-        through += 1;
-        assert!(through < 60, "never limited, {through} in {:?}", began.elapsed());
-    };
+    let (through, limited) = too_many_at_once(&copy, &token, "run_command:clear_screens", &["clear", "slide"]);
     assert!(through >= 5, "only {through} let through before the limit");
     let wait = limited["retry_after_ms"].as_u64().expect("how long to wait");
     assert!((1..=1000).contains(&wait), "{limited}");
     // A deletion counts as they do: one that gets past the rate is carried out (and finds no
     // such message), and the rate soon refuses the next, as it would a change to the screens.
-    let limited_too = (0..30)
-        .map(|_| assistant(&copy, Some(&token), "run_command", &["message", "delete", "Nobody"]))
-        .find(|reply| reply["code"] == "rate_limited");
-    assert!(limited_too.is_some(), "a deletion is never limited");
+    too_many_at_once(&copy, &token, "run_command", &["message", "delete", "Nobody"]);
     std::thread::sleep(Duration::from_millis(1100));
     // Hold: the screens are refused, a check is told so, and editing goes on.
     assert_eq!(copy.ok(&["agents", "hold", "on"]).data()["hold"], true);
@@ -5882,8 +5899,7 @@ fn an_assistants_dry_run_says_what_the_call_would_meet_now() {
     // again when the machine was too slow to get there within the second.)
     let clear = ["clear", "messages"];
     let limited = (0..20).find_map(|_| {
-        let spent = (0..30).any(|_| assistant(&copy, Some(&token), "run_command", &clear)["code"] == "rate_limited");
-        assert!(spent, "never limited");
+        too_many_at_once(&copy, &token, "run_command", &clear);
         Some(dry(&clear)).filter(|reply| reply["code"] == "rate_limited")
     });
     let limited = limited.expect("a dry run is told the rate");
@@ -6686,10 +6702,7 @@ fn hold_and_live_lock_keep_what_is_up_from_an_assistants_edits() {
     copy.ok(&["agents", "live-lock", "off"]);
     // They count to the rate as every change to the screens does.
     std::thread::sleep(Duration::from_millis(1100));
-    let limited = (0..60)
-        .map(|_| assistant(&copy, Some(&token), "run_command", &["settings", "set", "live_edit=on"]))
-        .find(|reply| reply["code"] == "rate_limited");
-    assert!(limited.is_some(), "never limited");
+    too_many_at_once(&copy, &token, "run_command", &["settings", "set", "live_edit=on"]);
     copy.quit();
 }
 
