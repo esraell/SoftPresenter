@@ -29562,6 +29562,26 @@ fn slides_whose_macros_set_each_other_going_stop_and_the_log_says_so_once() {
     copy.quit().assert_clean(&run);
 }
 
+/// A screen in a window, sent to a display that isn't connected and then back to a window, is shown
+/// again: a song on it counts in the song report, which only counts what a shown screen has.
+#[test]
+fn a_screen_back_in_a_window_after_a_missing_display_is_shown_again() {
+    let Some(run) = Run::new("a_screen_back_in_a_window_after_a_missing_display_is_shown_again") else { return };
+    let copy = run.start(&[]);
+    copy.ok(&["song", "new", "River", "--words", "The river"]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["playlist", "add", "River", "to", "Sunday"]);
+    copy.ok(&["screen", "set", "Screen 1", "output=window"]);
+    copy.ok(&["screen", "set", "Screen 1", "output=display:A projector that is not here"]);
+    let path = run.data.join("song-uses.jsonl");
+    copy.ok(&["playlist", "go", "1", "1", "in", "Sunday"]);
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(!path.exists(), "nothing is shown while its display is missing");
+    copy.ok(&["screen", "set", "Screen 1", "output=window"]);
+    copy.wait_for("the song counted on the window shown again", Duration::from_secs(10), |_| path.exists());
+    copy.quit().assert_clean(&run);
+}
+
 #[test]
 fn song_report_counts_live_playlist_items_and_reprises_only() {
     let Some(run) = Run::new("song_report_counts_live_playlist_items_and_reprises_only") else { return };
