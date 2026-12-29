@@ -2686,11 +2686,12 @@ r0 = refusals; s = await since(() => asRole('buttons', () => { const is = pageRo
   });
   await run('A slide whose things come by clicks', async () => {
     const was = REMOTE.parts.live, tell = async parts => { remoteTake({ type: 'change', version: REMOTE.version + 1, parts }); await wait(120); };
-    const song = byId(DOC.songs, HARB().song), at = song.slides[0], had = at.steps, item = +HARB().num, tab = state.phTab;
+    const song = byId(DOC.songs, HARB().song), at = song.slides[0], had = at.steps, item = +HARB().num, tab = state.phTab, view = DOC.settings.view;
     const up = (build, more) => tell({ live: { ...was, live: { ...(was.live || {}), song: 'Harbour Lights', id: song.appId, slide: 1, slides: song.slides.length, kind: 'song' }, live_item: item, words_hidden: false, build, builds: 3, thumb: '/thumb/7f6a1c2e-0000-4000-8000-000000000001/usual/0123456789abcdef000' + build + '.jpg', next: build < 3 ? { kind: 'build' } : { kind: 'slide', title: 'Harbour Lights', group: 'Chorus', words: 'Steady' }, ...more } });
     const key = () => all('[data-a="showAll"]').find(e => e.getClientRects().length), tag = () => (all('.pn-st, .sh-b.steps').find(e => e.getClientRects().length) || { textContent: '' }).textContent, brings = () => q('#pnNext').textContent;
     try {
-      at.steps = 3; state.phFrom = null; await up(0); if (phNew()) click('phTab:playlist'); A.openItem([HK()]); render(); await wait(150);
+      at.steps = 3; state.phFrom = null; DOC.settings.view = 'grid'; await up(0);      // the slides as pictures: Table and Easy have no tags
+      if (phNew()) click('phTab:playlist'); A.openItem([HK()]); render(); await wait(150);
       ok(`its tag says at which step it is (${tag()})`, tag() === '0 of 3');
       ok('the slide that is up has the picture of its step', state.on.slide.img.endsWith('0000.jpg') && stepSays().of === 3);
       if (phNew()) ok(`Next says the step it brings (${brings()})`, brings() === 'Step 1 of 3');
@@ -2703,7 +2704,7 @@ r0 = refusals; s = await since(() => asRole('buttons', () => { const is = pageRo
       await up(3); ok('with all of it there Show All goes, and Next names the next slide', !key() && tag() === '3 of 3' && (!phNew() || /^Chorus/.test(brings())));
       if (phNew()) { await up(3, { next: { kind: 'build' } }); ok(`while something of the last step waits, Next names that step (${brings()})`, brings() === 'Step 3 of 3'); }
       await tell({ live: { ...was, live: null, live_item: null, build: 0, builds: 0, thumb: null, next: null } }); ok(`off the screens it says how many it has (${tag()})`, tag() === '3 steps' && !key());
-    } finally { at.steps = had; await UI.set('en'); await tell({ live: was }); if (phNew()) { A.pnBack(); click('phTab:' + tab); } await wait(80); }
+    } finally { at.steps = had; DOC.settings.view = view; await UI.set('en'); await tell({ live: was }); if (phNew()) { A.pnBack(); click('phTab:' + tab); } await wait(80); }
   });
   await run('A slide with no section name', async () => {
     const on = state.on, line = () => q('.readout .l1').textContent, slide = { ...on.slide, group: '' };
