@@ -13609,7 +13609,8 @@ fn a_window_refused_its_picture_at_once_is_asked_again() {
 
 /// Clears the words as a window is given no picture, `after_ms` after it asked.
 ///
-/// The picture is the first the window asks for six seconds after the start. On a Mac running
+/// The picture is the first the window asks for once the test says so, just before the Clear (not so
+/// many seconds after the start: drawn in software, a window can take ten to come). On a Mac running
 /// other tests, whose windows come and go over it, the window may be uncovered just then: drawn
 /// again for that, it has asked, and has been asked again, before the Clear. Such a try says
 /// nothing of the Clear, and is made again.
@@ -13628,7 +13629,9 @@ fn a_window_given_no_picture_is_asked_again(name: &'static str, after_ms: u32) {
 fn a_window_given_no_picture_was_tried(name: &'static str, after_ms: u32) -> bool {
     const ASKED_AGAIN: &str = "a window is asked for a picture after the one that never came";
     let Some(run) = Run::new(name) else { return true };
-    let copy = run.start(&[("SOFTPRESENTER_HOLD_WINDOW_PICTURE", &format!("{after_ms}@6:none"))]);
+    let refuse = run.file("refuse the next picture");
+    let copy =
+        run.start(&[("SOFTPRESENTER_HOLD_WINDOW_PICTURE", &format!("{after_ms}@{}:none", refuse.to_string_lossy()))]);
     let file = run.file("Hill Road.txt");
     std::fs::write(&file, song_text(&[("Verse 1", "Morning light on the hill")])).expect("the song's file");
     copy.ok(&["song", "import", &file.to_string_lossy()]);
@@ -13637,6 +13640,7 @@ fn a_window_given_no_picture_was_tried(name: &'static str, after_ms: u32) -> boo
     copy.ok(&["go", "Hill Road"]);
     std::thread::sleep(Duration::from_secs(8));
     let from = run.log().len();
+    std::fs::write(&refuse, "").expect("the file that says so");
     copy.ok(&["clear", "slide"]);
     std::thread::sleep(Duration::from_secs(5));
     let quitted = copy.quit();

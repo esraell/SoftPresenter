@@ -3774,21 +3774,26 @@ fn next_screen_texture(surface: &wgpu::Surface<'static>) -> Option<wgpu::Current
 }
 
 /// Testing aid: SOFTPRESENTER_HOLD_WINDOW_PICTURE=MS@SECONDS has the first picture a screen's
-/// window asks for that many seconds after the start come MS milliseconds late, once, as when
+/// window asks for that many seconds after its first one come MS milliseconds late, once, as when
 /// the window system is slow to give a window back a picture it has shown (on a Mac it can
-/// take a second). It works in a quiet run, whose windows are covered and otherwise answer at
+/// take a second). With a file's path for the seconds it is the first picture asked for once that
+/// file is there: a test that makes it then doesn't depend on how long the start took. It works in a quiet run, whose windows are covered and otherwise answer at
 /// once. The operator's window is never held. With `:none` after it the picture doesn't come at
 /// all, as when the window system gives up on it (true here then), and the log says when a
 /// screen's window is next asked for one.
 fn hold_next_texture_once() -> bool {
-    static ASKED: std::sync::OnceLock<Option<(Duration, Instant, bool)>> = std::sync::OnceLock::new();
+    static ASKED: std::sync::OnceLock<Option<(Duration, HeldFrom, bool)>> = std::sync::OnceLock::new();
     static HELD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let asked = ASKED.get_or_init(|| {
         let asked = crate::testing_aids::var("SOFTPRESENTER_HOLD_WINDOW_PICTURE")?;
-        held_picture(&asked).map(|(hold, after, none)| (hold, Instant::now() + after, none))
+        held_picture(&asked, Instant::now())
     });
-    let Some((hold, at, none)) = asked else { return false };
-    if Instant::now() < *at {
+    let Some((hold, from, none)) = asked else { return false };
+    let begun = match from {
+        HeldFrom::Then(at) => Instant::now() >= *at,
+        HeldFrom::Once(file) => file.exists(),
+    };
+    if !begun {
         return false;
     }
     match HELD.fetch_add(1, std::sync::atomic::Ordering::Relaxed) {
@@ -3807,15 +3812,26 @@ fn hold_next_texture_once() -> bool {
     }
 }
 
-/// What SOFTPRESENTER_HOLD_WINDOW_PICTURE asks for: how long to hold the picture, and from how
-/// long after the start, and whether it then doesn't come at all. `None` for anything but
-/// milliseconds, and seconds from nought up.
-fn held_picture(asked: &str) -> Option<(Duration, Duration, bool)> {
+/// From when a picture is held ([`hold_next_texture_once`]).
+#[derive(Debug, PartialEq)]
+enum HeldFrom {
+    Then(Instant),
+    /// Once this file is there.
+    Once(std::path::PathBuf),
+}
+
+/// What SOFTPRESENTER_HOLD_WINDOW_PICTURE asks for at `now`: how long to hold the picture, from
+/// when, and whether it then doesn't come at all. `None` for anything but milliseconds, and seconds
+/// from nought up or a file's whole path.
+fn held_picture(asked: &str, now: Instant) -> Option<(Duration, HeldFrom, bool)> {
     let (asked, none) = asked.trim().strip_suffix(":none").map_or((asked, false), |asked| (asked, true));
     let (hold, after) = asked.split_once('@').unwrap_or((asked, "0"));
     let hold = Duration::from_millis(hold.trim().parse().ok()?);
-    let after = Duration::try_from_secs_f32(after.trim().parse().ok()?).ok()?;
-    Some((hold, after, none))
+    let from = match after.trim().parse() {
+        Ok(seconds) => HeldFrom::Then(now.checked_add(Duration::try_from_secs_f32(seconds).ok()?)?),
+        Err(_) => HeldFrom::Once(Some(std::path::PathBuf::from(after.trim())).filter(|file| file.is_absolute())?),
+    };
+    Some((hold, from, none))
 }
 
 /// Testing aid: SOFTPRESENTER_SLOW_PRESENT=MS or MS@SCREEN has every picture a screen's window
@@ -18601,11 +18617,16 @@ mod tests {
             assert_eq!(PretendSlow::parse(bad), None, "{bad:?}");
         }
         let ms = Duration::from_millis;
-        assert_eq!(held_picture("1000"), Some((ms(1000), Duration::ZERO, false)));
-        assert_eq!(held_picture(" 1000 @ 90 "), Some((ms(1000), Duration::from_secs(90), false)));
-        assert_eq!(held_picture("1000@6:none"), Some((ms(1000), Duration::from_secs(6), true)));
+        let now = Instant::now();
+        let then = |seconds| HeldFrom::Then(now + Duration::from_secs(seconds));
+        assert_eq!(held_picture("1000", now), Some((ms(1000), then(0), false)));
+        assert_eq!(held_picture(" 1000 @ 90 ", now), Some((ms(1000), then(90), false)));
+        assert_eq!(held_picture("1000@6:none", now), Some((ms(1000), then(6), true)));
+        let file = std::env::temp_dir().join("now");
+        let asked = format!("0@{}:none", file.display());
+        assert_eq!(held_picture(&asked, now), Some((ms(0), HeldFrom::Once(file), true)));
         for bad in ["", "x", "-5", "1000@", "1000@-1", "1000@nan", "@3", "1.5@3", "1000@6:no"] {
-            assert_eq!(held_picture(bad), None, "{bad:?}");
+            assert_eq!(held_picture(bad, now), None, "{bad:?}");
         }
         assert_eq!(slow_present("150", "Screen 1"), Some(ms(150)));
         assert_eq!(slow_present(" 150 @ screen 1 ", "Screen 1"), Some(ms(150)));
