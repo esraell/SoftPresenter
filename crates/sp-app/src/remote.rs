@@ -2467,8 +2467,9 @@ impl crate::App {
             }
             ToApp::Thumb { slide, version, look, reply } => {
                 self.remote.thumbs_reading.retain(|(request, _)| !request.reply.is_closed());
+                self.remote.thumbs_waiting.retain(|request| !request.reply.is_closed());
                 if self.remote.thumbs_waiting.len() + self.remote.thumbs_reading.len() >= MOST_WAITING_THUMBS {
-                    let _ = reply.send(server::Thumbed::Missing);
+                    let _ = reply.send(server::Thumbed::Busy);
                 } else {
                     self.remote.thumbs_waiting.push_back(ThumbRequest { slide, version, look, reply });
                 }

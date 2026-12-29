@@ -3550,6 +3550,45 @@ fn a_window_whose_small_pictures_are_late_goes_on() {
     copy.quit().assert_clean(&run);
 }
 
+/// A page asks for a picture while the graphics are at one of the window's for 12 s: it has it as soon as
+/// it is there, where it was told after 10 s that the app is too busy.
+#[test]
+fn a_page_has_its_picture_however_late_the_graphics_are() {
+    let Some(run) = Run::new("a_page_has_its_picture_however_late_the_graphics_are") else { return };
+    let go_on = run.file("go-on");
+    let held = go_on.to_string_lossy().into_owned();
+    let copy = run.start(&[
+        ("SOFTPRESENTER_EARLY_ON_PROCESSOR", "1"),
+        ("SOFTPRESENTER_HOLD_WINDOW_PICTURES_UNTIL", held.as_str()),
+    ]);
+    let green = run.file("Green.png");
+    write_png(&green, [40, 160, 60]);
+    copy.ok(&["media", "add", &green.to_string_lossy()]);
+    assert!(run.sp_with_input(&["remote", "password"], Some("a password for this test")).ok);
+    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    copy.ok(&["remote", "port", &port.to_string()]);
+    copy.ok(&["remote", "on"]);
+    let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
+    let page = remote::Page::new(port, certificate);
+    let headers = [("Origin", page.origin()), ("Content-Type", "application/json".to_owned())];
+    let headers: Vec<(&str, &str)> = headers.iter().map(|(name, value)| (*name, value.as_str())).collect();
+    let signed = page.http("POST", "/api/login", &headers, r#"{"password":"a password for this test"}"#);
+    let cookie = signed.header("set-cookie").and_then(|cookie| cookie.split(';').next()).expect("a cookie").to_owned();
+    let mut socket = page.socket(cookie.split_once('=').expect("its value").1);
+    page.send(&mut socket, serde_json::json!({"type": "hello"}));
+    let snapshot = page.receive_type(&mut socket, "snapshot");
+    let poster = snapshot["parts"]["bin"]["items"][0]["poster"].as_str().expect("its picture's address").to_owned();
+    let answer = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_secs(12));
+            std::fs::write(&go_on, "").expect("the file");
+        });
+        page.http("GET", &poster, &[("Cookie", &cookie)], "")
+    });
+    assert_eq!(answer.status, 200, "{}{}", answer.body, run.context());
+    copy.quit().assert_clean(&run);
+}
+
 /// A slide with too much on it, where the renderer finds that out by a panic of its own that it catches
 /// (the processor works the pictures out): the slide is refused in words, and the log, the reports and the
 /// next start know of no crash. (Testing aid: SOFTPRESENTER_EARLY_ON_PROCESSOR. That any other panic is a

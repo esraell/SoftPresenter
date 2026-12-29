@@ -11488,8 +11488,22 @@ class FixtureSocket extends EventTarget {
     c.toBlob(b => this.emit(new Blob([new Uint8Array([1]), b])), 'image/jpeg'); }
   close(code = 1000) { if (this.readyState === 3) return; this.readyState = 3; clearInterval(this.beat); this.dispatchEvent(new CloseEvent('close', { code })); }
 }
-// A slide picture the app can't give (a passage only listed, or the app busy) leaves the slide's words showing.
-document.addEventListener('error', e => { if (e.target && e.target.matches && e.target.matches('img.sl-img')) e.target.hidden = true; }, true);
+// A slide picture the app can't give (a passage only listed) leaves the slide's words showing. One it is only too busy for
+// (503) is asked for again until it comes, as long as the page still shows its place: nothing else would bring it. Each time
+// under an address of its own: Safari keeps one that was refused as refused for as long as the page is open.
+const PICTURE_AGAIN = 2000, pictureCame = new Map(); let picturesAgain = 0;
+document.addEventListener('error', e => { const img = e.target; if (!img || !img.matches || !img.matches('img.sl-img')) return;
+  img.hidden = true;
+  const src = img.getAttribute('src') || '', there = () => img.isConnected && img.getAttribute('src') === src;
+  if (!src.startsWith('/thumb/') || src.includes('?')) return;
+  if (pictureCame.has(src)) { img.src = pictureCame.get(src); return; }      // drawn anew since: the one that came
+  const again = async () => { if (!there()) return;
+    const address = `${src}?again=${++picturesAgain}`; let status = 0;
+    try { status = (await fetch(address)).status; } catch (_) { /* away for a moment */ }
+    if (status === 200) { pictureCame.set(src, address); if (there()) img.src = address; }
+    else if (!status || status === 503) setTimeout(again, PICTURE_AGAIN); };
+  setTimeout(again, PICTURE_AGAIN); }, true);
+document.addEventListener('load', e => { if (e.target && e.target.matches && e.target.matches('img.sl-img')) e.target.hidden = false; }, true);
 
 /* ═════════ bible-remote.js ═════════ */
 'use strict';

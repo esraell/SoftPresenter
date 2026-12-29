@@ -42,6 +42,12 @@
     ok('the playlist in front, with its items', playlist().name === 'Sunday Morning' && playlist().items.length === 6 && playlist().items[0].kind === 'header');
     ok('what is on screen comes from the app', state.on && state.on.title === 'Harbour Lights' && state.on.n === 1 && state.message === DOC.messages[0].id && DOC.messages[0].name === 'Parking');
     ok('the song’s slides come when it is in view, as the app’s pictures', await until(() => all(`[data-a^="go:${HK()},"] .sl-img`).length === 2) && q(`[data-a^="go:${HK()},"] .sl-img`).getAttribute('src').startsWith('/thumb/'));
+    // The app too busy to draw a picture (503, twice): asked for again until it is there, with no change on the slide
+    { const late = document.createElement('img'); late.className = 'sl-img'; document.body.append(late); late.src = `/thumb/${crypto.randomUUID()}/usual/bu5y.jpg`;
+      ok('a picture the app is too busy for is not shown broken', await until(() => late.hidden));
+      ok('and comes when the app has it', await until(() => !late.hidden && late.naturalWidth > 0, 9000));
+      const anew = document.createElement('img'), src = late.getAttribute('src').split('?')[0]; anew.className = 'sl-img'; late.replaceWith(anew); anew.src = src;
+      ok('and is there at once when the page draws it anew', await until(() => !anew.hidden && anew.naturalWidth > 0, 1500)); anew.remove(); }
     // Asked for only where the page shows it: a playing video's pictures nobody sees held up a phone's taps on a slow line (26 December)
     const shown = () => !!q('#monLayers img.rm-preview') && q('#monLayers img.rm-preview').src.startsWith('blob:') && q('#monLayers').children.length === 1, mon = q('.monitor');
     if (!mon.getClientRects().length) { await wait(300); ok('a page that hides the live preview doesn’t ask for it', REMOTE.socket.watches === false && !REMOTE.preview && !q('#monLayers img.rm-preview')); }

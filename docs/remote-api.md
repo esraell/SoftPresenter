@@ -2239,7 +2239,10 @@ objects, its theme, the version, the media behind it): when any of it changes, t
   under another look.
 - `404` for a slide that isn't there (a Bible passage only listed, not opened, has no pictures
   yet; see step 2), and for a media bin item whose picture hasn't been read yet (the `bin` part
-  gives it a new `poster` address once it has); `503` when the app is busy (try again).
+  gives it a new `poster` address once it has); `503` when the app is busy, which it is
+  only after a while (slow graphics can take seconds for each picture): ask again after
+  `Retry-After`. In a browser, ask with a new `?…` at the end, which the app passes over: Safari
+  keeps a picture once refused as refused until the page is loaded again.
 
 ## Roles, and who you are
 

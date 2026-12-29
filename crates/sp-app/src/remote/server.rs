@@ -112,6 +112,10 @@ const PREVIEW_AGAIN_MOST: Duration = Duration::from_secs(2);
 /// How long the live preview's next picture waits for the page to say that the last has come. A
 /// page that never says so still sees the picture move.
 const PICTURE_WAITS: Duration = Duration::from_secs(5);
+/// How long a page waits for a slide's picture: for the one before it, for its turn with the window's other
+/// pictures, and for the graphics to finish it, each. Graphics that work in software take seconds for each
+/// picture. Past that the page asks again (`remote.js`).
+pub const PICTURE_WITHIN: Duration = Duration::from_secs(30);
 /// Slide pictures being drawn for pages at once, and the bytes of them kept.
 pub const MOST_DRAWING: usize = 2;
 pub const THUMB_CACHE_BYTES: usize = 24 * 1024 * 1024;
@@ -360,6 +364,8 @@ pub enum Thumbed {
     Moved(String),
     /// There is no such slide.
     Missing,
+    /// Too many wait already: to be asked for again.
+    Busy,
 }
 
 /// Reads the newest live preview back (blocks; done on a thread of the server's own).
@@ -2839,35 +2845,40 @@ async fn thumb(State(shared): State<Arc<Shared>>, request: Request) -> Response<
     if let Some(jpeg) = kept {
         return picture(&parts, host, &look, jpeg);
     }
-    let Ok(Ok(permit)) = tokio::time::timeout(Duration::from_secs(10), shared.drawing.acquire()).await else {
+    let Ok(Ok(permit)) = tokio::time::timeout(PICTURE_WITHIN, shared.drawing.acquire()).await else {
         return with_retry_after(
             plain(StatusCode::SERVICE_UNAVAILABLE, host, "Busy; try again in a moment."),
             Duration::from_secs(2),
         );
     };
-    let drawn =
-        match tokio::time::timeout(Duration::from_secs(10), shared.backend.thumb(slide, version, look.clone())).await {
-            Ok(Ok(Thumbed::Drawn(drawn))) => drawn,
-            Ok(Ok(Thumbed::Moved(current))) => {
-                // The slide looks different now: on to the address of the picture it has, which
-                // costs nothing to say (the app drew nothing for this one).
-                let version = version.map_or_else(|| "usual".to_owned(), |v| v.to_string());
-                let to = format!("/thumb/{slide}/{version}/{current}.jpg");
-                let response = Response::builder()
-                    .status(StatusCode::TEMPORARY_REDIRECT)
-                    .header(header::LOCATION, to)
-                    .header(header::CACHE_CONTROL, "no-store")
-                    .body(Body::empty());
-                return finish(response.unwrap_or_default(), host);
-            }
-            Ok(Ok(Thumbed::Missing)) => return plain(StatusCode::NOT_FOUND, host, "No such slide."),
-            _ => {
-                return with_retry_after(
-                    plain(StatusCode::SERVICE_UNAVAILABLE, host, "SoftPresenter did not answer in time."),
-                    Duration::from_secs(2),
-                );
-            }
-        };
+    let drawn = match tokio::time::timeout(PICTURE_WITHIN, shared.backend.thumb(slide, version, look.clone())).await {
+        Ok(Ok(Thumbed::Drawn(drawn))) => drawn,
+        Ok(Ok(Thumbed::Moved(current))) => {
+            // The slide looks different now: on to the address of the picture it has, which
+            // costs nothing to say (the app drew nothing for this one).
+            let version = version.map_or_else(|| "usual".to_owned(), |v| v.to_string());
+            let to = format!("/thumb/{slide}/{version}/{current}.jpg");
+            let response = Response::builder()
+                .status(StatusCode::TEMPORARY_REDIRECT)
+                .header(header::LOCATION, to)
+                .header(header::CACHE_CONTROL, "no-store")
+                .body(Body::empty());
+            return finish(response.unwrap_or_default(), host);
+        }
+        Ok(Ok(Thumbed::Busy)) => {
+            return with_retry_after(
+                plain(StatusCode::SERVICE_UNAVAILABLE, host, "Busy; try again in a moment."),
+                Duration::from_secs(2),
+            );
+        }
+        Ok(Ok(Thumbed::Missing)) => return plain(StatusCode::NOT_FOUND, host, "No such slide."),
+        _ => {
+            return with_retry_after(
+                plain(StatusCode::SERVICE_UNAVAILABLE, host, "SoftPresenter did not answer in time."),
+                Duration::from_secs(2),
+            );
+        }
+    };
     let read = drawn.read;
     let jpeg = tokio::task::spawn_blocking(move || read_as_jpeg(read, 82)).await.ok().flatten();
     drop(permit);

@@ -18,6 +18,8 @@ PAGES = {'/', '/index.html', '/checks.html', '/login.html'}
 PICTURE = (b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 270"><rect width="480" height="270" fill="#20262e"/>'
            b'<text x="240" y="145" fill="#8f8f88" font-family="sans-serif" font-size="22" text-anchor="middle">The app draws this slide</text></svg>')
 
+BUSY = {}      # how often each picture asked for as one that comes late is still refused
+
 
 class Handler(http.server.SimpleHTTPRequestHandler):
     # Said here, as Windows may have its own idea of what a .js file is.
@@ -38,6 +40,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
     def do_GET(self):
         path = self.path.split('?')[0]
+        if path.startswith('/thumb/') and path.endswith('/bu5y.jpg') and BUSY.setdefault(path, 2):      # the app too busy to draw it, the first two times
+            BUSY[path] -= 1
+            return self.answer(503)
         if path.startswith('/thumb/'):
             return self.answer(200, PICTURE, 'image/svg+xml')
         if path == '/favicon.ico':

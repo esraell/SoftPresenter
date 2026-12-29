@@ -491,7 +491,8 @@ impl crate::App {
         let (device, queue) = (running.gpu.device.clone(), running.gpu.queue.clone());
         Ok(Some(Drawn {
             read: Box::new(move || {
-                let pixels = sp_render::read_pixels_gently(&device, &queue, &texture, Duration::from_secs(2)).ok()?;
+                let pixels =
+                    sp_render::read_pixels_gently(&device, &queue, &texture, super::server::PICTURE_WITHIN).ok()?;
                 Some(Rgba { width: texture.width(), height: texture.height(), pixels })
             }),
         }))
