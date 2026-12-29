@@ -473,7 +473,7 @@ impl App {
                 let set_up = surface_setup::SetUp::new(config, longest_side, Instant::now(), |config| {
                     for_real && surface_setup::set_up(&gpu.device, next.surface(), config)
                 });
-                (next, set_up)
+                (next, set_up, crate::window_turn::Turn::new(&handle.adapter().get_info()))
             });
             Ok((renderer, thumbs, live, window))
         };
@@ -491,8 +491,8 @@ impl App {
         if let Some(look) = &mut state.voxlive.look {
             (look.texture, look.fresh) = (None, true);
         }
-        if let (Some(parts), Some((next, set_up))) = (running.home_parts.as_mut(), window) {
-            (parts.next, parts.set_up) = (next, set_up);
+        if let (Some(parts), Some((next, set_up, turn))) = (running.home_parts.as_mut(), window) {
+            (parts.next, parts.set_up, parts.turn) = (next, set_up, turn);
         }
         running.egui_renderer = renderer;
         running.thumbs = thumbs;

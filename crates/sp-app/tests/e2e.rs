@@ -5671,6 +5671,58 @@ fn resized_while_late(name: &str, run: &Run, how: &str) {
     }
 }
 
+/// Where the graphics draw in software the operator's window hands them one picture at a time, and
+/// the last change is always drawn. Its pictures once stood in one line with the screens' own, up to
+/// 34 of them, and a Clear behind them for seconds. Here the graphics count as taking 400 ms over
+/// each (SOFTPRESENTER_SLOW_WINDOW_PICTURES), and the window changes faster than that.
+///
+/// It shows this only where the window is given pictures (not on a Mac whose quiet copy is
+/// covered, which it says).
+#[test]
+fn in_software_the_operators_window_hands_over_one_picture_at_a_time_and_the_last_change_is_drawn() {
+    let name = "in_software_the_operators_window_hands_over_one_picture_at_a_time_and_the_last_change_is_drawn";
+    let Some(run) = Run::new(name) else { return };
+    // (Without the clock's seconds, so that nothing but the changes asks for a drawing.)
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_WINDOW_PICTURES", "400"), ("SOFTPRESENTER_CLOCK_SECONDS", "0")]);
+    let drawings = || -> Vec<String> {
+        let log = run.log();
+        let said = log.lines().filter_map(|line| line.split_once("the operator's window's drawing no. "));
+        said.filter_map(|(_, what)| what.split_once(" was ")).map(|(_, what)| what.trim().to_owned()).collect()
+    };
+    // Rested: nothing is drawn for a second.
+    let rested = || {
+        let mut seen = (drawings().len(), Instant::now());
+        let began = Instant::now();
+        while seen.1.elapsed() < Duration::from_secs(1) && began.elapsed() < Duration::from_secs(60) {
+            std::thread::sleep(Duration::from_millis(50));
+            let now = drawings().len();
+            if now != seen.0 {
+                seen = (now, Instant::now());
+            }
+        }
+        drawings()
+    };
+    let before = rested().len();
+    for _ in 0..10 {
+        copy.ok(&["view", "bible"]);
+        copy.ok(&["view", "service"]);
+    }
+    let after = rested();
+    let (handed, left_out): (Vec<&String>, Vec<&String>) =
+        after[before..].iter().partition(|what| what.starts_with("handed over"));
+    say(&format!("{name}: {} handed over, {} left out", handed.len(), left_out.len()));
+    copy.quit().assert_clean(&run);
+    if !after.iter().any(|what| what.starts_with("handed over")) {
+        say_skipped(name, "the copy's window was given no picture to draw into (covered, or the display is asleep)");
+        return;
+    }
+    let more = after.iter().find(|what| what.starts_with("handed over") && *what != "handed over, 1 unfinished");
+    assert_eq!(more, None, "one at a time{}", run.context());
+    assert!(!left_out.is_empty(), "the window changed faster than its pictures were finished{}", run.context());
+    let last = after.last().expect("a drawing");
+    assert!(last.starts_with("handed over"), "the last change was drawn, not {last}{}", run.context());
+}
+
 /// A window whose next picture is late doesn't hold up `sp`. Each drawing waited on the window's
 /// own thread for the window's next picture, for as long as the system kept it (a second at
 /// most), with every key and command behind it: seen in the drawing log at a display change on

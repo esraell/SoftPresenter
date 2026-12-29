@@ -218,6 +218,7 @@ mod when;
 mod which_library;
 mod whole_file;
 mod window_plan;
+mod window_turn;
 mod writer;
 mod xml_limits;
 
@@ -4486,6 +4487,10 @@ struct UiTarget<'a> {
     /// How the surface is set up. A frame is drawn only while it is set up at the size the
     /// frame is made for (see `surface_setup`).
     set_up: &'a mut surface_setup::SetUp,
+    /// Whether the picture may be handed to the graphics yet (see `window_turn`), which isn't
+    /// asked while the window takes on a new size.
+    turn: &'a mut window_turn::Turn,
+    resizing: bool,
     renderer: &'a mut egui_wgpu::Renderer,
     ctx: &'a egui::Context,
     label: &'static str,
@@ -4537,7 +4542,8 @@ fn draw_ui(
     textures: &egui::TexturesDelta,
     times: &mut repaints::PaintTimes,
 ) -> bool {
-    let UiTarget { next: pictures, set_up, renderer, ctx: _, label, offscreen, shown, captured } = target;
+    let UiTarget { next: pictures, set_up, turn, resizing, renderer, ctx: _, label, offscreen, shown, captured } =
+        target;
     let mut step = Instant::now();
     let mut lap = |into: &mut Duration| {
         let now = Instant::now();
@@ -4562,7 +4568,13 @@ fn draw_ui(
     // later drawing without waiting, and the window is drawn again when it comes: on a Mac its
     // own thread says so (`AppEvent::WindowPicture`), elsewhere this thread looks between its
     // other work (`Pictures::look_again`).
+    // Where the graphics draw in software none is asked for before they have finished the last
+    // one: this drawing is owed (`window_turn`). Not while the window takes on a new size: that
+    // waits for the graphics itself, and Windows' own loop then brings no later drawing.
     let next = ask.then(|| {
+        if !resizing && !turn.may_draw(Instant::now(), || window_turn::look(&gpu.device)) {
+            return None;
+        }
         slow_drawing_testing_aid(true);
         match pictures.take(Instant::now()) {
             Next::Came(came) => {
@@ -4668,6 +4680,7 @@ fn draw_ui(
         gpu.queue.present(frame);
         lap(&mut times.present);
         gpu_finish::handed(&gpu.device, &gpu.queue, "the operator's window");
+        turn.handed(&gpu.queue);
         repaints::presented();
         start_steps::first_frame();
         surface_setup::race_aid_drew(screen.size_in_pixels);
@@ -4697,6 +4710,8 @@ fn draw_ui(
 struct HomeParts {
     next: surface_setup::WindowPictures,
     set_up: surface_setup::SetUp,
+    /// Whether its next picture may be handed to the graphics (see `window_turn`).
+    turn: window_turn::Turn,
     egui_state: egui_winit::State,
 }
 
@@ -6106,7 +6121,8 @@ impl App {
                     None,
                     Some(gpu.device.limits().max_texture_dimension_2d as usize),
                 );
-                Some(HomeParts { next, set_up, egui_state })
+                let turn = window_turn::Turn::new(&handle.adapter().get_info());
+                Some(HomeParts { next, set_up, turn, egui_state })
             }
             _ => None,
         };
@@ -18240,7 +18256,7 @@ impl App {
         } = running;
         // A screens-only copy has no window to lay out and draw: what is above is all it does
         // (`windowless_pass`).
-        let (Some(window), Some(HomeParts { next: home_next, set_up: home_set_up, egui_state })) =
+        let (Some(window), Some(HomeParts { next: home_next, set_up: home_set_up, turn: home_turn, egui_state })) =
             (home_window.window(), home_parts.as_mut())
         else {
             return Vec::new();
@@ -18555,6 +18571,8 @@ impl App {
         let target = UiTarget {
             next: home_next,
             set_up: home_set_up,
+            turn: home_turn,
+            resizing: home_resize.is_some() || dragging || took_size_on,
             renderer: egui_renderer,
             ctx: egui_ctx,
             label: "home window",
@@ -18563,8 +18581,13 @@ impl App {
             captured: self.options.capture_home.is_some(),
         };
         let (jobs, screen, times, presented) = paint_ui(gpu, target, full);
+        // The picture this drawing is owed has the window drawn as soon as there is room for it:
+        // laid out sooner for an animation, it would only take the processor's time from that.
+        if home_turn.owes() {
+            running.next_repaint = None;
+        }
         // Nothing was shown: the drawing made when the picture comes needn't wait for a refresh.
-        if home_next.waiting() {
+        if home_next.waiting() || home_turn.owes() {
             running.home_paced.at_once();
         }
         // Drawn again until the last size has been taken on and has rested. While the edge is
@@ -18602,7 +18625,7 @@ impl App {
         }
         // A picture shown after a rest has the window drawn once more (see `surface_setup::Paired`),
         // whatever this drawing set the next one to.
-        let (here, waiting) = (surface_setup::pairs_here(), home_next.waiting());
+        let (here, waiting) = (surface_setup::pairs_here(), home_next.waiting() || home_turn.owes());
         if let Some(at) = running.home_paired.drawing_done(here, presented, waiting, laying_out, Instant::now()) {
             repaints::wake_at(&mut running.next_repaint, at, repaints::Timer::Second);
         }
@@ -22916,6 +22939,18 @@ impl App {
             }
             surface_setup::LookedAgain::NotYet(at) => Some(at),
         };
+        // So it is for one left out while the graphics were at the one before.
+        let device = &running.gpu.device;
+        let turn = running.home_parts.as_mut().map(|parts| &mut parts.turn);
+        let looked = turn.map(|turn| turn.look_again(Instant::now(), || window_turn::look(device)));
+        let turn_at = match looked {
+            None | Some(surface_setup::LookedAgain::NotNeeded) => None,
+            Some(surface_setup::LookedAgain::Came) => {
+                running.home_window.request_redraw();
+                None
+            }
+            Some(surface_setup::LookedAgain::NotYet(at)) => Some(at),
+        };
         // Once thumbnails and previews have stopped being drawn, their painter gives back the
         // GPU memory a heavy slide made it take.
         let thumbs_rest_at = running.thumbs.rest_when_settled(Instant::now());
@@ -22926,6 +22961,7 @@ impl App {
             (running.next_repaint, "the window's next drawing"),
             (pass_at, "the work of the window's drawing, with no window"),
             (picture_at, "the window's late picture"),
+            (turn_at, "the window's picture, once the graphics have finished the one before"),
             (graphics_at, "another graphics device"),
             (thumbs_rest_at, "the thumbnails' painter resting"),
             (pictures_at, "the window's small pictures, once the graphics have room"),
