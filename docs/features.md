@@ -4350,8 +4350,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   PowerPoint picture, a box with a build): the slide without it and the slide with it are painted
   once each, and the display mixes the two. That holds while one object alone is on its way and
   only fades, on one display with nothing else to draw for (no stage screen, NDI or DeckLink),
-  and with nothing else moving on it; over a video the two are mixed on the processor for the
-  plane above the video, as in a dissolve. Any other build is painted at each step. A video behind a slide is read from FFmpeg straight into the display's own
+  and with nothing else moving on it. Over a video, the slide without the object is on a plane
+  above the video's and what the object adds is on a third, whose alpha alone changes; where the
+  display has no third plane, or the two slides don't come apart so, they are mixed on the
+  processor at each step, as in a dissolve. Any other build is painted at each step. A video behind a slide is read from FFmpeg straight into the display's own
   memory (five buffers, made once and used for every video) and shown from there on a plane of
   its own, scaled and turned into colours by the display hardware, with the slide's words on
   the plane over it: a new picture of the video changes which buffer is shown and touches no

@@ -2846,6 +2846,32 @@ struct OverVideo {
     /// last picture stays on a plane of its own under the two slides
     /// (`Output::keep_left_video`). `None` everywhere else.
     kept_below: Option<KeptBelow>,
+    /// On a display's planes, for one object that fades alone on its slide: what laid over `from`
+    /// gives `to` (`sp_kms::plan::laid_over`), for a plane of its own (`Output::begin_build_fade`).
+    laid: Option<sp_render::Pixels>,
+}
+
+/// What a step of a fade over a video has on the display's plane between the video's and the upper
+/// one (`OverVideo`). The step is given it, since the fade is out of its screen's hands while one of
+/// its steps is shown.
+#[derive(Clone, Copy)]
+#[cfg_attr(not(target_os = "linux"), expect(dead_code))]
+enum Between<'a> {
+    Nothing,
+    /// Another video's last picture (`OverVideo::kept_below`).
+    Video(KeptBelow),
+    /// The slide it starts from, with this above it (`OverVideo::laid`).
+    Slide(&'a sp_render::Pixels),
+}
+
+impl OverVideo {
+    fn between(&self) -> Between<'_> {
+        match (self.kept_below, &self.laid) {
+            (Some(kept), _) => Between::Video(kept),
+            (None, Some(laid)) => Between::Slide(laid),
+            (None, None) => Between::Nothing,
+        }
+    }
 }
 
 /// The two pictures a fade goes between, for `Output::cache_sides`: the scenes, and the texture
@@ -2917,11 +2943,9 @@ enum Draw<'a> {
         &'a sp_render::CachedSide,
         sp_render::Weights,
         &'a sp_render::UnderOf,
-        /// (And, in a dissolve from another video, that video's last picture on a plane of
-        /// its own under both: `OverVideo::kept_below`. The step is given it here, since the
-        /// fade is out of its screen's hands while one of its steps is shown.)
+        /// (And what the plane between has.)
         #[cfg_attr(not(target_os = "linux"), expect(dead_code))]
-        Option<KeptBelow>,
+        Between<'a>,
     ),
     /// A step of a fade from a slide kept over a video on a display's plane to a whole picture
     /// without that video (`Fade::leaves`): only a screen on planes is given one.
@@ -2962,7 +2986,7 @@ impl Fade {
     fn plain(&self, look: sp_model::Transition, amount: f32) -> Option<Draw<'_>> {
         if let Some(over) = &self.over {
             let weights = sp_render::blend_weights(look.kind, amount)?;
-            return Some(Draw::Over(&over.from, &over.to.side, weights, &over.to.under, over.kept_below));
+            return Some(Draw::Over(&over.from, &over.to.side, weights, &over.to.under, over.between()));
         }
         if let Some((from, to)) = &self.leaves {
             return Some(Draw::Leave(from, to, sp_render::blend_weights(look.kind, amount)?));
@@ -2985,7 +3009,7 @@ impl Fade {
     fn over_ended(&self) -> Option<Draw<'_>> {
         let over = self.over.as_ref()?;
         let whole = sp_render::Weights { from: 0.0, to: 1.0, plus: [0.0; 3] };
-        Some(Draw::Over(&over.from, &over.to.side, whole, &over.to.under, over.kept_below))
+        Some(Draw::Over(&over.from, &over.to.side, whole, &over.to.under, over.between()))
     }
 
     /// The picture `amount` of the way through the fade, as a scene to paint. (Two slides kept
@@ -8329,7 +8353,7 @@ impl Output {
         self.panic_aid(PanicPlace::FadeCache);
         let to = self.split_side(what, id, frame, w, h);
         self.caching_fade = false;
-        Some(OverVideo { from: from.side, to: to?, kept_below: None })
+        Some(OverVideo { from: from.side, to: to?, kept_below: None, laid: None })
     }
 
     /// The two sides of a fade to a slide over a live input (an NDI source, a camera, a mirrored
@@ -8369,7 +8393,7 @@ impl Output {
         };
         let to = from.is_some().then(|| self.split_with(picture, what, id, frame, w, h)).flatten();
         self.caching_fade = false;
-        Some(OverVideo { from: from?, to: to?, kept_below: None })
+        Some(OverVideo { from: from?, to: to?, kept_below: None, laid: None })
     }
 
     /// The new picture of a fade: the slide kept over the video, as its texture shows it
