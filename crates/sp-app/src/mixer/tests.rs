@@ -42,9 +42,13 @@ fn mixer() -> Connection {
     Connection::with(None, quick())
 }
 
-/// Ticks until `what` holds (at most 5 s), keeping what was heard.
+/// How long a state that is sure to come is waited for: only so that a fault ends the test. (On a busy
+/// computer reading the desk alone has taken over five seconds.)
+const COMES_WITHIN: Duration = Duration::from_secs(60);
+
+/// Ticks until `what` holds (at most [`COMES_WITHIN`]), keeping what was heard.
 fn until(mixer: &mut Connection, seen: &mut Vec<Heard>, what: impl Fn(&Connection) -> bool) -> bool {
-    let end = Instant::now() + Duration::from_secs(5);
+    let end = Instant::now() + COMES_WITHIN;
     while Instant::now() < end {
         seen.extend(mixer.tick());
         if what(mixer) {
@@ -56,7 +60,7 @@ fn until(mixer: &mut Connection, seen: &mut Vec<Heard>, what: impl Fn(&Connectio
 }
 
 fn soon(what: impl Fn() -> bool) -> bool {
-    let end = Instant::now() + Duration::from_secs(5);
+    let end = Instant::now() + COMES_WITHIN;
     while Instant::now() < end {
         if what() {
             return true;
@@ -1067,7 +1071,17 @@ fn a_slow_scenes_own_mutes_are_no_hand() {
 /// twice, a slow scene's mute of it is the scene's like any other's.
 #[test]
 fn a_mic_only_answered_for_late_on_connecting_is_no_hand_after_a_slow_scene() {
-    const APART: &[Duration] = &[Duration::from_secs(1), Duration::from_secs(2), Duration::from_secs(3)];
+    // A reading every second, for longer than any computer takes to connect: they are counted from when the
+    // connection was opened, and those due by the time the desk has been read all go before the mic answers.
+    const APART: &[Duration] = &{
+        let mut every = [Duration::ZERO; 30];
+        let mut at = 0;
+        while at < every.len() {
+            every[at] = Duration::from_secs(at as u64 + 1);
+            at += 1;
+        }
+        every
+    };
     let fake = Fake::start(Mode::Answer);
     let mic = (0x00, 0x01); // ch2's mute
     fake.set(mic.0, mic.1, 0x00, 0x01);
