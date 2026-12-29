@@ -36,6 +36,7 @@ static APP: LazyLock<String> = LazyLock::new(|| {
 /// The app's own limits on a quit.
 #[path = "../src/quit_watch/limits.rs"]
 mod quit_limits;
+mod waiting;
 
 /// One copy at a time (AGENTS.md: run one instance at a time), and honest timings.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
@@ -18729,11 +18730,7 @@ fn stood_still(log: &str) -> bool {
 
 /// Waits until `ready` holds, asking again every tenth of a second, for at most `within`.
 fn wait_until(run: &Run, what: &str, within: Duration, mut ready: impl FnMut() -> bool) {
-    let began = Instant::now();
-    while !ready() {
-        assert!(began.elapsed() < within, "{what}: not within {within:?}{}", run.context());
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    waiting::until(within, || run.context(), || if ready() { Ok(()) } else { Err(what.to_owned()) });
 }
 
 /// An OpenLyrics song comes in where you are, as any song file does: picked with the import key
@@ -32888,11 +32885,7 @@ fn catalog_answer(target: &str, changed: bool) -> (&'static str, Vec<u8>) {
 
 /// Waits for something to hold, a minute and a half at the most.
 fn wait_for(run: &Run, what: &str, holds: &dyn Fn() -> bool) {
-    let began = Instant::now();
-    while !holds() {
-        assert!(began.elapsed() < Duration::from_secs(90), "{what}{}", run.context());
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    wait_until(run, what, waiting::GENEROUS, holds);
 }
 
 /// Whether a song's words hold these.

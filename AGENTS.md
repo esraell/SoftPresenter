@@ -287,6 +287,17 @@ process, and nextest gives each test a process of its own). One test alone:
   and says where.
 - **What a quit is checked for:** exit code 0, no `[crash]`, `panicked` or `Graphics error` in
   the log or on the standard error, no reply to `sp` left unwritten, and the socket gone.
+- **Is it right, or is it fast?** Never both by one limit.
+  - *Right*: wait for the thing itself with the one wait (`tests/waiting/mod.rs`), whose limit is
+    generous and only ends a test whose thing never comes. No fixed sleep before looking for something
+    that is to come; one is right only where nothing may happen meanwhile.
+  - *Fast*: hold the app to a time through `judge_speed`, in a test named in `tests/speed-tests.txt`. On
+    GitHub, whose computers are shared and draw in software, the time is only told, as a notice, and the
+    test checks all else; everywhere else it is judged, with nothing to set (`SOFTPRESENTER_JUDGE_SPEED`,
+    read by the tests, never by the app: `1` judges on GitHub too, `0` nowhere). Before a release the
+    list runs on a quiet computer, once with its graphics card and once drawing in software, by
+    `scripts/speed-tests.sh E2E_PROGRAM`; there a test that skipped itself or judged nothing has failed.
+    A limit that is not kept is the app's fault to mend, not a limit to raise.
 - **Skipped, out loud:** `SOFTPRESENTER_E2E=off` (or `off (why)`) skips them all, as does a Linux computer with
   no display; a part a computer can't do (sound, with no sound output) is skipped with the
   reason printed, and as a notice on a GitHub run.
