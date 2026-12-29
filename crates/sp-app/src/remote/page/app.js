@@ -928,10 +928,14 @@ function objHTML(o, ctx, ed) {
   const mark = o.kind === 'web' ? html`<span class="ob-tag">🌐 ${o.url || ''}</span>` : o.kind === 'video' ? html`<span class="ob-tag">▶ VIDEO</span>` : '';
   return html`<div class="${cls}" ${at} ${bd} style="${place}${look}${shadow}">${mark}${badge}${handles}</div>`;
 }
+// The pictures the app can't draw as they are (remote.js), by their addresses: a slide that changes has another.
+const pictureCant = new Set();
+const slideNumber = (slide, ctx) => { const all = ctx.song && ctx.song.slides, at = all ? all.findIndex(x => x === slide || (x.id && x.id === slide.id)) : -1; return at >= 0 ? at + 1 : state.on && state.on.slide === slide ? state.on.n : null; };
 // One slide as HTML: the theme's colour, the slide's own media, then its objects.
 function slideHTML(slide, ctx = {}, ed = false) {
   if (slide.pending && !ed) return html`<div class="bg" style="background:#111"></div><div class="sl-words">${slide.label || 'A page'}…</div>`;      // a PDF's page still being drawn
-  if (slide.img && !ed) return html`<div class="bg" style="background:#000"></div><div class="sl-words ${wordsFit(slideWords(slide))}">${slideWords(slide)}</div><img class="sl-img" src="${slide.img}" alt="" draggable="false">`;      // the words show if the picture can't be had      // the app's own picture of it (Remote Control)
+  if (slide.img && !ed) { const words = slideWords(slide), cant = pictureCant.has(slide.img);      // the app's own picture of it (Remote Control); the words show until it is there, and where it can't be drawn: a slide without any shows its number then
+    return html`<div class="bg" style="background:#000"></div><div class="sl-words ${wordsFit(words)} ${cant ? 'sl-cant' : ''}" ${{ 'data-n': words.trim() ? null : slideNumber(slide, ctx) }}>${words}</div>${cant ? '' : html`<img class="sl-img" src="${slide.img}" alt="" draggable="false">`}`; }
   const r = resolved(slide, ctx), m = slide.media && !ctx.noMedia ? mediaById(slide.media) : null;
   return html`${ctx.noBg ? '' : html`<div class="bg" style="background:${r.picture ? (mediaById(r.picture) || {}).bg || r.bg : r.bg}"></div>`}${m ? html`<div class="bg" style="background:${m.bg}"></div>` : ''}${r.objects.map(o => objHTML(o, { ...ctx, slide }, ed))}`;
 }
@@ -11488,22 +11492,32 @@ class FixtureSocket extends EventTarget {
     c.toBlob(b => this.emit(new Blob([new Uint8Array([1]), b])), 'image/jpeg'); }
   close(code = 1000) { if (this.readyState === 3) return; this.readyState = 3; clearInterval(this.beat); this.dispatchEvent(new CloseEvent('close', { code })); }
 }
-// A slide picture the app can't give (a passage only listed) leaves the slide's words showing. One it is only too busy for
-// (503) is asked for again until it comes, as long as the page still shows its place: nothing else would bring it. Each time
-// under an address of its own: Safari keeps one that was refused as refused for as long as the page is open.
-const PICTURE_AGAIN = 2000, pictureCame = new Map(); let picturesAgain = 0;
+// A slide picture the app can't give leaves the slide's words showing. One it has no time for now (503) is asked for again until
+// it comes, as long as the page shows its place: nothing else would bring it. One it can't draw as it is (422), or doesn't have,
+// isn't. One entry for each picture, whichever address it was asked for under: each time it is a new one, as Safari keeps one that
+// was refused as refused for as long as the page is open.
+const PICTURE_AGAIN = 2000, PICTURE_AGAIN_MOST = 15000, pictures = new Map(); let picturesAgain = 0;
+const pictureName = img => (img.getAttribute('src') || '').split('?')[0], picturePlaces = name => [...document.querySelectorAll('img.sl-img')].filter(img => pictureName(img) === name);
+function pictureAsk(name, p, wait) { if (!p.asking) p.asking = setTimeout(async () => {
+  const gone = () => !picturePlaces(name).length, stop = () => { p.asking = 0; }, later = ms => { p.asking = 0; pictureAsk(name, p, ms); };
+  if (gone()) return stop();
+  if (REMOTE.status !== 'on') return later(1000);      // the connection is away: it is asked for once it is back
+  const address = `${name}?again=${++picturesAgain}`, off = new AbortController(), watch = setInterval(() => { if (gone()) off.abort(); }, 250); let status = 0, told = 0;
+  try { const answer = await fetch(address, { signal: off.signal }); status = answer.status; told = 1000 * (answer.headers.get('Retry-After') || 0); if (status === 200) await answer.blob(); } catch (_) { status = 0; /* away for a moment, or off */ }
+  clearInterval(watch);
+  if (off.signal.aborted) return stop();
+  if (status === 200) { stop(); p.came = address; for (const img of picturePlaces(name)) img.src = address; return; }
+  if (status === 422) { stop(); pictures.delete(name); pictureCant.add(name); for (const img of picturePlaces(name)) { if (img.previousElementSibling && img.previousElementSibling.matches('.sl-words')) img.previousElementSibling.classList.add('sl-cant'); img.hidden = true; } return; }
+  if (status && status !== 503) return stop();
+  p.wait = Math.min(2 * p.wait, PICTURE_AGAIN_MOST); later(Math.max(p.wait, told)); }, wait); }
 document.addEventListener('error', e => { const img = e.target; if (!img || !img.matches || !img.matches('img.sl-img')) return;
   img.hidden = true;
-  const src = img.getAttribute('src') || '', there = () => img.isConnected && img.getAttribute('src') === src;
-  if (!src.startsWith('/thumb/') || src.includes('?')) return;
-  if (pictureCame.has(src)) { img.src = pictureCame.get(src); return; }      // drawn anew since: the one that came
-  const again = async () => { if (!there()) return;
-    const address = `${src}?again=${++picturesAgain}`; let status = 0;
-    try { status = (await fetch(address)).status; } catch (_) { /* away for a moment */ }
-    if (status === 200) { pictureCame.set(src, address); if (there()) img.src = address; }
-    else if (!status || status === 503) setTimeout(again, PICTURE_AGAIN); };
-  setTimeout(again, PICTURE_AGAIN); }, true);
-document.addEventListener('load', e => { if (e.target && e.target.matches && e.target.matches('img.sl-img')) e.target.hidden = false; }, true);
+  const name = pictureName(img), src = img.getAttribute('src'); if (!name.startsWith('/thumb/') || pictureCant.has(name)) return;
+  if (!pictures.has(name)) pictures.set(name, { wait: PICTURE_AGAIN, came: '', asking: 0 });
+  const p = pictures.get(name);
+  if (p.came && p.came !== src) { img.src = p.came; return; }      // drawn anew since: the one that came
+  p.came = ''; pictureAsk(name, p, p.wait); }, true);
+document.addEventListener('load', e => { const img = e.target; if (!img || !img.matches || !img.matches('img.sl-img')) return; img.hidden = false; const p = pictures.get(pictureName(img)); if (p) p.wait = PICTURE_AGAIN; }, true);
 
 /* ═════════ bible-remote.js ═════════ */
 'use strict';

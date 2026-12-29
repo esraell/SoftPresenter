@@ -48,7 +48,7 @@ use crate::commands::codes::Code;
 use crate::control::Reply;
 use crate::i18n::tf;
 use crate::remote::policy;
-use crate::thumbs::Who;
+use crate::thumbs::{Alone, Who};
 use crate::{App, AppEvent, By, applog, testing_aids};
 use face::Face;
 use layout::{Facts, Feedback, Key, Layout, Page};
@@ -1129,9 +1129,10 @@ impl App {
             waiting: None,
             placement: sp_render::Placement::default(),
         };
-        let texture = match running.thumbs.draw_alone(&running.gpu, &layers, theme) {
-            Ok(texture) => texture?,
-            Err(_still_reading) => {
+        let texture = match running.thumbs.draw_alone(&running.gpu, Who::Deck, &layers, theme) {
+            Alone::Tried(texture) => texture.ok()?,
+            Alone::NoRoom => return None,
+            Alone::Reading(_) => {
                 *self.streamdeck.waiting.entry(number).or_default() += 1;
                 return None;
             }
@@ -1142,7 +1143,7 @@ impl App {
 
     /// Whether a face may be drawn now (`Thumbs::room_for`).
     fn turn_for_a_face(&mut self) -> bool {
-        self.running.as_mut().is_none_or(|running| running.thumbs.room_for(Who::Deck))
+        self.running.as_mut().is_none_or(|running| running.thumbs.may_be_drawn(Who::Deck))
     }
 
     /// Brings the decks' keys up to date with the show: each key whose face changed is sent its

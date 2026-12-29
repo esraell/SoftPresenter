@@ -16443,7 +16443,7 @@ impl App {
         let bible_layout_choice = self.bible_layout_choice();
         // Remote pages' slide pictures have new addresses now; the old ones are let go.
         if let Some(shared) = self.remote.shared() {
-            shared.forget_pictures();
+            shared.pictures.forget();
         }
         if let Some(running) = self.running.as_mut() {
             running.thumbs.forget_all();
@@ -21814,7 +21814,9 @@ impl App {
                 return;
             }
             AppEvent::SlidePictureRead(file) => {
-                self.remote.picture_read(&file);
+                if let Some(shared) = self.remote.shared() {
+                    shared.pictures.file_read(&file, Instant::now());
+                }
                 if let Some(running) = self.running.as_mut() {
                     let affected = running.thumbs.picture_read(&file);
                     if affected != (false, false, false) {

@@ -9,6 +9,7 @@ Save a file in src/ and load the page again to see the change. Only this compute
 import argparse
 import http.server
 import sys
+import time
 
 sys.dont_write_bytecode = True      # no __pycache__ beside the scripts
 import bundle      # noqa: E402
@@ -19,6 +20,7 @@ PICTURE = (b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 270"><rect
            b'<text x="240" y="145" fill="#8f8f88" font-family="sans-serif" font-size="22" text-anchor="middle">The app draws this slide</text></svg>')
 
 BUSY = {}      # how often each picture asked for as one that comes late is still refused
+ASKED = {}     # how often each picture was asked for
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
@@ -44,6 +46,14 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             BUSY[path] -= 1
             return self.answer(503)
         if path.startswith('/thumb/'):
+            ASKED[path] = ASKED.get(path, 0) + 1
+            if path.endswith('/70b16.jpg'):      # one with too much on it to draw
+                return self.answer(422)
+            if path.endswith('/57a11.jpg'):      # one the app never answers
+                time.sleep(4)
+                return self.answer(503)
+            if path.endswith('/asked.jpg'):      # how often its neighbour was asked for
+                return self.answer(200, str(ASKED.get(path.replace('asked', '70b16'), 0)).encode())
             return self.answer(200, PICTURE, 'image/svg+xml')
         if path == '/favicon.ico':
             return self.answer(204)

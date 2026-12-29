@@ -15,10 +15,11 @@ use std::time::{Duration, Instant};
 use serde_json::{Map, Value, json};
 use sp_model::{MediaItem, Slide, Theme, Uuid};
 
-use super::server::{Drawn, Rgba, Thumbed};
+use super::server::Rgba;
+use super::server::pictures::Key;
 use crate::i18n::Language;
 use crate::service::Services;
-use crate::thumbs::Who;
+use crate::thumbs::{Alone, Who};
 
 /// The state is published at most this often while anything reads it.
 pub const PUBLISH_EVERY: Duration = Duration::from_millis(50);
@@ -423,35 +424,81 @@ impl crate::App {
         format!("/thumb/{}/{version}/{look}.jpg", slide.id)
     }
 
-    /// Draws a slide (or a media bin item's picture), by id, as the window's thumbnails are drawn,
-    /// with the window's own painter, into a texture of its own; how to read it back goes to the
-    /// server, which does so on its own thread. Only when `asked` is the look it has now: any
-    /// other look (an old one, or one made up) is answered with the current look and nothing is
-    /// drawn, so an address can't make the window's thread work.
-    fn remote_draw(&mut self, id: Uuid, version: Option<Uuid>, asked: &str) -> Result<Thumbed, HashSet<String>> {
+    /// The slide a page's picture is of, if it is one, and the look it has now (an item of the media bin's,
+    /// if it is none); `None` when there is neither.
+    fn page_picture(&mut self, (id, version): Key) -> Option<(Option<(usize, Slide)>, String)> {
         let found = self.show.presentations().iter().enumerate().find_map(|(at, song)| {
             song.slides().find(|(_, slide)| slide.id == id).map(|(_, slide)| (at, slide.clone()))
         });
         let look = match &found {
             Some((at, slide)) => self.slide_look(*at, slide, version),
-            None => match self.show.media().iter().find(|item| item.id == id) {
-                Some(item) => media_look(item, self.bin_pictures.small(id).is_some()),
-                None => return Ok(Thumbed::Missing),
-            },
+            None => {
+                let item = self.show.media().iter().find(|item| item.id == id)?;
+                media_look(item, self.bin_pictures.small(id).is_some())
+            }
         };
-        if look != asked {
-            return Ok(Thumbed::Moved(look));
-        }
-        Ok(self.draw_for_page(id, version, found)?.map_or(Thumbed::Missing, Thumbed::Drawn))
+        Some((found, look))
     }
 
-    /// The drawing of [`App::remote_draw`], for a look already known to be the current one.
-    fn draw_for_page(
-        &mut self,
-        id: Uuid,
-        version: Option<Uuid>,
-        found: Option<(usize, Slide)>,
-    ) -> Result<Option<Drawn>, HashSet<String>> {
+    /// Draws the pictures of slides that pages ask for, a few each time round, so the window never waits long;
+    /// says when to look again. Which, and what of each, is `server::pictures`' to say: an address whose look
+    /// isn't the slide's now is only told the one it has, so it can't make the window's thread draw.
+    fn tick_page_pictures(&mut self) -> Option<Instant> {
+        let Some(shared) = self.remote.shared().cloned() else {
+            if let Some(running) = self.running.as_mut() {
+                running.thumbs.leave(Who::Page);
+            }
+            return None;
+        };
+        let pictures = &shared.pictures;
+        for _ in 0..super::DRAW_AT_ONCE {
+            let Some(key) = pictures.unchecked(Instant::now()) else { break };
+            let look = self.page_picture(key).map(|(_, look)| look);
+            pictures.look_is(key, look, Instant::now());
+        }
+        for _ in 0..super::DRAW_AT_ONCE {
+            let next = pictures.next(Instant::now());
+            if let Some(running) = self.running.as_mut() {
+                if next.is_none() {
+                    running.thumbs.leave(Who::Page);
+                } else if !running.thumbs.may_be_drawn(Who::Page) {
+                    break;
+                }
+            }
+            let Some((key, look)) = next else { break };
+            let found = match self.page_picture(key) {
+                Some((found, now)) if now == look => found,
+                other => {
+                    pictures.look_is(key, other.map(|(_, now)| now), Instant::now());
+                    continue;
+                }
+            };
+            match self.draw_for_page(key, found) {
+                None => pictures.look_is(key, None, Instant::now()),
+                Some(Alone::NoRoom) => break,
+                Some(Alone::Reading(files)) => pictures.reading(key, files),
+                Some(Alone::Tried(Err(why))) => pictures.not_come(key, &why, Instant::now()),
+                Some(Alone::Tried(Ok(texture))) => {
+                    let Some(running) = self.running.as_ref() else { break };
+                    let (device, queue) = (running.gpu.device.clone(), running.gpu.queue.clone());
+                    let read = move || {
+                        let within = super::server::pictures::PICTURE_WITHIN;
+                        let pixels = sp_render::read_pixels_gently(&device, &queue, &texture, within).ok()?;
+                        Some(Rgba { width: texture.width(), height: texture.height(), pixels })
+                    };
+                    shared.read_back(key, look, Box::new(read));
+                }
+            }
+        }
+        let now = Instant::now();
+        let behind = self.running.as_ref().is_some_and(|running| running.thumbs.behind());
+        let soonest = now + Duration::from_millis(if behind { 20 } else { 5 });
+        pictures.next_at(now).map(|at| at.max(soonest))
+    }
+
+    /// Draws a page's picture as the window's thumbnails are drawn, with the window's own painter, into a
+    /// texture of its own. `None` for an item of the media bin whose picture hasn't been read yet.
+    fn draw_for_page(&mut self, (id, version): Key, found: Option<(usize, Slide)>) -> Option<Alone> {
         let (theme, shown, media) = match &found {
             Some((at, slide)) => {
                 let theme = self.theme_of(*at).clone();
@@ -463,13 +510,13 @@ impl crate::App {
                 (theme, Some(shown), media)
             }
             None => {
-                if self.bin_pictures.small(id).is_none() {
-                    return Ok(None);
-                }
+                self.bin_pictures.small(id)?;
                 (self.theme.clone(), None, Some((id, sp_model::ImageFit::Fill)))
             }
         };
-        let Some(running) = self.running.as_mut() else { return Ok(None) };
+        let Some(running) = self.running.as_mut() else {
+            return Some(Alone::Tried(Err(sp_render::PaintError::NotNow("the window isn't there yet".to_owned()))));
+        };
         let picture = media.and_then(|(media, fit)| Some((self.bin_pictures.small(media)?, fit)));
         // As the window's thumbnails: a box showing a timer shows the time it starts from.
         let shown = shown.as_ref().map(|shown| crate::links::at_rest(shown, &running.home_state.timers));
@@ -487,15 +534,7 @@ impl crate::App {
             waiting: None,
             placement: sp_render::Placement::default(),
         };
-        let Some(texture) = running.thumbs.draw_alone(&running.gpu, &layers, &theme)? else { return Ok(None) };
-        let (device, queue) = (running.gpu.device.clone(), running.gpu.queue.clone());
-        Ok(Some(Drawn {
-            read: Box::new(move || {
-                let pixels =
-                    sp_render::read_pixels_gently(&device, &queue, &texture, super::server::PICTURE_WITHIN).ok()?;
-                Some(Rgba { width: texture.width(), height: texture.height(), pixels })
-            }),
-        }))
+        Some(running.thumbs.draw_alone(&running.gpu, Who::Page, &layers, &theme))
     }
 
     /// The state as pages are sent it, part by part, each written as JSON once.
@@ -1215,29 +1254,7 @@ impl crate::App {
         });
         let timers_at = timers_at.filter(|_| self.show_state.subscribers() > 0);
         let state_at = self.publish_state(if force { Pass::Connected } else { Pass::Loop });
-        // Slides waiting to be drawn: a few each time round, so the window never waits long.
-        // (One whose page has gone, or asked again, is wanted no more.)
-        self.remote.thumbs_waiting.retain(|request| !request.reply.is_closed());
-        for _ in 0..super::DRAW_AT_ONCE {
-            let wanted = !self.remote.thumbs_waiting.is_empty();
-            if let Some(running) = self.running.as_mut() {
-                if !wanted {
-                    running.thumbs.leave(Who::Page);
-                } else if !running.thumbs.room_for(Who::Page) {
-                    break;
-                }
-            }
-            let Some(request) = self.remote.thumbs_waiting.pop_front() else { break };
-            match self.remote_draw(request.slide, request.version, &request.look) {
-                Ok(drawn) => {
-                    let _ = request.reply.send(drawn);
-                }
-                Err(pending) => self.remote.thumbs_reading.push((request, pending)),
-            }
-        }
-        let behind = self.running.as_ref().is_some_and(|running| running.thumbs.behind());
-        let again = Duration::from_millis(if behind { 20 } else { 5 });
-        let thumbs_at = (!self.remote.thumbs_waiting.is_empty()).then(|| Instant::now() + again);
+        let thumbs_at = self.tick_page_pictures();
         [state_at, thumbs_at, timers_at].into_iter().flatten().min()
     }
 
@@ -1334,23 +1351,6 @@ impl crate::App {
     }
 }
 
-impl super::Remote {
-    /// A remote thumbnail can be drawn once the files it was waiting for have been read.
-    pub(crate) fn picture_read(&mut self, file: &str) {
-        for (request, mut pending) in std::mem::take(&mut self.thumbs_reading) {
-            if request.reply.is_closed() {
-                continue;
-            }
-            pending.remove(file);
-            if pending.is_empty() {
-                self.thumbs_waiting.push_back(request);
-            } else {
-                self.thumbs_reading.push((request, pending));
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1423,47 +1423,6 @@ mod tests {
         assert_eq!(undo_part(&history, &[], false)["undo"]["at_computer"], true);
         assert!(history.step_removed(false).is_some());
         assert_eq!(undo_part(&history, &[], false)["redo"]["at_computer"], true);
-    }
-
-    #[test]
-    fn parked_remote_thumbnails_rejoin_the_queue_after_their_last_picture() {
-        let mut remote = super::super::Remote::open(crate::showstate::Engine::new());
-        let request = || {
-            let (reply, receive) = tokio::sync::oneshot::channel();
-            let slide = Uuid::new_v4();
-            (super::super::ThumbRequest { slide, version: None, look: "usual".to_owned(), reply }, receive)
-        };
-        let (already_waiting, _waiting) = request();
-        let (one, mut one_reply) = request();
-        let (two, mut two_reply) = request();
-        let (closed, closed_reply) = request();
-        let (waiting_id, one_id, two_id) = (already_waiting.slide, one.slide, two.slide);
-        drop(closed_reply);
-        remote.thumbs_waiting.push_back(already_waiting);
-        remote.thumbs_reading.extend([
-            (one, HashSet::from(["first.png".to_owned()])),
-            (two, HashSet::from(["first.png".to_owned(), "second.mp4".to_owned()])),
-            (closed, HashSet::from(["second.mp4".to_owned()])),
-        ]);
-
-        remote.picture_read("unrelated.png");
-        assert_eq!(remote.thumbs_waiting.len(), 1);
-        assert_eq!(remote.thumbs_reading.len(), 2, "the closed request was dropped");
-        remote.picture_read("first.png");
-        assert_eq!(remote.thumbs_waiting.len(), 2);
-        assert_eq!(remote.thumbs_reading.len(), 1);
-        assert_eq!(remote.thumbs_reading[0].0.slide, two_id);
-        assert_eq!(remote.thumbs_reading[0].1, HashSet::from(["second.mp4".to_owned()]));
-        remote.picture_read("first.png");
-        assert_eq!(remote.thumbs_waiting.len(), 2, "a repeated event cannot queue a request twice");
-        remote.picture_read("second.mp4");
-        assert!(remote.thumbs_reading.is_empty());
-        assert_eq!(
-            remote.thumbs_waiting.iter().map(|request| request.slide).collect::<Vec<_>>(),
-            [waiting_id, one_id, two_id]
-        );
-        assert!(matches!(one_reply.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty)));
-        assert!(matches!(two_reply.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty)));
     }
 
     #[test]
@@ -1696,7 +1655,7 @@ mod tests {
         assert_eq!(part["items"][7]["sent"], true);
         assert_eq!(part["playlists"][0]["announce"], true, "a page says where its clicks go");
         assert_eq!((&part["items"][8]["refused"], &part["items"][9]["refused"]), (&Value::Null, &json!("Missing")));
-        // The address a page asks for is the one `remote_draw` takes for the look now.
+        // The address a page asks for is the one `page_picture` says is the look now.
         let poster =
             |at: usize, read| json!(format!("/thumb/{}/usual/{}.jpg", items[at].id, media_look(&items[at], read)));
         assert_eq!((&part["items"][7]["poster"], &part["items"][8]["poster"]), (&poster(7, true), &poster(8, false)));

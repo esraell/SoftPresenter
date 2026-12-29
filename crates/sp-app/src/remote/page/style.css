@@ -3308,6 +3308,7 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
 .thumb .sl-words { align-items: safe center; }
 .thumb .sl-words.sl-w2 { font-size: 4.3cqw; }
 .thumb .sl-words.sl-w3 { font-size: 3.1cqw; }
+.sl-words.sl-cant[data-n]::before { content: attr(data-n); }      /* no picture and no words: its number */
 
 /* The open video handle on a phone (PROPOSED 14 December, from the app's test of the page): with all its rows it left the
    slides about one row tall. On a phone it leaves out Gone and Length (the line above the handle already shows where the

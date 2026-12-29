@@ -502,6 +502,9 @@ impl App {
         running.gpu = gpu;
         running.device_id = device_id;
         running.context = context;
+        if let Some(shared) = self.remote.shared() {
+            shared.pictures.graphics_anew(Instant::now());
+        }
         if for_real && let Some(output) = running.output.as_mut() {
             output.send(OutputMsg::PreviewTargets(textures));
             output.window_painters_made();

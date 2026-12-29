@@ -3633,7 +3633,16 @@ fn a_page_has_its_picture_however_late_the_graphics_are() {
             std::thread::sleep(Duration::from_secs(12));
             std::fs::write(&go_on, "").expect("the file");
         });
-        page.http("GET", &poster, &[("Cookie", &cookie)], "")
+        // It asks again when it is told to, as the page does.
+        let until = Instant::now() + Duration::from_secs(120);
+        loop {
+            let answer = page.http("GET", &poster, &[("Cookie", &cookie)], "");
+            let again = answer.header("retry-after").and_then(|wait| wait.parse().ok()).map(Duration::from_secs);
+            match again.filter(|_| answer.status == 503 && Instant::now() < until) {
+                Some(again) => std::thread::sleep(again),
+                None => return answer,
+            }
+        }
     });
     assert_eq!(answer.status, 200, "{}{}", answer.body, run.context());
     copy.quit().assert_clean(&run);

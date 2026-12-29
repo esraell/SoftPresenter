@@ -484,10 +484,14 @@ function objHTML(o, ctx, ed) {
   const mark = o.kind === 'web' ? html`<span class="ob-tag">🌐 ${o.url || ''}</span>` : o.kind === 'video' ? html`<span class="ob-tag">▶ VIDEO</span>` : '';
   return html`<div class="${cls}" ${at} ${bd} style="${place}${look}${shadow}">${mark}${badge}${handles}</div>`;
 }
+// The pictures the app can't draw as they are (remote.js), by their addresses: a slide that changes has another.
+const pictureCant = new Set();
+const slideNumber = (slide, ctx) => { const all = ctx.song && ctx.song.slides, at = all ? all.findIndex(x => x === slide || (x.id && x.id === slide.id)) : -1; return at >= 0 ? at + 1 : state.on && state.on.slide === slide ? state.on.n : null; };
 // One slide as HTML: the theme's colour, the slide's own media, then its objects.
 function slideHTML(slide, ctx = {}, ed = false) {
   if (slide.pending && !ed) return html`<div class="bg" style="background:#111"></div><div class="sl-words">${slide.label || 'A page'}…</div>`;      // a PDF's page still being drawn
-  if (slide.img && !ed) return html`<div class="bg" style="background:#000"></div><div class="sl-words ${wordsFit(slideWords(slide))}">${slideWords(slide)}</div><img class="sl-img" src="${slide.img}" alt="" draggable="false">`;      // the words show if the picture can't be had      // the app's own picture of it (Remote Control)
+  if (slide.img && !ed) { const words = slideWords(slide), cant = pictureCant.has(slide.img);      // the app's own picture of it (Remote Control); the words show until it is there, and where it can't be drawn: a slide without any shows its number then
+    return html`<div class="bg" style="background:#000"></div><div class="sl-words ${wordsFit(words)} ${cant ? 'sl-cant' : ''}" ${{ 'data-n': words.trim() ? null : slideNumber(slide, ctx) }}>${words}</div>${cant ? '' : html`<img class="sl-img" src="${slide.img}" alt="" draggable="false">`}`; }
   const r = resolved(slide, ctx), m = slide.media && !ctx.noMedia ? mediaById(slide.media) : null;
   return html`${ctx.noBg ? '' : html`<div class="bg" style="background:${r.picture ? (mediaById(r.picture) || {}).bg || r.bg : r.bg}"></div>`}${m ? html`<div class="bg" style="background:${m.bg}"></div>` : ''}${r.objects.map(o => objHTML(o, { ...ctx, slide }, ed))}`;
 }

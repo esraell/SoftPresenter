@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use sp_model::{Slide, Theme, Uuid};
 use sp_render::{Fonts, Layers, Painter, Picture, build_layers, target_texture, wgpu};
 
-mod small;
+pub mod small;
 mod turns;
 
 use self::small::Small;
@@ -194,6 +194,14 @@ enum Kind {
     Preview,
 }
 
+/// What came of [`Thumbs::draw_alone`].
+pub enum Alone {
+    Tried(Result<wgpu::Texture, sp_render::PaintError>),
+    /// These files it shows are being read: nothing was painted, and no turn taken.
+    Reading(HashSet<String>),
+    NoRoom,
+}
+
 pub struct Thumbs {
     painter: Painter,
     device: wgpu::Device,
@@ -376,14 +384,20 @@ impl Thumbs {
     /// called ([`Thumbs::call_next`]). (Always, where the graphics work pictures out by themselves:
     /// `Painter::set_aside`.)
     pub fn room_for(&mut self, who: Who) -> bool {
+        let may = self.may_be_drawn(who);
+        if may && let Some(since) = self.turns.took(who) {
+            self.waits_told = false;
+            self.say_late(Instant::now(), since);
+        }
+        may
+    }
+
+    /// As [`Thumbs::room_for`], but the turn is only taken by what is then painted ([`Thumbs::draw_alone`]).
+    pub fn may_be_drawn(&mut self, who: Who) -> bool {
         self.tick_hold_aid();
         let may = self.turns.is_next(who) && self.room_soon();
-        let now = Instant::now();
         if !may {
-            self.turns.wait(who, self.frame, now);
-        } else if let Some(since) = self.turns.took(who) {
-            self.waits_told = false;
-            self.say_late(now, since);
+            self.turns.wait(who, self.frame, Instant::now());
         }
         may
     }
@@ -804,26 +818,22 @@ impl Thumbs {
     }
 
     /// Draws a picture as a thumbnail is drawn, with the same painter and fonts, into a texture of
-    /// its own that the window never shows and the cache never keeps: for Remote Control, which
-    /// reads it back on its own thread. `None` when it couldn't be drawn, or the pending files
-    /// when it must wait before the finished thumbnail can be sent and cached.
-    /// Ask [`Thumbs::room_for`] first.
-    pub fn draw_alone(
-        &mut self,
-        gpu: &Gpu,
-        layers: &Layers,
-        theme: &Theme,
-    ) -> Result<Option<wgpu::Texture>, HashSet<String>> {
+    /// its own that the window never shows and the cache never keeps: for a page or a Stream Deck (`who`),
+    /// which read it back on a thread of their own. Ask [`Thumbs::may_be_drawn`] first.
+    pub fn draw_alone(&mut self, gpu: &Gpu, who: Who, layers: &Layers, theme: &Theme) -> Alone {
         let (built, pending) =
             sp_render::with_async_pictures(|| build_layers(&mut self.fonts, layers, theme, THUMB_W, THUMB_H));
         if !pending.is_empty() {
-            return Err(pending);
+            return Alone::Reading(pending);
+        }
+        if !self.room_for(who) {
+            return Alone::NoRoom;
         }
         let texture = target_texture(&gpu.device, THUMB_W, THUMB_H);
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let drawn = self.paint(gpu, &built.scene, &view, (THUMB_W, THUMB_H));
         crate::gpu_finish::handed(&gpu.device, &gpu.queue, "a thumbnail");
-        Ok(drawn.ok().map(|()| texture))
+        Alone::Tried(drawn.map(|()| texture))
     }
 
     /// Has the thumbnails drawn without this picture drawn again. Returns whether the window's preview,
@@ -1194,8 +1204,10 @@ mod tests {
         assert!(thumbs.behind());
         assert_eq!(thumbs.painter.paints(), paints, "nothing more is asked of the graphics");
         // One drawn all the same (the start's first picture is) isn't waited for in vain.
-        let picture = thumbs.draw_alone(&gpu, &Layers::default(), &theme);
-        assert!(picture.is_ok_and(|drawn| drawn.is_some()));
+        assert!(matches!(thumbs.draw_alone(&gpu, Who::Page, &Layers::default(), &theme), Alone::NoRoom));
+        thumbs.leave(Who::Page);
+        let view = target_texture(&gpu.device, 8, 8).create_view(&wgpu::TextureViewDescriptor::default());
+        assert!(thumbs.paint(&gpu, &sp_render::vello::Scene::new(), &view, (8, 8)).is_ok());
         drop(stuck);
         let until = Instant::now() + Duration::from_secs(60);
         while thumbs.call_next(Instant::now()) != Some(Who::Tile(Uuid::nil())) {

@@ -2237,12 +2237,20 @@ objects, its theme, the version, the media behind it): when any of it changes, t
   app compares first, and answers `307` to the address with the current look (`no-store`). So
   only the look a slide really has can make the app draw, and a stored picture is never served
   under another look.
+- `503` when the picture can't be had now: the graphics had no time for it, a file on the slide is
+  still being read, or more than 64 pictures are waiting. A request waits at most 5 seconds for its
+  picture, and the app goes on with it for 20 more, so asking again after `Retry-After` finds it
+  there. When the renderer failed at the slide, `Retry-After` is 60: the app tries it once a minute.
+  In a browser, ask with a new `?…` at the end, which the app passes over: Safari keeps a picture
+  once refused as refused until the page is loaded again.
+- `422` when there is too much on the slide to draw it at all. It isn't tried again as long as the
+  slide looks the same: stop asking, and show its words. The slide's `thumb` address changes when
+  the slide does.
 - `404` for a slide that isn't there (a Bible passage only listed, not opened, has no pictures
   yet; see step 2), and for a media bin item whose picture hasn't been read yet (the `bin` part
-  gives it a new `poster` address once it has); `503` when the app is busy, which it is
-  only after a while (slow graphics can take seconds for each picture): ask again after
-  `Retry-After`. In a browser, ask with a new `?…` at the end, which the app passes over: Safari
-  keeps a picture once refused as refused until the page is loaded again.
+  gives it a new `poster` address once it has).
+
+However many pages ask for the same picture, it is drawn once for all.
 
 ## Roles, and who you are
 
@@ -2274,7 +2282,7 @@ Settings › Phone remote lists the pages connected (device, address, since), wi
 | Hello | within 10 s |
 | Silence | 45 s, then closed |
 | Writing to a slow page | 10 s, then closed (it reconnects and catches up) |
-| Slide pictures | 2 drawn at once (more wait up to 10 s); 24 MB and 4,096 pictures kept; a version no theme has is drawn as the usual look |
+| Slide pictures | 2 drawn at once, 64 waiting (more are answered `503`); a request waits up to 5 s; 24 MB and 4,096 pictures kept; a version no theme has is drawn as the usual look |
 | Live preview | 10 a second at most, newest only |
 | Pairing | one open at a time; its code works once, for 2 minutes; five wrong codes close it |
 | Room | one code at a time; it works once, only while nothing is on the audience screens; one room phone, the last to join |

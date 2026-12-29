@@ -19,6 +19,8 @@ const FAILED_AGAIN: Duration = Duration::from_secs(60);
 pub enum Why {
     /// The graphics had no time for it, which says nothing of the picture.
     NotNow { again: Instant, pause: Duration },
+    /// Files it shows are being read: tried again once they have been, or without them then.
+    Reading { until: Option<Instant> },
     /// It can't be drawn as it is: never tried again as long as it shows the same, or a while later.
     Cannot { again: Option<Instant> },
 }
@@ -32,6 +34,8 @@ struct Want<Who, Look> {
     /// It has had to wait: what was there was not shown until now if it is another's.
     waited: bool,
     why: Option<Why>,
+    /// The files it waits for ([`Why::Reading`]).
+    files: HashSet<String>,
 }
 
 /// The last picture that came.
@@ -84,7 +88,7 @@ impl<Who: PartialEq + Clone, Look: PartialEq + Clone, Picture> Small<Who, Look, 
                     self.changed(now);
                 }
             }
-            want => *want = Some(Want { who, look, fade: false, waited: false, why: None }),
+            want => *want = Some(Want { who, look, fade: false, waited: false, why: None, files: HashSet::new() }),
         }
     }
 
@@ -111,6 +115,7 @@ impl<Who: PartialEq + Clone, Look: PartialEq + Clone, Picture> Small<Who, Look, 
     /// Another look: what couldn't be drawn may be now, and what there was no time for is tried soon.
     fn changed(&mut self, now: Instant) {
         let Some(want) = self.want.as_mut().filter(|_| !self.live) else { return };
+        want.files.clear();
         want.why = match want.why {
             Some(Why::NotNow { again, .. }) => {
                 Some(Why::NotNow { again: again.min(now + AGAIN_FIRST), pause: AGAIN_FIRST })
@@ -119,8 +124,26 @@ impl<Who: PartialEq + Clone, Look: PartialEq + Clone, Picture> Small<Who, Look, 
         };
     }
 
+    /// The graphics were set up anew: what couldn't be drawn may be now.
+    pub fn tried_anew(&mut self, now: Instant) {
+        self.changed(now);
+    }
+
+    /// It is not drawn before `files` have been read, or `until` then.
+    pub fn reading(&mut self, files: HashSet<String>, until: Option<Instant>) {
+        if let Some(want) = &mut self.want {
+            (want.files, want.waited, want.why) = (files, true, Some(Why::Reading { until }));
+        }
+    }
+
     /// A file has been read: whether the picture there was drawn without it, and so is to be drawn again.
     pub fn file_read(&mut self, file: &str, now: Instant) -> bool {
+        if let Some(want) = &mut self.want
+            && want.files.remove(file)
+            && want.files.is_empty()
+        {
+            want.why = None;
+        }
         let waited = self.there.as_mut().is_some_and(|there| there.without.remove(file));
         if waited {
             self.outdated(now);
@@ -189,6 +212,18 @@ impl<Who: PartialEq + Clone, Look: PartialEq + Clone, Picture> Small<Who, Look, 
         self.want.as_ref().is_some_and(|want| want.who == there.who).then_some(&there.picture)
     }
 
+    /// The picture there is in `look`, if it is and nothing has changed since.
+    pub fn there_as<L: ?Sized>(&self, look: &L) -> Option<&Picture>
+    where
+        Look: PartialEq<L>,
+    {
+        self.there.as_ref().filter(|there| !there.old && there.look == *look).map(|there| &there.picture)
+    }
+
+    pub fn is_there(&self) -> bool {
+        self.there.is_some()
+    }
+
     /// Lets go of the picture that is there.
     pub fn take(&mut self) -> Option<Picture> {
         self.there.take().map(|there| there.picture)
@@ -213,6 +248,7 @@ impl<Who: PartialEq + Clone, Look: PartialEq + Clone, Picture> Small<Who, Look, 
             && match self.why() {
                 None => true,
                 Some(Why::NotNow { again, .. } | Why::Cannot { again: Some(again) }) => again <= now,
+                Some(Why::Reading { until }) => until.is_some_and(|until| until <= now),
                 Some(Why::Cannot { again: None }) => false,
             }
     }
@@ -221,6 +257,7 @@ impl<Who: PartialEq + Clone, Look: PartialEq + Clone, Picture> Small<Who, Look, 
     pub fn tried_again_at(&self) -> Option<Instant> {
         match self.why().filter(|_| self.lacking())? {
             Why::NotNow { again, .. } => Some(again),
+            Why::Reading { until } => until,
             Why::Cannot { again } => again,
         }
     }
@@ -375,5 +412,24 @@ mod tests {
         assert!(preview.due(now));
         assert_eq!(preview.take(), Some("1"));
         assert!(preview.due(now) && preview.show().is_none());
+    }
+
+    /// One whose files are being read isn't drawn before the last has been, unless it is to be without then.
+    #[test]
+    fn a_picture_that_waits_for_its_files_is_drawn_once_they_are_there() {
+        let (mut picture, now) = (Small::<(), _, &str>::new(), Instant::now());
+        picture.want((), A, now);
+        let files = || HashSet::from(["photo.png".to_owned(), "clip.mp4".to_owned()]);
+        picture.reading(files(), None);
+        assert!(picture.owed() && !picture.due(now) && picture.tried_again_at().is_none());
+        picture.file_read("photo.png", now);
+        assert!(!picture.due(now));
+        picture.file_read("clip.mp4", now);
+        assert!(picture.due(now));
+        picture.reading(files(), Some(now + AGAIN_MOST));
+        assert_eq!((picture.due(now), picture.tried_again_at()), (false, Some(now + AGAIN_MOST)));
+        assert!(picture.due(now + AGAIN_MOST));
+        picture.want((), B, now);
+        assert!(picture.due(now), "another look may need no file");
     }
 }

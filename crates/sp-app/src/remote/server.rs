@@ -53,6 +53,7 @@ use super::state::SLOW_PARTS;
 use crate::commands::codes::Code;
 use crate::control::Reply;
 use crate::i18n::{Language, t, tf};
+use pictures::Said;
 
 /// Connections at once, from everywhere.
 pub const MOST_CONNECTIONS: usize = 64;
@@ -112,15 +113,6 @@ const PREVIEW_AGAIN_MOST: Duration = Duration::from_secs(2);
 /// How long the live preview's next picture waits for the page to say that the last has come. A
 /// page that never says so still sees the picture move.
 const PICTURE_WAITS: Duration = Duration::from_secs(5);
-/// How long a page waits for a slide's picture: for the one before it, for its turn with the window's other
-/// pictures, and for the graphics to finish it, each. Graphics that work in software take seconds for each
-/// picture. Past that the page asks again (`remote.js`).
-pub const PICTURE_WITHIN: Duration = Duration::from_secs(30);
-/// Slide pictures being drawn for pages at once, and the bytes of them kept.
-pub const MOST_DRAWING: usize = 2;
-pub const THUMB_CACHE_BYTES: usize = 24 * 1024 * 1024;
-/// Slide pictures kept at once, whatever their size.
-pub const MOST_THUMBS_KEPT: usize = 4096;
 
 /// The cookie a remembered device carries. `__Host-` makes browsers insist on Secure, path /
 /// and no domain.
@@ -349,25 +341,6 @@ pub struct Rgba {
     pub pixels: Vec<u8>,
 }
 
-/// A slide drawn for a page: how to read it back, which blocks and so is done on a thread of
-/// the server's own.
-pub struct Drawn {
-    pub read: Box<dyn FnOnce() -> Option<Rgba> + Send>,
-}
-
-/// What the app says to a request for a slide's picture.
-pub enum Thumbed {
-    /// Drawn: the look asked for is the current one.
-    Drawn(Drawn),
-    /// The slide looks different now: its current look, for the address to go to instead. Nothing
-    /// was drawn.
-    Moved(String),
-    /// There is no such slide.
-    Missing,
-    /// Too many wait already: to be asked for again.
-    Busy,
-}
-
 /// Reads the newest live preview back (blocks; done on a thread of the server's own).
 pub type PreviewRead = Arc<dyn Fn() -> Option<Rgba> + Send + Sync>;
 
@@ -398,10 +371,9 @@ pub trait Backend: Send + Sync + 'static {
         ask: Option<String>,
         dry_run: bool,
     ) -> oneshot::Receiver<Reply>;
-    /// Draws a slide (by id, in a theme version or the usual look) as the window's thumbnails
-    /// are drawn, but only when `look` is the look it has now: the app compares first, so an
-    /// address with a made-up look draws nothing.
-    fn thumb(&self, slide: Uuid, version: Option<Uuid>, look: String) -> oneshot::Receiver<Thumbed>;
+    /// There may be something to do for the slides' pictures ([`pictures::Pictures`]): one is asked for that
+    /// has none, or there is room for the next.
+    fn pictures_asked(&self);
     /// Publishes the state now (a page has just connected); answers once it has.
     fn refresh(&self) -> oneshot::Receiver<()>;
     /// A page connected or went: Settings and the status line show how many.
@@ -466,45 +438,6 @@ fn called(pages: &[Connected], id: u64) -> Option<(String, String)> {
     Some((connected.page.device.clone(), connected.called.clone()?))
 }
 
-/// A slide picture kept, by slide and version: its look and its JPEG.
-struct Kept {
-    look: String,
-    jpeg: Bytes,
-    used: u64,
-}
-
-#[derive(Default)]
-struct ThumbCache {
-    kept: HashMap<(Uuid, Option<Uuid>), Kept>,
-    bytes: usize,
-    tick: u64,
-}
-
-impl ThumbCache {
-    fn get(&mut self, key: &(Uuid, Option<Uuid>), look: &str) -> Option<Bytes> {
-        self.tick += 1;
-        let tick = self.tick;
-        let kept = self.kept.get_mut(key).filter(|kept| kept.look == look)?;
-        kept.used = tick;
-        Some(kept.jpeg.clone())
-    }
-
-    fn put(&mut self, key: (Uuid, Option<Uuid>), look: String, jpeg: Bytes) {
-        self.tick += 1;
-        if let Some(old) = self.kept.remove(&key) {
-            self.bytes -= old.jpeg.len();
-        }
-        self.bytes += jpeg.len();
-        self.kept.insert(key, Kept { look, jpeg, used: self.tick });
-        while self.bytes > THUMB_CACHE_BYTES || self.kept.len() > MOST_THUMBS_KEPT {
-            let Some(oldest) = self.kept.iter().min_by_key(|(_, kept)| kept.used).map(|(key, _)| *key) else { break };
-            if let Some(gone) = self.kept.remove(&oldest) {
-                self.bytes -= gone.jpeg.len();
-            }
-        }
-    }
-}
-
 /// What the server and the app share while Remote Control is on.
 pub struct Shared {
     pub store: Arc<Mutex<auth::Store>>,
@@ -528,8 +461,7 @@ pub struct Shared {
     /// it is on a box that runs its screens only.
     room_held_by_its_phone: std::sync::atomic::AtomicBool,
     hashing: Semaphore,
-    drawing: Semaphore,
-    thumbs: Mutex<ThumbCache>,
+    pub pictures: pictures::Pictures,
     preview_watchers: AtomicUsize,
     preview_wanted: Notify,
     preview_frame: watch::Sender<Option<Bytes>>,
@@ -601,8 +533,7 @@ impl Shared {
             room_last: Mutex::new(None),
             room_held_by_its_phone: std::sync::atomic::AtomicBool::new(crate::screens_only::on()),
             hashing: Semaphore::new(1),
-            drawing: Semaphore::new(MOST_DRAWING),
-            thumbs: Mutex::new(ThumbCache::default()),
+            pictures: pictures::Pictures::default(),
             preview_watchers: AtomicUsize::new(0),
             preview_wanted: Notify::new(),
             preview_frame: watch::channel(None).0,
@@ -1144,14 +1075,6 @@ impl Shared {
             && pairing.as_ref().is_some_and(|open| open.code() == code)
         {
             *pairing = None;
-        }
-    }
-
-    /// The pictures of slides kept are let go (the themes changed, say): they are drawn again
-    /// when next asked for. Their looks would differ anyway; this only frees the memory sooner.
-    pub fn forget_pictures(&self) {
-        if let Ok(mut thumbs) = self.thumbs.lock() {
-            *thumbs = ThumbCache::default();
         }
     }
 }
@@ -2841,19 +2764,20 @@ async fn thumb(State(shared): State<Arc<Shared>>, request: Request) -> Response<
     // A version no theme has is the usual look: made-up versions can't make the app draw anew.
     let version = version.filter(|v| shared.versions.lock().is_ok_and(|known| known.contains(v)));
     let key = (slide, version);
-    let kept = shared.thumbs.lock().ok().and_then(|mut thumbs| thumbs.get(&key, &look));
-    if let Some(jpeg) = kept {
-        return picture(&parts, host, &look, jpeg);
-    }
-    let Ok(Ok(permit)) = tokio::time::timeout(PICTURE_WITHIN, shared.drawing.acquire()).await else {
-        return with_retry_after(
-            plain(StatusCode::SERVICE_UNAVAILABLE, host, "Busy; try again in a moment."),
-            Duration::from_secs(2),
-        );
+    let said = match shared.pictures.ask(key, &look, Instant::now()) {
+        pictures::Asked::Said(said) => said,
+        pictures::Asked::Later(answer) => {
+            shared.backend.pictures_asked();
+            // (A page that goes away meanwhile drops this, and its request with it.)
+            tokio::time::timeout(pictures::ANSWER_WITHIN, answer).await.ok().and_then(Result::ok).unwrap_or_else(|| {
+                shared.pictures.waited(key, Instant::now());
+                Said::NotNow(pictures::ASK_AGAIN)
+            })
+        }
     };
-    let drawn = match tokio::time::timeout(PICTURE_WITHIN, shared.backend.thumb(slide, version, look.clone())).await {
-        Ok(Ok(Thumbed::Drawn(drawn))) => drawn,
-        Ok(Ok(Thumbed::Moved(current))) => {
+    match said {
+        Said::Here(jpeg) => picture(&parts, host, &look, jpeg),
+        Said::Moved(current) => {
             // The slide looks different now: on to the address of the picture it has, which
             // costs nothing to say (the app drew nothing for this one).
             let version = version.map_or_else(|| "usual".to_owned(), |v| v.to_string());
@@ -2863,35 +2787,14 @@ async fn thumb(State(shared): State<Arc<Shared>>, request: Request) -> Response<
                 .header(header::LOCATION, to)
                 .header(header::CACHE_CONTROL, "no-store")
                 .body(Body::empty());
-            return finish(response.unwrap_or_default(), host);
+            finish(response.unwrap_or_default(), host)
         }
-        Ok(Ok(Thumbed::Busy)) => {
-            return with_retry_after(
-                plain(StatusCode::SERVICE_UNAVAILABLE, host, "Busy; try again in a moment."),
-                Duration::from_secs(2),
-            );
+        Said::Missing => plain(StatusCode::NOT_FOUND, host, "No such slide."),
+        Said::TooHeavy => plain(StatusCode::UNPROCESSABLE_ENTITY, host, "There is too much on this slide to draw."),
+        Said::NotNow(wait) => {
+            with_retry_after(plain(StatusCode::SERVICE_UNAVAILABLE, host, "Not now; try again in a moment."), wait)
         }
-        Ok(Ok(Thumbed::Missing)) => return plain(StatusCode::NOT_FOUND, host, "No such slide."),
-        _ => {
-            return with_retry_after(
-                plain(StatusCode::SERVICE_UNAVAILABLE, host, "SoftPresenter did not answer in time."),
-                Duration::from_secs(2),
-            );
-        }
-    };
-    let read = drawn.read;
-    let jpeg = tokio::task::spawn_blocking(move || read_as_jpeg(read, 82)).await.ok().flatten();
-    drop(permit);
-    let Some(jpeg) = jpeg.map(Bytes::from) else {
-        return with_retry_after(
-            plain(StatusCode::SERVICE_UNAVAILABLE, host, "The slide couldn't be drawn."),
-            Duration::from_secs(1),
-        );
-    };
-    if let Ok(mut thumbs) = shared.thumbs.lock() {
-        thumbs.put(key, look.clone(), jpeg.clone());
     }
-    picture(&parts, host, &look, jpeg)
 }
 
 /// A slide picture's address: its slide, its version (`usual` for none) and its look.
@@ -4065,6 +3968,7 @@ async fn take_message(
 
 mod api;
 pub mod overlays;
+pub mod pictures;
 mod room;
 #[cfg(test)]
 mod tests;
