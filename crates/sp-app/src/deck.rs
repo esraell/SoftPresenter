@@ -812,7 +812,7 @@ impl WithRoom {
 }
 
 /// The part of a picture this large that its `crop` leaves: from where, and how much of it.
-fn part_of(width: u32, height: u32, crop: [f32; 4]) -> [u32; 4] {
+pub(crate) fn part_of(width: u32, height: u32, crop: [f32; 4]) -> [u32; 4] {
     let [left, top, right, bottom] = crop.map(|side| side.max(0.0));
     let (x, y) = ((left * width as f32) as u32, (top * height as f32) as u32);
     let (x, y) = (x.min(width.saturating_sub(1)), y.min(height.saturating_sub(1)));

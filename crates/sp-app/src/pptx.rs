@@ -166,16 +166,19 @@ const PATH_STEPS: usize = 3;
 /// The letters of the longest step.
 const STEP_LETTERS: usize = 66;
 
-/// The fewest letters a step counts as: a straight line to a point in its box is saved as about as
-/// many. However short its numbers are, it is drawn each time the slide is.
-const LEAST_STEP_LETTERS: usize = 16;
+/// The fewest letters a straight line counts as: one to a point in its box is saved as about as many.
+/// However short its numbers are, it is drawn each time the slide is. (A curve counts as a longest
+/// step whatever its numbers are: it is drawn as many lines.)
+const LEAST_LINE_LETTERS: usize = 16;
 
 /// What an outline counts as: its paths, and the steps its letters would be if each were as long as
 /// can be. One of straight lines takes a third to a quarter of the room of one of curves. A small one
 /// counts all of its steps: the object round it is as long.
 fn steps_of(outline: &sp_model::Outline) -> usize {
     let steps = |path: &sp_model::OutlinePath| {
-        let letters = path.letters().max(LEAST_STEP_LETTERS * path.steps.len());
+        let curves = path.steps.iter().filter(|step| matches!(step, sp_model::OutlineStep::Curve(..))).count();
+        let least = STEP_LETTERS * curves + LEAST_LINE_LETTERS * (path.steps.len() - curves);
+        let letters = path.letters().max(least);
         PATH_STEPS + letters.div_ceil(STEP_LETTERS).max(path.steps.len().min(4))
     };
     outline.paths().iter().map(steps).sum()
@@ -1543,6 +1546,13 @@ fn xfrm_of<'a, 'b>(shape: Node<'a, 'b>) -> Option<Node<'a, 'b>> {
     child(properties, "xfrm")
 }
 
+/// Whether neither a shape nor a group it is in, in its own part of the file, is turned or mirrored.
+fn stands_upright(shape: Node) -> bool {
+    let turned = |xfrm| turn_of(xfrm) != 0.0 || ["flipH", "flipV"].iter().any(|way| flag(xfrm, way) == Some(true));
+    let own = |node: &Node| is(*node, "sp") || is(*node, "grpSp");
+    !shape.ancestors().filter(own).filter_map(xfrm_of).any(turned)
+}
+
 fn name_of(shape: Node) -> String {
     shape
         .children()
@@ -1788,6 +1798,8 @@ struct SlideCx<'a, 'p> {
     flags: Vec<String>,
     /// While a diagram's drawing is read: a diagram inside one isn't followed.
     in_diagram: bool,
+    /// Whether the diagram being read is in a group that is turned or mirrored.
+    diagram_turned: bool,
     /// Meanwhile, the colour of the words in its shapes, by the shape's id.
     diagram_words: HashMap<String, Rgba>,
     /// The same for a chart, and what a chart's words start from.
@@ -2276,6 +2288,10 @@ impl<'a, 'p> SlideCx<'a, 'p> {
     fn picture_object(&mut self, name: &str, frame: SlideRect, path: &str, shown: Shown) -> Option<Object> {
         let over =
             shown.repeated.and_then(|how| self.whole_picture(path, shown.crop, Some(how), frame, &shown.colours, None));
+        if shown.repeated.is_some_and(|how| how.over_slide) && over.is_none() {
+            // (All of the background in one shape would be wrong.)
+            return None;
+        }
         if shown.repeated.is_some() && over.is_none() {
             self.flag(t("notices.pptx.picture_stretched", "a repeated picture came in stretched"));
         }
@@ -2349,7 +2365,14 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                 let first = ((from * dots as f32).round() as u32).min(dots - 1);
                 (first, (((1.0 - to) * dots as f32).round() as u32).clamp(first + 1, dots) - first)
             };
-            let ((x, w), (y, h)) = (part(left, right, wide), part(top, bottom, high));
+            let ((x, w), (y, h)) = match crop {
+                // (To the dot what is shown behind it.)
+                Some(crop) if how.over_slide => {
+                    let [x, y, w, h] = crate::deck::part_of(wide, high, crop);
+                    ((x, w), (y, h))
+                }
+                _ => (part(left, right, wide), part(top, bottom, high)),
+            };
             let mut picture = if crop.is_some() { picture.crop_imm(x, y, w, h) } else { picture }.into_rgba8();
             picture_colours::change_all(&mut picture, changes);
             let (own, inch) = (picture.dimensions(), dots_an_inch(bytes));
@@ -2434,17 +2457,12 @@ impl<'a, 'p> SlideCx<'a, 'p> {
     }
 
     /// The part of the slide's background picture that is behind a shape in this box, and the picture's
-    /// file. `None` where it isn't known, and for a shape that is turned or mirrored, by itself or
-    /// with a group: its picture would be too.
+    /// file. `None` where it isn't known, and for a shape that is turned or mirrored, by itself, with a
+    /// group or with the diagram it is in: its picture would be too.
     fn picture_behind(&self, shape: Node, frame: SlideRect) -> Option<(Fill, String)> {
         let Some(Fill::Picture(id, shown)) = &self.behind else { return None };
         let from = self.behind_from.clone()?;
-        let stands = |own: Node| {
-            let turned =
-                |xfrm| turn_of(xfrm) != 0.0 || ["flipH", "flipV"].iter().any(|way| flag(xfrm, way) == Some(true));
-            !xfrm_of(own).is_some_and(turned)
-        };
-        if !shape.ancestors().filter(|node| is(*node, "sp") || is(*node, "grpSp")).all(stands) {
+        if self.diagram_turned || !stands_upright(shape) {
             return None;
         }
         let fits = |side: f32| (1.0..=WIDEST_REPEATED).contains(&side);
@@ -2781,6 +2799,13 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         if self.in_diagram {
             return false;
         }
+        self.diagram_turned = !stands_upright(frame);
+        let came = self.diagram_standing(frame, boxed, parts, place, depth);
+        self.diagram_turned = false;
+        came
+    }
+
+    fn diagram_standing(&mut self, frame: Node, boxed: [f64; 4], parts: &Parts, place: Place, depth: usize) -> bool {
         let reader = self.reader;
         let part = |id: &str, kind: &str| parts.rels.get(id).filter(|(k, _)| k == kind).map(|(_, path)| path.as_str());
         let ids = frame.descendants().find(|n| is(*n, "relIds"));
@@ -3954,6 +3979,7 @@ fn read_slides(reader: &Reader, most: usize, save: &mut Save<'_>) -> Option<Read
             objects: Vec::new(),
             flags: Vec::new(),
             in_diagram: false,
+            diagram_turned: false,
             diagram_words: HashMap::new(),
             in_chart: false,
             words_from: None,
@@ -5792,6 +5818,10 @@ pub(crate) mod tests {
         // Of a background that shows only the right half of its picture.
         let half = format!("<a:srcRect l=\"50000\"/>{whole}");
         near(come(&place, "rect", &half, true).0, [[100, 22], [139, 67]]);
+        // Cut to the dot the background itself is cut to: 53.392 of 160 is 53.
+        let third = format!("<a:srcRect l=\"33370\"/>{whole}");
+        let left = come(&xfrm(0, 0, 4_572_000, 2_571_750), "rect", &third, true).0.unwrap();
+        assert_eq!(left.1[0], [53, 0]);
         // What we can't have right is marked, as before.
         let turned = place.replace("<a:xfrm>", "<a:xfrm rot=\"5400000\">");
         let mirrored = place.replace("<a:xfrm>", "<a:xfrm flipH=\"1\">");
@@ -5800,6 +5830,47 @@ pub(crate) mod tests {
             let (ends, _, marks) = come(place, "rect", whole, solid);
             assert_eq!((ends, marks), (None, 1));
         }
+    }
+
+    /// A diagram's shapes are in a part of their own, and turn with the slide's group round the diagram.
+    #[test]
+    fn a_diagram_in_a_turned_group_has_no_part_of_the_background_picture() {
+        let name = "ppt/slides/slide1.xml";
+        let place = "<a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"2000000\" cy=\"1000000\"/></a:xfrm>";
+        let shape =
+            drawn(place, "<a:prstGeom prst=\"rect\"/>", "Word", "").replace("<dsp:sp>", "<dsp:sp useBgFill=\"1\">");
+        let mut picture = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(160, 90).write_to(&mut picture, image::ImageFormat::Png).unwrap();
+        let parts = vec![
+            diagram_data(1, "rIdS1"),
+            drawing(1, &shape),
+            ("ppt/media/image1.png".to_owned(), picture.into_inner()),
+        ];
+        let deck = diagram_deck(1, parts);
+        let text =
+            |at: &str| String::from_utf8(unzip_all(&deck).into_iter().find(|(n, _)| n == at).unwrap().1).unwrap();
+        let rels = "ppt/slides/_rels/slide1.xml.rels";
+        let link =
+            format!("<Relationship Id=\"rIdB\" Type=\"{REL}/image\" Target=\"../media/image1.png\"/></Relationships>");
+        let deck = with_part(&deck, rels, &text(rels).replace("</Relationships>", &link));
+        let bg = "<p:cSld><p:bg><p:bgPr><a:blipFill><a:blip r:embed=\"rIdB\"/><a:stretch><a:fillRect/></a:stretch></a:blipFill></p:bgPr></p:bg>";
+        let slide = text(name).replacen("<p:cSld>", bg, 1);
+        assert!(slide.contains("rIdB"));
+        // How many pictures are on the slide (its background is one), and what is marked.
+        let come = |turn: &str| {
+            let at = "<a:off x=\"1000000\" y=\"500000\"/><a:ext cx=\"4000000\" cy=\"2000000\"/>\
+                      <a:chOff x=\"1000000\" y=\"500000\"/><a:chExt cx=\"4000000\" cy=\"2000000\"/>";
+            let group =
+                format!("<p:grpSp><p:nvGrpSpPr/><p:grpSpPr><a:xfrm {turn}>{at}</a:xfrm></p:grpSpPr><p:graphicFrame>");
+            let slide = slide.replacen("<p:graphicFrame>", &group, 1);
+            let slide = slide.replacen("</p:graphicFrame>", "</p:graphicFrame></p:grpSp>", 1);
+            let read = read(&with_part(&deck, name, &slide), "Plan.pptx", 300, &mut numbered_saver(), &on).unwrap();
+            let pictures = read.slides[0].objects.iter().filter(|o| matches!(o.kind, ObjectKind::Image { .. }));
+            let missing = read.check.iter().flat_map(|(_, why)| why).any(|why| why == "a shape couldn't be drawn");
+            (pictures.count(), missing)
+        };
+        assert_eq!(come(""), (2, false));
+        assert_eq!([come("rot=\"5400000\""), come("flipH=\"1\"")], [(1, true); 2]);
     }
 
     /// A shape with this fill, first on its slide.
@@ -6853,6 +6924,21 @@ pub(crate) mod tests {
         assert_eq!(all_outlined(&read).len(), 2 * room);
         assert_eq!(read.check.iter().map(|(slide, _)| *slide).collect::<Vec<_>>(), [1, 2]);
         assert!(read.slides.iter().all(|slide| text_of(slide.objects.last().unwrap()).0 == "Grace"));
+    }
+
+    /// A curve is drawn as many lines, so it counts as a whole step however short its numbers are.
+    #[test]
+    fn short_curves_count_as_whole_steps_and_short_lines_do_not() {
+        use sp_model::OutlineStep::{Curve, Line, Move};
+        let counted = |step: sp_model::OutlineStep| {
+            let steps = std::iter::once(Move([0.0; 2])).chain(std::iter::repeat_n(step, 999)).collect();
+            steps_of(
+                &sp_model::Outline::new(vec![sp_model::OutlinePath { steps, fill: Default::default(), line: true }])
+                    .unwrap(),
+            )
+        };
+        assert_eq!(counted(Curve([0.0; 2], [1.0; 2], [0.0; 2])), PATH_STEPS + 1_000);
+        assert_eq!(counted(Line([1.0; 2])), PATH_STEPS + 243);
     }
 
     /// Flow charts drawn of many short lines, as other programs write rounded boxes: 336 shapes of 60

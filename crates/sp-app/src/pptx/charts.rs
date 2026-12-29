@@ -3272,6 +3272,7 @@ impl SlideCx<'_, '_> {
                 objects: Vec::new(),
                 flags: Vec::new(),
                 in_diagram: self.in_diagram,
+                diagram_turned: false,
                 diagram_words: HashMap::new(),
                 in_chart: true,
                 words_from: None,
