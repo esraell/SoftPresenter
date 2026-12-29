@@ -17226,7 +17226,7 @@ impl App {
                     }
                     if let Some(at) = existing {
                         let mut kept = old.remove(at);
-                        if !kept.cover {
+                        if !kept.cover && !kept.hidden {
                             if kept.placed != *place {
                                 kept.window.set_fullscreen(None);
                                 log_placement(&screen.name, place, &kept.window, &displays);
@@ -17240,7 +17240,8 @@ impl App {
                             screen_windows.push(kept);
                             continue;
                         }
-                        // A window that covered a display is not made an ordinary window again.
+                        // A window that covered a display is not made an ordinary window again, nor is one
+                        // hidden meanwhile (its display not there, or the main one): a new one opens.
                         output.send(OutputMsg::RemoveSurface(screen.id));
                         kept.window.set_visible(false);
                         retired.push((kept.window, Instant::now()));
