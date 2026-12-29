@@ -61,7 +61,8 @@ fn known_when_turned(holder: Node) -> bool {
         let own = child(shape, "spPr").is_some_and(|own| child(own, "scene3d").is_some_and(is_turned));
         return !own && bent.is_none_or(|form| form == "textNoShape");
     }
-    // The colours of its group, and a shadow that stays where it is when the shape is turned.
+    // The colours of its group, and a shadow that stays where it is when the shape is turned. (One from the
+    // theme or of its words is marked where it is read.)
     let shadow = child(holder, "effectLst").and_then(|all| child(all, "outerShdw"));
     is(holder, "spPr")
         && child(holder, "grpFill").is_none()
@@ -80,8 +81,13 @@ impl SlideCx<'_, '_> {
         let own = child(shape, "spPr").or_else(|| child(shape, "grpSpPr"));
         let words = child(shape, "txBody").and_then(|body| child(body, "bodyPr")).filter(|_| has_words(shape));
         if [own, words].into_iter().flatten().any(seen_from_a_side) {
-            self.flag(t("notices.pptx.three_d_flat", "a 3-D shape came in flat"));
+            self.flag_flat();
         }
+    }
+
+    /// Marks a slide with something whose 3-D look, or how it would stand with it, we don't have.
+    pub(super) fn flag_flat(&mut self) {
+        self.flag(t("notices.pptx.three_d_flat", "a 3-D shape came in flat"));
     }
 }
 
@@ -242,9 +248,16 @@ mod tests {
         flat(&in_group("", &word_in_a_box(&format!("<a:grpFill/>{TURNED}"), "", "")));
         let still = "<a:effectLst><a:outerShdw dist=\"25400\" rotWithShape=\"0\"><a:srgbClr val=\"000000\"/></a:outerShdw></a:effectLst>";
         flat(&word_in_a_box(&format!("{RED_FILL}{still}{TURNED}"), "", ""));
-        // Words that are made smaller to fit.
+        // Words that don't fit their box, which are drawn smaller.
         let many = words.replace("wrap=\"none\"", "").replace("Word", &"Many words ".repeat(60));
         flat(&many);
+        // Its words' shadow stays where it is: turned, and marked.
+        let cast = format!("<a:rPr sz=\"2000\">{still}</a:rPr>");
+        let letters = word_in_a_box(&format!("{RED_FILL}{TURNED}"), "", "").replace("<a:rPr sz=\"2000\"/>", &cast);
+        assert!(letters.contains("rotWithShape") && come(&letters).1);
+        // Bent words.
+        let bend = format!("<a:prstTxWarp prst=\"textArchUp\"/>{TURNED}");
+        assert!(come(&word_in_a_box(RED_FILL, "", &bend)).1);
         // Two cameras: the shape's is followed, the words' is not, and the slide is marked.
         let both = come(&word_in_a_box(&format!("{RED_FILL}{TURNED}"), "", TURNED));
         assert_eq!((the_words(&both).1, both.1), (270.0, true));

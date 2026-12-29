@@ -3050,6 +3050,9 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             object.flip_v = flag(own, "flipV") == Some(true);
         }
         let look = self.look(&[shape], false);
+        if look.still && child(shape, "spPr").map_or(0.0, depth::turned_by_camera) != 0.0 {
+            self.flag_flat();
+        }
         // (Ours is the shadow of the whole box, which one with clear parts doesn't fill.)
         (object.stroke, object.shadow) = (look.stroke, look.shadow.filter(|_| solid));
         // The colour a picture with clear parts lies on. (A faint one would have it as faint as itself.)
@@ -3468,11 +3471,18 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             .map_or(0.0, |v| (v / 60_000.0) as f32);
         let by_camera =
             child(shape, "txBody").and_then(|body| child(body, "bodyPr")).map_or(0.0, depth::turned_by_camera);
+        let has_camera = by_camera != 0.0 || child(shape, "spPr").map_or(0.0, depth::turned_by_camera) != 0.0;
+        if has_camera && (look.still || self.diagram_turned) {
+            self.flag_flat();
+        }
         let leaning = words_turn + further + side;
         let words_turn = (rotation + leaning + if flip_v { 180.0 } else { 0.0 }) % 360.0;
         let words_in = if side == 0.0 { words_in } else { on_its_side(words_in) };
         if let Some(words) = self.text(&chain, key.as_ref(), parts, words_in) {
             let Words { object: mut text, still: words_still, unbroken, line_of } = words;
+            if has_camera && words_still {
+                self.flag_flat();
+            }
             let above = lines::empty_above(&text);
             let form = words_in_form(&chain, frame);
             if let ObjectKind::Text { style, .. } = &mut text.kind {
@@ -3487,15 +3497,15 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                 self.reader.keep_the_size_of_words_that_fit(&mut text);
                 unbroken
             };
-            // How wide the longest line is on one row.
             let (mut leaning, mut words_turn) = (leaning, words_turn);
             let turned = if by_camera == 0.0 {
                 None
             } else {
                 text.rotation = words_turn;
-                let turned = self.turned_about_the_words(&text, by_camera, unbroken);
+                // (Bent words have their middle elsewhere.)
+                let turned = if bent { None } else { self.turned_about_the_words(&text, by_camera, unbroken) };
                 if turned.is_none() {
-                    self.flag(t("notices.pptx.three_d_flat", "a 3-D shape came in flat"));
+                    self.flag_flat();
                 }
                 turned
             };
@@ -3503,6 +3513,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                 leaning += by_camera;
                 words_turn = (words_turn + by_camera) % 360.0;
             }
+            // How wide the longest line is on one row.
             let line = unbroken.then(|| self.reader.longest_line(&text)).flatten().unwrap_or(0.0);
             let sides = match &text.kind {
                 ObjectKind::Text { style, .. } => style.margins.map_or(0.0, |[left, _, right, _]| left + right),
