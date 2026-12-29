@@ -4135,6 +4135,14 @@ impl HomeState {
         self.services.chosen.filter(|_| self.playlist_open)
     }
 
+    /// Opens an item of the playlist in front that names no song (a picture, a passage), with
+    /// `selected` the song chosen as ever. A song chosen just before is older than this, though the
+    /// window hasn't been drawn since: it doesn't take the open item back (`slides::keep_in_step`).
+    pub fn open_beside_the_song(&mut self, item: usize, selected: usize) {
+        self.services.chosen = Some(item);
+        self.open_seen = Some((self.services.current, Some(item), selected));
+    }
+
     /// The open item's `uid`, while the left column lists the playlist in front.
     fn open_uid(&self) -> Option<sp_model::Uuid> {
         self.open_item().and_then(|at| self.services.front().uids().get(at).copied())

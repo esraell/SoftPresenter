@@ -140,10 +140,14 @@ impl crate::App {
             let shown = self.show_item_unopened((list, at), &chosen, song, number)?;
             return Ok(Reply::done(format!("{shown} {why}")));
         }
-        let live = self.show.live().map(|at| at.presentation);
+        let (live, selected) = (self.show.live().map(|at| at.presentation), self.show.selected());
         self.with_state(|state| {
             state.services.show(list);
-            state.services.chosen = Some(at);
+            if song.is_some() {
+                state.services.chosen = Some(at);
+            } else {
+                state.open_beside_the_song(at, selected);
+            }
             state.playlist_open = true;
             // As a click on it does, also when it is the open one already: Next goes by it.
             state.opened_here();

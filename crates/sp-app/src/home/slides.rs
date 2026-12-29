@@ -4845,6 +4845,30 @@ mod tests {
         assert_eq!(state.services.chosen, Some(0), "which opens its item");
     }
 
+    /// Two items opened by commands before the window is drawn again, a song and then a picture:
+    /// the picture stays open. The song is no longer news by then.
+    #[test]
+    fn a_picture_opened_right_after_a_song_stays_the_open_item() {
+        let (mut show, mut state) = playlist(&[("Alpha", 2), ("Beta", 2)]);
+        show.add_media(sp_model::MediaItem::new("Garden.png".into(), "Garden.png".into()));
+        let garden = show.media()[0].id;
+        state.services.add(Item::Media { id: garden, name: "Garden.png".to_owned() });
+        let (ctx, mut time) = (egui::Context::default(), 0.0);
+        state.services.chosen = Some(1);
+        show.apply(Command::Select(1));
+        run(&ctx, &show, &mut state, Vec::new(), &mut time);
+        // `sp playlist go 1`, then `go 3`, with no drawing between them.
+        state.services.chosen = Some(0);
+        show.apply(Command::Select(0));
+        state.open_beside_the_song(2, show.selected());
+        run(&ctx, &show, &mut state, Vec::new(), &mut time);
+        assert_eq!((state.services.chosen, show.selected()), (Some(2), 0), "Garden.png is still open");
+        // A song chosen after it opens its item, as ever.
+        show.apply(Command::Select(1));
+        run(&ctx, &show, &mut state, Vec::new(), &mut time);
+        assert_eq!(state.services.chosen, Some(1));
+    }
+
     #[test]
     fn opening_an_item_chooses_its_song_and_a_song_chosen_elsewhere_opens_its_item() {
         let (mut show, mut state) = playlist(&[("Alpha", 2), ("Beta", 2), ("Gamma", 2)]);
