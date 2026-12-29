@@ -377,10 +377,17 @@ fn a_failed_fetch_keeps_the_last_good_picture_and_is_tried_again() {
     assert_eq!(failed(settled(&pictures, &later, true)), Failure::Server(500));
     // Nobody asks: the worker tries again after its wait, twice as long the second time.
     wait_for(&pictures, &later, true, |entry| entry.failures >= 2);
-    let woken = wakes.load(Ordering::SeqCst);
     mended.store(true, Ordering::SeqCst);
     wait_for(&pictures, &later, true, |entry| entry.picture.is_some());
-    assert!(wakes.load(Ordering::SeqCst) > woken, "the screens were woken when it came");
+    // The screens are woken for the face, and for each try of the other: a failure is news too. The
+    // worker keeps what came first and wakes them right after, so the last wake is waited for.
+    let tries = server.seen().iter().filter(|seen| seen.path == "/later.png").count();
+    let until = Instant::now() + Duration::from_secs(10);
+    while wakes.load(Ordering::SeqCst) < 1 + tries {
+        assert!(Instant::now() < until, "the screens were woken when it came");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(wakes.load(Ordering::SeqCst), 1 + tries);
     assert_eq!(ready(pictures.request(&later, true)).width(), 6);
 }
 
