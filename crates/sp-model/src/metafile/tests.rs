@@ -275,6 +275,17 @@ fn a_file_that_asks_for_too_much_is_refused_before_it_gets_it() {
     };
     assert!(far(0).is_ok());
     assert_eq!(far(2).unwrap_err().why, Why::TooMuch);
+    // A pen far wider than the frame, and many corners of one that is only wide.
+    let wide = |width: i16, many: usize| {
+        let points: Vec<i16> = (0..many).flat_map(|at| [at as i16 % 2, 0]).collect();
+        let line = [(0x0325, words(&[&[many as i16][..], &points].concat())), END];
+        read_all(&placed(&[vec![pen(0, width, 0), chosen(0)], line.to_vec()].concat()))
+    };
+    assert!(wide(1_000, 2).is_ok());
+    assert_eq!(wide(1_001, 2).unwrap_err().why, Why::Damaged);
+    assert_eq!(wide(i16::MAX, 2).unwrap_err().why, Why::Damaged);
+    assert!(wide(5, 32_000).is_ok());
+    assert_eq!(wide(1_000, 32_000).unwrap_err().why, Why::TooMuch);
     // Many polygons in one record, with more places together than any picture has.
     let each = 30_000_i16;
     let many = MOST_POINTS / each as usize + 1;
