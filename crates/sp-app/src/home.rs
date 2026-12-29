@@ -559,9 +559,9 @@ pub struct HomeState {
     /// The playlist in front, its open item and the song chosen when the slides last looked,
     /// so that whichever of them changes next brings the others into step.
     pub open_seen: Option<(usize, Option<usize>, usize)>,
-    /// The item open as a song was last chosen (`App::apply`), until the slides are drawn next: one
-    /// open since is newer than that song.
-    pub open_as_chosen: Option<Option<usize>>,
+    /// The item open as a song was last chosen (its id: it may move since), until the slides are drawn
+    /// next: another one open then is newer than that song ([`HomeState::note_song_chosen`]).
+    pub open_as_chosen: Option<Option<sp_model::Uuid>>,
     /// The window is being drawn once more for the same drawing (`egui` asks for a second pass now and
     /// then): what the first pass asked for isn't carried out yet, so nothing is brought into step.
     pub later_pass: bool,
@@ -4181,7 +4181,7 @@ impl HomeState {
 
     /// The open item's `uid`, while the left column lists the playlist in front.
     fn open_uid(&self) -> Option<sp_model::Uuid> {
-        self.open_item().and_then(|at| self.services.front().uids().get(at).copied())
+        self.services.open_uid().filter(|_| self.playlist_open)
     }
 
     /// A command puts a slide of this presentation on screen: the window stays on what it has
@@ -4213,6 +4213,12 @@ impl HomeState {
         if let Some(shown) = self.shown_by_command.as_mut() {
             shown.leads = false;
         }
+    }
+
+    /// The app carries out a choice of song: what is open now is older than it.
+    pub fn note_song_chosen(&mut self) {
+        self.open_as_chosen = Some(self.services.open_uid());
+        self.song_chosen();
     }
 
     /// A song is chosen in the window: nothing goes by what a command put up before it.

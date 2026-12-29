@@ -6305,8 +6305,7 @@ impl App {
                 _ => {}
             }
             if matches!(command, Command::Select(_)) {
-                running.home_state.open_as_chosen = Some(running.home_state.services.chosen);
-                running.home_state.song_chosen();
+                running.home_state.note_song_chosen();
             }
             let clears_words = self.show.live().is_some() && command == Command::Clear(sp_engine::Layer::Slides);
             let shows_media = matches!(command, Command::ShowMedia(_));

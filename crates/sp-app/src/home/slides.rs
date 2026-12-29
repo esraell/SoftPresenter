@@ -920,7 +920,8 @@ fn keep_in_step(show: &Show, state: &mut HomeState, songs: &[Option<usize>], com
     }
     // An item put into the playlist and opened (a picture dropped there, say) after the song was
     // chosen, with no drawing between, is newer than the song.
-    if chosen.is_some() && was_chosen != chosen && open_as_chosen.is_some_and(|open| open != chosen) {
+    let open = state.services.open_uid();
+    if open.is_some() && open_as_chosen.is_some_and(|as_chosen| as_chosen != open) {
         return true;
     }
     // A Bible passage in one of the Bible's own places leaves the playlist showing.
@@ -5013,8 +5014,7 @@ mod tests {
         let (ctx, mut time) = (egui::Context::default(), 0.0);
         // As the app carries it out (`App::apply`).
         let choose = |show: &mut Show, state: &mut HomeState, song: usize| {
-            state.open_as_chosen = Some(state.services.chosen);
-            state.song_chosen();
+            state.note_song_chosen();
             show.apply(Command::Select(song));
         };
         let add = |state: &mut HomeState| {
@@ -5037,6 +5037,27 @@ mod tests {
         choose(&mut show, &mut state, 1);
         run(&ctx, &show, &mut state, Vec::new(), &mut time);
         assert_eq!(state.services.chosen, beta.map(|at| at + 1), "a song chosen after it");
+        // Put in just above the open item, whose place it takes; and put in a placeholder's place.
+        choose(&mut show, &mut state, 0);
+        let at = state.services.chosen.expect("an open item");
+        state.services.insert(at, garden.clone());
+        state.item_put_in(at);
+        run(&ctx, &show, &mut state, Vec::new(), &mut time);
+        assert_eq!(state.services.chosen, Some(at), "in the open item's place");
+        let place = state.services.add(Item::Placeholder { name: "Sermon".to_owned() });
+        run(&ctx, &show, &mut state, Vec::new(), &mut time);
+        choose(&mut show, &mut state, 1);
+        assert!(state.services.fill(place, garden.clone()));
+        run(&ctx, &show, &mut state, Vec::new(), &mut time);
+        assert_eq!(state.services.chosen, Some(place), "a placeholder filled");
+        // The song chosen last, and then a header put in above what is open: still the song.
+        add(&mut state);
+        choose(&mut show, &mut state, 0);
+        state.services.place_in(0, 0, Item::Header { name: "Welcome".to_owned() });
+        state.item_put_in(0);
+        run(&ctx, &show, &mut state, Vec::new(), &mut time);
+        let open = state.services.chosen.map(|at| state.services.front().items[at].title().to_owned());
+        assert_eq!(open.as_deref(), Some("Alpha"), "a header above changes nothing");
     }
 
     #[test]
