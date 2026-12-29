@@ -18,6 +18,9 @@ mod pictures;
 mod readers;
 mod scene;
 mod see_through;
+#[cfg(test)]
+#[path = "../../sp-app/src/test_folder.rs"]
+mod test_folder;
 mod waiting;
 mod worker;
 mod yuv;
@@ -26,7 +29,7 @@ pub use close_mark::{CloseMark, MarkLook, Square};
 pub use cpu::{NotDrawn, ProcessorPainter, slides_on_processor};
 pub use edit::{CaretLine, TextLine, TextPlace, text_place};
 pub use fade_blend::{FadeBlend, Weights, blend_weights};
-pub use fonts::{Fonts, bundled_regular, copy_large_fonts_into_caches};
+pub use fonts::{Fonts, bundled_regular, copy_large_fonts_into_caches, keep_font_names_in, missing_fonts};
 pub use gpu::{
     CachedSide, MovingPicture, OverContent, PaintError, Painter, Pixels, Turn, early_stages_on_processor,
     forget_frame_textures, moving_textures_made, read_pixels, read_pixels_gently, shows_nothing, target_texture,

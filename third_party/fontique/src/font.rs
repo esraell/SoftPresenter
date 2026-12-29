@@ -64,6 +64,36 @@ pub fn info_data(file: &mut (impl std::io::Read + std::io::Seek), index: u32) ->
     Some(data)
 }
 
+/// SoftPresenter: added. One table of face `index` of the font file `file`, and nothing else of it but
+/// the lists that say where it is.
+#[cfg(feature = "std")]
+pub(crate) fn table_data(
+    file: &mut (impl std::io::Read + std::io::Seek),
+    index: u32,
+    tag: &[u8; 4],
+) -> Option<alloc::vec::Vec<u8>> {
+    use std::io::Read as _;
+    // (No more room is taken than there is file, whatever length a damaged file says.)
+    let mut read = |from: u32, count: u32| -> Option<alloc::vec::Vec<u8>> {
+        let mut part = alloc::vec::Vec::new();
+        file.seek(std::io::SeekFrom::Start(u64::from(from))).ok()?;
+        file.by_ref().take(u64::from(count)).read_to_end(&mut part).ok()?;
+        (part.len() == usize::try_from(count).ok()?).then_some(part)
+    };
+    let number = |data: &[u8], at: usize| Some(u32::from_be_bytes(data.get(at..at + 4)?.try_into().ok()?));
+    // One face, or a collection of them: then a list of where each face's list of tables is.
+    let face = if read(0, 4)? == b"ttcf" {
+        number(&read(index.checked_mul(4)?.checked_add(12)?, 4)?, 0)?
+    } else {
+        0
+    };
+    let head = read(face, 12)?;
+    let tables = u32::from(u16::from_be_bytes([head[4], head[5]]));
+    let records = read(face.checked_add(12)?, tables * 16)?;
+    let record = records.chunks_exact(16).find(|record| record.starts_with(tag))?;
+    read(number(record, 8)?, number(record, 12)?)
+}
+
 /// Representation of a single font in a family.
 #[derive(Clone, Debug)]
 pub struct FontInfo {
@@ -268,6 +298,27 @@ impl FontInfo {
 }
 
 impl FontInfo {
+    /// SoftPresenter: added. A font without axes, from what was read of it before.
+    #[cfg(feature = "std")]
+    pub(crate) fn of_one_weight(
+        source: SourceInfo,
+        index: u32,
+        (width, style, weight): (FontWidth, FontStyle, FontWeight),
+        charmap_index: CharmapIndex,
+    ) -> Self {
+        Self {
+            source,
+            index,
+            width,
+            style,
+            weight,
+            axes: SmallVec::default(),
+            attr_axes: 0,
+            charmap_index,
+            unicode_range: None,
+        }
+    }
+
     pub(crate) fn from_font_ref(
         font: &FontRef<'_>,
         source: SourceInfo,

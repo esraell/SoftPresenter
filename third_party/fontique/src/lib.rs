@@ -83,6 +83,10 @@ pub use script::ScriptExt;
 pub use attributes::Attributes;
 pub use charmap::{Charmap, CharmapIndex, UnicodeRangeSet};
 pub use collection::{Collection, CollectionOptions, Query, QueryFamily, QueryFont, QueryStatus};
+// SoftPresenter: added.
+#[cfg(windows)]
+pub use collection::font_folders;
+pub use collection::{Learnt, keep_face_names};
 pub use fallback::FallbackKey;
 pub use family::{FamilyId, FamilyInfo};
 pub use font::{AxisInfo, FontInfo, FontInfoOverride};

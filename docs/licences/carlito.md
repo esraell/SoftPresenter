@@ -42,8 +42,6 @@ The licence asks three things, which are done here:
 computer's fonts have been found and Calibri isn't among them, Carlito answers to that name in the
 collection all slide text is laid out from. The same holds for Calibri Light by itself: its words
 come out heavier than in the real one, since Carlito has no light letters, and its bold is Carlito's
-bold. (Windows counts Calibri Light among the weights of Calibri and knows no typeface of that name,
-so words in it are set in Carlito there even where the font file is installed.) Everything else stays
-as it was: a Calibri, or a Calibri Light known by that name, is used where the computer has it, and
-every other missing typeface is replaced as before. Slides keep the typeface's name, the app goes on
+bold. Everything else stays as it was: a Calibri or a Calibri Light is used where the computer has
+it, and every other missing typeface is replaced as before. Slides keep the typeface's name, the app goes on
 saying that it isn't on the computer, and Carlito is not in the font list.

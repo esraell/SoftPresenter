@@ -1139,7 +1139,7 @@ impl Here {
         if !self.fonts.is_empty() {
             let of = |song: &Presentation| fonts_of(song, song.theme.and_then(|id| opened.themes.get(&id)));
             let fonts = once(opened.songs.iter().flat_map(of));
-            look.fonts = sp_model::missing_fonts(&fonts, &self.fonts).iter().map(|font| shown(font)).collect();
+            look.fonts = sp_render::missing_fonts(&fonts, &self.fonts).iter().map(|font| shown(font)).collect();
         }
         let bibles = bibles_of(items).into_iter().filter(|bible| !self.bibles.contains(bible));
         look.bibles = bibles.map(|bible| shown(&bible_name(&bible, &[]))).collect();

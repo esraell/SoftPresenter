@@ -225,6 +225,11 @@ pub fn place() -> Option<PathBuf> {
     place_on(cfg!(windows), |name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from))
 }
 
+/// Where another copy that makes the start quicker is kept, beside the songs'.
+pub(crate) fn beside(name: &str) -> Option<PathBuf> {
+    place().map(|songs| songs.with_file_name(name))
+}
+
 /// Whether a copy is kept: only on Windows. There, on a PC with virus protection on, a start with
 /// 10,000 songs whose files hadn't been opened since they were written took 29 s without the copy
 /// and 0.6 to 0.7 s with it; one straight after another took under 0.7 s either way (22 Dec 2026).

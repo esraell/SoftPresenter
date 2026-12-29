@@ -3295,9 +3295,12 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   words in Calibri Light come out heavier (an open licence,
   [docs/licences/carlito.md](licences/carlito.md)). It is built into the program and isn't in the
   font list; the slide keeps the typeface's name, and the app still says that the font is missing. A
-  Calibri that is on the computer is used, and so is a Calibri Light the computer knows by that name
-  (Windows counts it among Calibri's weights, so there it is set in Carlito too). Other missing fonts
-  are replaced as before.
+  Calibri or Calibri Light that is on the computer is used, and other missing fonts are replaced as
+  before.
+- **A typeface named by one of its faces**, as PowerPoint files do (Calibri Light, Segoe UI Light, Arial
+  Black), is that face on Windows and the Mac too, where the computer counts it among the weights of
+  Calibri, Segoe UI or Arial. It isn't in the font list by itself. The named weights of variable
+  fonts (Bahnschrift Light) are not found so.
 - **The window's own typefaces** are built into the program too: Inter for ordinary words and
   JetBrains Mono for numbers, clocks and key labels (open licences,
   [docs/licences/interface-fonts.md](licences/interface-fonts.md)), with Latin and Cyrillic. The

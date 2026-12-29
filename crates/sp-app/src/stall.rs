@@ -286,6 +286,11 @@ pub fn quitting() {
     }
 }
 
+/// Whether the app has begun to quit.
+pub fn is_quitting() -> bool {
+    QUITTING.load(Relaxed)
+}
+
 /// How often, at most, the watcher puts its block on the window's thread's queue (see [`Ping`]).
 #[cfg(target_os = "macos")]
 const PING_EVERY_MS: u64 = 1_000;

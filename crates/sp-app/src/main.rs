@@ -23570,6 +23570,10 @@ fn main() -> ExitCode {
     sp_render::keep_pictures_for(picture_reading::memory_in_all());
     // Large font files are mapped from private copies in the app's caches folder.
     sp_render::copy_large_fonts_into_caches();
+    // Before the fonts are looked for: only new font files are then opened for their names.
+    if let Some(file) = song_pack::beside("font-names.cache") {
+        sp_render::keep_font_names_in(file, stall::is_quitting);
+    }
     // The operator's window draws a placeholder for a web page box with no picture yet; the
     // screens, on their own threads, never do.
     sp_render::show_placeholders(true);

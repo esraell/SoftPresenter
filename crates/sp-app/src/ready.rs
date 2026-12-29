@@ -887,7 +887,7 @@ fn look_at_words(look: &mut Look, tools: &Tools, facts: &Facts) -> bool {
         }
         let Some(made) = slides_of(look, deck, fonts.get_or_insert_with(&tools.fonts), &mut passages) else { continue };
         if !facts.fonts.is_empty() {
-            for font in sp_model::missing_fonts(&sp_model::fonts_used(&made, theme), &facts.fonts) {
+            for font in sp_render::missing_fonts(&sp_model::fonts_used(&made, theme), &facts.fonts) {
                 if fonts_said.insert(font.to_lowercase()) {
                     look.found(Fault::FontMissing { name: name.clone(), font }, *goto);
                 }

@@ -75,6 +75,17 @@ pub struct CharmapIndex {
 }
 
 impl CharmapIndex {
+    /// SoftPresenter: added, with `parts`: to keep it in a file and have it back.
+    #[cfg(feature = "std")]
+    pub(crate) fn from_parts(subtable_offset: u32, is_symbol: bool, is_mac_roman: bool) -> Self {
+        Self { subtable_offset, is_symbol, is_mac_roman }
+    }
+
+    #[cfg(feature = "std")]
+    pub(crate) fn parts(self) -> (u32, bool, bool) {
+        (self.subtable_offset, self.is_symbol, self.is_mac_roman)
+    }
+
     pub(crate) fn new(font: &FontRef<'_>) -> Option<Self> {
         let cmap = font.cmap().ok()?;
         let cmap_offset = font

@@ -3,8 +3,13 @@
 
 //! Support for working with font collections.
 
+mod faces;
+mod installed;
 mod query;
 
+#[cfg(windows)]
+pub use installed::font_folders;
+pub use installed::{Learnt, keep_face_names};
 pub use query::{Query, QueryFamily, QueryFont, QueryStatus};
 
 use crate::font::FontInfoOverride;
@@ -123,6 +128,46 @@ impl Collection {
     /// Returns the family identifier for the given family name.
     pub fn family_id(&mut self, name: &str) -> Option<FamilyId> {
         self.inner.family_id(name)
+    }
+
+    /// SoftPresenter: added. Learns the names of every face registered, and on Windows and the Mac of
+    /// every face of the system's (fontconfig knows the old family names itself), so that from then on
+    /// [`Self::family_id`] and the query find a face by its own name where no family has it: "Calibri
+    /// Light", "Arial Black". Such a face isn't among [`Self::family_names`]. Looking up a name
+    /// afterwards, in this collection or a copy of it, opens no file.
+    ///
+    /// On Windows this reads the installed font files, and keeps what it read in the file `keep`: then
+    /// only new files are opened the next time. Each of its threads asks `go_on` before each file; if it
+    /// says no before all are read, the system's faces stay unknown ([`Self::face_names_known`]), and
+    /// [`keep_face_names`] can read the rest for the next time.
+    pub fn learn_face_names(&mut self, keep: Option<&Path>, go_on: &(dyn Fn() -> bool + Sync)) -> Learnt {
+        #[cfg(windows)]
+        let folders = if self.inner.system.is_some() { font_folders() } else { Vec::new() };
+        #[cfg(not(windows))]
+        let folders = Vec::new();
+        self.learn_face_names_in(&folders, keep, go_on)
+    }
+
+    /// SoftPresenter: added. The same, with the font files in these folders.
+    #[doc(hidden)]
+    pub fn learn_face_names_in(
+        &mut self,
+        folders: &[std::path::PathBuf],
+        keep: Option<&Path>,
+        go_on: &(dyn Fn() -> bool + Sync),
+    ) -> Learnt {
+        self.inner.learn_face_names(folders, keep, go_on)
+    }
+
+    /// SoftPresenter: added. Whether the last [`Self::learn_face_names`] came to its end.
+    pub fn face_names_known(&self) -> bool {
+        !self.inner.faces.unfinished
+    }
+
+    /// SoftPresenter: added. Whether a face has this name of its own, and no family did when the names
+    /// were read ([`Self::learn_face_names`]).
+    pub fn has_face_named(&self, name: &str) -> bool {
+        self.inner.faces.names.get(name).is_some()
     }
 
     /// Returns the family name for the given family identifier.
@@ -259,6 +304,8 @@ struct Inner {
     #[allow(unused)]
     shared_version: CounterInt,
     fallback_cache: FallbackCache,
+    /// SoftPresenter: added.
+    faces: Arc<faces::Faces>,
 }
 
 impl Inner {
@@ -272,6 +319,7 @@ impl Inner {
             shared,
             shared_version: 0,
             fallback_cache: FallbackCache::default(),
+            faces: Arc::default(),
         }
     }
 
@@ -288,6 +336,7 @@ impl Inner {
     /// Load system fonts. If system fonts are already loaded then they will be reloaded.
     fn load_system_fonts(&mut self) {
         self.system = Some(System::new());
+        self.faces = Arc::default();
     }
 
     /// Returns an iterator over all available family names in the collection.
@@ -316,7 +365,37 @@ impl Inner {
         )
     }
 
+    /// SoftPresenter: added.
+    fn learn_face_names(
+        &mut self,
+        folders: &[std::path::PathBuf],
+        keep: Option<&Path>,
+        go_on: &(dyn Fn() -> bool + Sync),
+    ) -> Learnt {
+        self.sync_shared();
+        #[allow(unused_mut)]
+        let mut ids: Vec<FamilyId> = self.data.family_names.ids().collect();
+        // (The Mac's families come from a scan of the files, with all of their faces.)
+        #[cfg(target_vendor = "apple")]
+        ids.extend(self.system.iter().flat_map(|sys| sys.family_names.ids()));
+        let mut families: Vec<FamilyInfo> = ids.into_iter().filter_map(|id| self.family(id)).collect();
+        // The same family has a name two of them have, each time the program starts.
+        families.sort_by(|a, b| a.name().cmp(b.name()));
+        let mut faces: Vec<faces::Face> = families.iter().flat_map(faces::of_family).collect();
+        let (installed, learnt) = installed::faces_in(folders, keep, go_on);
+        faces.extend(installed);
+        let listed = |name: &str| {
+            let system = self.system.as_ref().and_then(|sys| sys.family_names.get(name));
+            system.is_some() || self.data.family_names.get(name).is_some()
+        };
+        self.faces = Arc::new(faces::Faces { unfinished: !learnt.all, ..faces::Faces::of(faces, listed) });
+        learnt
+    }
+
     /// Returns the family identifier for the given family name.
+    ///
+    /// SoftPresenter: where no family has the name, the face that has it (see `faces.rs`), as a family
+    /// of its own.
     fn family_id(&mut self, name: &str) -> Option<FamilyId> {
         self.sync_shared();
         self.data
@@ -327,6 +406,7 @@ impl Inner {
                     .as_ref()
                     .and_then(|sys| sys.family_names.get(name))
             })
+            .or_else(|| self.faces.names.get(name))
             .map(|n| n.id())
     }
 
@@ -341,6 +421,7 @@ impl Inner {
                     .as_ref()
                     .and_then(|sys| sys.family_names.get_by_id(id))
             })
+            .or_else(|| self.faces.names.get_by_id(id))
             .map(|name| name.name())
     }
 
@@ -349,6 +430,8 @@ impl Inner {
         self.sync_shared();
         if let Some(family) = self.data.families.get(&id) {
             family.as_ref().cloned()
+        } else if let Some(family) = self.faces.families.get(&id) {
+            Some(family.clone())
         } else {
             #[cfg(feature = "system")]
             if let Some(system) = &self.system {
@@ -557,6 +640,7 @@ impl Inner {
         style: FontStyle,
         weight: FontWeight,
     ) -> bool {
+        self.faces = Arc::default();
         #[cfg(feature = "std")]
         if let Some(shared) = &self.shared {
             let result = shared
@@ -588,6 +672,7 @@ impl Inner {
         }
         self.data.clear();
         self.fallback_cache.reset();
+        self.faces = Arc::default();
     }
 
     fn sync_shared(&mut self) {
@@ -602,6 +687,7 @@ impl Inner {
                 self.data = shared.data.lock().unwrap().clone();
                 self.shared_version = version;
                 self.fallback_cache.reset();
+                self.faces = Arc::default();
             }
         }
     }
