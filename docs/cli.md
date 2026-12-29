@@ -1041,8 +1041,8 @@ be on the local network.
 
 **What a files output writes.** `song.txt`, `slide.txt` (the slide's number), `group.txt`,
 `words.txt` (empty while the words are hidden; of a slide that comes click by click, the words
-that have come so far), `next.txt` (the words the next click brings, or the next slide's, or the
-next song's name when there are none), `message.txt`, `timer-NAME.txt` for each timer (its time as
+that have come so far), `next.txt` (the words the next click brings and no others, or the next
+slide's first ones, or the next song's name when there are none), `message.txt`, `timer-NAME.txt` for each timer (its time as
 the window shows it: what is left of a countdown, else the time counted), `value-NAME.txt` for
 each live value, and `now.json`, the whole set. A countdown that counts by itself on its days of
 the week, while no screen shows it, isn't followed: its file keeps the last time written until a

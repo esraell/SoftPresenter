@@ -2006,7 +2006,8 @@ other than they do, and like them it never ticks: a time running says when it st
   slide that comes click by click, `words` and `lines` are those that have come so far.
 - `next_kind` is what Next would do: `slide`, `step` (more of the slide on screen comes, or
   something on it leaves), `item`, `playlist_end` or `continuous_off` (`null` for nothing). `next_song`, `next_slide`, `next_group` and `next_words` say what it
-  would show, as far as it is known.
+  would show, as far as it is known. With `step`, `next_words` are only the words that come next: those of this step, or of the first after it
+  that brings any, or the next slide's first ones.
 - `media`, `message` and `props` as `live` has them; `message_text`, the message's own words
   with its tokens as written (`{Clock}`, `{Timer: NAME}`); `media_started_at` and `media_duration_ms`
   for a video; `audio` (the track) and `audio_started_at`; `stage_message`, the stage's message

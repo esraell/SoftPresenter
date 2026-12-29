@@ -639,8 +639,10 @@ impl crate::App {
             crate::running::NextUp::Step { .. } => {
                 let on = self.show.live().and_then(|at| Some((self.show.presentations().get(at.presentation)?, at)));
                 let (song, slide) = on.map(|(song, at)| (&song.title, at.slide + 1)).unzip();
-                let next = self.show.live_slide().and_then(|(_, slide)| slide.words_next(clock));
-                let words = next.map(|slide| one_line(&slide));
+                // As the stage says them.
+                let now = self.show.live_slide().map(|(_, slide)| slide);
+                let words = crate::stage::at_step(now, self.show.upcoming_slide(), clock).1;
+                let words = words.map(|slide| one_line(&slide));
                 (json!("step"), json!(song), json!(slide), Value::Null, json!(words))
             }
             crate::running::NextUp::PlaylistEnd => {

@@ -982,14 +982,14 @@ pub fn value_changes(
 }
 
 /// What the stage shows as the words now and the next ones, at this point in the live slide's clicks: the
-/// words on the screens, and what the next press brings. That is this slide one click on, and after its
-/// last the slide after it (`next`) with the first words it gets.
+/// words on the screens, and the next ones to come: only those the next press brings (or the first after it
+/// that brings any), and when no more come on this slide the first words of the slide after it (`next`).
 pub fn at_step<'a>(
     now: Option<&'a Slide>,
     next: Option<&'a Slide>,
     clock: sp_model::BuildClock,
 ) -> (Option<Cow<'a, Slide>>, Option<Cow<'a, Slide>>) {
-    let one_on = now.and_then(|now| now.words_next(clock));
+    let one_on = now.and_then(|now| now.words_next(clock)).map(Cow::Owned);
     let next = one_on.or_else(|| {
         let next = next?;
         // (The same slide once more, as a chorus sung twice, stays as it is.)
@@ -1118,9 +1118,9 @@ mod tests {
         };
         let is = |now: &str, next: &str| (now.to_owned(), Some(next.to_owned()));
         assert_eq!(said(&first, Some(&second), 0), is("", "One"));
-        assert_eq!(said(&first, Some(&second), 1), is("One", "One\nTwo"));
+        assert_eq!(said(&first, Some(&second), 1), is("One", "Two"), "not what is there already");
         assert_eq!(said(&first, Some(&second), 2), is("One\nTwo", "Three"), "the first words it gets");
-        assert_eq!(said(&first, None, 1), is("One", "One\nTwo"), "the last slide too");
+        assert_eq!(said(&first, None, 1), is("One", "Two"), "the last slide too");
         assert_eq!(said(&first, None, 2), ("One\nTwo".to_owned(), None));
         assert_eq!(said(&plain, Some(&plain), 0), is("Five\nSix", "Five\nSix"));
         assert_eq!(said(&first, Some(&first), 2), is("One\nTwo", "One\nTwo"), "the same slide sung again");

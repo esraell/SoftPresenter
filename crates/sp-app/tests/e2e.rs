@@ -29003,8 +29003,7 @@ fn what_is_on_screen_reaches_the_files_and_osc_outputs_and_a_clear_empties_them(
     std::fs::write(&song, sp_model::to_json(&stepped)).expect("the song");
     copy.ok(&["song", "import", &song.to_string_lossy()]);
     copy.ok(&["go", "Steps", "1"]);
-    let steps =
-        [("", "First of all"), ("First of all", "First of all / Then this"), ("First of all / Then this", "At last")];
+    let steps = [("", "First of all"), ("First of all", "Then this"), ("First of all / Then this", "At last")];
     for (nth, (now, next)) in steps.into_iter().enumerate() {
         if nth > 0 {
             copy.ok(&["next"]);
