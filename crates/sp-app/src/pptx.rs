@@ -2821,6 +2821,13 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             its.any(|object| matches!(object.kind, ObjectKind::Text { .. }) == words)
         };
         let meets = |a: [f64; 4], b: [f64; 4]| (0..2).all(|at| a[at] < b[at] + b[at + 2] && b[at] < a[at] + a[at + 2]);
+        // (One that is turned reaches at most as far as its corners do.)
+        let reach = |xfrm: Node| {
+            let [x, y, w, h] = box_of(xfrm)?;
+            let far = w.hypot(h);
+            let turned = turn_of(xfrm) != 0.0;
+            Some(if turned { [x + (w - far) / 2.0, y + (h - far) / 2.0, far, far] } else { [x, y, w, h] })
+        };
         let shapes: Vec<Node> = children(tree, "sp").collect();
         shapes.iter().enumerate().all(|(nth, shape)| {
             let name = name_of(*shape);
@@ -2831,9 +2838,9 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                 return true;
             }
             let line = child(*shape, "spPr").is_none_or(|own| child(own, "custGeom").is_some());
-            let Some(missing) = xfrm_of(*shape).and_then(box_of).filter(|_| !line) else { return false };
+            let Some(missing) = xfrm_of(*shape).and_then(reach).filter(|_| !line) else { return false };
             let mut words = shapes[nth + 1..].iter().filter_map(|over| child(*over, "txXfrm"));
-            !words.any(|words| box_of(words).is_none_or(|words| meets(words, missing)))
+            !words.any(|words| reach(words).is_none_or(|words| meets(words, missing)))
         })
     }
 
@@ -3037,8 +3044,8 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             self.flag(t("notices.pptx.picture_unread", "a picture couldn't be read"));
             return;
         };
+        object.rotation = turn_seen(shape);
         if let Some(own) = xfrm_of(shape) {
-            object.rotation = turn_seen(shape);
             object.flip_h = flag(own, "flipH") == Some(true);
             object.flip_v = flag(own, "flipV") == Some(true);
         }
@@ -3461,7 +3468,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             .map_or(0.0, |v| (v / 60_000.0) as f32);
         let by_camera =
             child(shape, "txBody").and_then(|body| child(body, "bodyPr")).map_or(0.0, depth::turned_by_camera);
-        let leaning = words_turn + further + side + by_camera;
+        let leaning = words_turn + further + side;
         let words_turn = (rotation + leaning + if flip_v { 180.0 } else { 0.0 }) % 360.0;
         let words_in = if side == 0.0 { words_in } else { on_its_side(words_in) };
         if let Some(words) = self.text(&chain, key.as_ref(), parts, words_in) {
@@ -3481,7 +3488,21 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                 unbroken
             };
             // How wide the longest line is on one row.
-            let one_row = unbroken;
+            let (mut leaning, mut words_turn) = (leaning, words_turn);
+            let turned = if by_camera == 0.0 {
+                None
+            } else {
+                text.rotation = words_turn;
+                let turned = self.turned_about_the_words(&text, by_camera, unbroken);
+                if turned.is_none() {
+                    self.flag(t("notices.pptx.three_d_flat", "a 3-D shape came in flat"));
+                }
+                turned
+            };
+            if turned.is_some() {
+                leaning += by_camera;
+                words_turn = (words_turn + by_camera) % 360.0;
+            }
             let line = unbroken.then(|| self.reader.longest_line(&text)).flatten().unwrap_or(0.0);
             let sides = match &text.kind {
                 ObjectKind::Text { style, .. } => style.margins.map_or(0.0, |[left, _, right, _]| left + right),
@@ -3500,7 +3521,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             let boxed = box_fill.is_some() || box_stroke.is_some();
             if boxed
                 && (runs_over
-                    || by_camera != 0.0
+                    || turned.is_some()
                     || (leaning - side) % 180.0 != 0.0
                     || (leaning % 360.0 != 0.0 && (box_gradient.is_some() || edge.gradient.is_some())))
             {
@@ -3515,12 +3536,12 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             let left_out = above - lines::empty_above(&text);
             let line_of = line_of.get(left_out..).unwrap_or_default();
             self.paragraphs.insert(self.objects.len(), clicks::paragraphs_here(&text, line_of));
+            let unbroken = unbroken.filter(|_| turned.is_none());
+            if let Some(turned) = turned {
+                text = turned;
+            }
             text.name = name;
             text.rotation = words_turn;
-            if by_camera != 0.0 && !bent {
-                self.turn_about_the_words(&mut text, by_camera, one_row);
-            }
-            let unbroken = unbroken.filter(|_| by_camera == 0.0);
             text.fill = box_fill;
             text.gradient = box_gradient;
             text.stroke = box_stroke;
@@ -3559,52 +3580,58 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         }
     }
 
-    /// Moves the box of words their camera turned by this much: they turn round the middle of what is
-    /// written, not of the box it is in. (`one_row`: whose lines run past the box and aren't broken.)
-    fn turn_about_the_words(&mut self, text: &mut Object, by: f32, one_row: bool) {
-        let ObjectKind::Text { style, .. } = &text.kind else { return };
-        let [left, above, right, below] = style.margins.unwrap_or_default();
-        let Some(line) = self.reader.longest_line(text) else { return };
-        let mut wide = text.clone();
-        if let Some(frame) = wide.frame.as_mut().filter(|_| one_row) {
+    /// Words in their box as their camera has them, turned by this much: they turn round the middle of
+    /// what is written, not of the box it is in. (`one_row`: whose lines run past the box and aren't
+    /// broken.) `None` where that middle isn't known.
+    fn turned_about_the_words(&self, text: &Object, by: f32, one_row: bool) -> Option<Object> {
+        let mut turned = text.clone();
+        let ObjectKind::Text { style, .. } = &mut turned.kind else { return None };
+        // (Drawn, a margin below nothing is none.)
+        let margins = style.margins.unwrap_or_default().map(|margin| margin.max(0.0));
+        let (align, valign, [left, above, right, below]) = (style.align, style.valign, margins);
+        style.margins = Some(margins);
+        let line = self.reader.longest_line(&turned)?;
+        let mut wide = turned.clone();
+        let frame = wide.frame.as_mut()?;
+        if one_row {
             frame.w = frame.w.max(line * 1.03 + left + right);
         }
-        let Some(high) = self.reader.height_of(&wide) else { return };
-        let Some(frame) = &mut text.frame else { return };
-        // How far the words' middle is from the box's.
-        let room = frame.w - left - right;
-        if room <= 0.0 {
-            // (Where words stand that their margins leave no room we don't know to the dot.)
-            self.flag(t("notices.pptx.shape_nearly", "a shape may look a little different"));
+        let high = self.reader.height_of(&wide)?;
+        let frame = turned.frame.as_mut()?;
+        // (Words that don't fit are drawn smaller.)
+        let room = (frame.w - left - right, frame.h - high);
+        if !one_row && (room.0 <= 0.0 || room.1 < 0.0) {
+            return None;
         }
-        let line = if one_row { line } else { line.min(room) };
-        let across = match style.align {
+        // How far the words' middle is from the box's.
+        let line = if one_row { line } else { line.min(room.0) };
+        let across = match align {
             Some(Align::Center) => 0.0,
-            Some(Align::Right) => (room - line) / 2.0,
-            _ => (line - room) / 2.0,
+            Some(Align::Right) => (room.0 - line) / 2.0,
+            _ => (line - room.0) / 2.0,
         } + (left - right) / 2.0;
-        let room = frame.h - high;
-        let down = match style.valign {
-            Some(VAlign::Top) => -room / 2.0,
-            Some(VAlign::Bottom) => room / 2.0,
+        let down = match valign {
+            Some(VAlign::Top) => -room.1 / 2.0,
+            Some(VAlign::Bottom) => room.1 / 2.0,
             _ => 0.0,
         } + (above - below) / 2.0;
         let at = |turn: f32| {
             let (sin, cos) = turn.to_radians().sin_cos();
             (across * cos - down * sin, across * sin + down * cos)
         };
-        let (before, now) = (at(text.rotation - by), at(text.rotation));
+        let (before, now) = (at(text.rotation), at(text.rotation + by));
         if !one_row {
             (frame.x, frame.y) = (frame.x + before.0 - now.0, frame.y + before.1 - now.1);
-            return;
+            return Some(turned);
         }
         // (A box round the words alone: one with its margins could reach far past the slide.)
         let middle = (frame.x + frame.w / 2.0 + before.0, frame.y + frame.h / 2.0 + before.1);
         let (w, h) = (line * 1.03 + 1.0, high - above - below + 1.0);
         *frame = SlideRect { x: middle.0 - w / 2.0, y: middle.1 - h / 2.0, w, h };
-        if let ObjectKind::Text { style, .. } = &mut text.kind {
+        if let ObjectKind::Text { style, .. } = &mut turned.kind {
             style.margins = Some([0.0; 4]);
         }
+        Some(turned)
     }
 
     /// A shape's words as a text object, or `None` when it has none.
