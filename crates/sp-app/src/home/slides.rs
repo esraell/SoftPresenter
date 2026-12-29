@@ -888,6 +888,9 @@ pub(super) fn playlist_songs(show: &Show, state: &mut HomeState) -> Arc<Vec<Opti
 ///   column back on a library that has it.
 /// - A Bible passage or the VoxLive item chosen: the playlist stays.
 fn keep_in_step(show: &Show, state: &mut HomeState, songs: &[Option<usize>], commands: &mut Vec<Command>) -> bool {
+    if state.later_pass {
+        return true;
+    }
     let selected = show.selected();
     let chosen = state.services.chosen;
     let now = (state.services.current, chosen, selected);
@@ -906,8 +909,11 @@ fn keep_in_step(show: &Show, state: &mut HomeState, songs: &[Option<usize>], com
     if (list != now.0 || was_chosen != chosen)
         && let Some(song) = names(chosen)
     {
-        commands.push(Command::Select(song));
-        // An item opened later in this drawing is newer than this.
+        // Another song chosen in this very drawing is newer than the item, and followed next time; so is
+        // an item opened later in it.
+        if !commands.iter().any(|command| matches!(command, Command::Select(_))) {
+            commands.push(Command::Select(song));
+        }
         state.open_seen = Some((now.0, chosen, song));
         return true;
     }
@@ -4864,6 +4870,8 @@ mod tests {
         state.services.add(Item::Media { id: garden, name: "Garden.png".to_owned() });
         state.services.add(Item::song("title:Gone", "Gone"));
         let (alpha, beta, picture, gone) = (0, 1, 2, 3);
+        // In no playlist.
+        let outside = show.add_presentation(song("Outside", 1));
         let ctx = egui::Context::default();
         let mut time = 0.0;
         fn all(show: &mut Show, commands: Vec<Command>) {
@@ -4921,7 +4929,7 @@ mod tests {
                 assert_eq!(show.selected(), then);
             }
         }
-        // A phone's taps, which leave the window on the item it has open: Next goes by whichever of
+        // A phone's taps, which leave the window on the item it has open: what leads Next is whichever of
         // the two, or of two phones, came last.
         let tap = |show: &mut Show, state: &mut HomeState, song: usize| {
             state.show_by_command(song);
@@ -4932,17 +4940,17 @@ mod tests {
         tap(&mut show, &mut state, beta);
         click(&mut show, &mut state, picture);
         assert_eq!(drawn(&mut show, &mut state), Some(picture), "a click after a phone's tap");
-        assert!(!state.command_leads(beta), "Next goes by the picture");
+        assert!(!state.command_leads(beta), "the picture leads Next");
         click(&mut show, &mut state, alpha);
         drawn(&mut show, &mut state);
         click(&mut show, &mut state, picture);
         tap(&mut show, &mut state, beta);
         assert_eq!(drawn(&mut show, &mut state), Some(picture), "a phone's tap after a click");
-        assert!(state.command_leads(beta), "Next goes by the phone's song");
+        assert!(state.command_leads(beta), "the phone's song leads Next");
         tap(&mut show, &mut state, beta);
         tap(&mut show, &mut state, alpha);
         assert_eq!(drawn(&mut show, &mut state), Some(picture), "two phones");
-        assert!(state.command_leads(alpha) && !state.command_leads(beta), "Next goes by the last one's");
+        assert!(state.command_leads(alpha) && !state.command_leads(beta), "the last one's leads Next");
         // Next opens Beta, whose song the drawing chooses; a picture clicked in that drawing.
         click(&mut show, &mut state, alpha);
         drawn(&mut show, &mut state);
@@ -4955,11 +4963,35 @@ mod tests {
         assert_eq!(state.services.chosen, Some(picture), "a picture clicked as the drawing catches up");
         // A song chosen, then another playlist opened that hasn't got it.
         state.services.add_service();
-        state.open_playlist(0);
+        state.open_playlist(0, show.selected());
+        click(&mut show, &mut state, beta);
+        run(&ctx, &show, &mut state, Vec::new(), &mut time);
+        // The one listed already, clicked again, changes nothing: Next's song is still chosen, and a
+        // song chosen just before still opens its item.
+        click(&mut show, &mut state, alpha);
+        run(&ctx, &show, &mut state, Vec::new(), &mut time);
+        state.open_the_item(beta, None, show.live());
+        state.open_playlist(0, show.selected());
+        let asked = run(&ctx, &show, &mut state, Vec::new(), &mut time);
+        assert!(asked.contains(&Command::Select(beta)), "{asked:?}");
+        // The same drawing once more, before that is carried out: nothing is taken back.
+        state.later_pass = true;
+        decks(&show, &mut state, &mut Vec::new());
+        assert_eq!(state.services.chosen, Some(beta), "a second pass of the drawing");
+        all(&mut show, asked);
+        show.apply(Command::Select(alpha));
+        state.open_playlist(0, show.selected());
+        run(&ctx, &show, &mut state, Vec::new(), &mut time);
+        assert_eq!(state.services.chosen, Some(alpha), "the playlist listed already, clicked again");
+        // Next's song not caught up with yet, and another chosen in that drawing: that one.
+        state.open_the_item(beta, None, show.live());
+        let mut asked = vec![Command::Select(outside)];
+        decks(&show, &mut state, &mut asked);
+        assert_eq!(asked, [Command::Select(outside)]);
         click(&mut show, &mut state, beta);
         run(&ctx, &show, &mut state, Vec::new(), &mut time);
         show.apply(Command::Select(alpha));
-        state.open_playlist(1);
+        state.open_playlist(1, show.selected());
         run(&ctx, &show, &mut state, Vec::new(), &mut time);
         assert!(state.playlist_open, "the playlist asked for stays listed");
         assert_eq!((state.services.current, state.services.chosen), (1, None));
@@ -5189,9 +5221,9 @@ mod tests {
         let first = crate::studio::TOP_BAR + 16.0 + 36.0 + 39.6;
         let row = |top: f32| pos2(110.0, first + top + 15.0);
         // Beta's row: Beta is opened (chosen, and scrolled to), and the screens keep Alpha.
-        let asked = click(&ctx, &show, &mut state, row(42.0), &mut time);
+        let asked = press_and_release(&ctx, &mut show, &mut state, row(42.0), time + 0.1);
+        time += 1.0;
         assert!(!asked.is_empty() && asked.iter().all(|command| *command == Command::Select(1)), "{asked:?}");
-        show.apply(Command::Select(1));
         assert_eq!(state.services.chosen, Some(1));
         assert_eq!(show.live(), Some(SlideRef { presentation: 0, slide: 1 }));
         // The header: nothing is opened; the slides go to it.
@@ -5224,7 +5256,8 @@ mod tests {
         assert!(rect_of(&state, 1, 20).min.y > bottom, "it starts out of sight");
         show.apply(Command::GoTo(far));
         for _ in 0..4 {
-            run(&ctx, &show, &mut state, Vec::new(), &mut time);
+            frame_applied(&ctx, &mut show, &mut state, Vec::new(), time + 0.1);
+            time += 0.1;
         }
         let now = rect_of(&state, 1, 20);
         assert!(now.min.y >= top + CLEAR_ABOVE - 1.0, "clear of the bar at the top: {now:?}");

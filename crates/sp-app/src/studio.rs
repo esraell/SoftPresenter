@@ -4121,8 +4121,7 @@ fn chooser(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
     ui.spacing_mut().item_spacing = vec2(0.0, 1.0);
     let reorder = Carried::now(ui.ctx()).is_none() && !state.drop_hover;
     if chooser_head(ui, t("left.playlists", "Playlists"), t("left.playlists.new", "New playlist"), false) {
-        state.services.add_service();
-        state.playlist_open = true;
+        state.open_new_playlist(show.selected());
         state.renaming_service = Some((state.services.front_at(), state.services.front().name.clone()));
         state.rename_started = true;
     }
@@ -4183,7 +4182,7 @@ fn chooser(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
             continue;
         }
         if clicked {
-            state.open_playlist(index);
+            state.open_playlist(index, show.selected());
             state.chooser_open = false;
             state.filter.clear();
         }
@@ -4520,10 +4519,9 @@ impl SongAsks {
                     add_items(state, at, made);
                 }
                 None => {
-                    state.services.add_service();
+                    state.open_new_playlist(show.selected());
                     let at = state.services.front_at();
                     state.services.put_in(at, None, made);
-                    state.playlist_open = true;
                     state.chooser_open = true;
                     state.renaming_service = Some((at, state.services.front().name.clone()));
                     state.rename_started = true;

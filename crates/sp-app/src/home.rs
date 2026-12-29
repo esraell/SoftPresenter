@@ -559,6 +559,9 @@ pub struct HomeState {
     /// The playlist in front, its open item and the song chosen when the slides last looked,
     /// so that whichever of them changes next brings the others into step.
     pub open_seen: Option<(usize, Option<usize>, usize)>,
+    /// The window is being drawn once more for the same drawing (`egui` asks for a second pass now and
+    /// then): what the first pass asked for isn't carried out yet, so nothing is brought into step.
+    pub later_pass: bool,
     /// What was on screen as an item was opened ([`HomeState::open_the_item`]), until the slides are
     /// drawn next: they don't open that slide's item again.
     pub opened_over: Option<Option<SlideRef>>,
@@ -3421,6 +3424,7 @@ impl Default for HomeState {
             live_seen: None,
             open_seen: None,
             opened_over: None,
+            later_pass: false,
             passages: slides::PassageDecks::default(),
             rows: slides::RowHeights::default(),
             removed_songs: Vec::new(),
@@ -4152,12 +4156,23 @@ impl HomeState {
         }
     }
 
-    /// Brings a playlist to the front, listed in the left column with no item open. A song chosen
-    /// just before opens nothing in it, and doesn't take the window out of it.
-    pub fn open_playlist(&mut self, index: usize) {
+    /// Lists a playlist in the left column, brought to the front with no item open; the one listed
+    /// already stays as it is. A song chosen just before (`selected`: the one chosen now) opens
+    /// nothing in it, and doesn't take the window out of it.
+    pub fn open_playlist(&mut self, index: usize, selected: usize) {
+        let listed = self.playlist_open && self.services.current == index;
         self.services.show(index);
         self.playlist_open = true;
-        self.open_seen = None;
+        if !listed {
+            self.open_seen = Some((self.services.current, self.services.chosen, selected));
+        }
+    }
+
+    /// Makes a new playlist and lists it, as [`HomeState::open_playlist`] does.
+    pub fn open_new_playlist(&mut self, selected: usize) {
+        self.services.add_service();
+        self.playlist_open = true;
+        self.open_seen = Some((self.services.current, self.services.chosen, selected));
     }
 
     /// The open item's `uid`, while the left column lists the playlist in front.
@@ -5825,6 +5840,7 @@ pub fn home_ui(
     preview: Preview,
     canvas: Option<TextureId>,
 ) -> Vec<Command> {
+    state.later_pass = ui.ctx().current_pass_index() > 0;
     // A panel of the inspector belongs to the Edit view: however the editor was left (a tab of
     // the toolbar, Go to the Slide on Screen, a command from the phone or `sp`, an import
     // ending), no panel is left open behind it to take the Service view's Escape.
