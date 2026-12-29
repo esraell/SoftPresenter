@@ -12,7 +12,7 @@ use sp_render::PaintError;
 const AGAIN_FIRST: Duration = Duration::from_millis(250);
 const AGAIN_MOST: Duration = Duration::from_secs(5);
 /// One the renderer failed at, for a reason of its own, is tried again after this long: it may pass.
-const FAILED_AGAIN: Duration = Duration::from_secs(60);
+pub const FAILED_AGAIN: Duration = Duration::from_secs(60);
 
 /// Why the last try didn't come.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,7 +136,7 @@ impl<Who: PartialEq + Clone, Look: PartialEq + Clone, Picture> Small<Who, Look, 
         }
     }
 
-    /// The files it still waits for ([`Small::reading`]), when it is drawn without them after all.
+    /// The files it still waits for ([`Small::reading`]), as it is drawn without them after all.
     pub fn waited_for(&self) -> HashSet<String> {
         self.want.as_ref().map(|want| want.files.clone()).unwrap_or_default()
     }
