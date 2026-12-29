@@ -14632,8 +14632,11 @@ fn a_stage_screen_on_ndi_is_sent_the_fade(name: &'static str, audience_on_ndi: b
     let (ended, from) = (fades(), run.log().len());
     copy.ok(&["next"]);
     wait_for_fade(ended + 1);
-    let fade = stage_fade(&since(from), first, second);
+    let mut fade = stage_fade(&since(from), first, second);
     say(&format!("{name}: a dissolve that cut another short reached the stage screen on NDI as {fade:.2?}"));
+    // Those still coming of the fade cut short have the first slide's words: on a slow computer it had
+    // hardly begun, so its pictures show the second slide nearly whole.
+    fade.drain(..fade.iter().take_while(|(_, words)| *words < 0.15).count());
     let last_mix = fade.iter().rposition(|(screen, _)| *screen < 0.9).unwrap_or_else(|| {
         panic!("the audience screen's picture on the stage never showed the mix: {fade:.2?}{}", run.context())
     });
