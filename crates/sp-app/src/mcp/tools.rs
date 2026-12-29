@@ -761,6 +761,15 @@ pub const TOOLS: &[Tool] = &[
         schema: nothing,
     },
     Tool {
+        name: "show_all",
+        title: "Show all of the slide",
+        description: "Shows everything on the slide on the audience screens at once, as it is after its last step, for a slide whose parts come one at a time as next_slide is used; get_status gives the step it is at (click) and how many it has (clicks) in live. With nothing left to show it says so. Only when the person asks for it now; SoftPresenter asks them first, and refuses unless it allows assistants to change the screens.",
+        need: Need::Asks,
+        screens: true,
+        idempotent: true,
+        schema: nothing,
+    },
+    Tool {
         name: "pick_slide",
         title: "Pick the slide to show next",
         description: "Picks a slide of the song SoftPresenter's window shows (a verse of the passage in its Bible view) to go on the screens next, or moves the pick to the next or previous slide, as a click set to pick and the arrow keys do; nothing changes on the screens until show_picked. get_status gives what is picked now. Only when the person asks for it now; SoftPresenter asks them first, and refuses unless it allows assistants to change the screens.",
@@ -2066,6 +2075,34 @@ pub fn plan(tool: &Tool, args: &Args, app: &dyn App) -> Result<Plan, String> {
                 commands: vec![words(&[command])],
             })
         }
+        "show_all" => {
+            only(args, tool, &[])?;
+            let status = ask(app, tool.name, words(&["status"]))?;
+            let live = &status.data["live"];
+            let step = step_foreseen(app, tool.name, "show-all")?;
+            if let Some(nothing) = step["nothing"].as_str() {
+                return Ok(Plan { question: nothing.to_owned(), binding: String::new(), commands: Vec::new() });
+            }
+            let Some(song) = live["song"].as_str() else {
+                return Err("Nothing is on the screens: there are no steps to show.".to_owned());
+            };
+            let number = |name: &str| live[name].as_u64().unwrap_or_default();
+            let at = match number("clicks") {
+                0 => String::new(),
+                clicks => format!(", step {} of {clicks}", number("click")),
+            };
+            Ok(Plan {
+                question: format!(
+                    "Show everything on the slide on the screens now, all its steps at once? On the screens now: {}, \
+                     slide {} of {}{at}.",
+                    quoted_name(song, 80),
+                    number("slide"),
+                    number("slides")
+                ),
+                binding: format!("show-all|{}|{}|{song}|{}{at}", live["kind"], live["id"], number("slide")),
+                commands: vec![words(&["show-all"])],
+            })
+        }
         "hide_words" | "show_words" => {
             only(args, tool, &[])?;
             let status = ask(app, tool.name, words(&["status"]))?;
@@ -2743,6 +2780,26 @@ mod tests {
         assert!(planned("hide_words", json!({}), &nothing).is_err());
         assert!(planned("show_words", json!({}), &nothing).is_err(), "what a clear took off isn't named");
         assert_ne!(hide.binding, planned("hide_words", json!({}), &Answers(vec![(LIVE, json!({"live": {"song": "Other", "slide": 1, "slides": 2, "kind": "song", "id": "s-2"}, "words_hidden": false}))])).unwrap().binding);
+    }
+
+    /// Showing all of a slide names the slide and the step it is at; with nothing on the screens it
+    /// is refused, and with nothing left to show nobody is asked.
+    #[test]
+    fn showing_all_of_the_slide_names_it_and_its_step() {
+        let live = json!({"live": {"song": "Harvest Talk", "slide": 2, "slides": 6, "click": 3, "clicks": 7, "kind": "song", "id": "s-1"}});
+        let some =
+            Answers(vec![(LIVE, live.clone()), ("show-all", json!({"step": {"does": "show_all", "nothing": null}}))]);
+        let all = planned("show_all", json!({}), &some).unwrap();
+        for part in ["Harvest Talk", "slide 2 of 6", "step 3 of 7"] {
+            assert!(all.question.contains(part), "{}", all.question);
+        }
+        assert_eq!(all.commands, vec![words(&["show-all"])]);
+        let already = "Everything on the slide is shown already.";
+        let none = Answers(vec![(LIVE, live), ("show-all", json!({"step": {"does": "nothing", "nothing": already}}))]);
+        let nothing = planned("show_all", json!({}), &none).unwrap();
+        assert!(nothing.commands.is_empty() && nothing.question == already);
+        let empty = Answers(vec![(LIVE, json!({"live": null})), ("show-all", json!({"step": null}))]);
+        assert!(planned("show_all", json!({}), &empty).is_err());
     }
 
     /// Picking names what is picked from: the song the window shows, or the passage in its Bible

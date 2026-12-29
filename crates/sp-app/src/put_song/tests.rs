@@ -560,3 +560,27 @@ fn only_the_door_can_change_a_song_of_the_apps_show() {
     });
     assert!(std::panic::catch_unwind(past).is_err());
 }
+
+/// Everything at once for a song's slides is one step to undo, and Undo and Redo leave the slide on
+/// screen with all that is on it.
+#[test]
+fn undoing_everything_at_once_leaves_the_slide_on_screen_whole() {
+    let mut bench = Bench::new();
+    let click = sp_model::Build { on_click: true, ..sp_model::Build::of(sp_model::BuildEffect::Dissolve) };
+    let mut made = (*bench.song(HARBOUR)).clone();
+    let slides = made.groups.iter_mut().flat_map(|group| &mut group.slides);
+    slides.for_each(|slide| slide.objects[0].build_in = Some(click));
+    bench.show.put_presentation(HARBOUR, Arc::new(made.clone()));
+    let mut at_once = made.clone();
+    at_once.groups.iter_mut().flat_map(|group| &mut group.slides).for_each(|slide| slide.all_at_once = true);
+    bench.show.apply(Command::GoTo(SlideRef { presentation: HARBOUR, slide: 1 }));
+    let away = |bench: &Bench| bench.show.live_slide().map(|(_, slide)| slide.away_at(bench.show.build_step()));
+    assert_eq!(away(&bench), Some(vec![0]), "its words are yet to come");
+    let landed = bench.put(&Change::new(HARBOUR, at_once.clone(), Kind::Slides), Who::Command).expect("put");
+    assert!(landed.tell_screens);
+    assert_eq!(away(&bench), Some(vec![]));
+    bench.step(false, Who::Here).expect("undone");
+    assert_eq!((&*bench.song(HARBOUR), away(&bench)), (&made, Some(vec![])));
+    bench.step(true, Who::Here).expect("done again");
+    assert_eq!((&*bench.song(HARBOUR), away(&bench)), (&at_once, Some(vec![])));
+}

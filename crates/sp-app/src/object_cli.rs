@@ -228,20 +228,33 @@ impl App {
         let slide = &opened.draft.slide;
         let mut lines = Vec::new();
         let mut data = Vec::new();
+        let moments = slide.moments_in_order();
         for (number, object) in slide.objects.iter().enumerate() {
-            if object.build_in.is_none() && object.build_out.is_none() {
+            let has_build = object.build_in.is_some() || object.build_out.is_some();
+            if !has_build && object.moments.is_empty() {
                 continue;
             }
-            lines.push(format!(
-                "{:>2}. {}: comes on: {}; goes off: {}.",
-                number + 1,
-                crate::slide_cli::object_name(object),
-                objects::build_said(object.build_in, true),
-                objects::build_said(object.build_out, false)
-            ));
+            let name = crate::slide_cli::object_name(object);
+            // What a presentation says of it goes before its builds (`Slide::clicks`).
+            let own = object.moments.iter().any(|moment| moment.part != sp_model::MomentPart::Nothing);
+            let theirs = moments.get(number).map_or(&[][..], Vec::as_slice);
+            if own || !has_build {
+                lines.push(format!("{:>2}. {name}: {}.", number + 1, objects::moments_said(theirs)));
+            } else {
+                let comes = object.build_in.filter(|_| !slide.all_at_once);
+                lines.push(format!(
+                    "{:>2}. {name}: comes on: {}; goes off: {}.",
+                    number + 1,
+                    objects::build_said(comes, true),
+                    objects::build_said(object.build_out, false)
+                ));
+            }
             let mut facts = objects::facts(object, number, opened.place_of(object));
             facts["build_in"] = objects::build_data(object.build_in, true);
             facts["build_out"] = objects::build_data(object.build_out, false);
+            if !object.moments.is_empty() {
+                facts["moments"] = objects::moments_data(theirs);
+            }
             data.push(facts);
         }
         let (order, steps) = objects::click_order(slide);
@@ -250,12 +263,19 @@ impl App {
         } else {
             format!("{}, the objects with builds:\n{}", opened.title, lines.join("\n"))
         };
+        if slide.all_at_once {
+            text.push_str("\nEverything on it is there from the start; only what leaves waits for a click.");
+        }
         if order.is_empty() {
             text.push_str("\nNo builds wait for a click. Next goes straight to the next slide.");
         } else {
             text.push_str(&format!("\nClick order:\n{}", order.join("\n")));
         }
-        Ok(Reply::with(text, json!({"of": opened.about(), "objects": data, "clicks": steps})))
+        let mut reply = Reply::with(text, json!({"of": opened.about(), "objects": data, "clicks": steps}));
+        if slide.all_at_once {
+            reply.put("at_once", true.into());
+        }
+        Ok(reply)
     }
 
     /// `object info TARGET OBJECT`: one object, with all it keeps.

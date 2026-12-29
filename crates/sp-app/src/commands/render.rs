@@ -186,6 +186,7 @@ pub const SECTIONS: &[Section] = &[
                     "kept | back on, or else the slide the last clear took off",
                 ],
             ),
+            line("show-all", &["show-all"], &["the slide on screen as after its last click: all its steps at once"]),
             line(
                 "pick | pick SLIDE | pick next|previous",
                 &["pick", "pick.slide", "pick.step"],
@@ -1130,6 +1131,15 @@ pub const SECTIONS: &[Section] = &[
                 &["song.loop"],
                 &["Loop to First Slide: Next on its last slide goes back to the first"],
             ),
+            line(
+                "song steps SONG as-made|at-once",
+                &["song.steps"],
+                &[
+                    "its slides' parts come one click at a time, as made | all of",
+                    "a slide is there from the start; what leaves at a click still does",
+                ],
+            )
+            .at(35),
             line(
                 "search WORDS [--limit N]",
                 &["search"],
@@ -2407,8 +2417,9 @@ mod tests {
         // library (`media copy`), and 1 for a countdown that clears after zero (`timer set …
         // clear`), and 2 for a media playlist on the Announcements layer (from one of its items, and
         // whether it always plays there), less the one that gives the general names
-        // (`presentation …`), which names words, not a shape of its own.
-        assert_eq!(commands, 366, "the help's command lines");
+        // (`presentation …`), which names words, not a shape of its own,
+        // and 2 for a slide's steps: all of them shown, and a song's (`show-all`, `song steps`).
+        assert_eq!(commands, 368, "the help's command lines");
         let rows: Vec<_> = CATALOG.iter().map(|spec| spec.id).collect();
         assert_eq!(order, rows, "the rows, in the order the help first names them");
     }

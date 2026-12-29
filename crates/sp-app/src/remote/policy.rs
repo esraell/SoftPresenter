@@ -535,6 +535,8 @@ mod tests {
             &["song", "new", "Morning Song", "--words", "Wake up", "--playlist", "Sunday", "at", "2"],
             &["song", "loop", "song-uid", "on"],
             &["song", "loop", "song-uid", "off"],
+            &["song", "steps", "song-uid", "at-once"],
+            &["song", "steps", "song-uid", "as-made"],
         ];
         let anywhere = [
             &["song", "new", "Morning Song", "--words", "Wake up"][..],
@@ -682,6 +684,7 @@ mod tests {
         "settings set end_mark=on",
         "settings set end_look_size=120 church_languages=ru,en",
         "song loop Amazing on",
+        "song steps Amazing at-once",
         "media next",
         "voxlive show 1",
         "notices",
@@ -1258,6 +1261,17 @@ mod tests {
         assert_eq!(refusal(Role::Buttons, &enter), None);
         let refused = decide(Principal::Page { role: Role::Room, via: Via::Paired }, &enter).err();
         assert!(matches!(refused.map(|refused| refused.why), Some(Why::Room(_))), "at a Room box or not");
+        // Show All moves only the slide that is up, so it goes wherever Next does.
+        for (role, via) in [(Role::Control, Via::Paired), (Role::Buttons, Via::Paired), (Role::Room, Via::Paired)] {
+            for (line, given) in [("next", true), ("show-all", true), ("show-all now", false)] {
+                assert_eq!(refusal(role, &words(line)).is_none(), given, "{line} for {role:?}");
+            }
+            assert!(refused_by_room_box(role, via, false, &words("show-all")).is_none(), "{role:?} at any computer");
+        }
+        for role in [Role::Read, Role::Main] {
+            let same = ["next", "show-all"].map(|line| refusal(role, &words(line)).is_some());
+            assert_eq!(same, [true, true], "{role:?}");
+        }
         // What a room phone has of the video stays as it was; a video's end, kept with its item,
         // stays the admin's on either layer.
         for line in ["video play", "video pause", "video seek 30", "video mute on"] {
@@ -1444,6 +1458,7 @@ mod tests {
     /// What a device paired to run the show sends to run it, and to see what is going on.
     const BUTTONS_RUN: &[&str] = &[
         "next",
+        "show-all",
         "previous --aim 3 --rev r",
         "go \"River Song\" 2",
         "playlist go 3 2",
@@ -2490,6 +2505,7 @@ mod tests {
     /// ask the internet, start a job or look through the computer.
     const READ_REFUSED: &[&str] = &[
         "next",
+        "show-all",
         "previous",
         "clear",
         "clear all",

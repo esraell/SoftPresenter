@@ -529,7 +529,9 @@ impl crate::App {
             None => "the main theme",
         };
         let c = &presentation.copyright;
-        let lines = [
+        let with_steps = crate::commands::songs::slides_with_steps(&presentation);
+        let at_once = with_steps > 0 && presentation.slides().all(|(_, slide)| slide.all_at_once);
+        let mut lines = vec![
             presentation.title.clone(),
             format!("  slides: {}   groups: {}", presentation.slide_count(), presentation.groups.len()),
             format!("  theme: {theme}   transition: {}", transition_words(presentation.transition.as_ref())),
@@ -540,10 +542,17 @@ impl crate::App {
             format!("  ccli: {}", c.ccli_song),
             format!("  loops to the first slide: {}", if presentation.loops { "yes" } else { "no" }),
         ];
+        if with_steps > 0 {
+            lines.push(format!(
+                "  slides with steps: {with_steps}{}",
+                if at_once { ", everything at once" } else { "" }
+            ));
+        }
         let data = serde_json::json!({
             "title": presentation.title, "id": presentation.id, "rev": crate::control::revs::song_rev(&presentation),
             "slides": presentation.slide_count(),
             "theme": theme, "transition": presentation.transition, "loops": presentation.loops,
+            "with_steps": with_steps, "at_once": at_once,
             "artist": c.artist, "author": c.author, "publisher": c.publisher, "year": c.year, "ccli": c.ccli_song,
         });
         Ok(Reply::with(lines.join("\n"), data))

@@ -86,6 +86,16 @@ pub(crate) fn on_screen_line(live_words: String, words_hidden: bool) -> String {
     format!("{said} {}.", crate::i18n::t("notices.status.words_hidden", "(words hidden)"))
 }
 
+/// What is on screen (`App::live_words`) with the click its slide is at, for one that has any:
+/// "On screen: Talk, slide 3 of 8 (Points), step 2 of 7."
+fn at_click(live_words: String, (click, clicks): (usize, usize)) -> String {
+    if clicks == 0 {
+        return live_words;
+    }
+    let said = live_words.strip_suffix('.').unwrap_or(&live_words);
+    format!("{said}, step {click} of {clicks}.")
+}
+
 /// The most a request may be; a longer one is refused.
 const MAX_REQUEST: u64 = 64 * 1024;
 
@@ -2779,6 +2789,7 @@ Running the show
                                the playlist changed since the page saw it
   words hide | words show      the words off the slide on screen, its background and media
                                kept | back on, or else the slide the last clear took off
+  show-all                     the slide on screen as after its last click: all its steps at once
   pick | pick SLIDE | pick next|previous    the slide picked to go on screen next | pick
                                one of the song shown (a verse in the Bible view) | move it
   show-picked                  what Enter puts on screen: the slide picked, else the open
@@ -3079,6 +3090,8 @@ Presentations (songs among them), libraries and playlists
   song words SONG TEXT         Edit Words' Done: the song's words replaced by song text in one word
                                (quoted, line breaks and all; 32 KB at most)
   song loop SONG on|off        Loop to First Slide: Next on its last slide goes back to the first
+  song steps SONG as-made|at-once  its slides' parts come one click at a time, as made | all of
+                               a slide is there from the start; what leaves at a click still does
   search WORDS [--limit N]     songs with those words in their title or slides; with a limit, the
                                N best, as the find box finds them
   song arrangements SONG | song arrangement SONG use NAME|none
@@ -3999,16 +4012,7 @@ impl crate::App {
                     }
                     _ => self.step_aimed(false, aim, left)?,
                 };
-                // Staying at an end is marked in the data, so a page can leave it unsaid as the
-                // window does.
-                Ok(match said {
-                    Some(said) if said.at_end => Reply::with(
-                        format!("{} {}", said.words, self.up_words()),
-                        serde_json::json!({ "at_end": true }),
-                    ),
-                    Some(said) => Reply::done(format!("{} {}", said.words, self.up_words())),
-                    None => Reply::done(self.up_words()),
-                })
+                Ok(self.step_reply(said))
             })(),
             "go" => match aim_words(args.get(1..).unwrap_or_default()) {
                 Ok((words, Some(aim))) => self.aimed_item(&aim).and_then(|item| self.go_aimed(item, &words)),
@@ -4048,6 +4052,8 @@ impl crate::App {
             "words" => self.ctl_words(args),
             "pick" => self.ctl_pick(args),
             "show-picked" => self.ctl_show_picked(args),
+            // Carried out by plan and apply (`commands::show`): only more words come here.
+            "show-all" => Err("show-all".to_owned()),
             // Settings › Keys: what each key that runs the show does.
             "keys" => self.ctl_keys(args),
             // The video inputs the window's Add a video input offers, and NDI here.
@@ -4313,7 +4319,7 @@ impl crate::App {
     /// it, or with none, the picture, video or media playlist, or what the Announcements layer plays.
     pub(crate) fn up_words(&self) -> String {
         if self.show.live().is_some() {
-            return self.live_words();
+            return self.live_words_at_click();
         }
         let live = self.show.live_media();
         let media = live.and_then(|at| self.show.media().get(at)).map(|item| &item.name);
@@ -4326,6 +4332,41 @@ impl crate::App {
             (None, _, Some(announced)) => format!("On the Announcements layer: {announced}."),
             (None, _, None) => self.live_words(),
         }
+    }
+
+    /// The reply to Next, Previous, First or Last: what was said instead of a step, if anything was,
+    /// and what is on screen, with its click ([`Self::with_click`]). Staying at an end is marked in
+    /// the data (`at_end`), so a page can leave it unsaid as the window does.
+    pub(crate) fn step_reply(&self, said: Option<crate::running::Said>) -> Reply {
+        self.with_click(match said {
+            Some(said) if said.at_end => {
+                Reply::with(format!("{} {}", said.words, self.up_words()), serde_json::json!({ "at_end": true }))
+            }
+            Some(said) => Reply::done(format!("{} {}", said.words, self.up_words())),
+            None => Reply::done(self.up_words()),
+        })
+    }
+
+    /// The click the slide on screen is at, and how many it has; none of either with nothing on.
+    pub(crate) fn click_now(&self) -> (usize, usize) {
+        let clicks = self.show.live_slide().map_or(0, |(_, slide)| slide.clicks().len());
+        (self.show.build_step().min(clicks), clicks)
+    }
+
+    /// A reply with the click the slide on screen is at (`click`) and how many it has (`clicks`) in
+    /// its data, for a slide that has any.
+    pub(crate) fn with_click(&self, mut reply: Reply) -> Reply {
+        if let (click, clicks @ 1..) = self.click_now() {
+            reply.put("click", click.into());
+            reply.put("clicks", clicks.into());
+        }
+        reply
+    }
+
+    /// [`Self::live_words`], with the click of a slide that has any: "On screen: Talk, slide 3 of 8,
+    /// step 2 of 7."
+    pub(crate) fn live_words_at_click(&self) -> String {
+        at_click(self.live_words(), self.click_now())
     }
 
     /// What a presentation is, in replies: a song, a Bible passage (the Bible page's), the
@@ -4483,7 +4524,7 @@ impl crate::App {
             })
             .unwrap_or_default();
         let selected = self.show.presentations().get(self.show.selected()).map(|s| s.title.clone());
-        let mut lines = vec![on_screen_line(self.live_words(), self.show.words_hidden())];
+        let mut lines = vec![on_screen_line(self.live_words_at_click(), self.show.words_hidden())];
         if let Some(words) = &words {
             lines.push(format!("Words: {words}"));
         }
@@ -4621,10 +4662,14 @@ impl crate::App {
                 // Which song exactly (titles can repeat), and the playlist item it came from.
                 let number = self.song_number(at.presentation);
                 let from = self.live_item();
+                let (click, clicks) = self.click_now();
                 serde_json::json!({
                     "song": song.map(|s| s.title.clone()),
                     "slide": at.slide + 1,
                     "slides": song.map(|s| s.slide_count()),
+                    // How many of its clicks are done, and how many it has: 0 of 0 with none.
+                    "click": click,
+                    "clicks": clicks,
                     "words": words,
                     // As the screens show them, when it follows live values.
                     "shown_words": state.zip(self.show.live_slide()).and_then(|(state, (_, slide))| {
@@ -8194,6 +8239,18 @@ mod tests {
         assert_eq!(english_of(&spanish), hidden);
     }
 
+    #[test]
+    fn what_is_on_screen_says_the_click_of_a_slide_that_has_any() {
+        let on_screen = "On screen: Talk, slide 3 of 8 (Points).";
+        assert_eq!(super::at_click(on_screen.to_owned(), (0, 0)), on_screen);
+        let said = super::at_click(on_screen.to_owned(), (2, 7));
+        assert_eq!(said, "On screen: Talk, slide 3 of 8 (Points), step 2 of 7.");
+        assert_eq!(
+            super::on_screen_line(said, true),
+            "On screen: Talk, slide 3 of 8 (Points), step 2 of 7 (words hidden)."
+        );
+    }
+
     /// `job N` always says the run it comes from, and `done` only for a job this run has: so a
     /// job of an earlier run, whose number came round again, is never taken for this run's.
     #[test]
@@ -8311,6 +8368,7 @@ mod tests {
             ("words", true),
             ("pick", false),
             ("show-picked", true),
+            ("show-all", true),
             ("keys", false),
             ("inputs", false),
             ("ndi", true),

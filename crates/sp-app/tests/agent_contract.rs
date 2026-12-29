@@ -1609,6 +1609,8 @@ fn a_song_or_library_changes_dry_run_names_what_the_real_call_then_names() {
     // runs below and their real calls change the same ones.
     copy.ok(&["song", "arrangement", "River", "set", "Short", "Verse 1"]);
     copy.ok(&["song", "arrangement", "River", "chorus-after"]);
+    // Something of it comes at a click, for `song steps` to change.
+    copy.ok(&["object", "build", "slide", "River", "1", "main", "in", "dissolve", "start=click"]);
 
     let mut tried = std::collections::BTreeSet::new();
     for words in [
@@ -1627,6 +1629,7 @@ fn a_song_or_library_changes_dry_run_names_what_the_real_call_then_names() {
         &["song", "transition", "Rivers", "cut"],
         &["song", "info", "Rivers", "artist=Ann", "year=1999"],
         &["song", "loop", "Rivers", "on"],
+        &["song", "steps", "Rivers", "at-once"],
         &["song", "arrangement", "Rivers", "set", "Short", "Chorus"],
         &["song", "arrangement", "Rivers", "use", "Short"],
         &["song", "arrangement", "Rivers", "chorus-after"],
@@ -7933,5 +7936,57 @@ fn the_other_words_the_timer_message_macro_screen_and_bible_commands_take_still_
         let refused = copy.raw(&json!({"v": 3, "args": words}));
         assert_eq!(refused["ok"], false, "{words:?}: {refused}");
     }
+    copy.quit();
+}
+
+/// A slide's steps in the replies: the click after Next, Show All, and a song with everything at once
+/// and its steps again, which leaves what is on screen there. One `undo` takes each back.
+#[test]
+fn a_slides_steps_are_counted_shown_and_put_at_once() {
+    let Some(run) = Run::new("a_slides_steps_are_counted_shown_and_put_at_once") else { return };
+    let copy = run.start();
+    copy.ok(&["song", "new", "River", "--words", "One\n\nTwo"]);
+    let refused = copy.sp(&["show-all"]);
+    assert!(refused.text().contains("Nothing is on screen: there are no steps to show."), "{}", refused.reply);
+    let none = copy.ok(&["song", "steps", "River", "at-once"]);
+    assert!(none.text().contains("has no steps"), "{}", none.reply);
+    copy.ok(&["object", "build", "slide", "River", "1", "main", "in", "dissolve", "start=click"]);
+    copy.ok(&["object", "build", "slide", "River", "1", "main", "out", "dissolve"]);
+    let at = |copy: &Copy<'_>| {
+        let status = copy.ok(&["status"]);
+        (status.data()["live"]["click"].clone(), status.data()["live"]["clicks"].clone())
+    };
+    copy.ok(&["go", "River", "1"]);
+    assert_eq!(at(&copy), (json!(0), json!(2)));
+    let next = copy.ok(&["next"]);
+    assert!(next.text().ends_with(", step 1 of 2."), "{}", next.reply);
+    assert_eq!((&next.data()["click"], &next.data()["clicks"]), (&json!(1), &json!(2)));
+    assert!(copy.ok(&["status"]).text().contains(", step 1 of 2."));
+    let all = copy.ok(&["show-all"]);
+    assert!(all.text().starts_with("All 2 steps are shown. On screen: "), "{}", all.reply);
+    assert_eq!((&all.data()["click"], &all.data()["clicks"]), (&json!(2), &json!(2)));
+    let again = copy.ok(&["show-all"]);
+    assert!(again.text().starts_with("Everything on the slide is shown already. On screen: "), "{}", again.reply);
+    // Back at the start, everything at once: all there, and it still leaves at a click.
+    copy.ok(&["previous"]);
+    copy.ok(&["previous"]);
+    assert_eq!(at(&copy), (json!(0), json!(2)));
+    let at_once = copy.ok(&["song", "steps", "River", "at-once"]);
+    assert!(at_once.text().contains("what leaves at a click still does."), "{}", at_once.reply);
+    assert!(at_once.text().ends_with("2 slides changed; 1 slide has steps."), "{}", at_once.reply);
+    assert_eq!((&at_once.data()["slides_changed"], &at_once.data()["with_steps"]), (&json!(2), &json!(1)));
+    assert_eq!(at(&copy), (json!(0), json!(1)));
+    let builds = copy.ok(&["object", "builds", "slide", "River", "1"]);
+    assert_eq!((&builds.data()["at_once"], &builds.data()["clicks"][0]["build"]), (&json!(true), &json!("out")));
+    assert_eq!(copy.ok(&["song", "info", "River"]).data()["at_once"], true);
+    // Undone: what is on screen stays there until the slide is next shown.
+    copy.ok(&["undo"]);
+    assert_eq!(copy.ok(&["song", "info", "River"]).data()["at_once"], false);
+    assert_eq!(at(&copy), (json!(0), json!(1)));
+    copy.ok(&["go", "River", "2"]);
+    assert_eq!(at(&copy), (json!(0), json!(0)), "a slide without steps");
+    assert!(!copy.ok(&["status"]).text().contains(", step "));
+    copy.ok(&["go", "River", "1"]);
+    assert_eq!(at(&copy), (json!(0), json!(2)));
     copy.quit();
 }

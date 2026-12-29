@@ -784,6 +784,7 @@ impl crate::App {
         let state = self.running.as_ref().map(|r| &r.home_state);
         let extra = json!({
             "build": self.show.build_step(),
+            "builds": self.click_now().1,
             "slide_id": slide_id,
             "thumb": thumb,
             "live_item": live_item,

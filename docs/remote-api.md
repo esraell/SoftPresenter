@@ -373,7 +373,7 @@ may include a Canva sync (a new announcements video). Buttons can never do more 
   items by number, a song's info, arrangements and text, a Bible passage looked up or put on
   screen (`bible REFERENCE`, with `--show` and then `--expect MARK`, which can only refuse), `search`,
   `catalog search`); running the show (`next`, `previous`, `first`, `last`, `go`, `select`, the
-  words hidden and shown again (`words hide|show`), the slide picked for Enter and Enter itself
+  words hidden and shown again (`words hide|show`), all of the slide on screen (`show-all`), the slide picked for Enter and Enter itself
   (`pick`, `pick N`, `pick next|previous`, `show-picked`), the
   clears, `audience`, `identify`, `stage on|off|message`, `view service|show|edit|bible|themes`
   (a view switched to keeps what the operator has typed in Edit Words; it is refused,
@@ -441,7 +441,7 @@ may include a Canva sync (a new announcements video). Buttons can never do more 
 - **Refused**, with "A device paired to run the show can't use “WORDS”; pair it again with
   editing allowed." (in the app's language): everything else, such as `screen …`, `undo`,
   `redo`, making, renaming or deleting songs, playlists, themes and their versions, `settings
-  set`, `message show --text`, `bible … --add`, `song info SONG key=value`, `song loop`, `view words` and
+  set`, `message show --text`, `bible … --add`, `song info SONG key=value`, `song loop`, `song steps`, `view words` and
   `view reflow` (Edit Words opened again puts the song's words in place of what the operator has
   typed there and not finished with Done), and everything Control is refused. Words that are no
   command's row are refused to every page, so a command or sub-command added later stays closed
@@ -574,7 +574,7 @@ Room isn't sent (each screen's output, the displays).
   only…":
   - `words hide|show`, `pick` (reading it too), `video level`, and any `video … --layer`;
   - `song new … --theme|--template|--playlist|--blank`, `slide add … --blank|--media`,
-    `song loop`, a transition's direction (`song transition SONG push from-left 0.6`, and a
+    `song loop`, `song steps`, a transition's direction (`song transition SONG push from-left 0.6`, and a
     slide's), `audio playlist use|rename` and `audio track move|rename`;
   - `media delete`.
 - **Refused**, with "A phone joined to the room can't use “WORDS”; sign in with the password for
@@ -1615,7 +1615,7 @@ even when its `can` is true.
 **`live`** — what is on screen, and the switches beside it: `sp status --json`'s `data` less what
 ticks (`timers`, `audio`, `token`), plus:
 
-    {"live": {"song": "River Song", "slide": 2, "slides": 6, "words": "…", "kind": "song|passage|voxlive|catalog",
+    {"live": {"song": "River Song", "slide": 2, "slides": 6, "click": 0, "clicks": 0, "words": "…", "kind": "song|passage|voxlive|catalog",
               "id": "<song id>", "number": 4, "playlist": "Sunday", "item": 3},
      "next_slide": 3, "words_hidden": false,
      "picked": {"song": "River Song", "slide": 4, "slides": 6, "kind": "song", "id": "<song id>"},
@@ -1629,7 +1629,7 @@ ticks (`timers`, `audio`, `token`), plus:
      "continuous": false, "identify": false, "main_theme": "Built-in",
      "main_theme_built_in": true, "main_theme_label": "Incluido",
      "version": {"name": "Offering", "kept": false, "waiting": false},
-     "build": 0, "slide_id": "<uuid>", "thumb": "/thumb/<uuid>/usual/<look>.jpg",
+     "build": 0, "builds": 0, "slide_id": "<uuid>", "thumb": "/thumb/<uuid>/usual/<look>.jpg",
      "live_item": 3, "last_item": 3, "next_item": 3, "advance_at": 1795370004000,
      "next": {"kind": "slide", "title": "River Song", "group": "Chorus", "words": "…"},
      "layers": {"slides": true, "media": true, "props": true, "messages": true, "audio": false, "announcements": false},
@@ -1652,7 +1652,10 @@ taken off with no words cleared over it is `next_item` still, and Next at the co
 again, while an aim at `last_item` goes on in the song before it. It is null when the slide was from no item of
 the playlist in front, and before anything has been shown. `next_item` is the item of the playlist
 in front that Next at the computer acts on: the one open there, on screen or only lined up, or one a
-command put up since; null when there is none (a library listed there, or a header open). `build` is the click build step; `advance_at` when the slide goes on by itself (null
+command put up since; null when there is none (a library listed there, or a header open).
+`build` is the click build step and `builds` how many the slide has (the same as `live.click` and `live.clicks`, but also there, as 0, with nothing on screen):
+`show-all` shows them all, for whoever may send `next`. A step may show nothing: the presentation did
+something there that isn't shown here; `advance_at` when the slide goes on by itself (null
 if it doesn't, has already, or its Go to Next was cancelled under a main computer's picture at a Room box); `captions` whether VoxLive's captions are on screen; `version_id` the theme
 version the screens draw in. A Bible passage on screen is `kind: "passage"`, and a song of the
 song catalog shown from the find box and not in the library `kind: "catalog"` (with no `id` or

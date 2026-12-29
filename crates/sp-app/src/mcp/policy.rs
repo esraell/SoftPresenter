@@ -1203,6 +1203,7 @@ mod tests {
             (&["pick", "next"], Kind::Live),
             (&["pick", "previous"], Kind::Live),
             (&["show-picked"], Kind::Live),
+            (&["show-all"], Kind::Live),
             (&["video", "status"], Kind::Reads),
             (&["video", "status", "--layer", "announcements"], Kind::Reads),
             (&["video", "play"], Kind::Live),
@@ -1365,6 +1366,7 @@ mod tests {
             &["pick", "3", "4"],
             &["pick", "-3"],
             &["show-picked", "now"],
+            &["show-all", "now"],
             // What is kept with a video's item, a layer that isn't one, a level out of range, and
             // a layer named where the level is every video's.
             &["video", "loop", "on"],
@@ -1524,6 +1526,7 @@ mod tests {
             "words",
             "pick",
             "show-picked",
+            "show-all",
             "video",
         ];
         for word in known {
