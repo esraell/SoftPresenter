@@ -18300,17 +18300,7 @@ impl App {
                         }
                         None => bible_theme,
                     };
-                    let key = Uuid::from_u128(slide.id.as_u128() ^ version.as_u128());
-                    match thumbs.kept(gpu, egui_renderer, key) {
-                        Some(kept) => Some(kept),
-                        None => match theme.slide_in_version(slide, version) {
-                            Some(mut shown) => {
-                                shown.id = key;
-                                thumbs.get_in_version(gpu, egui_renderer, &shown, slide.id, media_for(slide), theme)
-                            }
-                            None => thumbs.get(gpu, egui_renderer, slide, media_for(slide), theme),
-                        },
-                    }
+                    thumbs.in_version(gpu, egui_renderer, (slide, version), media_for(slide), theme)
                 }
                 ThumbOf::Layout(index, slide) => {
                     // A layout is made anew each frame; an id from its template's (a version's
@@ -18341,9 +18331,7 @@ impl App {
                         // Still being read: a plain dark tile until it is there (the window is
                         // woken then), rather than asking to be drawn again and again.
                         None if item.ndi_source().is_some_and(|source| !ndi_in::needs_ndi(source)) => None,
-                        None if item.ndi.is_some() => thumbs
-                            .kept(gpu, egui_renderer, item.id)
-                            .or_else(|| thumbs.waiting(gpu, egui_renderer).map(|texture| (texture, false))),
+                        None if item.ndi.is_some() => thumbs.last_of(gpu, egui_renderer, item.id),
                         None => thumbs.waiting(gpu, egui_renderer).map(|texture| (texture, false)),
                     }
                 }

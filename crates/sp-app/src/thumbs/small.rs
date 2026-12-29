@@ -237,10 +237,13 @@ impl<Who: PartialEq + Clone, Look: PartialEq + Clone, Picture> Small<Who, Look, 
 
     /// The picture there isn't what is wanted.
     fn lacking(&self) -> bool {
-        self.wanted
-            && self.want.as_ref().is_some_and(|want| {
-                self.there.as_ref().is_none_or(|there| there.old || there.who != want.who || there.look != want.look)
-            })
+        self.wanted && self.is_other_than_wanted()
+    }
+
+    fn is_other_than_wanted(&self) -> bool {
+        self.want.as_ref().is_some_and(|want| {
+            self.there.as_ref().is_none_or(|there| there.old || there.who != want.who || there.look != want.look)
+        })
     }
 
     /// Whether it is still to come: wanted, and not one that can't be drawn.
@@ -250,7 +253,12 @@ impl<Who: PartialEq + Clone, Look: PartialEq + Clone, Picture> Small<Who, Look, 
 
     /// Whether it is to be drawn now.
     pub fn due(&self, now: Instant) -> bool {
-        self.lacking()
+        self.wanted && self.would_be_due(now)
+    }
+
+    /// Whether it would be, once somebody wants it as it was last wanted.
+    pub fn would_be_due(&self, now: Instant) -> bool {
+        self.is_other_than_wanted()
             && match self.why() {
                 None => true,
                 Some(Why::NotNow { again, .. } | Why::Cannot { again: Some(again) }) => again <= now,

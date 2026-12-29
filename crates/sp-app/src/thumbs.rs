@@ -550,7 +550,7 @@ impl Thumbs {
     /// The thumbnail of a slide as a theme version draws it (`shown`, kept under its own id), made
     /// from the slide whose id is `of`: forgetting that slide forgets this too. `None` means it
     /// will be ready on a later frame.
-    pub fn get_in_version(
+    fn get_in_version(
         &mut self,
         gpu: &Gpu,
         egui_renderer: &mut egui_wgpu::Renderer,
@@ -582,8 +582,42 @@ impl Thumbs {
         )
     }
 
-    /// The thumbnail kept under `key`, when there is one to show, without drawing anything.
-    pub fn kept(
+    /// The thumbnail of a slide as this version of the theme draws it: made only when it isn't kept, and the
+    /// usual one where the theme has no template of the version for the slide.
+    pub fn in_version(
+        &mut self,
+        gpu: &Gpu,
+        egui_renderer: &mut egui_wgpu::Renderer,
+        (slide, version): (&Slide, Uuid),
+        media: Option<(&Picture, sp_model::ImageFit)>,
+        theme: &Theme,
+    ) -> Option<(egui::TextureId, bool)> {
+        let key = Uuid::from_u128(slide.id.as_u128() ^ version.as_u128());
+        if let Some(kept) = self.kept(gpu, egui_renderer, key) {
+            return Some(kept);
+        }
+        match theme.slide_in_version(slide, version) {
+            Some(mut shown) => {
+                shown.id = key;
+                self.get_in_version(gpu, egui_renderer, &shown, slide.id, media, theme)
+            }
+            None => self.get(gpu, egui_renderer, slide, media, theme),
+        }
+    }
+
+    /// The thumbnail of a media item with no picture now: its last, or a plain dark tile.
+    pub fn last_of(
+        &mut self,
+        gpu: &Gpu,
+        egui_renderer: &mut egui_wgpu::Renderer,
+        item: Uuid,
+    ) -> Option<(egui::TextureId, bool)> {
+        self.kept(gpu, egui_renderer, item).or_else(|| self.waiting(gpu, egui_renderer).map(|texture| (texture, false)))
+    }
+
+    /// The thumbnail kept under `key`, when there is one to show, without drawing anything. When there is none it
+    /// isn't wanted either: another is shown in its place, and nothing would ever come under this key.
+    fn kept(
         &mut self,
         gpu: &Gpu,
         egui_renderer: &mut egui_wgpu::Renderer,
@@ -592,10 +626,10 @@ impl Thumbs {
         let (now, size) = (Instant::now(), self.thumb_size);
         let thumb = self.pictures.cache.get_mut(&key)?;
         let look = thumb.small.look().filter(|look| look.size == size)?.clone();
-        thumb.small.want((), look, now);
-        if thumb.small.due(now) {
+        if thumb.small.would_be_due(now) {
             return None;
         }
+        thumb.small.want((), look, now);
         thumb.last_used = self.frame;
         self.tile_shown(gpu, egui_renderer, key)
     }
@@ -1456,6 +1490,66 @@ mod tests {
         let again = thumbs.drawn_again_in(Instant::now()).expect("the window is drawn for it");
         assert!(again > Duration::ZERO && again <= Duration::from_millis(250), "{again:?}");
         assert_ne!(until_painted(&mut thumbs), first);
+    }
+
+    /// The window with all its pictures in hand asks for no drawing at all; nor when another is shown in the
+    /// place of one that is out of date: a theme's version has no template left, or an input that stopped has
+    /// no picture and the theme has changed.
+    #[test]
+    fn an_idle_window_asks_for_no_drawing() {
+        let Some((device, queue)) = crate::test_gpu::gpu() else { return };
+        let gpu = Gpu { device, queue };
+        let format = wgpu::TextureFormat::Bgra8Unorm;
+        let mut egui_renderer = egui_wgpu::Renderer::new(&gpu.device, format, egui_wgpu::RendererOptions::default());
+        let mut thumbs = Thumbs::new(&gpu.device, &gpu.queue).expect("thumbs");
+        let song = crate::parse_song_text("Song", "Morning light");
+        let (slide, version, input) = (&song.groups[0].slides[0], Uuid::from_u128(5), Uuid::from_u128(6));
+        let usual = Theme::builtin();
+        let mut theme = usual.clone();
+        let templates = vec![usual.template_for(slide).expect("one").clone()];
+        theme.versions.push(sp_model::ThemeVersion { id: version, name: "Stream".to_owned(), templates });
+        let sent = Picture::from_rgba(16, 9, vec![255; 16 * 9 * 4]).expect("a picture");
+        // As the window is drawn, and its loop goes round, until nothing asks for another drawing.
+        let mut settles = |thumbs: &mut Thumbs, theme: &Theme, sends: bool| {
+            let (until, mut quiet, mut shown) = (Instant::now() + Duration::from_secs(20), 0, [None; 4]);
+            while quiet < 5 {
+                assert!(Instant::now() < until, "the window goes on being drawn");
+                std::thread::sleep(Duration::from_millis(3));
+                let of = (sp_engine::SlideRef { presentation: 0, slide: 0 }, slide.id, None);
+                let look = CanvasLook { slide: slide.clone(), backdrop: Default::default(), media: None };
+                if thumbs.wants_canvas(of, look) {
+                    thumbs.canvas(&gpu, &mut egui_renderer, slide, theme, (None, None));
+                }
+                if (thumbs.pictures.preview.who().is_none() || thumbs.preview_due(Instant::now()))
+                    && thumbs.wants_preview(PreviewOf::Audience, false)
+                {
+                    thumbs.preview(&gpu, &mut egui_renderer, &Layers::default(), theme, None);
+                }
+                thumbs.begin_frame();
+                let input = match sends {
+                    true => thumbs.get_media(&gpu, &mut egui_renderer, input, &sent, true, theme),
+                    false => thumbs.last_of(&gpu, &mut egui_renderer, input).map(|(id, _)| id),
+                };
+                let version = thumbs.in_version(&gpu, &mut egui_renderer, (slide, version), None, theme);
+                let now = Instant::now();
+                let asks = thumbs.drawn_again_in(now).is_some()
+                    || thumbs.tried_again(now) != (None, false)
+                    || thumbs.call_next(now).is_some()
+                    || thumbs.behind()
+                    || thumbs.preview_due(now)
+                    || thumbs.pictures_pending();
+                quiet = if asks { 0 } else { quiet + 1 };
+                shown = [version.map(|(id, _)| id), input, thumbs.canvas_shown(), thumbs.preview_shown().now];
+            }
+            assert!(!shown.contains(&None), "{shown:?}");
+            shown
+        };
+        let first = settles(&mut thumbs, &theme, true);
+        assert_eq!(settles(&mut thumbs, &theme, false), first, "the input's last picture stays");
+        thumbs.forget_all();
+        let now = settles(&mut thumbs, &usual, false);
+        assert!(now[0] != first[0] && now[1] != first[1], "others are shown in their place");
+        assert_eq!(Some(now[1]), thumbs.pictures.waiting.show().map(|shown| Some(shown.id)));
     }
 
     /// The screens' own picture is shown as the preview: nothing is painted for it, and it holds up nobody.

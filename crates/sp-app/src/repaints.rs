@@ -4,8 +4,8 @@
 //! while nothing on it changes.
 //!
 //! Testing aid: `SOFTPRESENTER_LOG_REPAINTS=1`, or a file named `log-repaints` in the data
-//! folder (for a computer where setting a variable is a bother), switches it on; read once. Off,
-//! a request to draw costs one look at that flag.
+//! folder (for a computer where setting a variable is a bother), switches it on; read once. (A larger
+//! number has them come that many seconds apart.) Off, a request to draw costs one look at that flag.
 //!
 //! Every drawing asked for is put down with what asked: a call in the app's code (by its place:
 //! the window is a [`HomeWindow`], whose `request_redraw` notes its caller), something the window
@@ -28,10 +28,19 @@ use winit::window::Window;
 /// Whether the log says what asks for the drawings (see the module's notes).
 // Testing aid: SOFTPRESENTER_LOG_REPAINTS=1, or a file named `log-repaints` in the data folder.
 pub fn on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| match std::env::var("SOFTPRESENTER_LOG_REPAINTS") {
-        Ok(asked) => !matches!(asked.trim().to_ascii_lowercase().as_str(), "" | "0" | "off" | "no" | "false"),
-        Err(_) => crate::bible_store::data_dir().is_some_and(|folder| folder.join("log-repaints").exists()),
+    said_every().is_some()
+}
+
+/// How often it does, if it does.
+fn said_every() -> Option<Duration> {
+    const USUAL: Duration = Duration::from_secs(60);
+    static EVERY: OnceLock<Option<Duration>> = OnceLock::new();
+    *EVERY.get_or_init(|| match std::env::var("SOFTPRESENTER_LOG_REPAINTS") {
+        Ok(asked) => match asked.trim().to_ascii_lowercase().as_str() {
+            "" | "0" | "off" | "no" | "false" => None,
+            asked => Some(asked.parse().ok().filter(|seconds| *seconds > 1).map_or(USUAL, Duration::from_secs)),
+        },
+        Err(_) => crate::bible_store::data_dir()?.join("log-repaints").exists().then_some(USUAL),
     })
 }
 
@@ -547,9 +556,7 @@ pub fn slept_through() {
 /// happens (`None`); `past` when that clock asked for a time already gone. Once a minute has
 /// passed, the log says the minute's drawings and wake-ups.
 pub fn sleeping(soonest: Option<&'static str>, past: bool) {
-    if !on() {
-        return;
-    }
+    let Some(every) = said_every() else { return };
     let mut book = book();
     book.sleeping_until = soonest;
     let minute = &mut book.minute;
@@ -562,7 +569,7 @@ pub fn sleeping(soonest: Option<&'static str>, past: bool) {
     }
     minute.past += u64::from(past);
     let elapsed = now.duration_since(since);
-    if elapsed >= Duration::from_secs(60) {
+    if elapsed >= every {
         let said = [minute.drawings_words(elapsed), minute.wakes_words(elapsed), minute.visibility_words(now)];
         *minute = minute.next(now);
         drop(book);

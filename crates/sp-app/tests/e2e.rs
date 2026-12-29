@@ -3550,6 +3550,46 @@ fn a_window_whose_small_pictures_are_late_goes_on() {
     copy.quit().assert_clean(&run);
 }
 
+/// A song is shown in a theme's version, which goes from its theme and stays in another's, and then nobody
+/// does anything: the window isn't drawn again and again. (Testing aid: SOFTPRESENTER_LOG_REPAINTS says what it is drawn for.)
+#[test]
+fn an_idle_window_is_left_alone_after_a_themes_version_has_gone() {
+    let Some(run) = Run::new("an_idle_window_is_left_alone_after_a_themes_version_has_gone") else { return };
+    let copy = run.start(&[("SOFTPRESENTER_LOG_REPAINTS", "4"), ("SOFTPRESENTER_HOME_ON_TOP", "1")]);
+    let file = run.file("Harbour Lights.txt");
+    std::fs::write(&file, song_text(&[("Verse 1", "Lanterns on the water"), ("Chorus", "Bring the boats home")]))
+        .expect("the song's file");
+    copy.ok(&["song", "import", &file.to_string_lossy()]);
+    copy.ok(&["theme", "duplicate", "Built-in", "as", "Evening"]);
+    for theme in ["Built-in", "Evening"] {
+        copy.ok(&["version", "add", "Offering", "to", theme, "from", "One language"]);
+    }
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["playlist", "add", "Harbour Lights", "to", "Sunday"]);
+    copy.ok(&["playlist", "item", "1", "show-with", "Offering", "in", "Sunday"]);
+    copy.ok(&["playlist", "open", "Sunday"]);
+    copy.ok(&["playlist", "go", "1"]);
+    std::thread::sleep(Duration::from_secs(3));
+    let last = copy.ok(&["theme", "template", "delete", "Built-in", "1", "in", "Offering"]);
+    assert!(last.text.contains("the version is gone"), "{}", last.text);
+    // The reports of what came after: the first has what the change itself drew.
+    let reports = || -> Vec<String> {
+        let log = run.log();
+        let said = log.lines().filter_map(|line| line.split_once("[repaints] ").map(|(_, words)| words));
+        said.filter(|words| words.contains(" drawings of the operator's window in ")).map(str::to_owned).collect()
+    };
+    let before = reports().len();
+    wait_until(&run, "two reports more", Duration::from_secs(60), || reports().len() >= before + 3);
+    let idle = reports()[before + 1..before + 3].to_vec();
+    say(&format!("idle: {idle:?}"));
+    for report in idle {
+        assert!(!report.contains("thumbnails of the size before"), "{report}{}", run.context());
+        let drawings: u32 = report.split(' ').next().and_then(|n| n.parse().ok()).expect("a number");
+        assert!(drawings <= 12, "{report}{}", run.context());
+    }
+    copy.quit().assert_clean(&run);
+}
+
 /// A slide is open in the editor when the graphics come late, a theme's is opened there, and then the slide
 /// again: another's is never shown for either, and none stays blank until it is edited.
 /// (Testing aids: as above.)
