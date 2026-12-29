@@ -35930,6 +35930,34 @@ fn a_room_phone_lets_a_screen_in_at_the_rooms_own_box_only() {
     copy.quit().assert_clean(&other);
 }
 
+/// What `mirror on` answered where there is no FFmpeg: refused for that, with nothing listening for a
+/// device, and the reason kept for the settings page.
+#[cfg(unix)]
+fn refused_for_want_of_ffmpeg(run: &Run, copy: &Copy<'_>, reply: &Value) {
+    let says = "AirPlay needs FFmpeg, and FFmpeg isn\u{2019}t on this computer.";
+    assert_eq!(reply["ok"], false, "{reply}{}", run.context());
+    assert!(reply["text"].as_str().is_some_and(|text| text.contains(says)), "{reply}");
+    let mirror = copy.ok(&["mirror"]).data;
+    assert!(mirror["running"] == false && mirror["port"].is_null(), "{mirror}{}", run.context());
+    assert_eq!(mirror["problem"], says, "{mirror}");
+}
+
+/// A room's box without FFmpeg: its admin's page is told why AirPlay doesn't come on.
+#[test]
+#[cfg(unix)]
+fn a_rooms_box_without_ffmpeg_says_why_airplay_does_not_come_on() {
+    let Some(run) = Run::new("a_rooms_box_without_ffmpeg_says_why_airplay_does_not_come_on") else { return };
+    let mirror = StandInMirror::new(&run);
+    let program = mirror.program();
+    // Testing aid: SOFTPRESENTER_HIDE_FFMPEG behaves as on a computer without FFmpeg.
+    let environment = [("SOFTPRESENTER_MIRROR_HELPER", program.as_str()), ("SOFTPRESENTER_HIDE_FFMPEG", "1")];
+    let boxed = run.start_with(&["--screens-only"], &environment);
+    let (page, _phone) = joined_room_phone(&run, &boxed);
+    let mut admin = signed_in_page(&page);
+    refused_for_want_of_ffmpeg(&run, &boxed, &page.command(&mut admin, 1, &["mirror", "on"]));
+    boxed.quit().assert_clean(&run);
+}
+
 /// At a room's box AirPlay has one switch, its admin's: `mirror on|off` at the box or from a page
 /// signed in with the password. A room phone and a paired program are refused it; a tile added,
 /// given AirPlay or deleted, by whoever, changes nothing, and the reply says that it is off and
@@ -35992,6 +36020,12 @@ fn airplay_at_a_rooms_box_is_switched_by_its_admin_alone() {
     }
     assert!(!is_on(), "who was refused switched it on{}", run.context());
     let on = page.command(&mut admin, 11, &["mirror", "on"]);
+    if sp_video::ffmpeg_program().is_none() {
+        refused_for_want_of_ffmpeg(&run, &boxed, &on);
+        say_skipped(&format!("{}'s part with AirPlay on", run.name), "FFmpeg isn't on this computer");
+        boxed.quit().assert_clean(&run);
+        return;
+    }
     assert!(on["ok"] == true && is_on(), "the admin's page: {on}{}", run.context());
     let read = page.command(&mut admin, 12, &["mirror"]);
     assert_eq!(read["data"]["on"], true, "{read}");
