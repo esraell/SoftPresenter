@@ -539,6 +539,21 @@ impl Slide {
         slide
     }
 
+    /// Whether all that `was` has on the screens after so many of its clicks (`clicks_of_was`) is on them too
+    /// with this one, after `clicks` of its own.
+    pub fn has_all_of(&self, clicks: usize, was: &Slide, clicks_of_was: usize) -> bool {
+        let now = self.lines_there(BuildClock::settled(clicks));
+        let then = was.lines_there(BuildClock::settled(clicks_of_was));
+        then.iter().zip(&now).all(|(then, now)| {
+            let Some(then) = then else { return true };
+            now.as_ref().is_some_and(|now| then.iter().zip(now).all(|(then, now)| *now || !then))
+        })
+    }
+
+    fn has_words(&self) -> bool {
+        self.texts().iter().any(|(_, text)| !text.trim().is_empty())
+    }
+
     /// The slide with the first words it gets: as it starts, or after the first click that brings some.
     pub fn first_words(&self) -> Cow<'_, Slide> {
         let mut steps = (0..=self.click_steps().len()).map(|step| self.words_in(BuildClock::settled(step)));
