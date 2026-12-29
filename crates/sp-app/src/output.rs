@@ -15698,20 +15698,16 @@ mod tests {
         let source = "a live inputs pictures reach a window";
         output.frame.enabled = true;
         output.frame.ndi_media = Some(source.to_owned());
-        let came = |shade: u8| {
-            let rgba = [shade, 90, 255 - shade, 255].repeat(64 * 36);
-            sp_render::show_ndi(source, sp_render::Picture::from_rgba(64, 36, rgba).expect("a picture"));
-        };
         let words = Slide::new(vec![sp_model::Object::text(sp_model::Role::primary(), "Morning light")]);
         for slide in [None, Some(Arc::new(words))] {
             let what = if slide.is_some() { "words" } else { "no words" };
             output.frame.slide = slide;
-            came(10);
+            input_gives(source, 10);
             output.draw(true);
             output.draw_with(false, Which::Moving);
             assert_eq!(output.steady.len(), 1, "{what}: the slide is kept");
             for shade in [60, 120, 240] {
-                came(shade);
+                input_gives(source, shade);
                 let paints = output.painter.paints();
                 output.draw_with(false, Which::Moving);
                 assert_eq!(output.painter.paints(), paints, "{what}: nothing is painted");
@@ -15725,7 +15721,7 @@ mod tests {
                 assert!(far.is_some_and(|far| far <= 3), "{what}: {far:?} away from the renderer's");
             }
         }
-        sp_render::forget_ndi(source);
+        input_is_lost(source);
     }
 
     /// A window of 64 x 36 showing words over a live input of its own (named `source`), cut in,
