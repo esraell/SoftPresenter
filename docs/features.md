@@ -665,14 +665,16 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     that mixes looks takes the look most of its letters have, and the words whose run differs (bold,
     italic, underline, strike-through, size, colour or typeface) keep their own as styled words. Every
     slide that has a chart or other thing that can't be drawn is named when the import is
-    done, and so is one some of whose words are seen to be missing, one whose words are bent along a curve or into a
-    shape (they come in straight), one with an equation (it comes in as
+    done, and so is one some of whose words are seen to be missing, one whose words are bent in one of the
+    rarer forms (they come in bent, and are to be compared with the original; more than 400 letters, words
+    on their side and letters that are pictures come in straight), one with an equation (it comes in as
     its picture, or as plain letters in a row), and one whose animation has something that isn't
     followed. What comes and leaves by animation does so here too, press by press as in the file: boxes that
     take turns, a box's paragraphs one by one, what goes with or after another, and as long as it takes there
     (flying in, zooming in, and all else as a dissolve). What is left out, and named, is a move or a change
     of colour or size, a chart or diagram that comes in parts, a press that stops a film, and what waits for
-    a click on a thing. A press that shows nothing here is one all the same. A picture repeated over the slide
+    a click on a thing. A slide that goes on by itself after a time in the file waits for Next here, and is
+    named. A press that shows nothing here is one all the same. A picture repeated over the slide
     or a box is drawn repeated, as one picture: "“Sermon” came in as 24 slides. Check slides 3 and 7: a chart came in as its picture;
     an embedded object couldn't come in." Each slide named wears an amber **Check**
     tag in its strip, with its reason as the hover; its menu has **Mark as Checked**, which takes

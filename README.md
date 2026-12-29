@@ -14,7 +14,7 @@
 - **Give the band its own screen** with the words, what comes next, a clock and a timer.
 - **Send the words to your livestream** over NDI or a Blackmagic DeckLink card, as a lower third if you like.
 - **Run it from a phone or tablet** on the church's network.
-- **Bring what you already have:** songs from SoftProjector, Word and text files, and PowerPoint slides you can still edit.
+- **Bring what you already have:** songs from SoftProjector, Word and text files, and PowerPoint slides that come click by click and that you can still edit.
 
 It costs nothing, needs no account, and your songs stay on your computer. [Everything it does](docs/features.md) is listed area by area.
 
