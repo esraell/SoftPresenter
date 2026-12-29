@@ -97,8 +97,6 @@ fn form(scene: &mut Scene, path: &[Go], fill: Option<Filled>, line: Option<&Line
             Corners::Cut => Join::Bevel,
             Corners::Pointed => Join::Miter,
         };
-        // (Longer ends would close the gaps.)
-        let cap = if line.dashes.is_empty() { cap } else { Cap::Butt };
         let mut stroke = Stroke::new(width).with_caps(cap).with_join(join).with_miter_limit(10.0);
         if !line.dashes.is_empty() {
             let one = width.max(thinnest * 3.0);

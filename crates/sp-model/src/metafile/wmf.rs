@@ -145,10 +145,16 @@ fn record(canvas: &mut Canvas<Window>, kind: u16, all: Numbers) -> Result<(), Wh
         // CreatePenIndirect: its kind, width and colour.
         0x02FA => {
             let (style, width) = (u32::from(all.word(0)?), f64::from(all.number(1)?).abs());
-            // (One wider than a dot is whole, whatever it says.)
-            let dashes = dashes_of(style & 15).filter(|_| width <= 1.0).unwrap_or_default();
+            let dashes = dashes_of(style & 15).unwrap_or_default();
             let colour = if style & 15 == 5 { None } else { Some(colour(all.long(3)?)?) };
-            canvas.keep(Tool::Pen(Pen { colour, width, dashes, ends: ends_of(style), corners: corners_of(style) }))?;
+            canvas.keep(Tool::Pen(Pen {
+                colour,
+                width,
+                dashes,
+                ends: ends_of(style),
+                corners: corners_of(style),
+                plain: true,
+            }))?;
         }
         // CreateBrushIndirect.
         0x02FC => {
@@ -254,6 +260,7 @@ fn font(all: Numbers) -> Result<Font, Why> {
     let face = letters::read(name, if charset == 204 { 204 } else { 0 }, "").unwrap_or_default();
     Ok(Font {
         height: all.number(0)?.into(),
+        width: all.number(1)?.into(),
         turned: all.number(2)?.into(),
         weight: all.word(4)?,
         italic: looks[0] != 0,
@@ -272,6 +279,10 @@ fn words(
     at: [f64; 2],
     within: Option<([f64; 4], [bool; 2])>,
 ) -> Result<(), Why> {
+    // (Nothing to say needs no window, which may not be set yet.)
+    if bytes.is_empty() && within.is_none() {
+        return Ok(());
+    }
     let place = canvas.place.place()?;
     let words = letters::read(bytes, canvas.set.font.charset, &canvas.set.font.face).ok_or(Why::Letters)?;
     let (within, how) = within.unzip();

@@ -76,7 +76,10 @@ impl Map {
     fn writes(&self, with_all: bool) -> bool {
         let [a, b, c, d, ..] = self.world;
         let slant = (a * c + b * d).abs() <= 0.01 * a.hypot(b) * c.hypot(d);
-        a * d - b * c > 0.0 && slant && (!with_all || self.by().iter().all(|by| *by > 0.0))
+        // (Turned, and then not as wide as high: slanted too.)
+        let [across, down] = self.by().map(f64::abs);
+        let even = (b == 0.0 && c == 0.0) || (across - down).abs() <= 0.01 * across.max(down);
+        a * d - b * c > 0.0 && slant && even && (!with_all || self.by().iter().all(|by| *by > 0.0))
     }
 
     /// A box of the screen's dots in the frame.
@@ -125,6 +128,7 @@ pub(super) fn read(bytes: &[u8], stop: &dyn Fn() -> bool) -> Read {
     let nothing = [[0.0; 2], [1.0; 2]];
     let map = Map { frame, mode: 1, window: nothing, view: nothing, world: AS_IT_IS, kept: None, clockwise: false };
     let mut reader = Reader { canvas: Canvas::new(map), path: None };
+    reader.canvas.dots_wide = Some(frame[1][0]);
     let mut at = 0;
     for _ in 0..MOST_RECORDS {
         if stop() {
@@ -282,6 +286,13 @@ impl Reader {
             18 => canvas.set.solid = all.word(8)? == 2,
             19 => canvas.set.winding = all.word(8)? == 2,
             20 => canvas.set.mixing = all.word(8)?,
+            // SetMiterLimit: how pointed a corner may be. Ours are cut off at 10. (Told in one form or the
+            // other, whatever the kind of number is said to be.)
+            58 => {
+                let limit = all.word(8)?;
+                let limit = if limit < 0x1_0000 { limit as f32 } else { f32::from_bits(limit) };
+                canvas.set.blunt = limit.is_nan() || limit < 10.0;
+            }
             22 => canvas.set.align = all.word(8)?,
             24 => canvas.set.words = colour(all.word(8)?)?,
             25 => canvas.set.behind = colour(all.word(8)?)?,
@@ -353,10 +364,9 @@ impl Reader {
             }
             38 => {
                 let (style, width) = (all.word(12)?, f64::from(all.number(16)?).abs());
-                // (One wider than a dot is whole, whatever it says.)
-                let dashes = dashes_of(style & 15).filter(|_| width <= 1.0).unwrap_or_default();
+                let dashes = dashes_of(style & 15).unwrap_or_default();
                 let colour = if style & 15 == 5 { None } else { Some(colour(all.word(24)?)?) };
-                Tool::Pen(Pen { colour, width, dashes, ends: ends_of(style), corners: corners_of(style) })
+                Tool::Pen(Pen { colour, width, dashes, ends: ends_of(style), corners: corners_of(style), plain: true })
             }
             95 => pen(all)?,
             39 => Tool::Brush(match all.word(12)? {
@@ -581,13 +591,19 @@ fn pen(all: Numbers) -> Result<Tool, Why> {
     if !dashes.is_empty() && dashes.iter().sum::<f64>() < 0.01 {
         return Err(Why::Damaged);
     }
+    // (One of no length is a dot where its ends are round, which the painter leaves out. With an odd
+    // number of them each is a dash in its turn.)
+    let each = if dashes.len() % 2 == 0 { 2 } else { 1 };
+    if dashes.iter().step_by(each).any(|long| *long == 0.0) {
+        return Err(Why::NotDrawn);
+    }
     let colour = match brush {
         _ if style & 15 == 5 => None,
         0 => Some(colour(all.word(40)?)?),
         1 => None,
         _ => return Err(Why::NotDrawn),
     };
-    Ok(Tool::Pen(Pen { colour, width, dashes, ends: ends_of(style), corners: corners_of(style) }))
+    Ok(Tool::Pen(Pen { colour, width, dashes, ends: ends_of(style), corners: corners_of(style), plain: false }))
 }
 
 fn font(all: Numbers) -> Result<Font, Why> {
@@ -597,6 +613,7 @@ fn font(all: Numbers) -> Result<Font, Why> {
     let face = String::from_utf16_lossy(&name);
     Ok(Font {
         height: all.number(12)?.into(),
+        width: all.number(16)?.into(),
         turned: all.number(20)?.into(),
         weight: u16::try_from(all.number(28)?).unwrap_or(0),
         italic: looks[0] != 0,
@@ -642,7 +659,6 @@ fn draws_nothing(kind: u32) -> bool {
             | 50 // SetPaletteEntries
             | 51 // ResizePalette
             | 52 // RealizePalette
-            | 58 // SetMiterLimit
             | 70 // Comment
             | 98 // SetICMMode
     )

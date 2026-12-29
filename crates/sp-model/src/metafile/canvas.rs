@@ -9,6 +9,8 @@ use super::{Across, COPY, Corners, Down, Ends, Fill, Go, High, Line, MOST_DOTS, 
 const MOST_TOOLS: usize = 4096;
 pub(super) const MOST_POINTS: usize = 1_000_000;
 const MOST_LETTERS: usize = 20_000;
+/// How many frames away something may be.
+const FURTHEST: f64 = 1e6;
 /// How many frames wide a line may be: its round corners and ends take more room the wider it is.
 const WIDEST: f64 = 10.0;
 /// The boxes a cut may be made of.
@@ -32,6 +34,9 @@ pub(super) struct Pen {
     pub dashes: Vec<f64>,
     pub ends: Ends,
     pub corners: Corners,
+    /// Made the older way: dashed only where it is no wider than a dot, with what is behind words in its
+    /// gaps too.
+    pub plain: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -46,6 +51,8 @@ pub(super) enum Brush {
 pub(super) struct Font {
     /// Above nothing the height of a line, below it that of the letters.
     pub height: f64,
+    /// How wide its letters are made, about; 0 is as the typeface has them.
+    pub width: f64,
     /// Tenths of a degree, against the clock.
     pub turned: f64,
     pub weight: u16,
@@ -117,7 +124,9 @@ pub(super) struct Set {
     /// How lines and fills are mixed with what is there: 13 is not at all.
     pub mixing: u32,
     pub winding: bool,
-    /// Where the pen is, in the file's numbers.
+    /// Pointed corners are cut off that ours leave pointed.
+    pub blunt: bool,
+    /// Where the pen is, in the file's numbers; not numbers where that can't be told.
     pub at: Point,
     /// What is drawn within: boxes that don't lie on each other; `None` is all.
     pub cut: Option<Arc<Vec<[f64; 4]>>>,
@@ -128,13 +137,15 @@ impl Default for Set {
         Set {
             pen: Pen { colour: Some([0; 3]), ..Pen::default() },
             brush: Brush::Colour([255; 3]),
-            font: Font { weight: 400, ..Font::default() },
+            // (Until one is chosen it is the screen's own.)
+            font: Font { weight: 400, charset: super::letters::OF_NOBODY, ..Font::default() },
             words: [0; 3],
             behind: [255; 3],
             solid: true,
             align: 0,
             mixing: 13,
             winding: false,
+            blunt: false,
             at: [0.0; 2],
             cut: None,
         }
@@ -145,6 +156,8 @@ impl Default for Set {
 pub(super) struct Canvas<P> {
     pub set: Set,
     pub place: P,
+    /// How many dots the frame is wide, where the file says it.
+    pub dots_wide: Option<f64>,
     saved: Vec<(Set, P)>,
     tools: Vec<Option<Tool>>,
     steps: Vec<Step>,
@@ -166,6 +179,7 @@ impl<P: Clone> Canvas<P> {
         Canvas {
             set: Set::default(),
             place,
+            dots_wide: None,
             saved: Vec::new(),
             tools: Vec::new(),
             steps: Vec::new(),
@@ -248,7 +262,12 @@ impl<P: Clone> Canvas<P> {
 
     /// Draws from here on only where it did and within one of these boxes too.
     pub fn cut_within(&mut self, boxes: &[[f64; 4]]) -> Result<(), Why> {
-        let Some(old) = &self.set.cut else { return self.cut_to(boxes.to_vec()) };
+        if boxes.iter().flatten().any(|at| at.is_nan()) {
+            return Err(Why::Damaged);
+        }
+        // (As far out as anything is drawn: a cut may be far larger than the picture.)
+        let boxes: Vec<_> = boxes.iter().map(|sides| sides.map(|at| at.clamp(-FURTHEST, FURTHEST))).collect();
+        let Some(old) = &self.set.cut else { return self.cut_to(boxes) };
         // (Each with each: counted, so that a file can't ask for that again and again.)
         self.points += old.len().saturating_mul(boxes.len());
         if self.points > MOST_POINTS {
@@ -290,13 +309,15 @@ impl<P: Clone> Canvas<P> {
             Brush::Pattern => return Err(Why::NotDrawn),
         };
         let pen = &self.set.pen;
-        let line = pen.colour.filter(|_| lined).map(|colour| Line {
-            colour,
-            width: pen.width * wide,
-            dashes: pen.dashes.clone(),
-            ends: pen.ends,
-            corners: pen.corners,
-        });
+        let width = pen.width * wide;
+        let within_a_dot = self.dots_wide.map_or(pen.width <= 1.0, |dots| width * dots <= 1.5);
+        let dashes = if pen.plain && !within_a_dot { Vec::new() } else { pen.dashes.clone() };
+        // (Only a wide pen made the newer way has ends at each of its dashes.)
+        let ends = if dashes.is_empty() || !pen.plain && pen.width > 0.0 { pen.ends } else { Ends::Flat };
+        let line = pen.colour.filter(|_| lined);
+        let line = line.map(|colour| Line { colour, width, dashes, ends, corners: pen.corners });
+        let gaps = line.as_ref().filter(|line| pen.plain && self.set.solid && !line.dashes.is_empty());
+        let gaps = gaps.map(|line| Line { colour: self.set.behind, dashes: Vec::new(), ..line.clone() });
         // (11 leaves everything as it is.)
         if path.is_empty() || (fill.is_none() && line.is_none()) || self.set.mixing == 11 || !self.seen()? {
             return Ok(());
@@ -304,11 +325,25 @@ impl<P: Clone> Canvas<P> {
         if self.set.mixing != 13 {
             return Err(Why::Mixing(self.set.mixing));
         }
-        if !path.iter().flat_map(Go::points).flatten().all(|at| at.is_finite() && at.abs() <= 1e6) {
+        if !path.iter().flat_map(Go::points).flatten().all(|at| at.is_finite() && at.abs() <= FURTHEST) {
             return Err(Why::Damaged);
+        }
+        // (Two places have no corner between them.)
+        if self.set.blunt && path.len() > 2 && line.as_ref().is_some_and(|line| line.corners == Corners::Pointed) {
+            return Err(Why::NotDrawn);
         }
         if line.as_ref().is_some_and(|line| line.width.is_nan() || line.width > WIDEST) {
             return Err(Why::Damaged);
+        }
+        let mut fill = fill;
+        if gaps.is_some() {
+            self.count(path.len())?;
+            self.steps.push(Step::Form {
+                path: path.clone(),
+                fill: fill.take(),
+                line: gaps,
+                cut: self.set.cut.clone(),
+            });
         }
         self.steps.push(Step::Form { path, fill, line, cut: self.set.cut.clone() });
         Ok(())
@@ -332,7 +367,7 @@ impl<P: Clone> Canvas<P> {
     /// Fills a path with one colour.
     fn fill(&mut self, path: Vec<Go>, colour: [u8; 3]) -> Result<(), Why> {
         self.count(path.len())?;
-        if !path.iter().flat_map(Go::points).flatten().all(|at| at.is_finite() && at.abs() <= 1e6) {
+        if !path.iter().flat_map(Go::points).flatten().all(|at| at.is_finite() && at.abs() <= FURTHEST) {
             return Err(Why::Damaged);
         }
         if self.seen()? {
@@ -353,11 +388,17 @@ impl<P: Clone> Canvas<P> {
         }
         let from_the_pen = self.set.align & 1 != 0;
         let at = if from_the_pen { self.set.at } else { at };
-        // (How far words go in a typeface isn't known here, so only those that say it can move the pen.)
+        if at[0].is_nan() {
+            return Err(Why::Letters);
+        }
+        // (How far words go in a typeface isn't known here, only that of those that say it, and turned ones
+        // take the pen along the way they run. Where it is then isn't known: whatever goes on from there is
+        // refused, until it is put somewhere.)
         let far = steps.as_ref().map(|steps| steps.iter().sum::<f64>());
+        let far = far.filter(|_| self.set.align & 6 == 0 && self.set.font.turned == 0.0);
         self.write(place.of(at), words, steps, place)?;
         if from_the_pen {
-            self.set.at[0] += far.filter(|_| self.set.align & 6 == 0).ok_or(Why::Letters)?;
+            self.set.at[0] += far.unwrap_or(f64::NAN);
         }
         Ok(())
     }
@@ -395,15 +436,26 @@ impl<P: Clone> Canvas<P> {
         if self.letters > MOST_LETTERS {
             return Err(Why::TooMuch);
         }
-        if words.trim().is_empty() || !self.seen()? {
+        let font = &self.set.font;
+        // (Of blanks only what is behind them and the lines on them show, as large as the typeface has them.)
+        let blank = words.trim().is_empty();
+        if blank && !(self.set.solid || font.underline || font.strike) || !self.seen()? {
             return Ok(());
+        }
+        if blank && super::letters::wide(&[u16::from(b'a')], font.charset, &font.face).is_none() {
+            return Err(Why::Letters);
+        }
+        // (How far letters of another width go only their steps say, and ours aren't made wider. Those of most
+        // typefaces are a little less than half as wide as high.)
+        let made_wide = font.width.abs() > font.height.abs() * 0.5;
+        if font.width != 0.0 && (steps.is_none() || made_wide) {
+            return Err(Why::Letters);
         }
         // (Letters that join, or run the other way, aren't placed one by one.)
         let joined = |c: char| matches!(u32::from(c), 0x0300..=0x036F | 0x0590..=0x109F | 0x1780..=0x17FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFE);
         if words.chars().any(joined) {
             return Err(Why::Letters);
         }
-        let font = &self.set.font;
         let high = if font.height == 0.0 { 16.0 } else { font.height };
         let high = if high < 0.0 { High::Letters(-high * place.high) } else { High::Line(high * place.high) };
         let across = match self.set.align & 6 {
@@ -417,7 +469,7 @@ impl<P: Clone> Canvas<P> {
             _ => Down::Top,
         };
         let steps = steps.map(|steps| steps.iter().map(|step| step * place.wide).collect::<Vec<_>>());
-        if !at.iter().chain(steps.iter().flatten()).all(|at| at.is_finite() && at.abs() <= 1e6) {
+        if !at.iter().chain(steps.iter().flatten()).all(|at| at.is_finite() && at.abs() <= FURTHEST) {
             return Err(Why::Damaged);
         }
         self.steps.push(Step::Words(Words {

@@ -18,6 +18,10 @@ pub(super) fn read(bytes: &[u8], charset: u8, face: &str) -> Option<String> {
     if bytes.is_empty() {
         return Some(String::new());
     }
+    // (A blank is one in every typeface.)
+    if bytes.iter().all(|byte| *byte == b' ') {
+        return Some(" ".repeat(bytes.len()));
+    }
     let each = |of: fn(u8) -> char| Some(bytes.iter().map(|byte| of(*byte)).collect());
     match charset {
         _ if has_no_letters(face) => None,
@@ -41,6 +45,9 @@ pub(super) const OF_NOBODY: u8 = 2;
 pub(super) fn wide(units: &[u16], charset: u8, face: &str) -> Option<String> {
     if units.is_empty() {
         return Some(String::new());
+    }
+    if units.iter().all(|unit| *unit == 0x20) {
+        return Some(" ".repeat(units.len()));
     }
     let signs = face.eq_ignore_ascii_case("symbol");
     if signs && matches!(charset, 1 | 2) {

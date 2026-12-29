@@ -2829,7 +2829,9 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         // The colour a picture with clear parts lies on. (A faint one would have it as faint as itself.)
         if !solid && object.opacity >= 1.0 {
             let shadow = look.shadow_of_fill();
-            match look.fill {
+            let own = child(shape, "spPr").filter(|own| read_fill(*own, &self.colours()).is_some());
+            let turned = (object.rotation, object.flip_h, object.flip_v);
+            match look.fill.map(|fill| self.settled(shape, own, fill, rect, turned)) {
                 Some(Fill::Solid(colour)) => (object.fill, object.shadow) = (Some(colour), shadow),
                 Some(Fill::Gradient(from, gradient)) => {
                     (object.fill, object.gradient, object.shadow) = (Some(from), Some(gradient), shadow);
@@ -2847,6 +2849,29 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             object = self.start_at_a_click(object, still, look.still, clicks);
         }
         self.put_shadowed(object, look.still);
+    }
+
+    /// A shape's fill as it is in this box, turned and mirrored so ([`fills::settled`]). `filled_by` is
+    /// what says the fill; without one it is the shape's style.
+    fn settled(
+        &self,
+        shape: Node,
+        filled_by: Option<Node>,
+        fill: Fill,
+        frame: SlideRect,
+        turned: (f32, bool, bool),
+    ) -> Fill {
+        if !matches!(fill, Fill::Gradient(..)) {
+            return fill;
+        }
+        let settled = |gradient: Node| Some(fills::settled(&fill, gradient, frame, turned));
+        let settled = match filled_by {
+            Some(own) => child(own, "gradFill").and_then(settled),
+            None => child(shape, "style")
+                .and_then(|style| num(child(style, "fillRef")?, "idx"))
+                .and_then(|idx| self.theme_style("fillStyleLst", idx, settled)),
+        };
+        settled.unwrap_or(fill)
     }
 
     fn flag_colours(&mut self) {
@@ -3074,17 +3099,9 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             .take(if styled { 1 } else { chain.len() })
             .filter_map(|n| child(*n, "spPr"))
             .find(|own| child(*own, "grpFill").is_some() || read_fill(*own, &self.colours()).is_some());
-        if let Some(fill) = look.fill.take() {
-            let (own, turned) = (filled_by.map(|own| child(own, "gradFill")), (rotation, flip_h, flip_v));
-            let settled = |gradient: Node| Some(fills::settled(&fill, gradient, frame, turned));
-            let settled = match own {
-                _ if as_behind == Some(true) || !matches!(fill, Fill::Gradient(..)) => None,
-                Some(own) => own.and_then(settled),
-                None => child(shape, "style")
-                    .and_then(|style| num(child(style, "fillRef")?, "idx"))
-                    .and_then(|idx| self.theme_style("fillStyleLst", idx, settled)),
-            };
-            look.fill = Some(settled.unwrap_or(fill));
+        if as_behind != Some(true) {
+            look.fill =
+                look.fill.take().map(|fill| self.settled(shape, filled_by, fill, frame, (rotation, flip_h, flip_v)));
         }
         if look.of_group
             && let Some(fill) = look.fill.take()

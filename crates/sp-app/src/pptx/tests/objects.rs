@@ -107,18 +107,22 @@ fn a_picture_with_clear_parts_lies_on_its_own_colour() {
         assert!(read.check.is_empty(), "{:?}", read.check);
         let mut objects = read.slides[0].objects.iter();
         let object = objects.find(|object| matches!(object.kind, ObjectKind::Image { .. })).unwrap().clone();
-        (object.fill, object.gradient.is_some(), object.shadow.map(|shadow| shadow.opacity))
+        (object.fill, object.gradient.map(|gradient| gradient.angle), object.shadow.map(|shadow| shadow.opacity))
     };
     let plain = "<a:blip r:embed=\"rId2\"/>";
     let yellow = "<a:solidFill><a:srgbClr val=\"FFFF00\"/></a:solidFill>";
     let on_yellow = Some(Rgba::rgb(255, 255, 0));
-    assert_eq!(of(clear.clone(), plain, yellow), (on_yellow, false, None));
-    assert_eq!(of(clear.clone(), plain, "<a:noFill/>"), (None, false, None));
+    assert_eq!(of(clear.clone(), plain, yellow), (on_yellow, None, None));
+    assert_eq!(of(clear.clone(), plain, "<a:noFill/>"), (None, None, None));
     let stops =
         "<a:gs pos=\"0\"><a:srgbClr val=\"FFFF00\"/></a:gs><a:gs pos=\"100000\"><a:srgbClr val=\"0000FF\"/></a:gs>";
     let running = format!("<a:gradFill><a:gsLst>{stops}</a:gsLst><a:lin ang=\"0\"/></a:gradFill>");
     let (from, runs, _) = of(clear.clone(), plain, &running);
-    assert!(from.is_some() && runs);
+    assert!(from.is_some() && runs == Some(0.0), "{runs:?}");
+    // One that goes with its box, which is twice as wide as high, is turned as a shape's is.
+    let scaled = running.replace("ang=\"0\"", "ang=\"2700000\" scaled=\"1\"");
+    let turned = of(clear.clone(), plain, &scaled).1.unwrap();
+    assert!((turned - 2_f32.atan2(1.0).to_degrees()).abs() < 0.1, "{turned}");
     // Its box is full then, and casts the shadow.
     let cast = "<a:effectLst><a:outerShdw dist=\"50000\"><a:srgbClr val=\"000000\"/></a:outerShdw></a:effectLst>";
     assert_eq!(of(clear.clone(), plain, cast).2, None);

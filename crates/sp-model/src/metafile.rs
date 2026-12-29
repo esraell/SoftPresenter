@@ -286,11 +286,15 @@ fn work_of(steps: &[Step], shape: f64) -> f64 {
                 // (Dashes are made all along the line, beyond the frame too: some 170 for each 1.)
                 let dashes = line.as_ref().filter(|line| !line.dashes.is_empty()).map_or(0.0, |line| {
                     let one = (line.width * shape.min(1.0)).max(0.003);
-                    long[1] * 0.006 / (line.dashes.iter().sum::<f64>() * one).max(1e-9)
+                    let ends = if line.ends == Ends::Flat { 0.0 } else { one.sqrt() * 0.02 };
+                    long[1] * (0.006 + ends) / (line.dashes.iter().sum::<f64>() * one).max(1e-9)
                 });
-                // (Each corner of a wide line is made round of many small lines.)
-                let corners = path.len() as f64 * line.as_ref().map_or(0.0, |line| line.width).sqrt() * 0.01;
-                area(over) + long[0] * 0.1 + dashes + corners
+                // (A wide line covers more than its places do, and is made round at each of them, and at the
+                // ends of its dashes, of many small lines.)
+                let wide = line.as_ref().map_or(0.0, |line| line.width);
+                let half = [wide / 2.0, wide * shape / 2.0];
+                let over = [over[0] - half[0], over[1] - half[1], over[2] + half[0], over[3] + half[1]];
+                area(over) + long[0] * 0.1 + dashes + path.len() as f64 * wide.sqrt() * 0.01
             }
             Step::Words(words) => {
                 let (High::Letters(high) | High::Line(high)) = words.high;
