@@ -4323,7 +4323,7 @@ fn build_in_file(object: &sp_model::Object, coming_in: bool) -> Option<sp_model:
 
 /// Whether a moment brings something of its object, or (`coming_in` false) takes it away.
 fn of_side(moment: &sp_model::Moment, coming_in: bool) -> bool {
-    moment.part != sp_model::MomentPart::Nothing && moment.leaves != coming_in
+    moment.shows_or_hides() && moment.leaves != coming_in
 }
 
 /// Another effect for how an object with times from its file comes, or leaves: each part keeps its
@@ -4360,6 +4360,7 @@ fn click_says(object: &sp_model::Object, moment: &sp_model::Moment) -> String {
         object.as_text().map_or_else(|| object.name.clone(), |text| text.lines().next().unwrap_or("").to_owned());
     let what = match moment.part {
         MomentPart::Nothing => return t("inspector.build.step.nothing", "Nothing to show").to_owned(),
+        MomentPart::Moves { .. } => return tf("inspector.build.step.moves", "{name} moves", &[("name", &name)]),
         MomentPart::Whole => name,
         MomentPart::Ground => tf("inspector.build.step.fill", "{name}, fill", &[("name", &name)]),
         MomentPart::Paragraphs(first, last) => {
@@ -4404,7 +4405,7 @@ fn build_tab(ui: &mut egui::Ui, state: &mut HomeState) {
         })
         .collect();
     // When the file has the selected object come and leave: with the slide, or at which clicks.
-    let shows = |moment: &&sp_model::Moment| moment.part != sp_model::MomentPart::Nothing;
+    let shows = |moment: &&sp_model::Moment| moment.shows_or_hides();
     let from_file: [Option<Vec<sp_model::Moment>>; 2] = [false, true].map(|leaves| {
         let object = objects.iter().find(|object| Some(object.id) == selected && object.goes_by_its_file())?;
         object.moments.iter().filter(shows).find(|moment| moment.leaves == leaves)?;

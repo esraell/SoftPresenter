@@ -2219,7 +2219,9 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             if words || fills {
                 continue;
             }
-            let flies = object.moments.iter().any(|moment| moment.effect == sp_model::BuildEffect::Fly);
+            let leaves =
+                |moment: &sp_model::Moment| moment.effect == sp_model::BuildEffect::Fly || moment.moves_to().is_some();
+            let flies = object.moments.iter().any(leaves);
             if flies || reaches_over(object, placed, edge) {
                 object.cut = Some(sp_model::Cut { edge, placed });
             }

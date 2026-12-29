@@ -671,8 +671,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     its picture, or as plain letters in a row), and one whose animation has something that isn't
     followed. What comes and leaves by animation does so here too, press by press as in the file: boxes that
     take turns, a box's paragraphs one by one, what goes with or after another, and as long as it takes there
-    (flying in, zooming in, and all else as a dissolve). What is left out, and named, is a move or a change
-    of colour or size, a chart or diagram that comes in parts, a press that stops a film, and what waits for
+    (flying in, zooming in, and all else as a dissolve). What moves goes in a straight line to where it
+    moves to, and stays there; a bent way, and a move of something a line is fastened to, is named. What is
+    left out, and named, is a change of colour or size, a chart or diagram that comes in parts, a press that stops a film, and what waits for
     a click on a thing. A press that shows nothing here is one all the same. A picture repeated over the slide
     or a box is drawn repeated, as one picture: "“Sermon” came in as 24 slides. Check slides 3 and 7: a chart came in as its picture;
     an embedded object couldn't come in." Each slide named wears an amber **Check**

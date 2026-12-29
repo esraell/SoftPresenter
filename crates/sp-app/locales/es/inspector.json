@@ -183,6 +183,7 @@
   "inspector.build.step.fill": "{name}, relleno",
   "inspector.build.step.paragraph": "{name}, párrafo {n}",
   "inspector.build.step.leaves": "{name} sale",
+  "inspector.build.step.moves": "{name} se mueve",
   "inspector.build.in": "Entra",
   "inspector.build.out": "Sale",
   "inspector.build.none": "Ninguna",

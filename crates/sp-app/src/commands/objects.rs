@@ -819,6 +819,19 @@ pub fn click_order(slide: &sp_model::Slide) -> (Vec<String>, Vec<Value>) {
             let mut said: Option<bool> = None;
             let of_it = |moment: &&Moment| usize::from(moment.click) == step && moment.part != MomentPart::Nothing;
             for moment in moments.get(at).into_iter().flatten().filter(of_it) {
+                if let Some((right, down)) = moment.moves_to() {
+                    let name = crate::slide_cli::object_name(object);
+                    lines.push(format!("{step:>2}. {name}: moves"));
+                    data.push(json!({
+                        "step": step,
+                        "number": at + 1,
+                        "id": object.id.to_string(),
+                        "name": name,
+                        "build": "move",
+                        "to": [right, down],
+                    }));
+                    continue;
+                }
                 if said.replace(moment.leaves) == Some(moment.leaves) {
                     continue;
                 }
@@ -862,6 +875,9 @@ pub fn moments_said(moments: &[Moment]) -> String {
             MomentPart::Paragraphs(first, last) => {
                 format!(" (paragraphs {}\u{2013}{})", u32::from(first) + 1, u32::from(last) + 1)
             }
+            MomentPart::Moves { to: (right, down), .. } => {
+                return format!("moves {when}{after} (to {right:.0} right, {down:.0} down of its place)");
+            }
             MomentPart::Whole | MomentPart::Nothing => String::new(),
         };
         format!("{} {when}{after}{part}", if moment.leaves { "leaves" } else { "comes" })
@@ -874,6 +890,13 @@ pub fn moments_said(moments: &[Moment]) -> String {
 /// [`build_data`] uses.
 pub fn moments_data(moments: &[Moment]) -> Value {
     let one = |moment: &Moment| {
+        if let Some((right, down)) = moment.moves_to() {
+            let to = json!([right, down]);
+            let (seconds, delay) = (moment.seconds, moment.after);
+            return json!({
+                "click": moment.click, "does": "moves", "part": "whole", "to": to, "seconds": seconds, "delay": delay,
+            });
+        }
         let mut data = json!({
             "click": moment.click,
             "does": if moment.leaves { "leaves" } else { "comes" },
@@ -881,7 +904,7 @@ pub fn moments_data(moments: &[Moment]) -> Value {
                 MomentPart::Whole => "whole",
                 MomentPart::Ground => "box",
                 MomentPart::Paragraphs(..) => "paragraphs",
-                MomentPart::Nothing => "nothing",
+                MomentPart::Nothing | MomentPart::Moves { .. } => "nothing",
             },
             "effect": effect_word(moment.effect),
             "seconds": moment.seconds,

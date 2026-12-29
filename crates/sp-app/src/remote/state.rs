@@ -445,7 +445,7 @@ impl crate::App {
     fn live_thumb_address(&mut self, at: usize, slide: &Slide, version: Option<Uuid>) -> String {
         let address = self.thumb_address(at, slide, version);
         match slide.clicks().len() {
-            0 => address,
+            0 if !slide.moves() => address,
             clicks => {
                 let look = address.trim_end_matches(".jpg");
                 format!("{look}{:04x}.jpg", self.show.build_step().min(clicks))
@@ -460,7 +460,11 @@ impl crate::App {
             song.slides().find(|(_, slide)| slide.id == id).map(|(_, slide)| (at, slide.clone()))
         });
         let look = match &found {
-            Some((at, slide)) => at_click(self.slide_look(*at, slide, version), step, slide.clicks().len()),
+            Some((at, slide)) => {
+                // (One whose only moves come with it has a picture of after them too.)
+                let clicks = slide.clicks().len().max(usize::from(slide.moves()));
+                at_click(self.slide_look(*at, slide, version), step, clicks)
+            }
             None => {
                 let item = self.show.media().iter().find(|item| item.id == id)?;
                 media_look(item, self.bin_pictures.small(id).is_some())

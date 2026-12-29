@@ -6552,11 +6552,11 @@ impl App {
         Some(self.show.moves_until().map_or(due, |until| due.max(until)))
     }
 
-    /// Whether a video in a box of the slide on screen comes, or leaves, by a build.
+    /// Whether a video in a box of the slide on screen comes, leaves or moves by a build.
     fn live_slide_has_a_video_that_builds(&self) -> bool {
         let builds = |object: &sp_model::Object| {
             matches!(&object.kind, sp_model::ObjectKind::Image { file, .. } if media::is_video(std::path::Path::new(file)))
-                && (object.build_in.is_some() || object.build_out.is_some() || object.goes_by_its_file())
+                && (object.build_in.is_some() || object.build_out.is_some() || !object.moments.is_empty())
         };
         self.show.live_slide().is_some_and(|(_, slide)| slide.objects.iter().any(builds))
     }

@@ -236,7 +236,7 @@ impl App {
             }
             let name = crate::slide_cli::object_name(object);
             // What a presentation says of it goes before its builds (`Slide::clicks`).
-            let own = object.moments.iter().any(|moment| moment.part != sp_model::MomentPart::Nothing);
+            let own = object.moments.iter().any(|moment| moment.shows_or_hides() || moment.moves_to().is_some());
             let theirs = moments.get(number).map_or(&[][..], Vec::as_slice);
             if own || !has_build {
                 lines.push(format!("{:>2}. {name}: {}.", number + 1, objects::moments_said(theirs)));
