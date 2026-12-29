@@ -9,8 +9,8 @@ use sp_render::PaintError;
 
 /// A picture the graphics didn't finish in time is tried again after this long, then after twice as long
 /// each time, up to the most.
-const AGAIN_FIRST: Duration = Duration::from_millis(250);
-const AGAIN_MOST: Duration = Duration::from_secs(5);
+pub const AGAIN_FIRST: Duration = Duration::from_millis(250);
+pub const AGAIN_MOST: Duration = Duration::from_secs(5);
 /// One the renderer failed at, for a reason of its own, is tried again after this long: it may pass.
 pub const FAILED_AGAIN: Duration = Duration::from_secs(60);
 
@@ -110,6 +110,17 @@ impl<Who: PartialEq + Clone, Look: PartialEq + Clone, Picture> Small<Who, Look, 
             there.old = true;
         }
         self.changed(now);
+    }
+
+    /// As [`Small::outdated`], but as a clock on it has it do every second: that is no reason to try sooner what
+    /// is tried again anyway.
+    pub fn ticked(&mut self, now: Instant) {
+        if self.tried_again_at().is_none() {
+            return self.outdated(now);
+        }
+        if let Some(there) = &mut self.there {
+            there.old = true;
+        }
     }
 
     /// Another look: what couldn't be drawn may be now, and what there was no time for is tried soon.
@@ -364,6 +375,34 @@ mod tests {
         assert!(!tile.owed() && !tile.due(now + Duration::from_secs(59)) && tile.due(now + FAILED_AGAIN));
         tile.outdated(now);
         assert!(tile.due(now));
+    }
+
+    /// A clock on a picture that isn't there yet has it tried no sooner; what it couldn't be drawn for, it may
+    /// be without now.
+    #[test]
+    fn a_clocks_tick_has_nothing_tried_sooner() {
+        let start = Instant::now();
+        let mut preview = Small::new();
+        preview.want(A, (), start);
+        preview.came("1", none(), false);
+        preview.outdated(start);
+        let (mut now, mut tries) = (start, 0);
+        while now < start + Duration::from_secs(60) {
+            preview.want(A, (), now);
+            preview.ticked(now);
+            if preview.due(now) {
+                preview.not_come(&slow(), now);
+                tries += 1;
+            }
+            now += Duration::from_millis(100);
+        }
+        assert_eq!(tries, 16, "at 0, 0.3, 0.8, 1.8, 3.8 and 7.8 seconds, then every five");
+        preview.not_come(&PaintError::Failed("odd".to_owned()), now);
+        preview.ticked(now);
+        assert!(!preview.due(now));
+        preview.not_come(&PaintError::TooHeavy, now);
+        preview.ticked(now);
+        assert!(preview.due(now));
     }
 
     /// A live input's picture is another many times a second: one that can't be drawn isn't tried at each.

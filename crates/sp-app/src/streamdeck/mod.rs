@@ -1232,7 +1232,9 @@ impl App {
         if let Some(running) = self.running.as_mut().filter(|_| !more) {
             running.thumbs.leave(Who::Deck);
         }
-        if more { Some(now + AGAIN) } else { again }
+        // (One in the line for its turn needn't ask before anybody may have one.)
+        let behind = self.running.as_ref().map(|running| &running.thumbs).filter(|thumbs| thumbs.behind());
+        if more { Some(behind.map_or(now + AGAIN, |thumbs| thumbs.look_again(now))) } else { again }
     }
 }
 

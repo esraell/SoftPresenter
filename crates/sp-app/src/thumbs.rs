@@ -137,6 +137,16 @@ pub enum PreviewOf {
     Stage(Option<Uuid>),
 }
 
+/// How what the preview shows has changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Change {
+    /// The new picture fades in, as the screens' do.
+    Fades,
+    AtOnce,
+    /// By itself, as a clock on it does every second, or not at all: nothing is tried sooner for it.
+    ByItself,
+}
+
 /// The slide being edited: its place, its own id, and the theme whose editor is open.
 pub type CanvasOf = (sp_engine::SlideRef, Uuid, Option<usize>);
 
@@ -328,7 +338,7 @@ impl Thumbs {
         let again = |due: bool, at: Option<Instant>| if due { Some(now) } else { at };
         tiles
             .filter_map(|(_, thumb)| again(thumb.small.due(now), thumb.small.tried_again_at()))
-            .chain(self.pictures.waiting.tried_again_at())
+            .chain(self.pictures.waiting.tried_again_at().filter(|_| !self.turns.waits(Who::Tile(Uuid::nil()))))
             .min()
             .map(|at| at.saturating_duration_since(now))
     }
@@ -395,7 +405,8 @@ impl Thumbs {
     /// As [`Thumbs::room_for`], but the turn is only taken by what is then painted ([`Thumbs::draw_alone`]).
     pub fn may_be_drawn(&mut self, who: Who) -> bool {
         self.tick_hold_aid();
-        let may = self.turns.is_next(who) && self.room_soon();
+        let rests = self.turns.rests_until(Instant::now()).is_some();
+        let may = !rests && self.turns.is_next(who) && self.room_soon();
         if !may {
             self.turns.wait(who, self.frame, Instant::now());
         }
@@ -431,11 +442,19 @@ impl Thumbs {
         !self.turns.is_empty()
     }
 
-    /// Says once whose turn it is, when somebody waits and there is room. Only asks, never waits.
-    pub fn call_next(&mut self, now: Instant) -> Option<Who> {
+    /// When to look again whether there is room for those who wait.
+    pub fn look_again(&self, now: Instant) -> Instant {
+        /// How often the graphics are asked how far they have got.
+        const LOOK_AGAIN: Duration = Duration::from_millis(20);
+        self.turns.rests_until(now).unwrap_or(now + LOOK_AGAIN)
+    }
+
+    /// Says once whose turn it is, when somebody waits and there is room, and before that who was passed over
+    /// and is to ask again. Only asks, never waits.
+    pub fn call_next(&mut self, now: Instant) -> [Option<Who>; 2] {
         self.tick_hold_aid();
-        if !self.behind() {
-            return None;
+        if !self.behind() || self.turns.rests_until(now).is_some() {
+            return [None; 2];
         }
         self.busy = !self.room();
         if !self.busy {
@@ -445,7 +464,7 @@ impl Thumbs {
             self.waits_told = true;
             crate::applog::problem("window", "The window's small pictures wait: the graphics are still at one of them");
         }
-        None
+        [None; 2]
     }
 
     /// Says in the log that a picture comes late: now and then, as where one does the next does too.
@@ -472,7 +491,12 @@ impl Thumbs {
         (w, h): (u32, u32),
     ) -> Result<(), sp_render::PaintError> {
         let _stall = crate::stall::inside(crate::stall::Doing::Painting);
-        self.painter.paint(&gpu.device, &gpu.queue, scene, view, w, h)
+        let went = self.painter.paint(&gpu.device, &gpu.queue, scene, view, w, h);
+        // (One with nothing on it is made without the renderer, whatever keeps that from drawing.)
+        if !sp_render::shows_nothing(scene, false) {
+            self.turns.tried(&went, Instant::now());
+        }
+        went
     }
 
     /// Call whenever the app is about to wait. A second after the last thumbnail, preview or
@@ -986,13 +1010,13 @@ impl Thumbs {
         };
     }
 
-    /// What the preview shows has changed, or it shows another screen; `fade`: the new picture fades in, as
-    /// the screens' do. Whether it is to be painted now ([`Thumbs::preview`]). If not it is painted, as
-    /// things are then, once [`Thumbs::preview_due`] says so or its turn is called.
-    pub fn wants_preview(&mut self, of: PreviewOf, fade: bool) -> bool {
+    /// What the preview shows has changed, or it shows another screen. Whether it is to be painted now
+    /// ([`Thumbs::preview`]). If not it is painted, as things are then, once [`Thumbs::preview_due`] says so or
+    /// its turn is called.
+    pub fn wants_preview(&mut self, of: PreviewOf, change: Change) -> bool {
         let now = Instant::now();
-        self.preview_asked(of, now);
-        if fade {
+        self.preview_asked(of, change, now);
+        if change == Change::Fades {
             self.pictures.preview.fade();
         }
         let may = self.pictures.preview.due(now) && self.room_for(Who::Preview);
@@ -1002,21 +1026,24 @@ impl Thumbs {
         may
     }
 
-    fn preview_asked(&mut self, of: PreviewOf, now: Instant) {
+    fn preview_asked(&mut self, of: PreviewOf, change: Change, now: Instant) {
         self.pictures.preview.want(of, (), now);
-        self.pictures.preview.outdated(now);
+        match change {
+            Change::Fades | Change::AtOnce => self.pictures.preview.outdated(now),
+            Change::ByItself => self.pictures.preview.ticked(now),
+        }
     }
 
     /// What the preview shows has changed as [`Thumbs::wants_preview`] says, and the screens' own picture is
     /// shown in its place: nothing is painted that nobody sees, and the one there soon shows what was long ago.
-    pub fn preview_covered(&mut self, of: PreviewOf, fade: bool) {
+    pub fn preview_covered(&mut self, of: PreviewOf, change: Change) {
         let now = Instant::now();
-        self.preview_asked(of, now);
+        self.preview_asked(of, change, now);
         self.pictures.preview.unwanted();
         self.preview_spare.extend(self.pictures.preview.take());
         self.preview_fades = false;
         self.turns.leave(Who::Preview);
-        self.preview_changes(fade, now);
+        self.preview_changes(change == Change::Fades, now);
     }
 
     fn preview_changes(&mut self, fade: bool, now: Instant) {
@@ -1056,7 +1083,7 @@ impl Thumbs {
 
     /// The first preview, of nothing.
     pub fn first_preview(&mut self, gpu: &Gpu, egui_renderer: &mut egui_wgpu::Renderer, theme: &Theme) {
-        self.preview_asked(PreviewOf::Audience, Instant::now());
+        self.preview_asked(PreviewOf::Audience, Change::AtOnce, Instant::now());
         self.preview(gpu, egui_renderer, &Layers::default(), theme, None);
     }
 
@@ -1234,7 +1261,7 @@ mod tests {
         for _ in 0..40 {
             assert_eq!(frame(&mut thumbs, slides[0]), Some(first), "shown as it was");
             assert_eq!(frame(&mut thumbs, slides[1]), None);
-            assert!(thumbs.call_next(Instant::now()).is_none());
+            assert!(thumbs.call_next(Instant::now()) == [None; 2]);
         }
         assert!(thumbs.behind());
         assert_eq!(thumbs.painter.paints(), paints, "nothing more is asked of the graphics");
@@ -1245,11 +1272,11 @@ mod tests {
         assert!(thumbs.paint(&gpu, &sp_render::vello::Scene::new(), &view, (8, 8)).is_ok());
         drop(stuck);
         let until = Instant::now() + Duration::from_secs(60);
-        while thumbs.call_next(Instant::now()) != Some(Who::Tile(Uuid::nil())) {
+        while thumbs.call_next(Instant::now()) != [None, Some(Who::Tile(Uuid::nil()))] {
             assert!(Instant::now() < until, "there is room again");
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert_eq!(thumbs.call_next(Instant::now()), None, "said once");
+        assert_eq!(thumbs.call_next(Instant::now()), [None; 2], "said once");
         comes(|| frame(&mut thumbs, slides[1]));
         thumbs.forget(slides[0].id);
         let until = Instant::now() + Duration::from_secs(60);
@@ -1285,7 +1312,7 @@ mod tests {
         };
         assert!(wants(&mut thumbs, 1, "one"), "nothing before it");
         paint(&mut thumbs, true);
-        thumbs.wants_preview(PreviewOf::Audience, false);
+        thumbs.wants_preview(PreviewOf::Audience, Change::AtOnce);
         paint(&mut thumbs, false);
         assert!(thumbs.canvas_shown().is_some() && thumbs.preview_shown().now.is_some());
         let tile = |n: u128| Who::Tile(Uuid::from_u128(n));
@@ -1297,7 +1324,7 @@ mod tests {
             for name in ["preview", "live tile", "slide's tile", "canvas", "page", "deck"] {
                 let may = match name {
                     "preview" => {
-                        let may = thumbs.wants_preview(PreviewOf::Stage(None), false);
+                        let may = thumbs.wants_preview(PreviewOf::Stage(None), Change::AtOnce);
                         assert!(round > 0 || thumbs.preview_shown().now.is_none(), "another's never stays");
                         may
                     }
@@ -1376,7 +1403,7 @@ mod tests {
             assert!(!thumbs.wants_canvas(of, look), "and once");
             finished(&thumbs);
             let layers = Layers { slide: Some(edited), ..Layers::default() };
-            assert!(thumbs.wants_preview(PreviewOf::Audience, true));
+            assert!(thumbs.wants_preview(PreviewOf::Audience, Change::Fades));
             thumbs.preview(&gpu, &mut egui_renderer, &layers, &theme, None);
             let preview = thumbs.preview_shown();
             assert_eq!(preview.before, had[1], "it fades in over the one before");
@@ -1455,11 +1482,11 @@ mod tests {
 
         let layers = Layers { slide: Some(&one), ..Layers::default() };
         finished(&thumbs);
-        assert!(thumbs.wants_preview(PreviewOf::Audience, false));
+        assert!(thumbs.wants_preview(PreviewOf::Audience, Change::AtOnce));
         thumbs.preview(&gpu, &mut egui_renderer, &layers, &theme, None);
         let shown = thumbs.preview_shown().now;
         finished(&thumbs);
-        assert!(shown.is_some() && thumbs.wants_preview(PreviewOf::Audience, true));
+        assert!(shown.is_some() && thumbs.wants_preview(PreviewOf::Audience, Change::Fades));
         thumbs.painter.drop_pictures(1);
         thumbs.preview(&gpu, &mut egui_renderer, &layers, &theme, None);
         assert_eq!(thumbs.preview_shown().now, shown, "as it was");
@@ -1467,7 +1494,7 @@ mod tests {
         assert!(!thumbs.preview_due(Instant::now()));
         std::thread::sleep(Duration::from_millis(260));
         finished(&thumbs);
-        assert!(thumbs.preview_due(Instant::now()) && thumbs.wants_preview(PreviewOf::Audience, false));
+        assert!(thumbs.preview_due(Instant::now()) && thumbs.wants_preview(PreviewOf::Audience, Change::AtOnce));
         thumbs.preview(&gpu, &mut egui_renderer, &layers, &theme, None);
         let now = thumbs.preview_shown();
         assert!(now.now != shown && now.before == shown && now.changed > changed, "it fades in after all");
@@ -1522,7 +1549,7 @@ mod tests {
                     thumbs.canvas(&gpu, &mut egui_renderer, slide, theme, (None, None));
                 }
                 if (thumbs.pictures.preview.who().is_none() || thumbs.preview_due(Instant::now()))
-                    && thumbs.wants_preview(PreviewOf::Audience, false)
+                    && thumbs.wants_preview(PreviewOf::Audience, Change::AtOnce)
                 {
                     thumbs.preview(&gpu, &mut egui_renderer, &Layers::default(), theme, None);
                 }
@@ -1535,7 +1562,7 @@ mod tests {
                 let now = Instant::now();
                 let asks = thumbs.drawn_again_in(now).is_some()
                     || thumbs.tried_again(now) != (None, false)
-                    || thumbs.call_next(now).is_some()
+                    || thumbs.call_next(now) != [None; 2]
                     || thumbs.behind()
                     || thumbs.preview_due(now)
                     || thumbs.pictures_pending();
@@ -1553,24 +1580,93 @@ mod tests {
         assert_eq!(Some(now[1]), thumbs.pictures.waiting.show().map(|shown| Some(shown.id)));
     }
 
+    /// Graphics that fail at every picture, a dozen thumbnails, the editor and a clock in the preview, for three
+    /// seconds: a try can hold the window's thread for half a second, so there are few, whoever's they are,
+    /// and what is done in the window never waits behind a row of them. Once they work, every picture comes.
+    #[test]
+    fn failing_graphics_are_tried_seldom_whatever_waits() {
+        let Some((device, queue)) = crate::test_gpu::gpu() else { return };
+        let gpu = Gpu { device, queue };
+        let format = wgpu::TextureFormat::Bgra8Unorm;
+        let mut egui_renderer = egui_wgpu::Renderer::new(&gpu.device, format, egui_wgpu::RendererOptions::default());
+        let mut thumbs = Thumbs::new(&gpu.device, &gpu.queue).expect("thumbs");
+        let theme = Theme::builtin();
+        let words = ["Morning light"; 12].join("\n\n");
+        let song = crate::parse_song_text("Song", &words);
+        let slides: Vec<&Slide> = song.slides().map(|(_, slide)| slide).collect();
+        assert_eq!(slides.len(), 12);
+        // One round of the window's loop, and the most tries in one: says whether every picture is there.
+        let (mut ticked, mut frames) = (Instant::now(), 0);
+        let mut most = 0;
+        let mut round = |thumbs: &mut Thumbs| {
+            std::thread::sleep(Duration::from_millis(5));
+            let (now, before) = (Instant::now(), thumbs.painter.paints());
+            let ticks = now.duration_since(ticked) >= Duration::from_millis(200) || frames == 0;
+            if ticks {
+                ticked = now;
+            }
+            let called = thumbs.call_next(now);
+            if (ticks || thumbs.preview_due(now) || called.contains(&Some(Who::Preview)))
+                && thumbs.wants_preview(PreviewOf::Audience, Change::ByItself)
+            {
+                let layers = Layers { slide: Some(slides[1]), ..Layers::default() };
+                thumbs.preview(&gpu, &mut egui_renderer, &layers, &theme, None);
+            }
+            let of = (sp_engine::SlideRef { presentation: 0, slide: 0 }, slides[0].id, None);
+            let look = CanvasLook { slide: slides[0].clone(), backdrop: Default::default(), media: None };
+            if thumbs.wants_canvas(of, look) {
+                thumbs.canvas(&gpu, &mut egui_renderer, slides[0], &theme, (None, None));
+            }
+            thumbs.begin_frame();
+            for slide in &slides {
+                thumbs.get(&gpu, &mut egui_renderer, slide, None, &theme);
+            }
+            frames += 1;
+            most = most.max(thumbs.painter.paints() - before);
+            most
+        };
+        thumbs.painter.drop_pictures(1000);
+        let (began, before) = (Instant::now(), thumbs.painter.paints());
+        let mut most = 0;
+        while began.elapsed() < Duration::from_secs(3) {
+            most = round(&mut thumbs);
+        }
+        let tries = thumbs.painter.paints() - before;
+        // (At 0, 0.25, 0.75 and 1.75 seconds; a slow computer may be late with one.)
+        assert!((3..=4).contains(&tries) && most == 1, "{tries} tries, {most} at once");
+        assert!(thumbs.look_again(Instant::now()) > Instant::now() + Duration::from_millis(100), "nor asked after");
+        thumbs.painter.drop_pictures(0);
+        let until = Instant::now() + Duration::from_secs(60);
+        while thumbs.canvas_shown().is_none()
+            || thumbs.preview_shown().now.is_none()
+            || slides.iter().any(|slide| thumbs.pictures.cache[&slide.id].small.show().is_none())
+        {
+            assert!(Instant::now() < until, "every picture comes");
+            round(&mut thumbs);
+        }
+    }
+
     /// The screens' own picture is shown as the preview: nothing is painted for it, and it holds up nobody.
     #[test]
     fn a_preview_nobody_sees_takes_no_turn() {
         let Some((device, queue)) = crate::test_gpu::gpu() else { return };
         let mut thumbs = Thumbs::new(&device, &queue).expect("thumbs");
         let slow = thumbs.painter.pretend_unfinished(0, 1);
-        assert!(!thumbs.wants_preview(PreviewOf::Audience, true));
+        assert!(!thumbs.wants_preview(PreviewOf::Audience, Change::Fades));
         thumbs.room_for(Who::Tile(Uuid::from_u128(1)));
-        thumbs.preview_covered(PreviewOf::Audience, true);
+        thumbs.preview_covered(PreviewOf::Audience, Change::Fades);
         assert!(thumbs.preview_is_covered() && !thumbs.preview_due(Instant::now()));
         assert!(thumbs.preview_shown().now.is_none(), "what was there is not what is on now");
         drop(slow);
         for _ in 0..3 {
             assert!(thumbs.turns.is_next(Who::Tile(Uuid::from_u128(1))), "the preview goes before nobody");
-            thumbs.preview_covered(PreviewOf::Audience, false);
+            thumbs.preview_covered(PreviewOf::Audience, Change::AtOnce);
         }
         thumbs.room_for(Who::Tile(Uuid::from_u128(1)));
-        assert!(thumbs.wants_preview(PreviewOf::Audience, false) && !thumbs.preview_is_covered(), "seen again");
+        assert!(
+            thumbs.wants_preview(PreviewOf::Audience, Change::AtOnce) && !thumbs.preview_is_covered(),
+            "seen again"
+        );
     }
 
     /// The preview goes to a stage screen's own picture, with the fade a change has: it fades in over the one
@@ -1588,7 +1684,7 @@ mod tests {
                 assert!(Instant::now() < until, "the graphics finish");
                 std::thread::sleep(Duration::from_millis(1));
             }
-            assert!(thumbs.wants_preview(of, true));
+            assert!(thumbs.wants_preview(of, Change::Fades));
             thumbs.preview(&gpu, &mut egui_renderer, &Layers::default(), &Theme::builtin(), None);
             let shown = thumbs.preview_shown();
             assert!(shown.now.is_some());
@@ -1596,7 +1692,7 @@ mod tests {
         };
         assert_eq!(changes(&mut thumbs, PreviewOf::Audience), (false, false), "the first");
         assert_eq!(changes(&mut thumbs, PreviewOf::Stage(None)), (true, true));
-        thumbs.preview_covered(PreviewOf::Audience, true);
+        thumbs.preview_covered(PreviewOf::Audience, Change::Fades);
         assert_eq!(changes(&mut thumbs, PreviewOf::Stage(None)), (false, false), "the screens' own was shown");
         assert_eq!(changes(&mut thumbs, PreviewOf::Audience), (true, true));
     }

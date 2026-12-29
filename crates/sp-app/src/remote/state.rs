@@ -491,8 +491,8 @@ impl crate::App {
             }
         }
         let now = Instant::now();
-        let behind = self.running.as_ref().is_some_and(|running| running.thumbs.behind());
-        let soonest = now + Duration::from_millis(if behind { 20 } else { 5 });
+        let thumbs = self.running.as_ref().map(|running| &running.thumbs).filter(|thumbs| thumbs.behind());
+        let soonest = thumbs.map_or(now + Duration::from_millis(5), |thumbs| thumbs.look_again(now));
         pictures.next_at(now).map(|at| at.max(soonest))
     }
 

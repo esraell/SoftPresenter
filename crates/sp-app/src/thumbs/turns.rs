@@ -1,12 +1,16 @@
 //! Whose turn it is with the window's painter, where the graphics are at one of its pictures at a time
 //! (`Thumbs::room_for`). Every picture the window's thread paints asks here, and nothing else decides:
 //! the kinds take turns, and the tiles among themselves, so whoever waits has each other one before it
-//! at most once.
+//! at most once. When the graphics fail they all rest together: a try can hold the window's thread for half a
+//! second, and one for each picture would have it stand still.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use sp_model::Uuid;
+use sp_render::PaintError;
+
+use super::small::{AGAIN_FIRST, AGAIN_MOST};
 
 /// Who wants a picture painted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,11 +60,40 @@ pub struct Turns {
     tiles: VecDeque<Waiting>,
     /// When the first was told that its turn has come.
     called: Option<Instant>,
+    rest: Option<Rest>,
+}
+
+/// The graphics failed at the last picture, whoever's it was: none is tried until then. Twice as long each
+/// time, and half as long for each that comes: the simple ones may come while the others go on failing.
+#[derive(Clone, Copy)]
+struct Rest {
+    until: Instant,
+    pause: Duration,
 }
 
 impl Turns {
     pub fn is_empty(&self) -> bool {
         self.kinds.is_empty()
+    }
+
+    /// A picture was tried. (One with too much on it says nothing of the graphics, and is refused at once.)
+    pub fn tried(&mut self, went: &Result<(), PaintError>, now: Instant) {
+        match went {
+            Ok(()) => {
+                let less = self.rest.map(|rest| Rest { until: now, pause: rest.pause / 2 });
+                self.rest = less.filter(|rest| rest.pause >= AGAIN_FIRST);
+            }
+            Err(PaintError::TooHeavy) => {}
+            Err(PaintError::NotNow(_) | PaintError::Failed(_)) => {
+                let pause = self.rest.map_or(AGAIN_FIRST, |rest| (rest.pause * 2).min(AGAIN_MOST));
+                self.rest = Some(Rest { until: now + pause, pause });
+            }
+        }
+    }
+
+    /// Until when no picture is tried, if so.
+    pub fn rests_until(&self, now: Instant) -> Option<Instant> {
+        self.rest.map(|rest| rest.until).filter(|until| *until > now)
     }
 
     /// How long the one who waits longest has.
@@ -128,8 +161,10 @@ impl Turns {
         }
     }
 
-    /// There is room: tells once whose turn has come, and passes over one who doesn't take it.
-    pub fn call(&mut self, now: Instant) -> Option<Who> {
+    /// There is room: tells once whose turn has come, and passes over one who doesn't take it. That one is told
+    /// first, to ask again if it still wants its picture: it is in the line no more.
+    pub fn call(&mut self, now: Instant) -> [Option<Who>; 2] {
+        let mut passed = None;
         if self.called.is_some_and(|at| now.saturating_duration_since(at) >= PASSED_OVER_AFTER)
             && let Some(first) = self.kinds.front().map(|one| one.who)
         {
@@ -137,9 +172,11 @@ impl Turns {
                 self.tiles.clear();
             }
             self.took(first);
+            passed = Some(first);
         }
-        let first = self.kinds.front()?.who;
-        self.called.replace(self.called.unwrap_or(now)).is_none().then_some(first)
+        let first = self.kinds.front().map(|one| one.who);
+        let next = first.filter(|_| self.called.replace(self.called.unwrap_or(now)).is_none());
+        [passed, next]
     }
 }
 
@@ -198,13 +235,39 @@ mod tests {
         turns.wait(tile(2), 2, now);
         turns.frame_begins(3);
         assert!(turns.is_next(tile(2)), "the one not shown any more has left");
-        assert_eq!((turns.call(now), turns.call(now)), (Some(Who::Tile(Uuid::nil())), None), "told once");
+        assert_eq!((turns.call(now), turns.call(now)), ([None, Some(Who::Tile(Uuid::nil()))], [None; 2]), "told once");
         let later = now + PASSED_OVER_AFTER;
-        assert_eq!(turns.call(later), Some(Who::Page), "passed over");
+        assert_eq!(turns.call(later), [Some(Who::Tile(Uuid::nil())), Some(Who::Page)], "passed over, and told so");
         turns.leave(Who::Page);
-        assert_eq!(turns.call(later), Some(Who::Preview));
+        assert_eq!(turns.call(later), [None, Some(Who::Preview)]);
         turns.took(Who::Preview);
-        assert!(turns.is_empty() && turns.call(later).is_none());
+        assert!(turns.is_empty() && turns.call(later) == [None; 2]);
         assert!(turns.is_next(tile(9)), "with nobody waiting it is anyone's");
+    }
+
+    /// Graphics that fail are left alone for longer and longer, and go on at once when a picture comes; but one
+    /// that comes now and then among those that fail doesn't have these tried as often as at first. One with too much on it isn't their failure.
+    #[test]
+    fn failing_graphics_rest() {
+        let (mut turns, now) = (Turns::default(), Instant::now());
+        let failed = [PaintError::NotNow("slow".to_owned()), PaintError::Failed("odd".to_owned())].map(Err);
+        let mut pauses = Vec::new();
+        for went in failed.iter().cycle().take(6) {
+            turns.tried(went, now);
+            turns.tried(&Err(PaintError::TooHeavy), now);
+            pauses.push(turns.rests_until(now).map(|until| (until - now).as_millis()));
+        }
+        assert_eq!(pauses, [250, 500, 1000, 2000, 4000, 5000].map(Some));
+        assert!(turns.rests_until(now + AGAIN_MOST).is_none());
+        let pause_after = |turns: &mut Turns, came: usize| {
+            for _ in 0..came {
+                turns.tried(&Ok(()), now);
+                turns.tried(&Err(PaintError::TooHeavy), now);
+                assert!(turns.rests_until(now).is_none());
+            }
+            turns.tried(&failed[0], now);
+            turns.rests_until(now).map(|until| (until - now).as_millis())
+        };
+        assert_eq!([1, 1, 5].map(|came| pause_after(&mut turns, came)), [5000, 5000, 250].map(Some));
     }
 }

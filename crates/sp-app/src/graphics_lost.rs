@@ -415,7 +415,7 @@ impl App {
         }
         self.take_up(Made { context, device_id, surface }, true)?;
         self.remote_preview_source();
-        self.refresh_preview(false);
+        self.refresh_preview(crate::PreviewChange::AtOnce);
         crate::tell_of_gpu(&info);
         self.media_check.graphics.clone_from(&info.name);
         if let Some(running) = self.running.as_mut() {

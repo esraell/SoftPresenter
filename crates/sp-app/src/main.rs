@@ -247,7 +247,7 @@ use crate::output::next_picture::Next;
 use crate::output::{Frame, OutputHandle, OutputMsg};
 use crate::put_song::{Change, Kind, SongShow, Who};
 use crate::screens::Placed;
-use crate::thumbs::{PreviewOf, Thumbs};
+use crate::thumbs::{Change as PreviewChange, PreviewOf, Thumbs};
 
 /// The GPU device and its queue: one per process, shared with the output thread.
 pub struct Gpu {
@@ -11153,7 +11153,7 @@ impl App {
             }
         }
         drop(let_go);
-        self.refresh_preview(true);
+        self.refresh_preview(PreviewChange::Fades);
         // The picture or video the slide Next would show is read ahead, so it goes on sharp.
         if let Some(item) =
             next_media.and_then(|id| self.show.media().iter().find(|item| item.id == id && item.ndi.is_none()))
@@ -11169,9 +11169,8 @@ impl App {
         about(&self.show)
     }
 
-    /// Redraws the Program preview: what the audience sees, or what the stage sees. `fade` lets
-    /// it fade from the last picture as the screens do; a clock's tick doesn't fade.
-    fn refresh_preview(&mut self, fade: bool) {
+    /// Redraws the Program preview: what the audience sees, or what the stage sees.
+    fn refresh_preview(&mut self, change: PreviewChange) {
         // A screens-only copy has no window to show it in: nothing is painted for it.
         if screens_only::on() {
             return;
@@ -11189,12 +11188,12 @@ impl App {
         let of = preview_of(&running.home_state);
         // The screens' own picture is shown in its place: nothing is painted that nobody sees.
         if running.preview_is_covered() {
-            running.thumbs.preview_covered(of, fade);
+            running.thumbs.preview_covered(of, change);
             return;
         }
         // Not its turn yet: it is painted as things are once it is (`tick_window_pictures`).
         let shown = running.thumbs.preview_shown().now;
-        if !running.thumbs.wants_preview(of, fade) {
+        if !running.thumbs.wants_preview(of, change) {
             if running.thumbs.preview_shown().now != shown {
                 running.home_window.request_redraw();
             }
@@ -11327,7 +11326,7 @@ impl App {
     fn uncover_preview(&mut self) {
         let shown = |running: &Running| running.thumbs.preview_is_covered() && !running.preview_is_covered();
         if self.running.as_ref().is_some_and(shown) {
-            self.refresh_preview(false);
+            self.refresh_preview(PreviewChange::AtOnce);
         }
     }
 
@@ -11335,24 +11334,28 @@ impl App {
     /// preview is painted here; tiles and the slide being edited ask as the window is drawn, and pages and
     /// Stream Decks each time round. Says when to look again.
     fn tick_window_pictures(&mut self) -> Option<Instant> {
-        /// How often the graphics are asked how far they have got.
-        const LOOK_AGAIN: Duration = Duration::from_millis(20);
         let now = Instant::now();
         if self.running.as_ref()?.thumbs.preview_due(now) {
-            self.refresh_preview(false);
+            self.refresh_preview(PreviewChange::ByItself);
         }
         let running = self.running.as_mut()?;
         let (again, canvas) = running.thumbs.tried_again(now);
         if canvas {
             running.home_window.request_redraw();
         }
-        match running.thumbs.call_next(now) {
-            Some(thumbs::Who::Preview) => self.refresh_preview(false),
-            Some(thumbs::Who::Tile(_) | thumbs::Who::Canvas) => running.home_window.request_redraw(),
-            Some(thumbs::Who::Page | thumbs::Who::Deck) | None => {}
+        let mut preview = false;
+        for who in running.thumbs.call_next(now).into_iter().flatten() {
+            match who {
+                thumbs::Who::Preview => preview = true,
+                thumbs::Who::Tile(_) | thumbs::Who::Canvas => running.home_window.request_redraw(),
+                thumbs::Who::Page | thumbs::Who::Deck => {}
+            }
         }
-        let behind = self.running.as_ref().is_some_and(|running| running.thumbs.behind());
-        [behind.then(|| Instant::now() + LOOK_AGAIN), again].into_iter().flatten().min()
+        if preview {
+            self.refresh_preview(PreviewChange::ByItself);
+        }
+        let thumbs = &self.running.as_ref()?.thumbs;
+        [thumbs.behind().then(|| thumbs.look_again(Instant::now())), again].into_iter().flatten().min()
     }
 
     /// Takes in what the system says of files dragged from another program: the window library's
@@ -12258,7 +12261,7 @@ impl App {
         if refresh {
             self.refresh_output();
         } else if preview {
-            self.refresh_preview(false);
+            self.refresh_preview(PreviewChange::AtOnce);
         }
     }
 
@@ -19666,7 +19669,7 @@ impl App {
             if slide_changed {
                 self.refresh_output();
             } else if switched || stage_tick {
-                self.refresh_preview(switched);
+                self.refresh_preview(if switched { PreviewChange::Fades } else { PreviewChange::ByItself });
             }
             return;
         };
@@ -19682,7 +19685,7 @@ impl App {
             self.refresh_output();
         } else if switched || stage_tick || clock_changed || stage_shown {
             // The stage picture shows timers and the stage message, so any change redraws it.
-            self.refresh_preview(switched);
+            self.refresh_preview(if switched { PreviewChange::Fades } else { PreviewChange::ByItself });
         }
     }
 
@@ -20358,7 +20361,7 @@ impl App {
             }
             // The window also draws its own preview when it cannot use one from the screens.
             if running.output.is_none() || (running.home_state.preview_stage && !running.stage_preview_live) {
-                self.refresh_preview(false);
+                self.refresh_preview(PreviewChange::ByItself);
                 if let Some(running) = &self.running {
                     running.home_window.request_redraw();
                 }
@@ -21812,7 +21815,7 @@ impl App {
                         running.home_window.request_redraw();
                     }
                     if affected.0 {
-                        self.refresh_preview(false);
+                        self.refresh_preview(PreviewChange::AtOnce);
                     }
                 }
                 return;
