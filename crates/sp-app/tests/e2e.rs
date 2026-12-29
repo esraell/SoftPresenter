@@ -5462,6 +5462,66 @@ fn the_first_picture_waits_for_the_audiences_window_three_seconds_at_most() {
     }
 }
 
+/// On Windows an audience's window is black from the moment it is in sight, not white until its
+/// graphics are set up, and what is drawn then is seen. Read from the desktop, with the window's
+/// set-up held for longer than the reading takes.
+#[cfg(windows)]
+#[test]
+fn an_audiences_window_is_black_until_its_first_picture() {
+    let name = "an_audiences_window_is_black_until_its_first_picture";
+    const AT: &str = "Screen 1: asked for a window; the window is on ";
+    // How bright the brightest of nine places of the window is (0 to 255).
+    const READS: &str = r#"param([int]$x, [int]$y)
+Add-Type -Name D -Namespace N -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetProcessDPIAware();'
+[void][N.D]::SetProcessDPIAware()
+Add-Type -AssemblyName System.Drawing
+$b = New-Object System.Drawing.Bitmap 1, 1
+$g = [System.Drawing.Graphics]::FromImage($b)
+$most = 0
+foreach ($i in 100, 480, 860) { foreach ($j in 100, 270, 480) {
+  $g.CopyFromScreen($x + $i, $y + $j, 0, 0, $b.Size)
+  $c = $b.GetPixel(0, 0); $most = [Math]::Max($most, [Math]::Max($c.R, [Math]::Max($c.G, $c.B)))
+} }
+"brightest $most"
+"#;
+    let Some(run) = Run::new(name) else { return };
+    let script = run.file("reads.ps1");
+    std::fs::write(&script, READS).expect("the script");
+    let aids = [("SOFTPRESENTER_SLOW_SET_UP", "15000"), ("SOFTPRESENTER_SCREENS_ON_TOP", "1")];
+    let copy = run.start(&aids);
+    let from = wait_for_log(&run, 0, AT, Duration::from_secs(60));
+    let log = run.log();
+    let at = log[from..].lines().next().and_then(|line| line.rsplit_once(" at ")?.1.split_once(','));
+    let (x, y) = at.unwrap_or_else(|| panic!("no place{}", run.context()));
+    let brightest = || -> Option<u32> {
+        let read = Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(&script)
+            .args([x.trim(), y.trim()])
+            .output()
+            .expect("the desktop's reader");
+        String::from_utf8_lossy(&read.stdout).split_once("brightest ")?.1.trim().parse().ok()
+    };
+    let before = brightest();
+    let still_set_up = longest_set_up(&run.log()).is_none();
+    copy.ok(&["test", "white"]);
+    let began = Instant::now();
+    let mut white = brightest();
+    while white.is_some_and(|white| white < 200) && began.elapsed() < Duration::from_secs(60) {
+        std::thread::sleep(Duration::from_millis(500));
+        white = brightest();
+    }
+    say(&format!("{name}: {before:?} before its first picture, {white:?} with a white one"));
+    copy.quit().assert_clean(&run);
+    let (Some(before), Some(white)) = (before, white) else {
+        say_skipped(name, "the desktop can't be read here");
+        return;
+    };
+    assert!(still_set_up, "read too late, once it was set up{}", run.context());
+    assert!(white >= 200, "the window never showed its picture: {white}{}", run.context());
+    assert!(before < 40, "it stood there at {before} of 255 before its first picture{}", run.context());
+}
+
 /// The screens' painter is readied for a first video as the app starts, with a graphics card. Where
 /// the processor does the drawing that is left out: it kept the graphics busy for six seconds, and
 /// the first screen's window and the operator's came that much later.

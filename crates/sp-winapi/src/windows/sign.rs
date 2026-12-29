@@ -334,14 +334,26 @@ pub struct ComesUpAtOnce {
     window: HWND,
     /// Whether Windows keeps it out of sight.
     hidden: bool,
+    /// How many of the display's pictures go by before it is let into sight.
+    after: u8,
 }
 
 impl ComesUpAtOnce {
     /// Before it is shown.
     pub fn new(window: isize) -> ComesUpAtOnce {
+        ComesUpAtOnce::after(window, 3)
+    }
+
+    fn after(window: isize, after: u8) -> ComesUpAtOnce {
         let window = window as HWND;
         attribute(window, DWMWA_TRANSITIONS_FORCEDISABLED as u32, 1);
-        ComesUpAtOnce { window, hidden: attribute(window, DWMWA_CLOAK as u32, 1) }
+        ComesUpAtOnce { window, hidden: attribute(window, DWMWA_CLOAK as u32, 1), after }
+    }
+
+    /// Before it is shown with nothing but its [`ground`](Self::ground), its picture being still to
+    /// be made: Windows fills that in itself, so it is in sight as soon as this is let go.
+    pub fn with_no_picture_yet(window: isize) -> ComesUpAtOnce {
+        ComesUpAtOnce::after(window, 0)
     }
 
     /// Once it is shown, and before its picture is drawn: what is under the picture, for the odd
@@ -354,10 +366,10 @@ impl ComesUpAtOnce {
 
 impl Drop for ComesUpAtOnce {
     /// In sight again, however this ends (a panic included), once three of the display's pictures
-    /// have gone by.
+    /// have gone by, or at once where it has no picture yet.
     fn drop(&mut self) {
         if self.hidden {
-            for _ in 0..3 {
+            for _ in 0..self.after {
                 // SAFETY: it takes nothing; it waits for the display's next picture, or fails at once.
                 unsafe { DwmFlush() };
             }

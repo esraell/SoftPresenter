@@ -4035,6 +4035,23 @@ fn screen_window_level(screens_only: bool, quiet: bool, switch_set: bool) -> Win
     }
 }
 
+/// Shows a screen's window that has no picture yet. On Windows it is black until its first one,
+/// from the moment it is in sight: the window library's windows have no colour of their own there,
+/// and it stood white until the graphics were set up and had drawn, seconds where the processor
+/// draws. Never for a window with a picture, which the black could cover where OpenGL draws.
+#[cfg(not(target_os = "macos"))]
+fn show_without_a_picture(window: &Window) {
+    #[cfg(windows)]
+    if let Some(handle) = win32_handle(window) {
+        // (However this ends, the window is in sight after it.)
+        let comes_up = sp_winapi::ComesUpAtOnce::with_no_picture_yet(handle);
+        window.set_visible(true);
+        comes_up.ground([0, 0, 0]);
+        return;
+    }
+    window.set_visible(true);
+}
+
 /// Puts a screen's window on its display and shows it there, with no animation. On macOS it is
 /// a plain borderless window put on the display's frame above the menu bar and Dock (see
 /// `sp_video::cover_display`), never a full-screen Space, which slides in and out. Elsewhere it
@@ -4063,7 +4080,12 @@ fn put_on_display(
         }
         window.set_outer_position(monitor.position());
         window.set_fullscreen(Some(winit::window::Fullscreen::Borderless(Some(monitor.clone()))));
-        window.set_visible(true);
+        // (A hidden one has let go of its picture. A system that doesn't say shows it as ever.)
+        if window.is_visible() == Some(false) {
+            show_without_a_picture(window);
+        } else {
+            window.set_visible(true);
+        }
         Ok(())
     }
 }
@@ -17377,7 +17399,8 @@ impl App {
             let attrs = if covering && cfg!(target_os = "macos") {
                 attrs.with_decorations(false).with_visible(false)
             } else {
-                attrs
+                // On Windows it is shown below, black, once it has its place and size.
+                attrs.with_visible(!cfg!(windows))
             };
             let attrs = attrs.with_window_level(level);
             let attrs = if quiet { attrs.with_active(false) } else { attrs };
@@ -17409,6 +17432,11 @@ impl App {
                     continue;
                 }
                 put_on = Some(*rect);
+            }
+            // One not put on a display (it is an ordinary window, or its display has just gone).
+            #[cfg(windows)]
+            if put_on.is_none() {
+                show_without_a_picture(&window);
             }
             log_placement(&screen.name, place, &window, &displays);
             window.set_cursor_visible(pointer_shown(place));
