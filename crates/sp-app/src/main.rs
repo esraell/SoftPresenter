@@ -21817,6 +21817,7 @@ impl App {
                 if let Some(shared) = self.remote.shared() {
                     shared.pictures.file_read(&file, Instant::now());
                 }
+                self.streamdeck_file_read(&file);
                 if let Some(running) = self.running.as_mut() {
                     let affected = running.thumbs.picture_read(&file);
                     if affected != (false, false, false) {

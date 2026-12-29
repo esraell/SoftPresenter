@@ -136,6 +136,11 @@ impl<Who: PartialEq + Clone, Look: PartialEq + Clone, Picture> Small<Who, Look, 
         }
     }
 
+    /// The files it still waits for ([`Small::reading`]), when it is drawn without them after all.
+    pub fn waited_for(&self) -> HashSet<String> {
+        self.want.as_ref().map(|want| want.files.clone()).unwrap_or_default()
+    }
+
     /// A file has been read: whether the picture there was drawn without it, and so is to be drawn again.
     pub fn file_read(&mut self, file: &str, now: Instant) -> bool {
         if let Some(want) = &mut self.want
@@ -165,6 +170,7 @@ impl<Who: PartialEq + Clone, Look: PartialEq + Clone, Picture> Small<Who, Look, 
             return Before { picture: Some(picture), shown: false, fade: false };
         };
         want.why = None;
+        want.files.clear();
         let (fade, waited) = (std::mem::take(&mut want.fade), std::mem::take(&mut want.waited));
         let there = There { who: want.who.clone(), look: want.look.clone(), old, without, picture };
         let before = self.there.replace(there);

@@ -505,6 +505,7 @@ impl App {
         if let Some(shared) = self.remote.shared() {
             shared.pictures.graphics_anew(Instant::now());
         }
+        self.streamdeck.graphics_anew();
         if for_real && let Some(output) = running.output.as_mut() {
             output.send(OutputMsg::PreviewTargets(textures));
             output.window_painters_made();
