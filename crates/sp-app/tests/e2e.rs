@@ -130,6 +130,62 @@ fn say_skipped(what: &str, why: &str) {
     }
 }
 
+/// The tests that judge how fast the app is, one name a line: run apart, on a quiet computer
+/// (AGENTS.md, End-to-end tests).
+const SPEED_TESTS: &str = include_str!("speed-tests.txt");
+
+/// Whether times are judged here: everywhere but on GitHub, whose computers do other people's work
+/// too and draw in software, so that a time says nothing of the app there. Nothing has to be set for
+/// a time to be judged; `SOFTPRESENTER_JUDGE_SPEED=1` judges on GitHub too, and `0` nowhere.
+fn speed_is_judged() -> bool {
+    judged(std::env::var("SOFTPRESENTER_JUDGE_SPEED").ok().as_deref(), std::env::var_os("GITHUB_ACTIONS").is_some())
+}
+
+fn judged(asked: Option<&str>, on_github: bool) -> bool {
+    match asked {
+        None | Some("") => !on_github,
+        Some("1") => true,
+        Some("0") => false,
+        Some(other) => panic!("SOFTPRESENTER_JUDGE_SPEED is 1 or 0, not {other:?}"),
+    }
+}
+
+#[test]
+fn times_are_judged_unless_it_is_github_or_somebody_says_not_to() {
+    assert!(judged(None, false) && judged(Some(""), false) && judged(Some("1"), false));
+    assert!(!judged(None, true) && judged(Some("1"), true));
+    assert!(!judged(Some("0"), false) && !judged(Some("0"), true));
+}
+
+#[test]
+fn every_speed_test_named_is_one() {
+    for name in SPEED_TESTS.lines() {
+        assert!(
+            include_str!("e2e.rs").contains(&format!("\nfn {name}() {{\n")),
+            "speed-tests.txt names {name}: no test"
+        );
+    }
+}
+
+/// The one way a test holds the app to a time: `kept` is whether it kept to it, `measured` says what
+/// was measured and the limit. Where times aren't judged that is only said, on GitHub as a notice, and
+/// the test goes on with all it checks besides. A test that does this is in [`SPEED_TESTS`], as only
+/// those are run on a quiet computer, where one that judged nothing counts as failed.
+fn judge_speed(run: &Run, kept: bool, measured: &str) {
+    let name = run.name;
+    assert!(SPEED_TESTS.lines().any(|line| line == name), "{name} judges a time: it belongs in speed-tests.txt");
+    if speed_is_judged() {
+        say(&format!("speed judged: {name}: {measured}"));
+        assert!(kept, "too slow: {measured}{}", run.context());
+        return;
+    }
+    let found = if kept { "within its limit" } else { "over its limit" };
+    say(&format!("speed not judged: {name}: {measured} ({found})"));
+    if std::env::var_os("GITHUB_ACTIONS").is_some() {
+        let _ = writeln!(std::io::stdout(), "::notice title=Speed measured, not judged::{name}: {measured} ({found})");
+    }
+}
+
 /// Whether a copy draws in software, the processor working out every picture: from its log's
 /// `[gpu]` line, waited for (it is written before the copy first answers, so it is there at
 /// once unless something is wrong; a copy whose log never names its graphics fails the test).
@@ -5360,13 +5416,18 @@ fn the_first_picture_waits_for_the_audiences_window_three_seconds_at_most() {
             .unwrap_or_else(|| panic!("no time in: {line}"));
         say(&format!("{name}: a set-up {slow} ms slow: {ms} ms"));
         // (Drawing in software, the set-up alone can take longer than those three seconds: then the
-        // window's picture went on before it was done, as it should.)
+        // window's picture went on before it was done, as it should. That it takes so long is the
+        // screens' own slowness.)
         let on = line.contains("went on before");
         let took = longest_set_up(log).unwrap_or_default();
         if on && !went_on {
             assert!(took >= 3000.0, "a set-up of {took:.0} ms was not waited for: {line}{}", run.context());
-            say_skipped(name, &format!("a wait that ends with the set-up: here that took {took:.0} ms"));
         }
+        judge_speed(
+            &run,
+            on == went_on,
+            &format!("a set-up held up by {slow} ms took {took:.0} ms, {ms} ms waited for"),
+        );
         let least = if on { 3000 } else { least };
         assert!(ms >= least && (on || !went_on), "{line}{}", run.context());
         let (waited, drawn) = (log.find(WAITED), log.find("first frame drawn"));
@@ -5428,23 +5489,18 @@ fn resized_while_late(name: &str, run: &Run, how: &str) {
          resized: {}, drawn after: {drew}",
         resized_at.is_some()
     ));
-    // On Linux the answers come between two sizes, however slow the drawing is.
-    let software = draws_in_software(&copy) && !cfg!(target_os = "linux");
     let quitted = copy.quit();
     assert!(resized_at.is_some(), "the window was resized there and back twice within two minutes{}", run.context());
     // Not asserted on a Mac that asks on the window's thread: Metal's own wait for a picture (up
     // to a second, for a window that is covered, as a quiet copy's comes to be) can't be cut
     // short, and is not the 150 ms played here. Asked for on a thread of the window's own, as a
-    // Mac does unasked, that wait is the other thread's. Nor on Windows where the processor draws:
-    // answers wait behind the drawing itself.
-    if software {
-        say_skipped(name, "the answers' times aren't judged where the processor draws");
+    // Mac does unasked, that wait is the other thread's.
+    if !(cfg!(target_os = "macos") && how == "brief") {
+        let measured = format!(
+            "{slow} of {asked} answers waited 300 ms or more while the window was resized (the slowest {longest:?})"
+        );
+        judge_speed(run, slow <= 3 && asked >= 20 * slow, &measured);
     }
-    assert!(
-        software || (cfg!(target_os = "macos") && how == "brief") || (slow <= 3 && asked >= 20 * slow),
-        "{slow} of {asked} answers waited 300 ms or more while the window was resized (the slowest {longest:?}){}",
-        run.context()
-    );
     quitted.assert_clean(run);
     if !drew {
         // Told apart from a window left without a picture by whether it was ever given one:
@@ -5494,17 +5550,12 @@ fn a_window_whose_picture_is_late_does_not_hold_up_sp() {
             "{name} (asked for {how:?}): with each window picture 0.9 s late, status answered {asked} times in 8 s, {slow} of them in \
          300 ms or more, the slowest in {longest:?}"
         ));
-        // (A few may be late for reasons of the computer's own, as in the test of a window not shown; many
-        // where the processor draws, which holds them up by itself.)
+        // (A few may be late for reasons of the computer's own, as in the test of a window not shown.)
         let software = draws_in_software(&copy);
-        if software {
-            say_skipped(name, "the answers' times aren't judged where the processor draws");
-        }
-        assert!(
-            software || (slow <= 3 && asked >= 20 * slow),
-            "{slow} of {asked} answers waited 300 ms or more behind the window's picture (the slowest {longest:?}){}",
-            run.context()
+        let measured = format!(
+            "{slow} of {asked} answers waited 300 ms or more behind the window's picture (the slowest {longest:?})"
         );
+        judge_speed(&run, slow <= 3 && asked >= 20 * slow, &measured);
         let quitted = copy.quit();
         quitted.assert_clean(&run);
         // Said only of a late picture that no drawing waited for on the window's thread.
@@ -5514,18 +5565,14 @@ fn a_window_whose_picture_is_late_does_not_hold_up_sp() {
             run.context()
         );
         // Only the first is waited for as long as it takes, as the window opens. (Waits after one
-        // said a moment ago are counted together, "busy again 8 times". Where the processor draws,
-        // the drawings themselves are said so.)
+        // said a moment ago are counted together, "busy again 8 times".)
         let waited: Vec<&str> = quitted
             .log
             .lines()
             .filter(|line| line.contains("[stall] the window's thread was busy") && line.contains("drawing the window"))
             .collect();
-        assert!(
-            software || (waited.len() <= 1 && !waited.iter().any(|line| line.contains("busy again"))),
-            "the window's thread waited for the window's picture: {waited:?}{}",
-            run.context()
-        );
+        let once = waited.len() <= 1 && !waited.iter().any(|line| line.contains("busy again"));
+        judge_speed(&run, once, &format!("the window's thread waited while drawing the window: {waited:?}"));
     }
     // The way back, in a copy of its own: the same aid holds the window's thread.
     let before = run.beside();
@@ -5601,15 +5648,11 @@ fn next_reaches_the_audience_at_once_while_the_window_cannot_draw() {
                 "no press was held by the window, so this shows nothing: {took:?}{}",
                 run.context()
             );
-        } else if draws_in_software(&copy) {
-            say_skipped(name, "how soon a press reaches the audience isn't judged where the processor draws");
         } else {
             // One may be late for reasons of the computer's own.
-            assert!(
-                took[8] < Duration::from_millis(400),
-                "presses reached the audience late: {took:?}{}",
-                run.context()
-            );
+            let measured =
+                format!("the presses reached the audience after {took:?}, all but one of them within 400 ms");
+            judge_speed(&run, took[8] < Duration::from_millis(400), &measured);
         }
         copy.quit().assert_clean(&run);
     }
@@ -8438,13 +8481,9 @@ fn a_4k_video_being_checked_holds_up_neither_next_nor_quitting() {
         all.sort();
         all[all.len() - 2]
     };
-    if draws_in_software(&copy) {
-        say_skipped(name, "the slowest Next isn't judged where the processor draws beside a 4K video");
-    } else {
-        let (calm, checked) = (slow(&before), slow(&during));
-        let most = calm + Duration::from_millis(300);
-        assert!(checked < most, "the second slowest Next took {checked:?}, {calm:?} before{}", run.context());
-    }
+    let (calm, checked) = (slow(&before), slow(&during));
+    let most = calm + Duration::from_millis(300);
+    judge_speed(&run, checked < most, &format!("the second slowest Next took {checked:?}, {calm:?} before"));
     // It is quit while an FFmpeg reads the file: for its tile, its check, or (the screens free) its
     // measuring.
     copy.ok(&["clear", "slide"]);
@@ -21236,7 +21275,7 @@ fn a_track_slow_to_open_holds_up_neither_the_window_nor_other_commands() {
             run.context()
         );
         assert!(played.took >= Duration::from_millis(500), "said after only {:?}{}", played.took, run.context());
-        assert!(longest < held_up, "a status waited {longest:?} while the output started{}", run.context());
+        judge_speed(&run, longest < held_up, &format!("a status waited {longest:?} while the output started"));
         let began = Instant::now();
         while copy.status()["audio"]["waiting_for_sound_output"] == true {
             if began.elapsed() > Duration::from_secs(30) {
@@ -21265,18 +21304,11 @@ fn a_track_slow_to_open_holds_up_neither_the_window_nor_other_commands() {
         played.took,
         run.context()
     );
-    assert!(
-        played.took < Duration::from_millis(4500),
-        "audio play answered after {:?}: at the five seconds' end, not once the track was heard{}",
-        played.took,
-        run.context()
-    );
+    let measured = format!("audio play answered after {:?} (below 4.5 s: not at the five seconds' end)", played.took);
+    judge_speed(&run, played.took < Duration::from_millis(4500), &measured);
     assert!(asked >= 2, "status was answered {asked} times while the track opened{}", run.context());
-    assert!(
-        longest < held_up,
-        "a status waited {longest:?} while the track opened (usually {usual:?}){}",
-        run.context()
-    );
+    let measured = format!("a status waited {longest:?} while the track opened (usually {usual:?})");
+    judge_speed(&run, longest < held_up, &measured);
     assert_eq!(copy.status()["audio"]["track"], "Tone");
 
     // One that can't be played: refused with why, once that is known; what plays goes on.
@@ -21290,7 +21322,7 @@ fn a_track_slow_to_open_holds_up_neither_the_window_nor_other_commands() {
         run.context()
     );
     assert!(asked >= 2, "status was answered {asked} times while the broken track opened{}", run.context());
-    assert!(longest < held_up, "a status waited {longest:?} while the broken track opened{}", run.context());
+    judge_speed(&run, longest < held_up, &format!("a status waited {longest:?} while the broken track opened"));
     let status = copy.status();
     assert_eq!(status["audio"]["track"], "Tone", "what played goes on: {}{}", status["audio"], run.context());
     copy.ok(&["audio", "stop"]);
@@ -30250,7 +30282,9 @@ fn a_picture_slow_to_copy_holds_up_neither_clear_nor_the_window() {
                 longest = longest.max(copy.ok(&["clear", "all"]).took);
                 clears += 1;
             }
-            assert!(clears > 1 && longest < held_up, "{words:?}: {clears} clears, the slowest in {longest:?}");
+            let measured =
+                format!("{:?}: {clears} clears, the slowest in {longest:?} (below {held_up:?})", &words[..2]);
+            judge_speed(&run, clears > 1 && longest < held_up, &measured);
             asked.join().expect("its reply")
         })
     };
@@ -30756,7 +30790,9 @@ fn songs_slow_to_import_hold_up_neither_clear_nor_the_window() {
                 longest = longest.max(copy.ok(&["clear", "all"]).took);
                 clears += 1;
             }
-            assert!(clears > 1 && longest < held_up, "{words:?}: {clears} clears, the slowest in {longest:?}");
+            let measured =
+                format!("{:?}: {clears} clears, the slowest in {longest:?} (below {held_up:?})", &words[..2]);
+            judge_speed(&run, clears > 1 && longest < held_up, &measured);
             let reply = asked.join().expect("its reply");
             assert!(reply.ok, "{words:?}: {}{}", reply.text, run.context());
             reply
@@ -31802,7 +31838,8 @@ fn a_folder_slow_to_look_through_holds_up_neither_clear_nor_the_window() {
             longest = longest.max(copy.ok(&["clear", "all"]).took);
             assert!(began.elapsed() < Duration::from_secs(120), "{what}{}", run.context());
         }
-        assert!(longest < Duration::from_millis(1250), "{what}: the slowest Clear took {longest:?}");
+        let measured = format!("{what}: the slowest Clear took {longest:?} (below 1.25 s)");
+        judge_speed(&run, longest < Duration::from_millis(1250), &measured);
     };
     let come = |name: &str| titles(&copy).iter().filter(|title| title.starts_with(name)).count();
     clear_until("the folder dropped", &|| come("Lamp") == 2);
@@ -32080,8 +32117,6 @@ fn the_notice_that_slides_are_being_made_goes_with_its_own_import() {
 struct SlowFiles<'a> {
     copy: Copy<'a>,
     asked: PathBuf,
-    /// The processor draws, and a Clear waits behind that, for seconds.
-    software: bool,
 }
 
 /// How much slower each file read, measured or copied is in [`SlowFiles`].
@@ -32096,11 +32131,7 @@ impl<'a> SlowFiles<'a> {
     }
 
     fn of(copy: Copy<'a>, asked: PathBuf) -> SlowFiles<'a> {
-        let software = draws_in_software(&copy);
-        if software {
-            say_skipped(copy.run.name, "how long a Clear waits isn't judged where the processor draws; the log is");
-        }
-        SlowFiles { copy, asked, software }
+        SlowFiles { copy, asked }
     }
 
     /// Does this in the editors.
@@ -32127,7 +32158,7 @@ impl<'a> SlowFiles<'a> {
             longest = longest.max(self.copy.ok(&["clear", "all"]).took);
             std::thread::sleep(Duration::from_millis(50));
         }
-        assert!(self.software || longest < SLOW_FILE, "{what}: a Clear waited {longest:?}");
+        judge_speed(self.copy.run, longest < SLOW_FILE, &format!("{what}: a Clear waited {longest:?} (below 1.5 s)"));
     }
 
     fn quit(self) {
