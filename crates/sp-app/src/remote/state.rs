@@ -1215,6 +1215,10 @@ impl crate::App {
         let state_at = self.publish_state(if force { Pass::Connected } else { Pass::Loop });
         // Slides waiting to be drawn: a few each time round, so the window never waits long.
         for _ in 0..super::DRAW_AT_ONCE {
+            // (None while the graphics are at a picture before: the window never waits for them.)
+            if self.running.as_ref().is_some_and(|running| !running.thumbs.has_room_to_spare()) {
+                break;
+            }
             let Some(request) = self.remote.thumbs_waiting.pop_front() else { break };
             if request.reply.is_closed() {
                 continue;

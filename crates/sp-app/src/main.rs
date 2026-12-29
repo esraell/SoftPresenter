@@ -4779,6 +4779,9 @@ struct Running {
     /// fades as the output does.
     preview_before: Option<egui::TextureId>,
     preview_changed: Instant,
+    /// The preview is still to be painted, once the graphics have room for it (`Thumbs::has_room`), and
+    /// whether it then fades.
+    preview_owed: Option<bool>,
     /// True when the Program preview last drew the stage picture, and when it did.
     preview_shows_stage: bool,
     /// The one screen the Program preview was last told to look at.
@@ -6194,6 +6197,7 @@ impl App {
             display_watch: None,
 
             preview_before: None,
+            preview_owed: None,
             preview_changed: Instant::now(),
             preview_shows_stage: false,
             preview_screen_shown: None,
@@ -11205,6 +11209,14 @@ impl App {
         let Some(running) = self.running.as_mut() else {
             return;
         };
+        // No room for it yet: it is painted as things are once there is (`tick_window_pictures`).
+        let owed = running.preview_owed.take();
+        if !running.thumbs.has_room() {
+            running.preview_owed = Some(fade || owed == Some(true));
+            (running.stage_preview_at, running.preview_shows_stage) =
+                (Instant::now(), running.home_state.preview_stage);
+            return;
+        }
         let backdrop = running.home_state.backdrop.as_ref().map(|backdrop| (backdrop.id, backdrop.drawn_fit()));
         // The preview is small: it takes the small copy.
         let media = self
@@ -11335,6 +11347,23 @@ impl App {
         running.preview_before = before;
         let now = Instant::now();
         running.preview_changed = if fade { now } else { now.checked_sub(Duration::from_secs(60)).unwrap_or(now) };
+    }
+
+    /// The window's own pictures that were left out while the graphics were at the ones before: painted
+    /// once there is room, the preview first and the others as the window is drawn again. Says when to
+    /// look again.
+    fn tick_window_pictures(&mut self) -> Option<Instant> {
+        /// How often the graphics are asked how far they have got.
+        const LOOK_AGAIN: Duration = Duration::from_millis(20);
+        let running = self.running.as_mut()?;
+        if running.thumbs.room_came() {
+            running.home_window.request_redraw();
+            if let Some(fade) = running.preview_owed {
+                self.refresh_preview(fade);
+            }
+        }
+        let behind = self.running.as_ref().is_some_and(|running| running.thumbs.behind());
+        behind.then(|| Instant::now() + LOOK_AGAIN)
     }
 
     /// Takes in what the system says of files dragged from another program: the window library's
@@ -17782,6 +17811,10 @@ impl App {
         if editing == running.canvas_for && same_look {
             return;
         }
+        // (No room for it yet: the window is drawn again, and this asked again, once there is.)
+        if editing.is_some() && !running.thumbs.has_room() {
+            return;
+        }
         if let Some((at, slide)) = &editing {
             // A stage layout is drawn with the stage's plain look, as the editor works with it.
             let stage_theme = (at.presentation == stage::STAGE_SLOT && running.home_state.theme_edit.is_none())
@@ -18349,12 +18382,19 @@ impl App {
             Some(wait) if wait < delay => (wait, repaints::Timer::Settling),
             _ => (delay, repaints::Timer::Toolkit),
         };
-        let (delay, why) =
-            if thumbs.stale_shown() { (Duration::ZERO, repaints::Timer::OldThumbnails) } else { (delay, why) };
+        // (Not before there is room for them: the window is then asked to be drawn, `tick_window_pictures`.)
+        let (delay, why) = if thumbs.stale_shown() && !thumbs.behind() {
+            (Duration::ZERO, repaints::Timer::OldThumbnails)
+        } else {
+            (delay, why)
+        };
         // An animation is drawn at most a frame a screen refresh apart. A window macOS isn't
         // showing does not wait for the screen, and would otherwise be drawn thousands of times
         // a second while the preview fades.
         let delay = delay.max(FRAME);
+        // (A picture that waits for the graphics asks for the next frame at once: they aren't kept busy with
+        // the window itself meanwhile.)
+        let delay = if thumbs.behind() { delay.max(Duration::from_millis(100)) } else { delay };
         // Testing aid: redraw continuously, to check that memory stays flat under load.
         // (Not while the window's picture is still to come: nothing paces the drawings then.)
         let delay =
@@ -18503,7 +18543,7 @@ impl App {
             let waited = home_capture_ready(
                 wait.is_none_or(|seconds| started.elapsed().as_secs_f32() >= seconds),
                 self.bin_pictures.any_coming(),
-                || thumbs.pictures_pending(),
+                || thumbs.pictures_pending() || running.preview_owed.is_some(),
                 running.home_state.editing.is_none() || running.canvas_for.is_some(),
                 faded,
             );
@@ -22661,6 +22701,7 @@ impl App {
         let room_at = self.sync_room_screen();
         // A Stream Deck plugged into this computer: the keys whose face changed are sent it.
         let streamdeck_at = self.tick_streamdeck();
+        let pictures_at = self.tick_window_pictures();
         // What Settings › Integrations asked of the switcher, the mixer and the decks, and what
         // it shows of them, while it is open.
         self.tick_studio_cards(el);
@@ -22715,6 +22756,7 @@ impl App {
             (picture_at, "the window's late picture"),
             (graphics_at, "another graphics device"),
             (thumbs_rest_at, "the thumbnails' painter resting"),
+            (pictures_at, "the window's small pictures, once the graphics have room"),
             (save_at, "saving"),
             (values_at, "live values"),
             (values_save_at, "live values to save"),

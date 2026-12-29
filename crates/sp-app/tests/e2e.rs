@@ -3513,6 +3513,43 @@ fn a_crash_that_ends_the_app_is_sent_though_it_is_not_opened_again() {
     assert_eq!((crashes(&it).len(), it.ends()), (1, vec!["ended_panic".to_owned()]), "{}", it.run.context());
 }
 
+/// The graphics stand still with the window's own small pictures, as Windows' software graphics do for
+/// seconds: `sp` is answered, slides go on and are changed, and nothing on the window's thread waits for
+/// the graphics; the pictures come once there is room. (Testing aids: SOFTPRESENTER_EARLY_ON_PROCESSOR and
+/// SOFTPRESENTER_HOLD_WINDOW_PICTURES_UNTIL. No times are judged: a drawing waited for in vain is said
+/// in the log.)
+#[test]
+fn a_window_whose_small_pictures_are_late_goes_on() {
+    let Some(run) = Run::new("a_window_whose_small_pictures_are_late_goes_on") else { return };
+    let go_on = run.file("go-on");
+    let held = go_on.to_string_lossy().into_owned();
+    let copy = run.start(&[
+        ("SOFTPRESENTER_EARLY_ON_PROCESSOR", "1"),
+        ("SOFTPRESENTER_HOLD_WINDOW_PICTURES_UNTIL", held.as_str()),
+    ]);
+    let file = run.file("Harbour Lights.txt");
+    std::fs::write(&file, song_text(&[("Verse 1", "Lanterns on the water"), ("Chorus", "Bring the boats home")]))
+        .expect("the song's file");
+    copy.ok(&["song", "import", &file.to_string_lossy()]);
+    for round in 0..3 {
+        copy.ok(&["go", "Harbour Lights", "1"]);
+        copy.ok(&["slide", "text", "Harbour Lights", "2", &format!("Bring the boats home {round}")]);
+        copy.ok(&["next"]);
+        assert!(copy.status().to_string().contains(&format!("Bring the boats home {round}")), "{}", run.context());
+    }
+    const LATE: &str = "The window's small pictures come ";
+    std::thread::sleep(Duration::from_millis(1100));
+    let log = run.log();
+    assert!(!log.contains(LATE), "still held{}", run.context());
+    // (Of the window's own only: the screens' thread may say it of its, on slow graphics.)
+    let in_vain =
+        |line: &str| line.contains("[window] Could not draw") && line.contains("took too long to work out the picture");
+    assert!(!log.lines().any(in_vain), "waited for in vain{}", run.context());
+    std::fs::write(&go_on, "").expect("the file");
+    wait_for_log(&run, 0, LATE, Duration::from_secs(60));
+    copy.quit().assert_clean(&run);
+}
+
 /// A slide with too much on it, where the renderer finds that out by a panic of its own that it catches
 /// (the processor works the pictures out): the slide is refused in words, and the log, the reports and the
 /// next start know of no crash. (Testing aid: SOFTPRESENTER_EARLY_ON_PROCESSOR. That any other panic is a

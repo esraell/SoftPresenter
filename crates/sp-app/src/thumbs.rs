@@ -93,6 +93,27 @@ impl<Texture> SlidePictures<Texture> {
 /// How long a thumbnail that couldn't be drawn waits before it is tried again.
 const RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// The window's pictures left out for this long are said in the log once there is room for them.
+const LATE: Duration = Duration::from_secs(1);
+
+/// Testing aid: with SOFTPRESENTER_HOLD_WINDOW_PICTURES_UNTIL=<file> the graphics count as busy with the
+/// window's own small pictures from the start until that file is there, and the renderer waits for them as
+/// it does for real ones: for a test that the window waits for none of them.
+fn hold_aid(painter: &Painter) {
+    let Some(until) = crate::testing_aids::var_os("SOFTPRESENTER_HOLD_WINDOW_PICTURES_UNTIL") else { return };
+    let until = std::path::PathBuf::from(until);
+    if until.exists() {
+        return;
+    }
+    let held = painter.pretend_unfinished(2, 1);
+    std::thread::spawn(move || {
+        while !until.exists() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        drop(held);
+    });
+}
+
 /// The kinds of picture the window's painter draws.
 #[derive(Clone, Copy)]
 enum Kind {
@@ -137,6 +158,9 @@ pub struct Thumbs {
     /// A thumbnail of the size before was shown in this frame, or a slide's is being worked
     /// out: the window is drawn again, so the new one is shown soon.
     stale_shown: bool,
+    /// Since when a picture is left out, the graphics being still at the window's pictures before:
+    /// whoever wants it asks again once there is room (see [`Thumbs::has_room`]).
+    behind: Option<Instant>,
     /// The timers a thumbnail's boxes show the time of ([`crate::links::at_rest`]), and what
     /// that time was worked out from ([`crate::links::timers_said`]).
     timers: Vec<crate::timers::Timer>,
@@ -145,8 +169,12 @@ pub struct Thumbs {
 
 impl Thumbs {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Result<Thumbs, String> {
+        // The window's thread never waits for the graphics: they paint its pictures aside.
+        let mut painter = Painter::new(device)?;
+        painter.set_aside(true);
+        hold_aid(&painter);
         Ok(Thumbs {
-            painter: Painter::new(device)?,
+            painter,
             device: device.clone(),
             queue: queue.clone(),
             trouble: Default::default(),
@@ -167,6 +195,7 @@ impl Thumbs {
             preview_size: (PREVIEW_W, PREVIEW_H),
             max_cached: MAX_CACHED,
             stale_shown: false,
+            behind: None,
             timers: Vec::new(),
             timers_said: None,
         })
@@ -219,6 +248,70 @@ impl Thumbs {
         self.stale_shown = false;
         self.pictures.deferred = false;
         self.scenes.begin_frame();
+    }
+
+    /// Whether a picture may be painted now without the window waiting for the graphics: they have
+    /// finished the ones before, or do within what is left of the frame's [`FRAME_BUDGET`]. Where they draw in software one can take them seconds, and waiting for
+    /// it stood the whole window still. Without room the picture is left out, and [`Thumbs::room_came`]
+    /// says when to ask again. (Always, where the graphics work pictures out by themselves:
+    /// `Painter::set_aside`.)
+    pub fn has_room(&mut self) -> bool {
+        // Quick graphics have one done in a moment, which this frame's time for new pictures goes on.
+        let asked = Instant::now();
+        let mut room = self.room();
+        while !room && !self.behind() && self.spent_this_frame + asked.elapsed() < FRAME_BUDGET {
+            std::thread::sleep(Duration::from_micros(250));
+            room = self.room();
+        }
+        self.spent_this_frame += asked.elapsed();
+        if !room {
+            self.behind.get_or_insert_with(Instant::now);
+        }
+        room
+    }
+
+    /// The same for a picture the window doesn't show (a page's, a Stream Deck key's): the window's own
+    /// that were left out come first.
+    pub fn has_room_to_spare(&self) -> bool {
+        !self.behind() && self.room()
+    }
+
+    /// (A lost device paints nothing, and is not to be asked: what is left out then is drawn by the next.)
+    fn room(&self) -> bool {
+        sp_render::unless_lost(|| self.painter.room_aside(&self.device)).unwrap_or(true)
+    }
+
+    /// Whether a picture was left out and there has been no room since.
+    pub fn behind(&self) -> bool {
+        self.behind.is_some()
+    }
+
+    /// Says once that there is room again for what was left out. Only asks, never waits.
+    pub fn room_came(&mut self) -> bool {
+        let Some(since) = self.behind.filter(|_| self.room()) else { return false };
+        self.behind = None;
+        if since.elapsed() >= LATE {
+            let ms = since.elapsed().as_millis();
+            crate::applog::event(
+                "window",
+                &format!(
+                    "The window's small pictures come {ms} ms late: the graphics were busy. It waited for none of them"
+                ),
+            );
+        }
+        true
+    }
+
+    /// Paints on the window's thread, which the log names if it takes long.
+    fn paint(
+        &mut self,
+        gpu: &Gpu,
+        scene: &sp_render::vello::Scene,
+        view: &wgpu::TextureView,
+        (w, h): (u32, u32),
+    ) -> Result<(), sp_render::PaintError> {
+        let _stall = crate::stall::inside(crate::stall::Doing::Painting);
+        self.painter.paint(&gpu.device, &gpu.queue, scene, view, w, h)
     }
 
     /// Call whenever the app is about to wait. A second after the last thumbnail, preview or
@@ -381,11 +474,14 @@ impl Thumbs {
         if let Some((_, id)) = &self.waiting {
             return Some(*id);
         }
+        if !self.has_room() {
+            return None;
+        }
         const W: u32 = 16;
         const H: u32 = 9;
         let texture = target_texture(&gpu.device, W, H);
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let drawn = self.painter.paint(&gpu.device, &gpu.queue, &sp_render::vello::Scene::new(), &view, W, H);
+        let drawn = self.paint(gpu, &sp_render::vello::Scene::new(), &view, (W, H));
         self.note_drawn(Kind::WaitingTile, &drawn);
         drawn.ok()?;
         let id = egui_renderer.register_native_texture(&gpu.device, &view, wgpu::FilterMode::Linear);
@@ -433,12 +529,19 @@ impl Thumbs {
     ) -> Option<(egui::TextureId, bool)> {
         let may_draw = may_begin_another(self.drawn_this_frame, self.spent_this_frame);
         let media = layers.media.filter(|_| live && layers.slide.is_none());
-        if let Some(thumb) = self.pictures.cache.get_mut(&key) {
+        let thumb_size = self.thumb_size;
+        let kept = |thumb: &Thumb<wgpu::Texture>, may_draw: bool| {
             let retry = thumb.failed.is_some_and(|at| at.elapsed() >= RETRY_AFTER);
             let new_picture = media.is_some_and(|picture| thumb.media.as_ref().is_none_or(|old| !old.same_as(picture)));
             // Out of date, or of the size before: either is shown until it is drawn again.
-            let resized = thumb.outdated || thumb.size != self.thumb_size;
-            match kept_thumb(live, (resized, new_picture), (thumb.failed.is_some(), retry), may_draw) {
+            let resized = thumb.outdated || thumb.size != thumb_size;
+            kept_thumb(live, (resized, new_picture), (thumb.failed.is_some(), retry), may_draw)
+        };
+        // Room is asked for only where one is to be painted.
+        let stays = self.pictures.cache.get(&key).is_some_and(|thumb| matches!(kept(thumb, true), Kept::Shown { .. }));
+        let may_draw = may_draw && (stays || self.has_room());
+        if let Some(thumb) = self.pictures.cache.get_mut(&key) {
+            match kept(thumb, may_draw) {
                 Kept::Shown { stale } => {
                     thumb.last_used = self.frame;
                     self.stale_shown |= stale;
@@ -495,7 +598,7 @@ impl Thumbs {
         // One that can't be drawn is kept blank (a new texture is clear), so the window doesn't
         // try again, and ask to be drawn again, on every frame.
         let painting = Instant::now();
-        let drawn = self.painter.paint(&gpu.device, &gpu.queue, &built.scene, &view, w, h);
+        let drawn = self.paint(gpu, &built.scene, &view, (w, h));
         crate::gpu_finish::handed(&gpu.device, &gpu.queue, "a thumbnail");
         if let Some(words) = slow_thumbnail_words(laid_out, painting.elapsed()) {
             crate::applog::event("window", &words);
@@ -556,6 +659,7 @@ impl Thumbs {
     /// its own that the window never shows and the cache never keeps: for Remote Control, which
     /// reads it back on its own thread. `None` when it couldn't be drawn, or the pending files
     /// when it must wait before the finished thumbnail can be sent and cached.
+    /// Ask [`Thumbs::has_room_to_spare`] first.
     pub fn draw_alone(
         &mut self,
         gpu: &Gpu,
@@ -569,7 +673,7 @@ impl Thumbs {
         }
         let texture = target_texture(&gpu.device, THUMB_W, THUMB_H);
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let drawn = self.painter.paint(&gpu.device, &gpu.queue, &built.scene, &view, THUMB_W, THUMB_H);
+        let drawn = self.paint(gpu, &built.scene, &view, (THUMB_W, THUMB_H));
         crate::gpu_finish::handed(&gpu.device, &gpu.queue, "a thumbnail");
         Ok(drawn.ok().map(|()| texture))
     }
@@ -617,6 +721,7 @@ impl Thumbs {
     /// Redraws the Edit view's large picture of the slide being edited and returns its texture.
     /// `backdrop` is what shows where the slide is see-through or plain black (`None`: as on a
     /// screen), and `media` the picture on the media layer, when the backdrop is that.
+    /// Ask [`Thumbs::has_room`] first.
     pub fn canvas(
         &mut self,
         gpu: &Gpu,
@@ -661,7 +766,7 @@ impl Thumbs {
         let (texture, id) = self.canvas.as_ref()?;
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let id = *id;
-        let drawn = self.painter.paint(&gpu.device, &gpu.queue, &built.scene, &view, W, H);
+        let drawn = self.paint(gpu, &built.scene, &view, (W, H));
         crate::gpu_finish::handed(&gpu.device, &gpu.queue, "a thumbnail");
         self.note_drawn(Kind::Canvas, &drawn);
         Some(id)
@@ -671,6 +776,7 @@ impl Thumbs {
     /// was there before, which is kept so the new one can fade in over it.
     /// If a stage layout shows an audience screen, that screen's layers are drawn first and
     /// shown in its place.
+    /// Ask [`Thumbs::has_room`] first.
     pub fn preview(
         &mut self,
         gpu: &Gpu,
@@ -702,7 +808,7 @@ impl Thumbs {
         let Some((texture, id)) = self.previews[back].as_ref() else { return (before, None) };
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let id = *id;
-        let drawn = self.painter.paint(&gpu.device, &gpu.queue, &built.scene, &view, w, h);
+        let drawn = self.paint(gpu, &built.scene, &view, (w, h));
         crate::gpu_finish::handed(&gpu.device, &gpu.queue, "a thumbnail");
         self.note_drawn(Kind::Preview, &drawn);
         self.preview_front = back;
@@ -819,6 +925,65 @@ fn to_evict(ages: &[(Uuid, u64)], max: usize, current_frame: u64) -> Vec<Uuid> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The graphics stand still with the window's pictures before: its next frames, and all else its
+    /// thread does, go on and wait for none of them; and each picture comes once there is room.
+    #[test]
+    fn the_window_never_waits_for_the_graphics() {
+        let Some((device, queue)) = crate::test_gpu::gpu() else { return };
+        let gpu = Gpu { device, queue };
+        let format = wgpu::TextureFormat::Bgra8Unorm;
+        let mut egui_renderer = egui_wgpu::Renderer::new(&gpu.device, format, egui_wgpu::RendererOptions::default());
+        let mut thumbs = Thumbs::new(&gpu.device, &gpu.queue).expect("thumbs");
+        // As on a computer whose processor works the pictures out: only there are they waited for.
+        let mut painter = Painter::with_early_stages_on_processor(&gpu.device).expect("a painter");
+        painter.set_aside(thumbs.painter.is_aside());
+        thumbs.painter = painter;
+        let song = crate::parse_song_text("Song", "Morning light\n\nEvening light");
+        let theme = Theme::builtin();
+        let slides: Vec<&Slide> = song.slides().map(|(_, slide)| slide).collect();
+        let mut frame = |thumbs: &mut Thumbs, slide: &Slide| {
+            std::thread::sleep(Duration::from_millis(5));
+            thumbs.begin_frame();
+            thumbs.get(&gpu, &mut egui_renderer, slide, None, &theme).map(|(id, _)| id)
+        };
+        fn comes(mut frame: impl FnMut() -> Option<egui::TextureId>) -> egui::TextureId {
+            let until = Instant::now() + Duration::from_secs(60);
+            loop {
+                if let Some(id) = frame() {
+                    return id;
+                }
+                assert!(Instant::now() < until, "the thumbnail comes");
+            }
+        }
+        let first = comes(|| frame(&mut thumbs, slides[0]));
+        let stuck = thumbs.painter.pretend_unfinished(2, 1);
+        let paints = thumbs.painter.paints();
+        thumbs.forget(slides[0].id);
+        for _ in 0..40 {
+            assert_eq!(frame(&mut thumbs, slides[0]), Some(first), "shown as it was");
+            assert_eq!(frame(&mut thumbs, slides[1]), None);
+            assert!(thumbs.behind() && !thumbs.has_room() && !thumbs.has_room_to_spare() && !thumbs.room_came());
+        }
+        assert_eq!(thumbs.painter.paints(), paints, "nothing more is asked of the graphics");
+        // One drawn all the same (the start's first picture is) isn't waited for in vain.
+        let picture = thumbs.draw_alone(&gpu, &Layers::default(), &theme);
+        assert!(picture.is_ok_and(|drawn| drawn.is_some()));
+        drop(stuck);
+        let until = Instant::now() + Duration::from_secs(60);
+        while !thumbs.room_came() {
+            assert!(Instant::now() < until, "there is room again");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!thumbs.behind() && !thumbs.room_came(), "said once");
+        comes(|| frame(&mut thumbs, slides[1]));
+        thumbs.forget(slides[0].id);
+        let until = Instant::now() + Duration::from_secs(60);
+        while frame(&mut thumbs, slides[0]) == Some(first) {
+            assert!(Instant::now() < until, "drawn again");
+            thumbs.room_came();
+        }
+    }
 
     /// While a slide's words wait for the disk (a font no slide has used yet), the window's
     /// frames go on: no thumbnail first, then the one there was, until the new one is painted.

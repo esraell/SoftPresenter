@@ -1136,6 +1136,11 @@ impl App {
         Some(Drawn { texture, device: running.gpu.device.clone(), queue: running.gpu.queue.clone() })
     }
 
+    /// Whether a face may be drawn now with the window waiting for nothing (`Thumbs::has_room_to_spare`).
+    fn room_for_a_face(&self) -> bool {
+        self.running.as_ref().is_none_or(|running| running.thumbs.has_room_to_spare())
+    }
+
     /// Brings the decks' keys up to date with the show: each key whose face changed is sent its
     /// new one, at most once every [`REFRESH`]. Says when to look again, if it must without
     /// anything happening first.
@@ -1175,7 +1180,7 @@ impl App {
                 }
                 let drawn = if deck.sent.contains(&number) {
                     None
-                } else if drew >= DRAW_AT_ONCE {
+                } else if drew >= DRAW_AT_ONCE || !self.room_for_a_face() {
                     more = true;
                     continue;
                 } else if let Some(drawn) = self.draw_streamdeck_face(&face) {
