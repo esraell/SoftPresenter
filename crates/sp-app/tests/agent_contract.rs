@@ -2376,13 +2376,15 @@ fn a_song_change_refused_on_an_outdated_song_reads_it_again_and_goes_through() {
     copy.ok(&["song", "new", "River", "--words", "[Verse 1]\nThe river flows\n\n[Chorus]\nAnd on"]);
     copy.ok(&["song", "arrangement", "River", "set", "Long", "Verse 1", "Chorus"]);
     copy.quit();
-    let copy = run.start();
+    // Without its own look at the library's folders, which finds the change a second or more after it
+    // is made: before a slow computer's dry run has asked.
+    let copy = run.start_with(&[("SOFTPRESENTER_LIBRARY_LOOK", "off")]);
     let file = song_file_with(&run.data, "The river flows").expect("River's file");
     let text = std::fs::read_to_string(&file).expect("River's file");
     assert!(text.contains("\"Long\"") && !text.contains("\"Short\""), "the arrangement in the file");
     std::fs::write(&file, text.replace("\"Long\"", "\"Short\"")).expect("changed outside");
     let dry = copy.sp(&["--dry-run", "song", "arrangement", "River", "use", "Short"]);
-    assert_eq!((dry.ok(), dry.reply["code"].as_str()), (false, Some("not_found")), "{}", dry.reply);
+    assert_eq!((dry.ok(), dry.reply["code"].as_str()), (false, Some("not_found")), "{}{}", dry.reply, run.context());
     let used = copy.sp(&["song", "arrangement", "River", "use", "Short"]);
     assert!(used.ok(), "River read again, then the change made: {}{}", used.reply, run.context());
     let again = copy.sp(&["song", "arrangement", "River", "use", "Short"]);
