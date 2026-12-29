@@ -1094,7 +1094,8 @@ impl Thumbs {
                 let before = self.pictures.preview.came(shown, pending, false);
                 self.preview_fades = before.shown && before.picture.is_some();
                 self.preview_spare.extend(before.picture);
-                self.preview_changes(before.fade, now);
+                // (Over nothing it would come up out of black, which no screen does.)
+                self.preview_changes(before.fade && self.preview_fades, now);
             }
             // (Its texture keeps what it had, too: a fade going on goes on.)
             Err(why) => {
@@ -1570,6 +1571,34 @@ mod tests {
         }
         thumbs.room_for(Who::Tile(Uuid::from_u128(1)));
         assert!(thumbs.wants_preview(PreviewOf::Audience, false) && !thumbs.preview_is_covered(), "seen again");
+    }
+
+    /// The preview goes to a stage screen's own picture, with the fade a change has: it fades in over the one
+    /// before, and where that isn't shown any more it is there at once.
+    #[test]
+    fn a_preview_with_nothing_before_it_does_not_fade_in() {
+        let Some((device, queue)) = crate::test_gpu::gpu() else { return };
+        let gpu = Gpu { device, queue };
+        let format = wgpu::TextureFormat::Bgra8Unorm;
+        let mut egui_renderer = egui_wgpu::Renderer::new(&gpu.device, format, egui_wgpu::RendererOptions::default());
+        let mut thumbs = Thumbs::new(&gpu.device, &gpu.queue).expect("thumbs");
+        let mut changes = |thumbs: &mut Thumbs, of: PreviewOf| {
+            let until = Instant::now() + Duration::from_secs(60);
+            while !thumbs.room() {
+                assert!(Instant::now() < until, "the graphics finish");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(thumbs.wants_preview(of, true));
+            thumbs.preview(&gpu, &mut egui_renderer, &Layers::default(), &Theme::builtin(), None);
+            let shown = thumbs.preview_shown();
+            assert!(shown.now.is_some());
+            (shown.before.is_some(), shown.changed.elapsed() < Duration::from_secs(30))
+        };
+        assert_eq!(changes(&mut thumbs, PreviewOf::Audience), (false, false), "the first");
+        assert_eq!(changes(&mut thumbs, PreviewOf::Stage(None)), (true, true));
+        thumbs.preview_covered(PreviewOf::Audience, true);
+        assert_eq!(changes(&mut thumbs, PreviewOf::Stage(None)), (false, false), "the screens' own was shown");
+        assert_eq!(changes(&mut thumbs, PreviewOf::Audience), (true, true));
     }
 
     /// Another picture was waiting as the words of a thumbnail were still being worked out, and has come: the
