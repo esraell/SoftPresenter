@@ -168,6 +168,30 @@ fn every_speed_test_named_is_one() {
     }
 }
 
+/// The longest a Clear may take while the app reads or copies files made 2.5 s slow: a second with a
+/// graphics card, a quarter more where the processor draws. Fixed and not loosened: until 1.2.0 it was ten
+/// times the copy's own first Clear, between these two, which gave the quicker app the shorter time.
+struct ClearLimit {
+    most: Duration,
+    software: bool,
+}
+
+fn clear_limit(copy: &Copy<'_>) -> ClearLimit {
+    let software = draws_in_software(copy);
+    ClearLimit { most: Duration::from_millis(if software { 1250 } else { 1000 }), software }
+}
+
+impl std::fmt::Display for ClearLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let drawn = if self.software {
+            "in software; 1 s with a graphics card"
+        } else {
+            "with a graphics card; 1.25 s in software"
+        };
+        write!(f, "{:?} {drawn}", self.most)
+    }
+}
+
 /// The one way a test holds the app to a time: `kept` is whether it kept to it, `measured` says what
 /// was measured and the limit. Where times aren't judged that is only said, on GitHub as a notice, and
 /// the test goes on with all it checks besides. A test that does this is in [`SPEED_TESTS`], as only
@@ -21218,10 +21242,8 @@ fn a_track_slow_to_open_holds_up_neither_the_window_nor_other_commands() {
     // And the timing switch, for the log's word on each held reply.
     let copy = run.start(&[("SOFTPRESENTER_AUDIO_OPEN_SLOW", "3000"), ("SOFTPRESENTER_TRACE_CLI", "1")]);
     copy.ok(&["audio", "add", &tone.to_string_lossy(), &broken.to_string_lossy()]);
-    // How long `sp` takes on this computer with nothing to wait for, and what counts as held up:
-    // far longer than that, and well short of the track's opening.
-    let usual = copy.ok(&["status"]).took;
-    let held_up = (usual * 10).clamp(Duration::from_millis(1500), SLOW / 2);
+    // What counts as held up: the same on every computer and for every version, half the track's opening.
+    let held_up = SLOW / 2;
     // Plays a track with `sp` on a thread of its own, asking `status` meanwhile: the reply, how
     // many times `status` was answered while it waited, and the slowest of those. And whether any
     // said the sound output was waited for (as it is for a few milliseconds where the output
@@ -21272,7 +21294,11 @@ fn a_track_slow_to_open_holds_up_neither_the_window_nor_other_commands() {
             run.context()
         );
         assert!(played.took >= Duration::from_millis(500), "said after only {:?}{}", played.took, run.context());
-        judge_speed(&run, longest < held_up, &format!("a status waited {longest:?} while the output started"));
+        judge_speed(
+            &run,
+            longest < held_up,
+            &format!("a status waited {longest:?} while the output started (below {held_up:?})"),
+        );
         let began = Instant::now();
         while copy.status()["audio"]["waiting_for_sound_output"] == true {
             if began.elapsed() > Duration::from_secs(30) {
@@ -21304,7 +21330,7 @@ fn a_track_slow_to_open_holds_up_neither_the_window_nor_other_commands() {
     let measured = format!("audio play answered after {:?} (below 4.5 s: not at the five seconds' end)", played.took);
     judge_speed(&run, played.took < Duration::from_millis(4500), &measured);
     assert!(asked >= 2, "status was answered {asked} times while the track opened{}", run.context());
-    let measured = format!("a status waited {longest:?} while the track opened (usually {usual:?})");
+    let measured = format!("a status waited {longest:?} while the track opened (below {held_up:?})");
     judge_speed(&run, longest < held_up, &measured);
     assert_eq!(copy.status()["audio"]["track"], "Tone");
 
@@ -21319,7 +21345,11 @@ fn a_track_slow_to_open_holds_up_neither_the_window_nor_other_commands() {
         run.context()
     );
     assert!(asked >= 2, "status was answered {asked} times while the broken track opened{}", run.context());
-    judge_speed(&run, longest < held_up, &format!("a status waited {longest:?} while the broken track opened"));
+    judge_speed(
+        &run,
+        longest < held_up,
+        &format!("a status waited {longest:?} while the broken track opened (below {held_up:?})"),
+    );
     let status = copy.status();
     assert_eq!(status["audio"]["track"], "Tone", "what played goes on: {}{}", status["audio"], run.context());
     copy.ok(&["audio", "stop"]);
@@ -30268,8 +30298,7 @@ fn a_picture_slow_to_copy_holds_up_neither_clear_nor_the_window() {
     // Testing aid: SOFTPRESENTER_SLOW_FILES makes each file read, measured or copied this slow.
     const SLOW: Duration = Duration::from_millis(2500);
     let copy = run.start(&[("SOFTPRESENTER_SLOW_FILES", "2500")]);
-    let usual = copy.ok(&["clear", "all"]).took;
-    let held_up = (usual * 10).clamp(Duration::from_millis(1000), SLOW / 2);
+    let held_up = clear_limit(&copy);
     // The reply to `words`, with Clear asked for again and again until it has come.
     let meanwhile = |words: &[&str]| {
         std::thread::scope(|scope| {
@@ -30279,9 +30308,8 @@ fn a_picture_slow_to_copy_holds_up_neither_clear_nor_the_window() {
                 longest = longest.max(copy.ok(&["clear", "all"]).took);
                 clears += 1;
             }
-            let measured =
-                format!("{:?}: {clears} clears, the slowest in {longest:?} (below {held_up:?})", &words[..2]);
-            judge_speed(&run, clears > 1 && longest < held_up, &measured);
+            let measured = format!("{:?}: {clears} clears, the slowest in {longest:?} (below {held_up})", &words[..2]);
+            judge_speed(&run, clears > 1 && longest < held_up.most, &measured);
             asked.join().expect("its reply")
         })
     };
@@ -30777,8 +30805,7 @@ fn songs_slow_to_import_hold_up_neither_clear_nor_the_window() {
         .into();
     let copy = run.start(&[("SOFTPRESENTER_SLOW_FILES", "2500")]);
     let before = titles(&copy).len();
-    let usual = copy.ok(&["clear", "all"]).took;
-    let held_up = (usual * 10).clamp(Duration::from_millis(1000), Duration::from_millis(1250));
+    let held_up = clear_limit(&copy);
     let meanwhile = |words: &[&str]| {
         std::thread::scope(|scope| {
             let asked = scope.spawn(|| run.sp(words));
@@ -30787,9 +30814,8 @@ fn songs_slow_to_import_hold_up_neither_clear_nor_the_window() {
                 longest = longest.max(copy.ok(&["clear", "all"]).took);
                 clears += 1;
             }
-            let measured =
-                format!("{:?}: {clears} clears, the slowest in {longest:?} (below {held_up:?})", &words[..2]);
-            judge_speed(&run, clears > 1 && longest < held_up, &measured);
+            let measured = format!("{:?}: {clears} clears, the slowest in {longest:?} (below {held_up})", &words[..2]);
+            judge_speed(&run, clears > 1 && longest < held_up.most, &measured);
             let reply = asked.join().expect("its reply");
             assert!(reply.ok, "{words:?}: {}{}", reply.text, run.context());
             reply
