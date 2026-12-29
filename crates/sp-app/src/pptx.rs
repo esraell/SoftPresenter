@@ -1767,6 +1767,8 @@ struct SlideCx<'a, 'p> {
     leaning: HashMap<usize, f32>,
     /// Which of the objects have a shadow that falls the same way however they are turned.
     still: HashSet<usize>,
+    /// Which of the objects are pictures that something may show through.
+    see_through: HashSet<usize>,
     /// While a table's cell or a diagram's shape is read: what the table's style, or the diagram's
     /// colours, say of its words.
     cell_look: Option<Level>,
@@ -2128,16 +2130,17 @@ impl<'a, 'p> SlideCx<'a, 'p> {
     /// Cuts what hangs over the edge of a slide that isn't as wide or as high as ours, from this object on:
     /// it would show in the room beside the slide. One that flies there, as it comes or leaves, too.
     /// Words never lose letters to it, as they may run wider in our typeface than in theirs; and what fills
-    /// all of our screen does so as a background does.
+    /// all of our screen does so as a background does, but for a picture that something may show through.
     fn cut_at_the_edge(&mut self, from: usize) {
         let edge = self.geometry.slide();
         if edge.x < 0.5 && edge.y < 0.5 {
             return;
         }
-        for object in self.objects.iter_mut().skip(from) {
+        for (at, object) in self.objects.iter_mut().enumerate().skip(from) {
             let Some(placed) = object.frame else { continue };
             let words = matches!(&object.kind, ObjectKind::Text { text, .. } if !text.trim().is_empty());
             let fills = object.rotation == 0.0
+                && !self.see_through.contains(&at)
                 && placed.x < 0.5
                 && placed.y < 0.5
                 && placed.x + placed.w > sp_model::SLIDE_WIDTH - 0.5
@@ -2156,6 +2159,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
     fn keep_objects(&mut self, count: usize) {
         self.objects.truncate(count);
         self.still.retain(|at| *at < count);
+        self.see_through.retain(|at| *at < count);
         self.as_behind.retain(|at| *at < count);
         self.leaning.retain(|at, _| *at < count);
         self.unbroken.retain(|at, _| *at < count);
@@ -2169,6 +2173,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         if object.frame.is_some_and(|f| ![f.x, f.y, f.w, f.h].iter().all(|side| side.abs() <= 1e9)) {
             self.leaning.remove(&self.objects.len());
             self.still.remove(&self.objects.len());
+            self.see_through.remove(&self.objects.len());
             self.unbroken.remove(&self.objects.len());
             self.paragraphs.remove(&self.objects.len());
             self.flag(&could_not_come_in("something"));
@@ -2903,6 +2908,9 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         if starts == Some(videos::Starts::AtClick) {
             let clicks = (self.clicks_are_videos(shape), self.starts_in_order(shape));
             object = self.start_at_a_click(object, still, look.still, clicks);
+        }
+        if !solid && object.fill.is_none() {
+            self.see_through.insert(self.objects.len());
         }
         self.put_shadowed(object, look.still);
     }
@@ -3852,6 +3860,7 @@ fn read_slides(reader: &Reader, most: usize, save: &mut Save<'_>) -> Option<Read
             sign_letters: Cell::new(0),
             leaning: HashMap::new(),
             still: HashSet::new(),
+            see_through: HashSet::new(),
             cell_look: None,
             table_looks: tables::Looks::new(),
             letters: Letters::default(),

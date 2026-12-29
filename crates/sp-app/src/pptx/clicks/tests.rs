@@ -494,6 +494,31 @@ fn what_hangs_over_the_edge_of_a_narrower_slide_is_cut_there() {
 }
 
 #[test]
+fn a_picture_with_clear_parts_is_cut_there_even_if_it_fills_our_screen() {
+    let picture = |link: &str, fill: &str| {
+        format!(
+            "<p:pic><p:nvPicPr><p:cNvPr id=\"4\" name=\"{link}\"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>\
+             <p:blipFill><a:blip r:embed=\"{link}\"/><a:stretch/></p:blipFill>\
+             <p:spPr>{}<a:prstGeom prst=\"rect\"/>{fill}</p:spPr></p:pic>",
+            xfrm(-2_000_000, -1_000_000, 13_144_000, 8_858_000)
+        )
+    };
+    let shapes = picture("rId2", "") + &picture("rId3", "") + &picture("rId3", BLUE);
+    let links = vec![("rId2", "image", "../media/image1.jpg"), ("rId3", "image", "../media/image2.png")];
+    let deck = frame_so_high(
+        6_858_000,
+        &[(String::new(), super::super::tests::slide("", "", &shapes), links)],
+        vec![
+            ("ppt/media/image1.jpg".to_owned(), b"\xff\xd8\xff only its first bytes".to_vec()),
+            ("ppt/media/image2.png".to_owned(), b"\x89PNG\r\n\x1a\n only its first bytes".to_vec()),
+        ],
+    );
+    let (objects, _) = come_in(&deck);
+    let cut: Vec<_> = objects.iter().map(|object| object.cut.is_some()).collect();
+    assert_eq!(cut, [false, false, true, false], "the background, a photo, one with clear parts, and one on a colour");
+}
+
+#[test]
 fn what_is_not_followed_is_said_and_there_from_the_start() {
     let shapes = words_in(4, 300_000, "", &paragraph("One")) + &words_in(5, 4_800_000, "", &paragraph("Two"));
     let come = |sequences: &str| {
