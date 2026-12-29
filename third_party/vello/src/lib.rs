@@ -150,6 +150,8 @@ pub use wgpu;
 pub use scene::{DrawGlyphs, Scene};
 #[cfg(feature = "wgpu")]
 pub use scratch::{ScratchPlan, ScratchRoom, ScratchSizes};
+#[cfg(feature = "wgpu")]
+pub use wgpu_engine::stage_on_processor_runs;
 
 /// SoftPresenter: where a renderer's own time has gone, in all, since it was made: running
 /// totals, for a caller to read before and after some drawing and say what that drawing's time
@@ -751,7 +753,8 @@ impl Renderer {
     /// had not been handed to the GPU by then (a recording's passes are handed over together,
     /// after its last command), so the target keeps what it had. What the engine held for the
     /// frame is let go, and the pictures are forgotten as after a frame the GPU dropped: the
-    /// resolver had counted them as sent. The program's panic hook still hears of each panic.
+    /// resolver had counted them as sent. The program's panic hook still hears of each panic,
+    /// and can tell it from others by [`stage_on_processor_runs`].
     ///
     /// Nothing in such a frame waits for the GPU, so a GPU slower than the frames come (the
     /// only one drawn with this way is Windows' software graphics, which takes seconds over a

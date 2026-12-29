@@ -692,27 +692,11 @@ impl Quitted {
         self.assert_clean_with(run, &rest);
     }
 
-    /// The same of a copy that was given a slide with too much on it to draw. Where the processor draws,
-    /// the renderer finds that out by a panic it catches, and the app's panic hook writes that one down as
-    /// a crash (`drawings_refused`); the slide must then have been refused in words too.
-    fn assert_clean_but_for_a_drawing_refused(&self, run: &Run) {
-        let ((log, caught), (stderr, _)) = (drawings_refused(&self.log), drawings_refused(&self.stderr));
-        if caught > 0 {
-            assert!(log.contains("there is too much on it to draw"), "not refused in words{}", run.context());
-            say_skipped(run.name, &format!("{caught} drawings refused by a caught panic aren't judged as crashes"));
-        }
-        self.assert_clean_of(run, &log, &stderr);
-    }
-
     fn assert_clean_with(&self, run: &Run, log: &str) {
-        self.assert_clean_of(run, log, &self.stderr);
-    }
-
-    fn assert_clean_of(&self, run: &Run, log: &str, stderr: &str) {
         assert!(self.status.success(), "the copy exited with {}{}", self.status, run.context());
         for bad in ["[crash]", "panicked", "Graphics error"] {
             assert!(!log.contains(bad), "the copy's log says {bad:?}{}", run.context());
-            assert!(!stderr.contains(bad), "the copy's standard error says {bad:?}{}", run.context());
+            assert!(!self.stderr.contains(bad), "the copy's standard error says {bad:?}{}", run.context());
         }
         // Every reply to sp was written before it went (`control::finish_replies`).
         assert!(!self.log.contains("still unwritten"), "the copy went with replies unwritten{}", run.context());
@@ -767,41 +751,6 @@ fn only_the_windows_own_drawing_may_end_with_the_lost_device() {
     }
     let crash = log(RENDERER, INDEX).replace("[gpu] A drawing ended with the lost graphics device:", "[crash]");
     assert_eq!(drawings_the_loss_ended(&crash).1, 0, "one nobody caught is a crash");
-}
-
-/// A log, or a standard error, without the panics of the renderer's stages on the processor that ran out of
-/// room for a scene, and how many those were. The renderer catches each and refuses the scene
-/// (`third_party/vello/PROVENANCE.md`, "stages on the processor"). Only an index past the end, in the file
-/// of one of those stages: any other panic stays.
-fn drawings_refused(said: &str) -> (String, usize) {
-    let (mut rest, mut caught) = (String::new(), 0);
-    let mut lines = said.lines().peekable();
-    while let Some(line) = lines.next() {
-        let at = line.split_once("panicked at ").map(|(_, at)| at.replace('\\', "/")).unwrap_or_default();
-        let stage = at.contains("/vello_shaders-") && at.contains("/src/cpu/");
-        if stage && lines.next_if(|why| why.starts_with("index out of bounds: the len is ")).is_some() {
-            caught += 1;
-        } else {
-            rest.push_str(line);
-            rest.push('\n');
-        }
-    }
-    (rest, caught)
-}
-
-#[test]
-fn only_a_stage_out_of_room_is_a_drawing_refused() {
-    let log = |at: &str, why: &str| format!("[start] on\n1 [crash] panicked at {at}:90:5:\n{why}\n[quit] the end\n");
-    const STAGE: &str = "/r/vello_shaders-0.12.1/src/cpu/flatten.rs";
-    const ROOM: &str = "index out of bounds: the len is 2097152 but the index is 2097152";
-    let without = "[start] on\n[quit] the end\n".to_owned();
-    assert_eq!(drawings_refused(&log(STAGE, ROOM)), (without.clone(), 1));
-    assert_eq!(drawings_refused(&log(r"C:\r\vello_shaders-0.12.1\src\cpu\flatten.rs", ROOM)), (without, 1));
-    let stderr = format!("thread 'main' (8848) panicked at {STAGE}:90:5:\n{ROOM}\n");
-    assert_eq!(drawings_refused(&stderr), (String::new(), 1));
-    for other in [log("crates/sp-app/src/main.rs", ROOM), log(STAGE, "attempt to divide by zero")] {
-        assert_eq!(drawings_refused(&other), (other.clone(), 0));
-    }
 }
 
 /// A reply from `sp … --json`.
@@ -2414,7 +2363,7 @@ fn a_song_too_large_to_open_again_is_refused_and_its_last_good_file_is_kept() {
     let before = refusals();
     copy.ok(&["slide", "text", "Evening Lights", "2", &long_words("at dawn")]);
     soon("the change refused", &|| refusals() > before);
-    copy.quit().assert_clean_but_for_a_drawing_refused(&run);
+    copy.quit().assert_clean(&run);
     assert_eq!(on_disk(), good, "the last good file is kept");
     let kept = songs_on_disk(&run.data.join("Not saved"));
     assert_eq!(kept.len(), 1, "kept once{}", run.context());
@@ -2434,10 +2383,10 @@ fn a_song_too_large_to_open_again_is_refused_and_its_last_good_file_is_kept() {
     soon("its file gone", &|| !song.exists());
     std::thread::sleep(Duration::from_millis(500));
     assert!(!list().contains("too large to save now"), "{}", run.context());
-    copy.quit().assert_clean_but_for_a_drawing_refused(&run);
+    copy.quit().assert_clean(&run);
     let copy = run.start(&aid);
     assert!(!copy.ok(&["notices"]).data.to_string().contains("too large to save"), "said once{}", run.context());
-    copy.quit().assert_clean_but_for_a_drawing_refused(&run);
+    copy.quit().assert_clean(&run);
 }
 
 /// A presentation file of one slide with so many boxes of words.
@@ -3562,6 +3511,35 @@ fn a_crash_that_ends_the_app_is_sent_though_it_is_not_opened_again() {
         assert!(it.start().quit().status.success(), "{}", it.run.context());
     }
     assert_eq!((crashes(&it).len(), it.ends()), (1, vec!["ended_panic".to_owned()]), "{}", it.run.context());
+}
+
+/// A slide with too much on it, where the renderer finds that out by a panic of its own that it catches
+/// (the processor works the pictures out): the slide is refused in words, and the log, the reports and the
+/// next start know of no crash. (Testing aid: SOFTPRESENTER_EARLY_ON_PROCESSOR. That any other panic is a
+/// crash still: `a_crash_that_ends_the_app_is_sent_though_it_is_not_opened_again`.)
+#[test]
+fn a_slide_with_too_much_on_it_is_refused_and_is_no_crash() {
+    let Some(it) = Reporting::new("a_slide_with_too_much_on_it_is_refused_and_is_no_crash", true) else { return };
+    let set = [("SOFTPRESENTER_REPORTS_TEST_URL", it.address.as_str()), ("SOFTPRESENTER_EARLY_ON_PROCESSOR", "1")];
+    let copy = it.run.start(&set);
+    let file = it.run.file("Harbour Lights.txt");
+    std::fs::write(&file, song_text(&[("Verse 1", "Lanterns on the water")])).expect("the song's file");
+    copy.ok(&["song", "import", &file.to_string_lossy()]);
+    copy.ok(&["slide", "text", "Harbour Lights", "1", &"tonight ".repeat(3_250)]);
+    copy.ok(&["go", "Harbour Lights", "1"]);
+    wait_until(&it.run, "the slide refused", Duration::from_secs(60), || {
+        it.run.log().contains("there is too much on it to draw")
+    });
+    copy.ok(&["clear", "all"]);
+    // What the next start would read, had this one been ended now (a copy that quits takes its note away).
+    let note = std::fs::read_to_string(it.run.data.join("running")).expect("its running note");
+    let first = copy.quit();
+    let second = it.run.start(&set).quit();
+    let known = (note.contains("crashed"), crashes(&it).len(), it.ends());
+    assert_eq!(known, (false, 0, Vec::new()), "{}", it.run.context());
+    first.assert_clean(&it.run);
+    second.assert_clean(&it.run);
+    assert!(first.log.contains("[gpu] A picture had too much on it for the renderer"), "{}", it.run.context());
 }
 
 /// A crash no panic notes: the watcher sends what the system wrote of it, with no name or folder of

@@ -4628,6 +4628,16 @@ fn a_slide_too_heavy_for_the_processor_stages_is_refused_and_the_next_one_is_dra
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     let refuse =
         |easel: &mut Easel| asked_again(|| easel.painter.paint(&easel.device, &easel.queue, &too_heavy, &view, w, h));
+    // What the program's panic hook is told of each panic on this thread.
+    let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (heard, here, before_it) = (told.clone(), std::thread::current().id(), std::panic::take_hook());
+    std::panic::set_hook(Box::new(move |info| {
+        if std::thread::current().id() == here {
+            heard.lock().unwrap().push(sp_render::panic_is_too_heavy_a_scene());
+        } else {
+            before_it(info);
+        }
+    }));
     let asked = std::time::Instant::now();
     assert_eq!(refuse(&mut on_processor), Err(sp_render::PaintError::TooHeavy), "too heavy, and says so");
     let worked_out = asked.elapsed();
@@ -4637,6 +4647,13 @@ fn a_slide_too_heavy_for_the_processor_stages_is_refused_and_the_next_one_is_dra
     let asked_again = std::time::Instant::now();
     assert_eq!(refuse(&mut on_processor), Err(sp_render::PaintError::TooHeavy), "and again");
     let at_once = asked_again.elapsed();
+    // Each of those panics is known for what it is, and no other is: not after them, on the same thread.
+    let caught = std::mem::take(&mut *told.lock().unwrap());
+    assert!(!caught.is_empty() && caught.iter().all(|heavy| *heavy), "{caught:?}");
+    assert!(!sp_render::panic_is_too_heavy_a_scene());
+    assert!(std::panic::catch_unwind(|| panic!("a fault of ours")).is_err());
+    assert_eq!(std::mem::take(&mut *told.lock().unwrap()), [false], "a fault is a crash");
+    drop(std::panic::take_hook());
 
     for ((name, scene), expected) in light.iter().zip(&expected) {
         let got = on_processor.paint(scene, 1280, 720).expect("paint after a slide that was refused");

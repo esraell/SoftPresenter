@@ -131,6 +131,14 @@ pub fn start() {
             write_line(&line("gpu", &format!("A drawing ended with the lost graphics device: {info}")));
             return;
         }
+        // A picture with more on it than the renderer has room for, which the renderer catches (it
+        // refuses the picture, and whoever asked for it says so): no crash.
+        if sp_render::panic_is_too_heavy_a_scene() {
+            let at = info.location().map(|at| format!("{}:{}", at.file(), at.line())).unwrap_or_default();
+            let why = info.payload_as_str().unwrap_or("no reason given");
+            write_line(&line("gpu", &format!("A picture had too much on it for the renderer ({at}: {why})")));
+            return;
+        }
         // Written at once, whatever thread it is: the app may be about to stop.
         write_line(&line("crash", &info.to_string()));
         last_run::crashed();

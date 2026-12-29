@@ -57,6 +57,13 @@ pub fn panic_is_the_loss() -> bool {
     CAUGHT.with(Cell::get).is_some_and(lost_since)
 }
 
+/// Whether a panic on this thread now is only a scene with too much on it for the renderer's stages
+/// that run on the processor ([`crate::early_stages_on_processor`]). The renderer catches it, and
+/// the scene is refused ([`crate::PaintError::TooHeavy`]): no crash.
+pub fn panic_is_too_heavy_a_scene() -> bool {
+    crate::vello::stage_on_processor_runs()
+}
+
 /// Runs what draws, on a thread that catches its panics itself ([`panic_is_the_loss`]).
 pub fn drawing<R>(draw: impl FnOnce() -> R) -> R {
     struct Before(Option<u32>);

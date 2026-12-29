@@ -49,6 +49,7 @@ pub const TEST_COPY_ONLY: &[&str] = &[
     "SOFTPRESENTER_LOSE_GPU",
     "SOFTPRESENTER_SURFACE_RACE",
     "SOFTPRESENTER_SHADER_FAILS",
+    "SOFTPRESENTER_EARLY_ON_PROCESSOR",
     "SOFTPRESENTER_PAINTERS_TOGETHER",
     // Read by the copy of the graphics library's OpenGL layer (`third_party/wgpu-hal`).
     "SOFTPRESENTER_SLOW_GL_PIPELINES",
