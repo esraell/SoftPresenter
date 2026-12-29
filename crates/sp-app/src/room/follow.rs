@@ -1245,6 +1245,7 @@ mod tests {
         "song.info-set",
         "song.words",
         "song.loop",
+        "song.steps",
         "song.arrangement.use",
         "song.arrangement.set",
         "song.arrangement.delete",
@@ -1397,6 +1398,7 @@ mod tests {
             "video pause --layer announcements",
             "song new Hymn --blank",
             "song loop Hymn on",
+            "song steps Hymn at-once",
             "slide add Hymn --blank",
             "slide transition Hymn 2 push left 1",
             "audio playlist use Walk-in",
@@ -1458,6 +1460,7 @@ mod tests {
     fn while_the_main_drives_only_a_phone_is_refused() {
         let changes = [
             "next",
+            "show-all",
             "go Amazing 2",
             "clear all",
             "identify on",
@@ -1535,6 +1538,7 @@ mod tests {
             "words show",
             "words hide",
             "show-picked",
+            "show-all",
             "hotkey A",
             "next --aim 2",
         ] {

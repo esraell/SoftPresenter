@@ -1332,6 +1332,20 @@ fn a_slide_set_to_come_whole_while_it_is_up_keeps_what_is_there() {
     assert_eq!((s.build_step(), up(&s)), (3, vec![0]));
     s.put_presentation(0, Arc::new(song.with_all_at_once(true)));
     assert_eq!((s.build_step(), up(&s)), (1, vec![0]), "what left stays away");
+    // With the first gone before the second comes, no click of the file has both: they stay as they are.
+    let objects = &mut song.groups[0].slides[0].objects;
+    objects[0].moments = vec![click(false), sp_model::Moment { click: 2, ..click(true) }];
+    objects[1].moments = vec![sp_model::Moment { click: 3, ..moment() }];
+    let mut s = Show::new(vec![Arc::new(song.with_all_at_once(true))]);
+    s.apply(Command::Next);
+    assert_eq!(up(&s), vec![0; 0]);
+    s.put_presentation(0, Arc::new(song.clone()));
+    assert_eq!((s.build_step(), up(&s)), (0, vec![]), "both are there still");
+    s.apply(Command::Next);
+    assert_eq!(up(&s), [0], "and the first leaves");
+    s.apply(Command::Next);
+    s.apply(Command::GoTo(SlideRef { presentation: 0, slide: 0 }));
+    assert_eq!((s.build_step(), up(&s)), (0, vec![0, 1]), "shown anew it has its clicks");
 }
 
 fn moment() -> sp_model::Moment {

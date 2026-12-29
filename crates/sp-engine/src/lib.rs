@@ -742,8 +742,12 @@ impl Show {
             }
             None => {}
         }
-        if let Some(was) = was_up {
-            self.keep_what_is_up(&was);
+        // (As in its file again there may be no click with just that on it. Then it stays on the screens as
+        // it was until it is shown anew, as an edit that waits does.)
+        if let Some((was, (_, at))) = was_up.zip(live_id)
+            && !self.keep_what_is_up(&was)
+        {
+            self.held_live = Some((old, at));
         }
         if cursor_id.is_some() {
             self.cursor = cursor_at.map(|slide| SlideRef { presentation: index, slide });
@@ -763,12 +767,18 @@ impl Show {
 
     /// The live slide `was` this one until now: set to come whole meanwhile, or as in its file again,
     /// it goes on from the click that leaves all that is on the screens there.
-    fn keep_what_is_up(&mut self, was: &Slide) {
-        let Some((_, now)) = self.live_slide().filter(|(_, now)| now.id == was.id) else { return };
-        if now.all_at_once != was.all_at_once {
-            let clicks = now.clicks_as_in(was, self.build_step);
-            self.at_click(clicks, true);
+    /// False, and nothing changed, where something would go off the screens by it.
+    fn keep_what_is_up(&mut self, was: &Slide) -> bool {
+        let Some((_, now)) = self.live_slide().filter(|(_, now)| now.id == was.id) else { return true };
+        if now.all_at_once == was.all_at_once {
+            return true;
         }
+        let clicks = now.clicks_as_in(was, self.build_step);
+        if !now.has_all_of(clicks, was, self.build_step) {
+            return false;
+        }
+        self.at_click(clicks, true);
+        true
     }
 
     /// The nearest slide played before the one at `gone` that `new`, the next version of its
@@ -911,7 +921,8 @@ impl Show {
             });
             if edited {
                 if let Some((_, was)) = held.as_ref().and_then(|(song, at)| song.slide(*at)) {
-                    self.keep_what_is_up(was);
+                    // (Asked for anew, it is shown as it is now.)
+                    let _ = self.keep_what_is_up(was);
                 }
                 self.build_step = self.build_step.min(self.build_steps());
             }

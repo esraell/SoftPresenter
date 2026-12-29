@@ -6,7 +6,7 @@
 //! that fits in its data, so a program can choose one by its id.
 
 use serde_json::{Value, json};
-use sp_model::{Object, ObjectKind, SlideRect};
+use sp_model::{Moment, MomentPart, Object, ObjectKind, SlideRect};
 
 use crate::commands::codes::Code;
 
@@ -806,27 +806,96 @@ pub fn build_said(build: Option<sp_model::Build>, coming_in: bool) -> String {
 /// The order clicks of Next set a slide's builds going in, as the Animation tab's Click order
 /// lists it: each object's build in that waits for a click (one for each paragraph of one that
 /// comes a paragraph at a time), in the objects' order from the bottom, then each build out; on a slide
-/// from a presentation, its own order first. Each in words, and as data; `step` is the click.
+/// from a presentation, its own order first. A click at which the presentation did something that isn't
+/// shown here is one too, and says so. Each in words, and as data; `step` is the click.
 pub fn click_order(slide: &sp_model::Slide) -> (Vec<String>, Vec<Value>) {
+    let moments = slide.moments_in_order();
     let mut lines = Vec::new();
     let mut data = Vec::new();
-    let clicks = slide.clicks().into_iter().enumerate();
-    for (step, (at, moment)) in clicks.flat_map(|(step, all)| all.into_iter().map(move |one| (step, one))) {
-        let Some(object) = slide.objects.get(at) else { continue };
-        let coming_in = !moment.leaves;
-        let name = crate::slide_cli::object_name(object);
-        let which = if coming_in { "in" } else { "out" };
-        lines.push(format!("{:>2}. {name}: {} ({which})", step + 1, moment.effect.name(coming_in)));
-        data.push(json!({
-            "step": step + 1,
-            "number": at + 1,
-            "id": object.id.to_string(),
-            "name": name,
-            "build": which,
-            "effect": effect_word(moment.effect),
-        }));
+    for step in 1..=slide.clicks().len() {
+        let before = lines.len();
+        for (at, object) in slide.objects.iter().enumerate() {
+            // Several parts of an object that come at one click are one line.
+            let mut said: Option<bool> = None;
+            let of_it = |moment: &&Moment| usize::from(moment.click) == step && moment.part != MomentPart::Nothing;
+            for moment in moments.get(at).into_iter().flatten().filter(of_it) {
+                if said.replace(moment.leaves) == Some(moment.leaves) {
+                    continue;
+                }
+                let coming_in = !moment.leaves;
+                let name = crate::slide_cli::object_name(object);
+                let which = if coming_in { "in" } else { "out" };
+                lines.push(format!("{step:>2}. {name}: {} ({which})", moment.effect.name(coming_in)));
+                data.push(json!({
+                    "step": step,
+                    "number": at + 1,
+                    "id": object.id.to_string(),
+                    "name": name,
+                    "build": which,
+                    "effect": effect_word(moment.effect),
+                }));
+            }
+        }
+        if lines.len() == before {
+            lines.push(format!("{step:>2}. nothing shown here"));
+            data.push(json!({"step": step, "nothing": true}));
+        }
     }
     (lines, data)
+}
+
+/// What an object from a presentation does at the slide's clicks (`moments`, as
+/// `Slide::moments_in_order` gives them): "comes at click 3 (paragraphs 1–2), leaves at click 5".
+pub fn moments_said(moments: &[Moment]) -> String {
+    let said = moments.iter().map(|moment| {
+        if moment.part == MomentPart::Nothing {
+            return format!("click {}: nothing shown here", moment.click);
+        }
+        let when = match moment.click {
+            0 => "with the slide".to_owned(),
+            click => format!("at click {click}"),
+        };
+        let after = if moment.after > 0.0 { format!(", {} s after it", moment.after) } else { String::new() };
+        let part = match moment.part {
+            MomentPart::Ground => " (its box, without the words)".to_owned(),
+            MomentPart::Paragraphs(first, last) if first >= last => format!(" (paragraph {})", u32::from(first) + 1),
+            MomentPart::Paragraphs(first, last) => {
+                format!(" (paragraphs {}\u{2013}{})", u32::from(first) + 1, u32::from(last) + 1)
+            }
+            MomentPart::Whole | MomentPart::Nothing => String::new(),
+        };
+        format!("{} {when}{after}{part}", if moment.leaves { "leaves" } else { "comes" })
+    });
+    let said: Vec<String> = said.collect();
+    if said.is_empty() { "there from the start".to_owned() } else { said.join(", ") }
+}
+
+/// The same as data: at which click (0: with the slide) what of it does what, in the words
+/// [`build_data`] uses.
+pub fn moments_data(moments: &[Moment]) -> Value {
+    let one = |moment: &Moment| {
+        let mut data = json!({
+            "click": moment.click,
+            "does": if moment.leaves { "leaves" } else { "comes" },
+            "part": match moment.part {
+                MomentPart::Whole => "whole",
+                MomentPart::Ground => "box",
+                MomentPart::Paragraphs(..) => "paragraphs",
+                MomentPart::Nothing => "nothing",
+            },
+            "effect": effect_word(moment.effect),
+            "seconds": moment.seconds,
+            "delay": moment.after,
+        });
+        if let MomentPart::Paragraphs(first, last) = moment.part {
+            data["paragraphs"] = json!([u32::from(first) + 1, u32::from(last) + 1]);
+        }
+        if moment.effect == sp_model::BuildEffect::Fly {
+            data["side"] = json!(side_word(moment.direction));
+        }
+        data
+    };
+    moments.iter().map(one).collect()
 }
 
 /// Changes an object's settings as the inspector's tabs change them (see [`SET_KEYS`]), and says
@@ -1336,6 +1405,52 @@ mod tests {
         assert_eq!(steps[0]["number"], 2);
         assert_eq!(steps[0]["build"], "in");
         assert_eq!(steps[1]["build"], "out");
+        // What a presentation's own clicks do: a part of an object, and a click that shows nothing.
+        let moment = |click: u16, leaves: bool, part: MomentPart| Moment {
+            click,
+            leaves,
+            part,
+            effect: sp_model::BuildEffect::Dissolve,
+            direction: sp_model::Direction::default(),
+            seconds: 0.0,
+            after: 0.0,
+        };
+        let mut points = Object::text(Role::primary(), "One\nTwo\nThree");
+        points.moments = vec![
+            moment(2, false, MomentPart::Ground),
+            moment(6, false, MomentPart::Paragraphs(0, 1)),
+            moment(9, true, MomentPart::Whole),
+        ];
+        let mut other = Object::text(Role::primary(), "Other");
+        other.moments = vec![
+            moment(0, false, MomentPart::Whole),
+            moment(4, false, MomentPart::Nothing),
+            moment(6, false, MomentPart::Nothing),
+            Moment { after: 1.5, ..moment(6, false, MomentPart::Paragraphs(0, 0)) },
+        ];
+        let mut slide = sp_model::Slide::new(vec![points, other]);
+        let said: Vec<String> = slide.moments_in_order().iter().map(|one| moments_said(one)).collect();
+        assert_eq!(
+            said[0],
+            "comes at click 1 (its box, without the words), comes at click 3 (paragraphs 1\u{2013}2), leaves at click 4"
+        );
+        assert_eq!(
+            said[1],
+            "comes with the slide, click 2: nothing shown here, click 3: nothing shown here, comes at click 3, 1.5 s \
+             after it (paragraph 1)"
+        );
+        let (order, steps) = click_order(&slide);
+        assert_eq!(order.len(), 5, "{order:?}");
+        assert_eq!((order[1].as_str(), &steps[1]), (" 2. nothing shown here", &json!({"step": 2, "nothing": true})));
+        let numbers: Vec<&Value> = steps.iter().filter(|step| step["step"] == 3).map(|step| &step["number"]).collect();
+        assert_eq!(numbers, [&json!(1), &json!(2)], "what shows nothing hides nothing that does");
+        let data = moments_data(&slide.moments_in_order()[0]);
+        assert_eq!((&data[1]["click"], &data[1]["paragraphs"]), (&json!(3), &json!([1, 2])));
+        assert_eq!((&data[2]["does"], &data[2]["part"]), (&json!("leaves"), &json!("whole")));
+        // With everything at once only what leaves is left.
+        slide.all_at_once = true;
+        let said: Vec<String> = slide.moments_in_order().iter().map(|one| moments_said(one)).collect();
+        assert_eq!(said, ["leaves at click 1", "there from the start"]);
         // Builds only where the tab is.
         let prop = Target::Prop { prop: "Welcome".into() };
         let stage = Target::StageLayout { layout: "Band".into() };

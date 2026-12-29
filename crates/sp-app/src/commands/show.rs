@@ -1,5 +1,5 @@
 //! The show's live moves on plan and apply (`commands::perform`): `next` and `previous` (with
-//! `--aim ITEM` too), `first`, `last`, `go`, `select`, `hotkey`, `words hide`, `clear`,
+//! `--aim ITEM` too), `first`, `last`, `go`, `select`, `hotkey`, `words hide`, `show-all`, `clear`,
 //! `audience`, `stage`, `continuous`, `view` and `announce stop`.
 //!
 //! Each plan reads its words as their handler always did, with the same refusals, and says what
@@ -73,6 +73,10 @@ enum Change {
     },
     /// Hide the Words; `already` when they are hidden, which changes nothing.
     HideWords {
+        already: bool,
+    },
+    /// All of the slide on screen, as after its last click; `already` when nothing is left to come.
+    ShowAll {
         already: bool,
     },
     /// What `clear` takes off, and its word as typed, which the reply names.
@@ -218,6 +222,8 @@ enum Does {
     /// The words taken off this slide, its background and media left.
     HideWords(Shown),
     HiddenAlready,
+    /// All of the slide on screen, which has so many clicks.
+    ShowAll(usize),
     /// This song's slides shown in the window.
     Select(String),
     Clear(Clearing),
@@ -327,6 +333,7 @@ fn said(does: &Does) -> String {
         Does::HiddenAlready => {
             t("control.plan.show.hidden_already", "The words are hidden already; change nothing on screen.").to_owned()
         }
+        Does::ShowAll(_) => "Show everything on the slide on screen, all its steps at once.".to_owned(),
         Does::Select(song) => tf(
             "control.plan.show.select",
             "Show {song}'s slides in the window; nothing changes on screen.",
@@ -371,6 +378,7 @@ fn word(does: &Does) -> &'static str {
         Does::Say(_) => "say",
         Does::Stay(_) => "stay",
         Does::HideWords(_) => "hide_words",
+        Does::ShowAll(_) => "show_all",
         Does::Select(_) => "select",
         Does::Clear(_) => "clear",
         Does::Audience(_) => "audience",
@@ -460,6 +468,15 @@ fn plan(app: &crate::App, parsed: &Parsed) -> Result<Plan, Refusal> {
             };
             let against = Against::position(&app.show, state(app));
             Planned { change: Change::HideWords { already }, against, does, after: After::Known(shown) }
+        }
+        "show-all" => {
+            let Some(live) = app.show.live() else {
+                return Err(refuse("Nothing is on screen: there are no steps to show.".to_owned()));
+            };
+            let already = !app.show.builds_left();
+            let does = if already { Does::Nothing } else { Does::ShowAll(app.click_now().1) };
+            let against = Against::position(&app.show, state(app));
+            Planned { change: Change::ShowAll { already }, against, does, after: After::Known(Shown::of(app, live)) }
         }
         "clear" => {
             let what = parsed.rest().first().cloned().unwrap_or_else(|| "all".to_owned());
@@ -750,21 +767,13 @@ fn apply(app: &mut crate::App, plan: Plan, _by: &crate::By) -> Outcome {
                     .map_err(|text| Refusal::of(text, if forward { "next" } else { "previous" }))?,
                 None => None,
             };
-            // Staying at an end is marked in the data, so a page can leave it unsaid as the
-            // window does.
-            match said {
-                Some(said) if said.at_end => {
-                    Reply::with(format!("{} {}", said.words, app.up_words()), json!({ "at_end": true }))
-                }
-                Some(said) => Reply::done(format!("{} {}", said.words, app.up_words())),
-                None => Reply::done(app.up_words()),
-            }
+            app.step_reply(said)
         }
         Change::Edge { last } => {
             let before = app.show.live();
             app.go_to_end(last);
             app.moved_slide_leads(before);
-            Reply::done(app.up_words())
+            app.step_reply(None)
         }
         Change::Go { song, word, slide } => {
             // Its file read again first if it changed outside, as finding it by name always did;
@@ -791,6 +800,12 @@ fn apply(app: &mut crate::App, plan: Plan, _by: &crate::By) -> Outcome {
             }
             Reply::done(format!("The words are hidden; the background and media stay. {}", app.live_words()))
         }
+        Change::ShowAll { already: true } => shown_already(app),
+        Change::ShowAll { already: false } => {
+            app.apply(vec![Command::ShowAll]);
+            let (click, clicks) = app.click_now();
+            Reply::with(all_shown(clicks, &app.live_words()), json!({ "click": click, "clicks": clicks }))
+        }
         Change::Clear { clearing, what } => app.clear(clearing, &what),
         Change::Audience(on) => app.audience_on(on),
         Change::Stage(on) => app.stage_on(on),
@@ -801,6 +816,26 @@ fn apply(app: &mut crate::App, plan: Plan, _by: &crate::By) -> Outcome {
         }
         Change::AnnounceStop => app.announce_stop(),
     })
+}
+
+/// `show-all`'s words once it has shown the slide's steps, so many of them (none: what was still to
+/// come by itself): "All 7 steps are shown. On screen: …"
+fn all_shown(clicks: usize, live_words: &str) -> String {
+    match clicks {
+        0 => format!("Everything on the slide is shown. {live_words}"),
+        1 => format!("The slide's one step is shown. {live_words}"),
+        _ => format!("All {clicks} steps are shown. {live_words}"),
+    }
+}
+
+/// `show-all`'s reply when nothing on the slide is left to come. Hidden words stay hidden.
+fn shown_already(app: &crate::App) -> Reply {
+    let said = match app.show.words_hidden() {
+        false => "Everything on the slide is shown already.",
+        true => "The slide has no steps left to show, and its words are hidden (words show brings them back).",
+    };
+    let (click, clicks) = app.click_now();
+    Reply::with(format!("{said} {}", app.live_words()), json!({ "click": click, "clicks": clicks }))
 }
 
 /// What a command that moves the show, or a pick in it, would do if it were carried out now:
@@ -900,7 +935,7 @@ pub(crate) fn foresee(app: &crate::App, parsed: &Parsed) -> Option<Result<Forese
             }
         }
         "next" | "next.aim" | "previous" | "previous.aim" | "first" | "last" | "go" | "select" | "hotkey"
-        | "words.hide" | "clear" | "audience" | "stage" | "continuous" | "view" | "announce.stop" => {
+        | "words.hide" | "show-all" | "clear" | "audience" | "stage" | "continuous" | "view" | "announce.stop" => {
             return Some(plan(app, parsed).map(|plan| match plan.step {
                 Step::Show(planned) => of((planned.does, planned.after)),
                 _ => of((Does::Nothing, After::Unknown)),
@@ -962,6 +997,7 @@ pub(crate) fn foresees(id: &str) -> bool {
             | "select"
             | "hotkey"
             | "words.hide"
+            | "show-all"
             | "clear"
             | "audience"
             | "stage"
@@ -1070,11 +1106,11 @@ impl Foreseen {
         matches!(self.does, Does::Start { slide: None, .. })
     }
 
-    /// What a step would do, for `sp mcp`'s own question (`mcp_control`'s check of one): the slide
-    /// it would put on with its words, the item it would start, or the reply when it would change
-    /// nothing. `None` for a command that isn't a step.
+    /// What a step (or `show-all`) would do, for `sp mcp`'s own question (`mcp_control`'s check of
+    /// one): the slide it would put on with its words, the item it would start, or the reply when it
+    /// would change nothing. `None` for a command that isn't a step.
     pub fn step(&self, app: &crate::App) -> Option<Value> {
-        if !STEPS.contains(&self.id) {
+        if !STEPS.contains(&self.id) && self.id != "show-all" {
             return None;
         }
         let slide = match &self.does {
@@ -1098,13 +1134,16 @@ impl Foreseen {
     pub fn nothing(&self, app: &crate::App) -> Option<Reply> {
         let now = if STEPS.contains(&self.id) { app.up_words() } else { app.live_words() };
         match &self.does {
-            Does::Stay(end) => Some(Reply::with(format!("{} {now}", end.words()), json!({ "at_end": true }))),
-            Does::Say(words) => Some(Reply::done(format!("{words} {now}"))),
+            Does::Stay(end) => {
+                Some(app.with_click(Reply::with(format!("{} {now}", end.words()), json!({ "at_end": true }))))
+            }
+            Does::Say(words) => Some(app.with_click(Reply::done(format!("{words} {now}")))),
             Does::HiddenAlready => Some(Reply::done(format!("The words are hidden already. {now}"))),
             Does::Nothing if self.id == "words.show" => {
                 Some(Reply::done(format!("The words are on screen already. {now}")))
             }
-            Does::Nothing if STEPS.contains(&self.id) => Some(Reply::done(now)),
+            Does::Nothing if self.id == "show-all" => Some(shown_already(app)),
+            Does::Nothing if STEPS.contains(&self.id) => Some(app.with_click(Reply::done(now))),
             _ => None,
         }
     }
@@ -1297,6 +1336,17 @@ mod tests {
         check(&mut show, Command::Previous, "a build to take back");
         check(&mut show, Command::Next, "the build again");
         check(&mut show, Command::Next, "then the slide after");
+    }
+
+    #[test]
+    fn show_all_says_how_many_steps_are_shown() {
+        let on = "On screen: Talk, slide 2 of 5.";
+        assert_eq!(all_shown(7, on), "All 7 steps are shown. On screen: Talk, slide 2 of 5.");
+        assert_eq!(all_shown(1, on), "The slide's one step is shown. On screen: Talk, slide 2 of 5.");
+        assert_eq!(all_shown(0, on), "Everything on the slide is shown. On screen: Talk, slide 2 of 5.");
+        assert!(foresees("show-all"));
+        assert_eq!(word(&Does::ShowAll(7)), "show_all");
+        assert!(said(&Does::ShowAll(7)).contains("all its steps at once"));
     }
 
     /// Working out a plan's position reads the show and the window and changes neither.

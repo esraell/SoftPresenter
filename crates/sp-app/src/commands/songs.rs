@@ -1,5 +1,5 @@
 //! The song and library rows on plan and apply (`commands::perform`): `song rename|theme|
-//! transition|loop|words|delete|keep`, `song info SONG key=value…`, `song text SONG FILE`,
+//! transition|loop|steps|words|delete|keep`, `song info SONG key=value…`, `song text SONG FILE`,
 //! `song arrangement SONG use|set|delete|chorus-after …`, `catalog keep-mine|use-newer`, and `library
 //! open|new|rename|delete|move|add|remove`.
 //!
@@ -227,6 +227,10 @@ pub(crate) enum Edit {
     },
     Loop {
         on: bool,
+    },
+    /// Everything on its slides at once, or the steps they were made with.
+    Steps {
+        at_once: bool,
     },
     Words {
         text: String,
@@ -713,6 +717,16 @@ fn edit_of(shelf: &impl Shelf, id: &str, words: &[String]) -> Result<(usize, Edi
             };
             (shelf.song(song)?, Edit::Loop { on })
         }
+        "song.steps" => {
+            let usage = "song steps SONG as-made|at-once";
+            let [song, steps] = words else { return Err(usage.to_owned()) };
+            let at_once = match steps.to_lowercase().as_str() {
+                "at-once" => true,
+                "as-made" => false,
+                _ => return Err(usage.to_owned()),
+            };
+            (shelf.song(song)?, Edit::Steps { at_once })
+        }
         "song.words" => {
             let [song, text] = words else { return Err("song words SONG TEXT".to_owned()) };
             if text.len() > crate::one_step_cli::LONGEST_WORDS {
@@ -828,6 +842,23 @@ pub(crate) fn left_out_said(title: &str, what: impl IntoIterator<Item = sp_model
             &[("name", &crate::i18n::quoted(title)), ("things", &things.join(", "))],
         )
     })
+}
+
+/// A slide's clicks as it was made, whether or not everything on it is shown at once now.
+fn clicks_as_made(slide: &sp_model::Slide) -> Vec<Vec<(usize, sp_model::Moment)>> {
+    match slide.all_at_once {
+        true => sp_model::Slide { all_at_once: false, ..slide.clone() }.clicks(),
+        false => slide.clicks(),
+    }
+}
+
+/// How many slides of a song have steps: something on them comes or leaves at a click.
+pub(crate) fn slides_with_steps(song: &Presentation) -> usize {
+    song.slides().filter(|(_, slide)| !clicks_as_made(slide).is_empty()).count()
+}
+
+fn has(count: usize) -> &'static str {
+    if count == 1 { "has" } else { "have" }
 }
 
 /// An edit worked out from the song as it is (`song`, at `at`), as its handler worked it out:
@@ -947,6 +978,49 @@ fn build(shelf: &impl Shelf, at: usize, song: &Arc<Presentation>, edit: &Edit) -
                 format!("{title} doesn't loop: Next on its last slide goes on.")
             };
             made(&words, json!({"loops": on}), after, changes.then_some(Put::Loop), text)
+        }
+        Edit::Steps { at_once } => {
+            let with_steps = slides_with_steps(song);
+            let changed = song.slides().filter(|(_, slide)| slide.all_at_once != *at_once).count();
+            let mut data = json!({
+                "steps": if *at_once { "at-once" } else { "as-made" },
+                "slides_changed": if with_steps == 0 { 0 } else { changed },
+                "with_steps": with_steps,
+            });
+            if with_steps == 0 {
+                let text = format!("{title} has no steps: no slide of it waits for a click, so nothing was changed.");
+                return Ok(made(&text, data, None, None, text.clone()));
+            }
+            let words = if *at_once {
+                format!("Show everything on each slide of {title} from the start; what leaves at a click still does.")
+            } else {
+                format!("Show the parts of {title}'s slides one click at a time, as they were made.")
+            };
+            let how = if *at_once {
+                "everything on a slide is there from the start; what leaves at a click still does."
+            } else {
+                "its slides show their parts one click at a time, as they were made."
+            };
+            let slides = |count: usize| if count == 1 { "1 slide".to_owned() } else { format!("{count} slides") };
+            let count = if changed == 0 {
+                format!("It was so already: nothing changed. {} of it {} steps.", slides(with_steps), has(with_steps))
+            } else {
+                format!("{} changed; {} {} steps.", slides(changed), slides(with_steps), has(with_steps))
+            };
+            // The one on screen keeps all that is on it (`Show::put_presentation`).
+            let live = shelf.show().live().filter(|live| live.presentation == at);
+            if live
+                .and_then(|_| shelf.show().live_slide())
+                .is_some_and(|(_, slide)| !at_once && slide.all_at_once && !clicks_as_made(slide).is_empty())
+            {
+                data["on_screen"] = json!("when_shown");
+            }
+            let mut after = (**song).clone();
+            let slides = after.groups.iter_mut().flat_map(|group| &mut group.slides);
+            slides.for_each(|slide| slide.all_at_once = *at_once);
+            let after = (changed > 0).then_some(after);
+            let put = after.clone().map(|after| Put::Song(Arc::new(after)));
+            made(&words, data, after, put, format!("{title}: {how} {count}"))
         }
         Edit::Words { text } | Edit::File { text, .. } => {
             let given = sp_model::decode_html_references(text);
@@ -1367,6 +1441,7 @@ pub(crate) fn apply_on(shelf: &mut impl Shelf, planned: Planned, command: &str) 
                 Edit::Loop { on } => Some(on),
                 _ => None,
             };
+            let steps = matches!(edit, Edit::Steps { .. }).then(|| built.data.clone());
             if let Some(put) = built.put {
                 shelf.put(at, put).map_err(refused)?;
             }
@@ -1381,6 +1456,13 @@ pub(crate) fn apply_on(shelf: &mut impl Shelf, planned: Planned, command: &str) 
                         return Err(refused(format!("{}'s Loop to First Slide could not be changed.", built.title)));
                     }
                     Ok(crate::control::Reply::with(built.text, json!({ "loops": loops })))
+                }
+                None if steps.is_some() => {
+                    let text = match on_screen {
+                        true => format!("{} The slide on screen stays as it is until it is next shown.", built.text),
+                        false => built.text,
+                    };
+                    Ok(crate::control::Reply::with(text, steps.unwrap_or_default()))
                 }
                 None if kept => {
                     Ok(crate::control::Reply::done(format!("{} {}", built.text, crate::object_cli::HELD_OFF_SCREENS)))
@@ -2006,6 +2088,13 @@ mod tests {
                 "River loops: Next on its last slide goes back to the first.",
                 |bench| song(bench, RIVER).loops,
             ),
+            // No slide of it waits for a click: nothing changes, and it is named by nothing.
+            (
+                &["song", "steps", "River", "at-once"],
+                "River has no steps: no slide of it waits for a click, so nothing was changed.",
+                "River has no steps: no slide of it waits for a click, so nothing was changed.",
+                |bench| song(bench, RIVER).slides().all(|(_, slide)| !slide.all_at_once),
+            ),
             (
                 &["song", "words", "River", words],
                 "Replace the words of River with those given: 1 slide.",
@@ -2148,6 +2237,60 @@ mod tests {
         assert_eq!(data["song"]["rev"], json!(crate::control::song_rev(song(&bench, RIVER))), "the revision found");
     }
 
+    /// Every slide of a song has everything at once, or its steps again, told with how many changed
+    /// and have steps. The one on screen keeps all that is on it both times.
+    #[test]
+    fn a_songs_steps_go_and_come_back_and_the_slide_on_screen_stays_whole() {
+        use sp_engine::{Command, SlideRef};
+        let mut bench = a_bench();
+        let click = sp_model::Build { on_click: true, ..sp_model::Build::of(sp_model::BuildEffect::Dissolve) };
+        let mut river = song(&bench, RIVER).clone();
+        for group in [0, 1] {
+            let words = &mut river.groups[group].slides[0].objects[0];
+            (words.build_in, words.build_out) = (Some(click), (group == 0).then_some(click));
+        }
+        bench.show.replace_presentation(RIVER, Arc::new(river));
+        let run = |bench: &mut Bench, steps: &str| {
+            let planned = plan_on(bench, &parsed(&["song", "steps", "River", steps])).expect("planned");
+            let named = planned.changed(bench).len();
+            (named, apply_on(bench, planned, "song").unwrap_or_else(|Refusal(why)| panic!("{why:?}")))
+        };
+        let up = |bench: &Bench| {
+            let (_, slide) = bench.show.live_slide().expect("on screen");
+            (slide.away_at(bench.show.build_step()), slide.clicks().len() - bench.show.build_step())
+        };
+        bench.show.apply(Command::GoTo(SlideRef { presentation: RIVER, slide: 0 }));
+        assert_eq!(up(&bench), (vec![0], 2), "its words are yet to come");
+        let (named, reply) = run(&mut bench, "at-once");
+        assert_eq!(named, 1);
+        assert_eq!(
+            reply.text,
+            "River: everything on a slide is there from the start; what leaves at a click still does. 3 slides \
+             changed; 2 slides have steps."
+        );
+        assert_eq!(reply.data, json!({"steps": "at-once", "slides_changed": 3, "with_steps": 2}));
+        assert!(song(&bench, RIVER).slides().all(|(_, slide)| slide.all_at_once));
+        assert_eq!(up(&bench), (vec![], 1), "all there, and it still leaves at a click");
+        let (named, reply) = run(&mut bench, "at-once");
+        assert_eq!((named, &reply.data["slides_changed"]), (0, &json!(0)));
+        assert!(
+            reply.text.contains("It was so already: nothing changed. 2 slides of it have steps."),
+            "{}",
+            reply.text
+        );
+        let (_, reply) = run(&mut bench, "as-made");
+        assert_eq!(
+            reply.text,
+            "River: its slides show their parts one click at a time, as they were made. 3 slides changed; 2 slides \
+             have steps. The slide on screen stays as it is until it is next shown."
+        );
+        assert_eq!(reply.data["on_screen"], "when_shown");
+        assert!(song(&bench, RIVER).slides().all(|(_, slide)| !slide.all_at_once));
+        assert_eq!(up(&bench), (vec![], 1), "just as it was");
+        bench.show.apply(Command::GoTo(SlideRef { presentation: RIVER, slide: 1 }));
+        assert_eq!(up(&bench), (vec![0], 1), "another slide has its steps");
+    }
+
     /// A refusal is the command's own, in the order its handler found them, and leaves all as
     /// it was.
     #[test]
@@ -2162,6 +2305,8 @@ mod tests {
             (&["song", "transition", "River"], "song transition SONG KIND [SECONDS] | none"),
             (&["song", "transition", "River", "wobble"], "wobble isn't a transition."),
             (&["song", "loop", "River", "maybe"], "song loop SONG on|off"),
+            (&["song", "steps", "River", "maybe"], "song steps SONG as-made|at-once"),
+            (&["song", "steps", "River"], "song steps SONG as-made|at-once"),
             (&["song", "words", "River", ""], "Those words have no slides in them; River is unchanged."),
             (&["song", "info", "River", "colour=red"], "colour isn't a song detail"),
             (&["song", "info", "River", "year=99"], "A year is four digits, not 99."),

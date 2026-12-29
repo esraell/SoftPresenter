@@ -86,6 +86,8 @@ NDI output's name among them.
 
 - `hide_words` takes the words off the slide on the screens and keeps its background and media
   (for a prayer over a song's background); `show_words` puts them back.
+- `show_all` shows everything on the slide on the screens at once, when its parts come one step at a
+  time with `next_slide` (`get_status` gives the step it is at in `click`, of `clicks`).
 - `pick_slide` lines up a slide of the song SoftPresenter's window shows to go on the screens
   next, as a click does when the operator has set clicks to pick; nothing changes on the
   screens until `show_picked` puts the slide picked on, as the Enter key does (with nothing
