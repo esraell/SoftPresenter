@@ -4541,7 +4541,9 @@ fn build_tab(ui: &mut egui::Ui, state: &mut HomeState) {
             let unit = t("inspector.build.unit", "seconds");
             row(ui, column, captions[2], |ui| {
                 let what = t("quickhelp.inspector.build_seconds", "How long the build takes, in seconds.");
-                number(ui, &mut build.seconds, (NUMBER, what), |d| d.speed(0.05).range(0.0..=10.0).max_decimals(2));
+                // (With no length at all, one from its file has no effect to set here.)
+                let least = if by_file { 0.05 } else { 0.0 };
+                number(ui, &mut build.seconds, (NUMBER, what), |d| d.speed(0.05).range(least..=10.0).max_decimals(2));
                 unit_beside(ui, unit);
             });
             if !by_file {

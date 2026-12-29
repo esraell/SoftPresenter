@@ -355,7 +355,7 @@ pub fn next_up(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PageNext {
     /// It puts this slide on: the title of its song or passage, its group's name if it has one,
-    /// and the first line of its words.
+    /// and the first line of the first words it gets.
     Slide { title: String, group: Option<String>, words: String },
     /// It sets the next click build of the slide on screen going.
     Build,
@@ -370,6 +370,7 @@ impl PageNext {
     pub fn slide(song: &sp_model::Presentation, slide: usize) -> PageNext {
         let Some((group, slide)) = song.slide(slide) else { return PageNext::Unknown };
         let words = slide
+            .first_words()
             .texts()
             .iter()
             .flat_map(|(_, text)| text.lines())

@@ -97,7 +97,9 @@ pub fn files_for(now: &Value, at_ms: u64) -> Vec<(String, String)> {
     let get = |key: &str| now.get(key).unwrap_or(&Value::Null);
     let hidden = get("words_hidden").as_bool().unwrap_or(false);
     let next_words = text_of(get("next_words"));
-    let next = if next_words.trim().is_empty() { text_of(get("next_song")) } else { next_words };
+    // (A click that takes the last words off goes on to no song.)
+    let on_this_slide = get("next_kind") == "step";
+    let next = if next_words.trim().is_empty() && !on_this_slide { text_of(get("next_song")) } else { next_words };
     let mut files = vec![
         ("song.txt".to_owned(), clean(&text_of(get("song")))),
         ("slide.txt".to_owned(), clean(&text_of(get("slide")))),

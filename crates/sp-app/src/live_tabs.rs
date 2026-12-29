@@ -11,6 +11,7 @@
 //! pointer alone, or by its number: never by Return or Space while it has the keyboard, since
 //! during a service those go on to the next slide ([`crate::studio::clicked_by_pointer`]).
 
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -3534,8 +3535,8 @@ fn audio_tracks(ui: &mut egui::Ui, state: &mut HomeState, ready_id: egui::Id) ->
 /// Stage tab and the Edit view's list of layouts draw them the same way, and share them.
 #[derive(Default)]
 pub struct StagePictures<'a> {
-    now: Option<&'a sp_model::Slide>,
-    next: Option<&'a sp_model::Slide>,
+    now: Option<Cow<'a, sp_model::Slide>>,
+    next: Option<Cow<'a, sp_model::Slide>>,
     about: crate::stage::About,
     overlay: crate::output::Overlay,
 }
@@ -3543,10 +3544,7 @@ pub struct StagePictures<'a> {
 impl<'a> StagePictures<'a> {
     pub fn of(show: &'a sp_engine::Show, state: &HomeState) -> StagePictures<'a> {
         let now = show.live_slide().map(|(_, slide)| slide);
-        let next = show.live().and(show.upcoming()).and_then(|at| {
-            let song = show.presentations().get(at.presentation)?;
-            song.slide(at.slide).map(|(_, slide)| slide)
-        });
+        let (now, next) = crate::stage::at_step(now, show.upcoming_slide(), show.build_clock());
         let about = match show.live_slide() {
             Some((song, _)) => crate::stage::About {
                 title: Some(song.title.clone()),
@@ -3568,11 +3566,12 @@ impl<'a> StagePictures<'a> {
     /// itself. A timer shows the time it starts from, never its name, and not its time now, so
     /// the pictures are not drawn again every second.
     pub fn paint(&self, ui: &egui::Ui, thumb: &mut Thumb, rect: Rect, corner: f32, layout: &sp_model::ThemeTemplate) {
-        let stage = crate::stage::still(self.now, self.next, &self.overlay, &self.about, layout);
+        let stage = crate::stage::still(self.now.as_deref(), self.next.as_deref(), &self.overlay, &self.about, layout);
         // No timer's time is in what says the picture changed (a countdown to a time of day
         // starts from what is left until then, which changes every second): the timers'
         // settings are, and which of them run (a timer item shows the first that runs).
-        let shown = crate::stage::still_said(self.now, self.next, &self.overlay, &self.about, layout);
+        let shown =
+            crate::stage::still_said(self.now.as_deref(), self.next.as_deref(), &self.overlay, &self.about, layout);
         let running: Vec<_> =
             self.overlay.timers.iter().filter(|timer| timer.running()).map(|timer| timer.id).collect();
         let timers = format!("{} {running:?}", crate::links::timers_said(&self.overlay.timers));
