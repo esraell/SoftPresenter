@@ -313,7 +313,8 @@ License: GPL-3+ with SoftPresenter exception
  The GNU GPL gives no rights to the name "SoftPresenter" (GPL section 7(e)).
 Comment: The program has the SoftPresenter Sans typeface built in, under the
  SIL Open Font License 1.1 (SoftPresenterSans-OFL.txt in this folder, with its
- authors in SoftPresenterSans-AUTHORS.txt), the Inter and JetBrains Mono
+ authors in SoftPresenterSans-AUTHORS.txt), Carlito under the same licence
+ (Carlito-OFL.txt), the Inter and JetBrains Mono
  typefaces, each under the SIL Open Font License 1.1 (Inter-OFL.txt, and
  JetBrainsMono-OFL.txt with JetBrainsMono-AUTHORS.txt), and the other fonts
  and tables NOTICE.md lists, each under its own licence.
@@ -379,6 +380,7 @@ cp target/ffmpeg-linux/LICENSE.md "$doc/FFmpeg-LICENSE.md"
 if [ "$ffmpeg_hardware" != none ]; then cp target/ffmpeg-linux/nv-codec-headers.txt "$doc/nv-codec-headers.txt"; fi
 cp crates/sp-render/fonts/OFL.txt "$doc/SoftPresenterSans-OFL.txt"
 cp crates/sp-render/fonts/AUTHORS.txt "$doc/SoftPresenterSans-AUTHORS.txt"
+cp crates/sp-render/fonts/Carlito-OFL.txt "$doc/Carlito-OFL.txt"
 cp crates/sp-app/fonts/Inter-LICENSE.txt "$doc/Inter-OFL.txt"
 cp crates/sp-app/fonts/JetBrainsMono-OFL.txt "$doc/JetBrainsMono-OFL.txt"
 cp crates/sp-app/fonts/JetBrainsMono-AUTHORS.txt "$doc/JetBrainsMono-AUTHORS.txt"

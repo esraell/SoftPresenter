@@ -45,8 +45,8 @@ use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use parley::fontique::{
-    Blob, COPY_SUFFIX, Collection, CollectionOptions, FontInfo, SourceCache, SourceId, SourceInfo, SourceKind,
-    SourceLoader, map_unchanging,
+    Blob, COPY_SUFFIX, Collection, CollectionOptions, FontInfo, FontInfoOverride, SourceCache, SourceId, SourceInfo,
+    SourceKind, SourceLoader, map_unchanging,
 };
 use parley::{FontContext, LayoutContext};
 use sp_model::DEFAULT_FONT_FAMILY;
@@ -75,6 +75,39 @@ fn add_bundled(collection: &mut Collection) {
     for data in BUNDLED {
         collection.register_fonts(Blob::new(Arc::new(data)), None);
     }
+}
+
+/// The typeface most PowerPoint files name. It comes with Microsoft's programs, so many computers
+/// haven't got it.
+const CALIBRI: &str = "Calibri";
+
+/// Carlito, whose letters are as wide as Calibri's: Regular, Bold, Italic and Bold Italic, built into
+/// the program as their project released them, licensed under the SIL Open Font License 1.1
+/// (`fonts/Carlito-OFL.txt`).
+static CARLITO: [&[u8]; 4] = [
+    include_bytes!("../fonts/Carlito-Regular.ttf"),
+    include_bytes!("../fonts/Carlito-Bold.ttf"),
+    include_bytes!("../fonts/Carlito-Italic.ttf"),
+    include_bytes!("../fonts/Carlito-BoldItalic.ttf"),
+];
+
+/// Where a collection has no Calibri, has Carlito answer to that name, so that words set in Calibri
+/// break into the same lines. All text is laid out by families looked up in a collection, so this is
+/// the one place that decides it. Nothing answers to "Carlito" by this, and
+/// [`Fonts::family_names`] goes on leaving Calibri out.
+fn stand_in_for_calibri(collection: &mut Collection) {
+    if collection.family_id(CALIBRI).is_some() {
+        return;
+    }
+    for data in &CARLITO {
+        let named = FontInfoOverride { family_name: Some(CALIBRI), ..FontInfoOverride::default() };
+        collection.register_fonts(Blob::new(Arc::new(*data)), Some(named));
+    }
+}
+
+/// Whether a font is one of [`CARLITO`]'s files, and none of the computer's.
+fn is_stand_in(font: &FontInfo) -> bool {
+    matches!(font.source().kind(), SourceKind::Memory(data) if CARLITO.iter().any(|ours| std::ptr::eq(*ours, data.as_ref())))
 }
 
 /// Font lookup and text-layout scratch space. Make one per thread that draws and keep it.
@@ -269,6 +302,7 @@ fn found() -> &'static Collection {
     FOUND.get_or_init(|| {
         let mut collection = Collection::new(CollectionOptions { shared: false, system_fonts: true });
         add_bundled(&mut collection);
+        stand_in_for_calibri(&mut collection);
         READ_SO_FAR.fetch_add(1, Ordering::AcqRel);
         collection
     })
@@ -468,7 +502,8 @@ fn send(job: Job) -> bool {
     jobs.lock().is_ok_and(|tx| tx.send(job).is_ok())
 }
 
-/// A collection of the bundled fonts alone.
+/// A collection of SoftPresenter Sans alone. (What stands in for Calibri isn't in it: the screens draw
+/// with this until the computer's fonts are found, and Calibri may be among those.)
 fn bundled_only() -> Collection {
     let mut collection = Collection::new(CollectionOptions { shared: false, system_fonts: false });
     add_bundled(&mut collection);
@@ -485,10 +520,12 @@ impl Fonts {
         Fonts::with(collection, found)
     }
 
-    /// Only the bundled fonts, none of the computer's: text in SoftPresenter Sans is laid out
-    /// and drawn the same on every computer. For pictures that are compared with stored ones.
+    /// Only the fonts built into the program, none of the computer's: text in SoftPresenter Sans is
+    /// laid out and drawn the same on every computer. For pictures that are compared with stored ones.
     pub fn bundled_only() -> Fonts {
-        Fonts::with(bundled_only(), true)
+        let mut collection = bundled_only();
+        stand_in_for_calibri(&mut collection);
+        Fonts::with(collection, true)
     }
 
     fn with(collection: Collection, found: bool) -> Fonts {
@@ -709,12 +746,18 @@ impl Fonts {
     }
 
     /// The names of the font families installed on this computer, sorted, with the default
-    /// typeface first.
+    /// typeface first. Calibri is there only where the computer has it, not where another stands in
+    /// for it.
     pub fn family_names(&mut self) -> Vec<String> {
+        let collection = &mut self.font_cx.collection;
+        let stood_in = collection.family_by_name(CALIBRI).is_some_and(|family| family.fonts().iter().any(is_stand_in));
         // A name beginning with a dot is one of the system's own private faces (a Mac lists
         // ".Aqua Kana", ".Apple Color Emoji UI"…), not for choosing.
-        let mut names: Vec<String> =
-            self.font_cx.collection.family_names().filter(|name| !name.starts_with('.')).map(str::to_owned).collect();
+        let mut names: Vec<String> = collection
+            .family_names()
+            .filter(|name| !name.starts_with('.') && !(stood_in && *name == CALIBRI))
+            .map(str::to_owned)
+            .collect();
         names.sort_by_key(|name| name.to_lowercase());
         names.dedup();
         if let Some(at) = names.iter().position(|name| name == DEFAULT_FONT_FAMILY) {
@@ -751,7 +794,7 @@ mod tests {
 
     use parley::PositionedLayoutItem;
     use parley::fontique::{FallbackKey, MappedFrom, Script, info_data};
-    use sp_model::{Object, Role, Slide, Theme};
+    use sp_model::{BoxStyle, Object, Role, Slide, Theme};
 
     use super::*;
     use crate::scene::{build_scene, lay_out};
@@ -922,6 +965,151 @@ mod tests {
             let wide = |mark: sp_model::EndMark| widths.iter().find(|(have, _, _)| *have == mark).expect("laid out").2;
             assert!(wide(sp_model::EndMark::SmallSquare) < wide(sp_model::EndMark::Square), "{widths:?}");
             assert!(wide(sp_model::EndMark::Bullet) < wide(sp_model::EndMark::Dot), "{widths:?}");
+        }
+    }
+
+    /// A letter as it is laid out: the file it is from, the letter there and its place.
+    type Letter = (u64, u32, f32, f32);
+
+    /// Words laid out in a look, line by line, with the file each letter is from.
+    fn lines_of(fonts: &mut Fonts, text: &str, spans: &[sp_model::TextSpan], style: &BoxStyle) -> Vec<Vec<Letter>> {
+        let layout = lay_out(fonts, text, spans, style, 60.0, 900.0);
+        let line = |line: parley::Line<'_, _>| {
+            let runs = line.items().filter_map(|item| match item {
+                PositionedLayoutItem::GlyphRun(run) => Some(run),
+                PositionedLayoutItem::InlineBox(_) => None,
+            });
+            runs.flat_map(|run| {
+                let file = run.run().font().data.id();
+                run.positioned_glyphs().map(|glyph| (file, glyph.id, glyph.x, glyph.y)).collect::<Vec<_>>()
+            })
+            .collect()
+        };
+        layout.lines().map(line).collect()
+    }
+
+    fn in_family(family: &str, weight: u16, italic: bool) -> BoxStyle {
+        let plain = Theme::builtin().templates[0].boxes[0].clone();
+        BoxStyle { font_family: family.to_owned(), weight, italic, ..plain }
+    }
+
+    /// The files of a family, as letters laid out in it name them.
+    fn files_of(fonts: &mut Fonts, family: &str) -> Vec<u64> {
+        let family = fonts.font_cx.collection.family_by_name(family).expect("the family");
+        let file = |font: &FontInfo| match font.source().kind() {
+            SourceKind::Memory(data) => data.id(),
+            SourceKind::Path(path) => panic!("a file of the computer's: {}", path.display()),
+        };
+        family.fonts().iter().map(file).collect()
+    }
+
+    const WORDS: &str = "Свет во тьме светит, і темрява його не здолала. ¿Quién? Größe, grace and truth.";
+
+    /// Words in Calibri, on a computer without it, are in the letters as wide as Calibri's, in each of
+    /// its four faces, whether the whole box is set in it or a few words, and however it is written.
+    #[test]
+    fn words_in_a_calibri_the_computer_lacks_are_as_wide_as_in_calibri() {
+        let mut fonts = Fonts::bundled_only();
+        // How wide the space, a, W, Zhe and 0 are in each face, of 2048.
+        let widths = [
+            (400, false, [463, 981, 1822, 1411, 1038]),
+            (700, false, [463, 1011, 1856, 1509, 1038]),
+            (400, true, [463, 1053, 1823, 1610, 1038]),
+            (700, true, [463, 1081, 1857, 1695, 1038]),
+        ];
+        let mut files = Vec::new();
+        for (weight, italic, widths) in widths {
+            for (letter, wide) in [' ', 'a', 'W', 'ж', '0'].into_iter().zip(widths) {
+                let style = in_family("Calibri", weight, italic);
+                let layout = lay_out(&mut fonts, &format!("{letter}|"), &[], &style, 2048.0, 100_000.0);
+                let bar = lay_out(&mut fonts, "|", &[], &style, 2048.0, 100_000.0);
+                assert_eq!(
+                    (layout.full_width() - bar.full_width()).round(),
+                    wide as f32,
+                    "{letter:?} {weight} {italic}"
+                );
+            }
+            let lines = lines_of(&mut fonts, WORDS, &[], &in_family("Calibri", weight, italic));
+            assert!(lines.len() > 1 && lines.iter().flatten().all(|letter| letter.1 != 0), "every letter is there");
+            let mut from: Vec<u64> = lines.iter().flatten().map(|letter| letter.0).collect();
+            from.dedup();
+            assert_eq!(from.len(), 1, "all from one file");
+            files.extend(from);
+            assert_eq!(lines_of(&mut fonts, WORDS, &[], &in_family("cAlIbRi", weight, italic)), lines);
+        }
+        files.sort_unstable();
+        files.dedup();
+        assert_eq!(files.len(), 4, "a file for each face");
+        // A few words of a box.
+        let some = sp_model::SpanStyle { font_family: Some("Calibri".to_owned()), ..sp_model::SpanStyle::default() };
+        let span = sp_model::TextSpan { start: 5, end: 7, style: some };
+        let lines = lines_of(&mut fonts, WORDS, &[span], &in_family(DEFAULT_FONT_FAMILY, 400, false));
+        let from: Vec<bool> = lines.iter().flatten().map(|letter| files.contains(&letter.0)).collect();
+        assert_eq!(from.iter().filter(|own| **own).count(), 2, "{from:?}");
+        assert!(from[5] && from[6]);
+    }
+
+    /// The person still sees that Calibri isn't on the computer, and never the name of what stands in.
+    #[test]
+    fn a_stood_in_calibri_is_not_listed_as_installed() {
+        let mut fonts = Fonts::bundled_only();
+        assert!(fonts.font_cx.collection.family_id("Calibri").is_some(), "it is stood in for");
+        assert!(fonts.font_cx.collection.family_id("Carlito").is_none());
+        assert_eq!(fonts.family_names(), [DEFAULT_FONT_FAMILY]);
+        let used = ["Calibri".to_owned()];
+        assert_eq!(sp_model::missing_fonts(&used, &fonts.family_names()), used);
+        // Nor on this computer, unless it has them itself.
+        let mut own = Collection::new(CollectionOptions { shared: false, system_fonts: true });
+        let mut now = Fonts::with(found().clone(), true);
+        for name in ["Calibri", "Carlito"] {
+            let listed = now.family_names().iter().any(|listed| listed.eq_ignore_ascii_case(name));
+            assert_eq!(listed, own.family_id(name).is_some(), "{name}");
+        }
+    }
+
+    /// A Calibri that is on the computer is left as it is, and listed.
+    #[test]
+    fn a_calibri_the_computer_has_is_the_one_used() {
+        let own = FontInfoOverride { family_name: Some("Calibri"), ..FontInfoOverride::default() };
+        let mut collection = bundled_only();
+        collection.register_fonts(Blob::new(Arc::new(BUNDLED[0])), Some(own));
+        let mut before = Fonts::with(collection.clone(), true);
+        stand_in_for_calibri(&mut collection);
+        let mut after = Fonts::with(collection, true);
+        let file = files_of(&mut before, "Calibri");
+        assert_eq!((file.len(), files_of(&mut after, "Calibri")), (1, file));
+        for (weight, italic) in [(400, false), (700, true)] {
+            let style = in_family("Calibri", weight, italic);
+            let lines = lines_of(&mut after, WORDS, &[], &style);
+            assert_eq!(lines, lines_of(&mut before, WORDS, &[], &style));
+        }
+        assert_eq!(after.family_names(), [DEFAULT_FONT_FAMILY, "Calibri"]);
+    }
+
+    /// Words in every typeface but Calibri come out as they did: in our own, in others the computer
+    /// hasn't got (Calibri's sisters too), and in one it has, with letters that typeface lacks.
+    #[test]
+    fn what_stands_in_for_calibri_changes_no_other_words() {
+        let mut before = Collection::new(CollectionOptions { shared: false, system_fonts: true });
+        add_bundled(&mut before);
+        let mut after = before.clone();
+        stand_in_for_calibri(&mut after);
+        let (mut before, mut after) = (Fonts::with(before, true), Fonts::with(after, true));
+        let mut families: Vec<String> = [DEFAULT_FONT_FAMILY, "Calibri Light", "Carlito", "Aptos", "No Such Face"]
+            .into_iter()
+            .chain(["Arial", "DejaVu Sans"])
+            .map(str::to_owned)
+            .collect();
+        families.push(before.family_names().pop().expect("a family"));
+        let words = format!("{WORDS} ✝ 光 אור 😀");
+        for family in families {
+            for (weight, italic) in [(400, false), (700, true)] {
+                let style = in_family(&family, weight, italic);
+                let (was, is) = [&mut before, &mut after].map(|fonts| lines_of(fonts, &words, &[], &style)).into();
+                // (Each collection gives the bundled files the same numbers; those of the computer's are
+                // read once for all.)
+                assert_eq!(is, was, "{family} {weight} {italic}");
+            }
         }
     }
 

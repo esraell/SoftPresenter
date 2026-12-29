@@ -285,6 +285,15 @@ Bold Italic and a small black square (U+25AA) added, licensed under the SIL Open
 are kept beside the font files in `crates/sp-render/fonts` and in the Mac app's Resources.
 [`docs/licences/softpresenter-sans.md`](docs/licences/softpresenter-sans.md) explains.
 
+### Carlito
+
+Where a slide names Calibri and the computer hasn't got it, SoftPresenter sets the words in Carlito
+1.104 (<https://github.com/googlefonts/carlito>), a typeface built into the program, copyright 2013
+the Carlito Project Authors, with Reserved Font Name "Carlito". It is unchanged and licensed under
+the SIL Open Font License 1.1. The licence is kept beside the font files in
+`crates/sp-render/fonts`, and goes with the Mac app, the Windows package and the Linux package.
+[`docs/licences/carlito.md`](docs/licences/carlito.md) explains.
+
 ### Inter and JetBrains Mono
 
 SoftPresenter's own window is set in two typefaces built into the program, so it is drawn the same
