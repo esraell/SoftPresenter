@@ -7,7 +7,7 @@ mod boxes;
 mod colours;
 mod layout;
 
-pub(super) use layout::{DiagramParts, WORDED};
+pub(super) use layout::{DiagramParts, PLAIN, WORDED};
 
 /// The words of a point of a diagram.
 pub(super) struct PointWords<'a> {

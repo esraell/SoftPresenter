@@ -1495,14 +1495,16 @@ thread_local! {
     pub(super) static HELD: Cell<usize> = const { Cell::new(0) };
 }
 
-/// The letters of what is laid out are at least this large, in points, but for those somebody gave a
+/// The letters of what is laid out (of a first line; those under it are smaller) are at least this large, in points, but for those somebody gave a
 /// smaller size: the boxes show them larger. (A tree may have letters down to the smallest: in boxes
 /// nobody sees who is under whom.)
 const LARGE_ENOUGH: f64 = 10.0;
 /// And at least this large in one that isn't marked.
 const EASY_ENOUGH: f64 = 12.0;
-/// How the name of a shape with words of its own begins in what is written, its number behind it.
+/// How the name of a shape begins in what is written, its number behind it: one with words of its own,
+/// and one without.
 pub(in crate::pptx) const WORDED: &str = "worded ";
+pub(in crate::pptx) const PLAIN: &str = "plain ";
 
 /// The size words are measured at first.
 const MEASURED_AT: f64 = 20.0;
@@ -1571,6 +1573,10 @@ impl SlideCx<'_, '_> {
             .collect();
         let all = &layout.points.all;
         if (0..all.len()).any(|at| all[at].words.is_some() && !shown.contains(&at)) {
+            return None;
+        }
+        // (Which column is the first of a tree's two we know only from left to right.)
+        if backwards && layout.shapes.iter().any(|shape| shape.params.contains_key("secLinDir")) {
             return None;
         }
         let frame = (wide / MM, high / MM);
@@ -1792,7 +1798,11 @@ impl SlideCx<'_, '_> {
             let tilt = tilt_of(shape.form);
             let on_side = (tilt - 90.0).abs() < 0.1 || (tilt - 270.0).abs() < 0.1;
             let stands = if on_side { [place[0] + (w - h) / 2.0, place[1] + (h - w) / 2.0, h, w] } else { place };
-            let name = if drawn && body.is_some() { format!("{WORDED}{at}") } else { String::new() };
+            let name = match (drawn, &body) {
+                (true, Some(_)) => format!("{WORDED}{at}"),
+                (true, None) => format!("{PLAIN}{at}"),
+                _ => String::new(),
+            };
             out += &format!(
                 "<sp><nvSpPr><cNvPr id=\"0\" name=\"{name}\"/><cNvSpPr/></nvSpPr><spPr><xfrm{}</xfrm>",
                 xfrm(stands, shape.turn + tilt)

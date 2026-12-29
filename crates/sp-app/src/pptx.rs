@@ -2805,16 +2805,30 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         came
     }
 
-    /// Whether all shapes with words of a laid out diagram are among the objects from here on, each with
-    /// what its words stand on.
+    /// Whether a laid out diagram, some of whose shapes couldn't be drawn, can still be read: all its
+    /// shapes with words are among the objects from here on, each with what its words stand on, and what
+    /// isn't there is neither behind any words nor a line that joins the points.
     fn words_stand_on(&self, tree: Node, from: usize) -> bool {
         let there = |name: &str, words: bool| {
             let its = |object: &&Object| object.name == name;
             let mut its = self.objects.iter().skip(from).filter(its);
             its.any(|object| matches!(object.kind, ObjectKind::Text { .. }) == words)
         };
-        let mut names = children(tree, "sp").map(name_of).filter(|name| name.starts_with(diagrams::WORDED));
-        names.all(|name| there(&name, true) && there(&name, false))
+        let meets = |a: [f64; 4], b: [f64; 4]| (0..2).all(|at| a[at] < b[at] + b[at + 2] && b[at] < a[at] + a[at + 2]);
+        let shapes: Vec<Node> = children(tree, "sp").collect();
+        shapes.iter().enumerate().all(|(nth, shape)| {
+            let name = name_of(*shape);
+            if name.starts_with(diagrams::WORDED) {
+                return there(&name, true) && there(&name, false);
+            }
+            if !name.starts_with(diagrams::PLAIN) || there(&name, false) {
+                return true;
+            }
+            let line = child(*shape, "spPr").is_none_or(|own| child(own, "custGeom").is_some());
+            let Some(missing) = xfrm_of(*shape).and_then(box_of).filter(|_| !line) else { return false };
+            let mut words = shapes[nth + 1..].iter().filter_map(|over| child(*over, "txXfrm"));
+            !words.any(|words| box_of(words).is_none_or(|words| meets(words, missing)))
+        })
     }
 
     fn diagram_standing(&mut self, frame: Node, boxed: [f64; 4], parts: &Parts, place: Place, depth: usize) -> bool {
@@ -5834,8 +5848,8 @@ pub(crate) mod tests {
         // Of a background that shows only the right half of its picture.
         let half = format!("<a:srcRect l=\"50000\"/>{whole}");
         near(come(&place, "rect", &half, true).0, [[100, 22], [139, 67]]);
-        // Cut to the dot the background itself is cut to: 53.392 of 160 is 53.
-        let third = format!("<a:srcRect l=\"33370\"/>{whole}");
+        // Cut to the dot the background itself is cut to: 53.76 of 160 is 53.
+        let third = format!("<a:srcRect l=\"33600\"/>{whole}");
         let left = come(&xfrm(0, 0, 4_572_000, 2_571_750), "rect", &third, true).0.unwrap();
         assert_eq!(left.1[0], [53, 0]);
         // What we can't have right is marked, as before.

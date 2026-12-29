@@ -580,6 +580,19 @@ fn a_shape_without_words_that_cannot_be_drawn_leaves_the_diagram_its_form() {
     let under = row("fromL", "w").replace("type=\"rect\"", "type=\"swooshArrow\"");
     assert!(under.contains("swooshArrow"));
     assert_eq!(boxes_of(&laid_out(&["One", "Two"], &under)).1, [IN_BOXES]);
+    // Words without a shape of their own, on one that has none.
+    let on_a_plate = |form: &str| {
+        let hidden = arrows(form).replace("type=\"rect\"/>", "type=\"rect\" hideGeom=\"1\"/>");
+        assert!(hidden.contains("hideGeom"));
+        let stack = hidden.replace("type=\"lin\"", "type=\"composite\"").replace("fact=\"0.2\"", "fact=\"1\"");
+        let high = ["box", "gap"]
+            .map(|name| format!("<dgm:constr type=\"h\" for=\"ch\" forName=\"{name}\" refType=\"h\"/>"))
+            .concat();
+        stack.replace("<dgm:constrLst>", &format!("<dgm:constrLst>{high}"))
+    };
+    let plated = |form: &str| boxes_of(&laid_out(&["", "One"], &on_a_plate(form))).1;
+    assert_eq!(plated("rightArrow"), ["a diagram may look a little different"]);
+    assert_eq!(plated("swooshArrow"), [IN_BOXES]);
 }
 
 /// A pyramid: layers as high as each other, each as wide as the triangle is at its foot, with the first
