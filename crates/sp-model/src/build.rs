@@ -387,6 +387,12 @@ impl Slide {
         steps
     }
 
+    /// Each object's moments in the order they go, as [`Slide::clicks`] numbers them (0: with the slide),
+    /// all of them: also what comes together at one click, and those that show nothing.
+    pub fn moments_in_order(&self) -> Vec<Vec<Moment>> {
+        self.moments().0
+    }
+
     /// [`Slide::clicks`], only saying of each object whether it (or some of it) comes.
     pub fn click_steps(&self) -> Vec<Vec<(usize, bool)>> {
         let step = |step: Vec<(usize, Moment)>| step.into_iter().map(|(at, moment)| (at, !moment.leaves)).collect();
@@ -988,6 +994,7 @@ mod tests {
         ]);
         assert_eq!(slide.click_steps().len(), 7);
         slide.all_at_once = true;
+        assert_eq!(slide.clicks().len(), 4);
         let all = [
             "[a / [b c / [d / [e / [m",
             "[a / [b c / - / [e / [m",

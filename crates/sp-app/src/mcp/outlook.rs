@@ -138,7 +138,7 @@ fn taken_off(what: &str) -> &'static [Part] {
 pub(super) fn leans_on(id: &str) -> Option<&'static [Part]> {
     Some(match id {
         "next" | "next.aim" | "previous" | "previous.aim" | "first" | "last" | "words.hide" | "words.show"
-        | "pick.slide" | "pick.step" | "show-picked" | "group" | "hotkey" => &[Part::Slides],
+        | "pick.slide" | "pick.step" | "show-picked" | "show-all" | "group" | "hotkey" => &[Part::Slides],
         // A macro may step, clear or show anything.
         "macro.run" => ALL,
         "media.next" | "media.previous" => &[Part::Media, Part::Cycle],
@@ -273,6 +273,7 @@ pub(super) fn leans_on(id: &str) -> Option<&'static [Part]> {
         | "song.info-set"
         | "song.words"
         | "song.loop"
+        | "song.steps"
         | "song.reload"
         | "song.arrangement.use"
         | "song.arrangement.set"

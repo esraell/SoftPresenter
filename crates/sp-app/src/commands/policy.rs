@@ -496,7 +496,7 @@ fn assistant_shape(id: &str, args: &[String]) -> bool {
     match id {
         // Reading.
         "status" | "screens" | "songs" | "media" | "messages" | "bibles" | "values" | "sources" | "outputs"
-        | "pick" | "show-picked" | "next" | "previous" => count == 1,
+        | "pick" | "show-picked" | "show-all" | "next" | "previous" => count == 1,
         "value.list" | "source.list" => count == 2,
         "output.list" => count == 1 || count == 2,
         "playlists" => count == 1 || (count == 2 && word(1) == "--rev"),
@@ -942,6 +942,7 @@ mod tests {
             "song transition Hymn push from-left 0.6",
             "slide transition Hymn 2 push left 1",
             "song loop Hymn on",
+            "song steps Hymn at-once",
             "audio playlist use Walk-in",
             "audio playlist rename Walk-in to Before",
             "audio track move Prelude to 1",
@@ -954,7 +955,9 @@ mod tests {
             assert!(refused(page(Role::Buttons), line), "{line}: Buttons");
         }
         // What has no direction, names no layer, or only makes a song, stays a room phone's anywhere.
-        for line in ["song transition Hymn fade 1", "slide transition Hymn 2 push", "video play", "song new Hymn"] {
+        for line in
+            ["song transition Hymn fade 1", "slide transition Hymn 2 push", "video play", "song new Hymn", "show-all"]
+        {
             let elsewhere = refused_by_room_box(Role::Room, Via::Paired, false, &args(line));
             assert!(!refused(page(Role::Room), line) && elsewhere.is_none(), "{line}");
         }

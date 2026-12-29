@@ -41,6 +41,7 @@ its number but not its name, say, or, for a phone away from a Room box, a transi
 | `go` | `go --aim 2` | A slide of that item of the playlist in front on screen, leaving the window's open item alone. | Computer, Control, Buttons, Room | What is on screen or playing |
 | `words hide` | `words hide` | The words off the slide on screen; its background and media stay. | Computer, Control, Buttons, Room (at a Room box), Assistants | What is on screen or playing |
 | `words show` | `words show` | The hidden words back on, or else the slide the last clear took off. | Computer, Control, Buttons, Room (at a Room box), Assistants | What is on screen or playing |
+| `show-all` | `show-all` | The slide on screen as it is after its last click. | Computer, Control, Buttons, Room, Assistants | What is on screen or playing |
 | `pick` | `pick` | The slide picked to go on screen next. | Computer, Control, Buttons, Room (at a Room box), Assistants | Nothing |
 | `pick` | `pick 3` | Pick a slide of the song the window shows (a verse in the Bible view) to go on screen next. | Computer, Control, Buttons, Room (at a Room box), Assistants | What is on screen or playing |
 | `pick` | `pick next` | Move the pick to the next slide in the order sung, or the one before. | Computer, Control, Buttons, Room (at a Room box), Assistants | What is on screen or playing |
@@ -95,6 +96,7 @@ its number but not its name, say, or, for a phone away from a Room box, a transi
 | `song info` | `song info "Amazing Grace" author=Newton year=1779` | Set a song's details. | Computer, Control, Room | Something kept; undo takes it back |
 | `song words` | `song words "Amazing Grace" "[Verse 1]\nAmazing grace, how sweet the sound"` | Replace a song's words with song text given in the request (32 KB at most). | Computer, Control | Something kept; undo takes it back |
 | `song loop` | `song loop Announcements on` | Loop to First Slide: Next on the song's last slide goes back to the first. | Computer, Control, Room (at a Room box) | Something kept; undo takes it back |
+| `song steps` | `song steps Announcements at-once` | Whether a song's slides bring their parts one click at a time, as made, or have everything on them at once. | Computer, Control, Room (at a Room box) | Something kept; undo takes it back |
 | `search` | `search grace` | Songs with those words in their title or slides. With a limit: the best that many, as the find box finds them. | Computer, Control, Buttons, Room, Assistants | Nothing |
 | `song arrangements` | `song arrangements "Amazing Grace"` | A song's arrangements. | Computer, Control, Buttons, Room | Nothing |
 | `song arrangement` | `song arrangement "Amazing Grace" use Short` | The arrangement a song is sung in, or none. | Computer, Control, Room | Something kept; undo takes it back |

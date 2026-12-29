@@ -1157,6 +1157,13 @@ pub const CATALOG: &[Spec] = &[
         .since(UNRELEASED)
         .says("The hidden words back on, or else the slide the last clear took off.")
         .ex(&["words show"]),
+    // Everything a slide's clicks still bring, in one go (`Command::ShowAll`).
+    row("show-all", Show, &["show-all"], Live, Everyone).shows()
+        .room()
+        .runs(&SHOW)
+        .since(UNRELEASED)
+        .says("The slide on screen as it is after its last click.")
+        .ex(&["show-all"]),
     // The slide picked to go on screen next, as a click set to pick picks one; Enter, and
     // `show-picked`, put it on (one function for both: `App::enter_does`).
     row("pick", Show, &["pick"], Read, Everyone)
@@ -3173,6 +3180,14 @@ pub const CATALOG: &[Spec] = &[
         .since(UNRELEASED)
         .says("Loop to First Slide: Next on the song's last slide goes back to the first.")
         .ex(&["song loop Announcements on", "song loop Announcements off"]).seen(Seen::WhenUp(Kind::Song)),
+    row("song.steps", Songs, &["song", "steps"], Edit, NotButtons)
+        .room_at_a_box()
+        .runs(&SONG_ROWS)
+        .params(&[SONG, Param::Choice { key: "steps", values: &["as-made", "at-once"] }])
+        .undo(Undoable)
+        .since(UNRELEASED)
+        .says("Whether a song's slides bring their parts one click at a time, as made, or have everything on them at once.")
+        .ex(&["song steps Announcements at-once", "song steps Announcements as-made"]).seen(Seen::WhenUp(Kind::Song)),
     row("search", Songs, &["search"], Read, Everyone)
         .room()
         .params(&[TEXT, Param::Optional(&Param::Number { key: "--limit", min: 1.0, max: 200.0, unit: Unit::Count })])

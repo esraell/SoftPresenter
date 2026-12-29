@@ -100,11 +100,11 @@ pub struct Show {
     finished: bool,
     /// The live slide is up without its words; see [`Show::words_hidden`].
     words_hidden: bool,
-    /// The id of the slide the last clear took off, until a slide goes up. The cursor keeps its
-    /// place (some edits move it with its slide, others keep the index); the id says whether that
+    /// The slide the last clear took off, as it was, until a slide goes up. The cursor keeps its
+    /// place (some edits move it with its slide, others keep the index); its id says whether that
     /// place still holds the slide, so a song or passage put in its place never shows a slide
     /// that was never shown.
-    taken_off: Option<sp_model::Uuid>,
+    taken_off: Option<Slide>,
     /// The id of the slide the cursor was put on because the one after it, which it was on, was
     /// deleted, until a slide goes up: with nothing on screen, Previous puts that slide on, as it
     /// would have before the other went.
@@ -295,7 +295,7 @@ impl Show {
             comes_on: self.comes_on,
             finished: self.finished,
             words_hidden: self.words_hidden,
-            taken_off: self.taken_off,
+            taken_off: self.taken_off.clone(),
             before_deleted: self.before_deleted,
             media: Vec::new(),
             live_media: None,
@@ -629,14 +629,22 @@ impl Show {
     /// Puts an edit into the presentation, keeping the live slide as it was until it is shown
     /// again, unless the operator has switched on Live Edit.
     pub fn edit_presentation(&mut self, index: usize, presentation: Arc<Presentation>, live_edit: bool) -> Changes {
+        let mut held = None;
         if let Some(at) = self.live.filter(|at| at.presentation == index) {
             if live_edit {
-                self.held_live = None;
+                held = self.held_live.take();
             } else if self.held_live.is_none() {
                 self.held_live = self.presentations.get(index).map(|song| (song.clone(), at.slide));
             }
         }
         let mut changes = self.put_presentation(index, presentation);
+        // (Everything at Once may have been switched while it was held.)
+        if let Some((was, at)) = held
+            && let Some((_, slide)) = was.slide(at)
+            && !self.keep_what_is_up(slide)
+        {
+            self.held_live = Some((was, at));
+        }
         if !live_edit && self.live.is_some() {
             changes.slides = false;
         }
@@ -742,8 +750,12 @@ impl Show {
             }
             None => {}
         }
-        if let Some(was) = was_up {
-            self.keep_what_is_up(&was);
+        // (As in its file again there may be no click with just that on it. Then it stays on the screens as
+        // it was until it is shown anew, as an edit that waits does.)
+        if let Some((was, (_, at))) = was_up.zip(live_id)
+            && !self.keep_what_is_up(&was)
+        {
+            self.held_live = Some((old, at));
         }
         if cursor_id.is_some() {
             self.cursor = cursor_at.map(|slide| SlideRef { presentation: index, slide });
@@ -763,12 +775,18 @@ impl Show {
 
     /// The live slide `was` this one until now: set to come whole meanwhile, or as in its file again,
     /// it goes on from the click that leaves all that is on the screens there.
-    fn keep_what_is_up(&mut self, was: &Slide) {
-        let Some((_, now)) = self.live_slide().filter(|(_, now)| now.id == was.id) else { return };
-        if now.all_at_once != was.all_at_once {
-            let clicks = now.clicks_as_in(was, self.build_step);
-            self.at_click(clicks, true);
+    /// False, and nothing changed, where something would go off the screens by it.
+    fn keep_what_is_up(&mut self, was: &Slide) -> bool {
+        let Some((_, now)) = self.live_slide().filter(|(_, now)| now.id == was.id) else { return true };
+        if now.all_at_once == was.all_at_once {
+            return true;
         }
+        let clicks = now.clicks_as_in(was, self.build_step);
+        if !now.has_all_of(clicks, was, self.build_step) {
+            return false;
+        }
+        self.at_click(clicks, true);
+        true
     }
 
     /// The nearest slide played before the one at `gone` that `new`, the next version of its
@@ -911,7 +929,10 @@ impl Show {
             });
             if edited {
                 if let Some((_, was)) = held.as_ref().and_then(|(song, at)| song.slide(*at)) {
-                    self.keep_what_is_up(was);
+                    // Asked for anew it is shown as it is now, from its first click if no other has all that was up.
+                    if !self.keep_what_is_up(was) {
+                        self.at_click(0, false);
+                    }
                 }
                 self.build_step = self.build_step.min(self.build_steps());
             }
@@ -929,9 +950,11 @@ impl Show {
     /// Again. True when there was one; a clear with nothing up keeps the last one taken off.
     fn take_slide_off(&mut self) -> bool {
         self.words_hidden = false;
+        // (As it is on the screens, also one whose edit waits: its click is one of that slide.)
+        let shown = self.live_slide().map(|(_, slide)| slide.clone());
         let Some(off) = self.live.take() else { return false };
         self.held_live = None;
-        self.taken_off = self.slide_id(off);
+        self.taken_off = self.slide_id(off).zip(shown).map(|(id, shown)| Slide { id, ..shown });
         true
     }
 
@@ -957,13 +980,16 @@ impl Show {
     /// either way. Next then carries on from it.
     fn show_again(&mut self) -> Changes {
         let back = self.shown_again();
-        if self.taken_off.take().is_none() {
-            return Changes::default();
-        }
+        let Some(was) = self.taken_off.take() else { return Changes::default() };
         let clicks = self.build_step;
         let changes = self.go_to(back.map(|at| (at, None)));
         if changes.slides {
-            self.at_click(clicks.min(self.build_steps()), true);
+            self.at_click(clicks, true);
+            if self.keep_what_is_up(&was) {
+                self.build_step = self.build_step.min(self.build_steps());
+            } else {
+                self.at_click(0, false);
+            }
         }
         changes
     }
@@ -974,7 +1000,7 @@ impl Show {
         if self.words_hidden {
             return self.live;
         }
-        let id = self.taken_off?;
+        let id = self.taken_off.as_ref()?.id;
         self.cursor.filter(|at| self.live.is_none() && self.slide_id(*at) == Some(id) && self.enabled(*at))
     }
 

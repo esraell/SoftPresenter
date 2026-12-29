@@ -234,6 +234,7 @@ pub(crate) fn curated(all: &[String]) -> Option<(&'static str, Args)> {
         ("next", 1) => "next_slide",
         ("previous", 1) => "previous_slide",
         ("show-picked", 1) => "show_picked",
+        ("show-all", 1) => "show_all",
         ("clear", 2) => {
             put("layer", json!(own(1)));
             "clear_screens"

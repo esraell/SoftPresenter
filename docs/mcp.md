@@ -368,6 +368,7 @@ screens now?") and goes ahead only on Yes.
 | `next_slide`, `previous_slide` | The next or previous slide on the screens, as the arrow keys do | both switches; asks |
 | `clear_screens` | Clears the slide, media, props, messages, audio, the announcements, or all of them | both switches; asks |
 | `hide_words`, `show_words` | Takes the words off the slide on the screens, keeping its background and media, as the Hide the Words key does; puts them back, as Show Again does (with nothing hidden, `show_words` is refused: what Show Again would bring back isn't something the question could name) | both switches; asks |
+| `show_all` | Everything on the slide on the screens, as it is after its last step; the question names the slide and the step it is at. With nothing left to show it says so, and nobody is asked | both switches; asks |
 | `pick_slide` | Picks a slide of the song the window shows (a verse in the Bible view) to go on the screens next, or moves the pick to the `next` or `previous` slide; nothing goes on the screens yet | both switches; asks |
 | `show_picked` | The slide picked on the screens, as the Enter key puts it; with nothing picked it is refused (`show_playlist_item` puts an item on) | both switches; asks |
 | `control_video` | Plays, pauses, restarts, moves (`seek` to `seconds`), mutes or unmutes the video behind the words, or with `layer` `announcements` the Announcements layer's video; nothing kept with the video changes | both switches; asks |
