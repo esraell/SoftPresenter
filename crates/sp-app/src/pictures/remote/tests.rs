@@ -355,11 +355,13 @@ fn a_kept_picture_is_checked_again_with_its_server() {
 /// tried again on its own (no one asking) until it comes.
 #[test]
 fn a_failed_fetch_keeps_the_last_good_picture_and_is_tried_again() {
-    let server = serve(|seen, before| match (seen.path.as_str(), before) {
+    // The other picture fails until this is set, then comes.
+    let mended = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let is_mended = mended.clone();
+    let server = serve(move |seen, before| match (seen.path.as_str(), before) {
         ("/face.png", 0) => Answer::Picture { bytes: png(4, 4, [1, 1, 1]), etag: Some("\"a\""), last_modified: None },
         ("/face.png", _) => Answer::Status(503),
-        // The other picture fails until the server's fourth request, then comes.
-        (_, before) if before < 3 => Answer::Status(500),
+        _ if !is_mended.load(Ordering::SeqCst) => Answer::Status(500),
         _ => Answer::Picture { bytes: png(6, 6, [3, 3, 3]), etag: None, last_modified: None },
     });
     let wakes = Arc::new(AtomicUsize::new(0));
@@ -373,8 +375,10 @@ fn a_failed_fetch_keeps_the_last_good_picture_and_is_tried_again() {
 
     let later = PictureRef::Web(server.url("/later.png"));
     assert_eq!(failed(settled(&pictures, &later, true)), Failure::Server(500));
-    let woken = wakes.load(Ordering::SeqCst);
     // Nobody asks: the worker tries again after its wait, twice as long the second time.
+    wait_for(&pictures, &later, true, |entry| entry.failures >= 2);
+    let woken = wakes.load(Ordering::SeqCst);
+    mended.store(true, Ordering::SeqCst);
     wait_for(&pictures, &later, true, |entry| entry.picture.is_some());
     assert!(wakes.load(Ordering::SeqCst) > woken, "the screens were woken when it came");
     assert_eq!(ready(pictures.request(&later, true)).width(), 6);
