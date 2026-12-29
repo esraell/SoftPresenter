@@ -4921,6 +4921,28 @@ mod tests {
                 assert_eq!(show.selected(), then);
             }
         }
+        // A phone's taps, which leave the window on the item it has open: Next goes by whichever of
+        // the two, or of two phones, came last.
+        let tap = |show: &mut Show, state: &mut HomeState, song: usize| {
+            state.show_by_command(song);
+            all(show, vec![Command::GoTo(SlideRef { presentation: song, slide: 0 })]);
+        };
+        click(&mut show, &mut state, alpha);
+        drawn(&mut show, &mut state);
+        tap(&mut show, &mut state, beta);
+        click(&mut show, &mut state, picture);
+        assert_eq!(drawn(&mut show, &mut state), Some(picture), "a click after a phone's tap");
+        assert!(!state.command_leads(beta), "Next goes by the picture");
+        click(&mut show, &mut state, alpha);
+        drawn(&mut show, &mut state);
+        click(&mut show, &mut state, picture);
+        tap(&mut show, &mut state, beta);
+        assert_eq!(drawn(&mut show, &mut state), Some(picture), "a phone's tap after a click");
+        assert!(state.command_leads(beta), "Next goes by the phone's song");
+        tap(&mut show, &mut state, beta);
+        tap(&mut show, &mut state, alpha);
+        assert_eq!(drawn(&mut show, &mut state), Some(picture), "two phones");
+        assert!(state.command_leads(alpha) && !state.command_leads(beta), "Next goes by the last one's");
         // Next opens Beta, whose song the drawing chooses; a picture clicked in that drawing.
         click(&mut show, &mut state, alpha);
         drawn(&mut show, &mut state);
