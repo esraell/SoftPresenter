@@ -7989,10 +7989,10 @@ fn a_slides_steps_are_counted_shown_and_put_at_once() {
     let builds = copy.ok(&["object", "builds", "slide", "River", "1"]);
     assert_eq!((&builds.data()["at_once"], &builds.data()["clicks"][0]["build"]), (&json!(true), &json!("out")));
     assert_eq!(copy.ok(&["song", "info", "River"]).data()["at_once"], true);
-    // Undone: what is on screen stays there until the slide is next shown.
+    // Undone: what is on screen stays there, which with its steps again is the first of them.
     copy.ok(&["undo"]);
     assert_eq!(copy.ok(&["song", "info", "River"]).data()["at_once"], false);
-    assert_eq!(at(&copy), (json!(0), json!(1)));
+    assert_eq!(at(&copy), (json!(1), json!(2)));
     copy.ok(&["go", "River", "2"]);
     assert_eq!(at(&copy), (json!(0), json!(0)), "a slide without steps");
     assert!(!copy.ok(&["status"]).text().contains(", step "));
