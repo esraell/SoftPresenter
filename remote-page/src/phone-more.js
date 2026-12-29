@@ -77,9 +77,9 @@ function phFilmTimes() {
 }
 
 // The Bible's books, for whoever would rather tap than type: a testament, a book, a chapter. Picking one only looks it up.
-A.pnBooks = ([shut]) => { phBR().books = shut ? null : { test: (phBR().books || {}).test || 'nt' }; phBibleDraw(); $('phBible').scrollTop = 0; };
+A.pnBooks = ([shut]) => { phBR().books = shut ? null : { test: (phBR().books || {}).test || 'nt' }; phBibleDraw(); phBTop(); };
 A.pnTest = ([test]) => { phBR().books = { test }; phBibleDraw(); };
-A.pnBook = ([n]) => { if (BOOKS[+n].chapters === 1) return A.pnChap([n, 1]); phBR().books = { ...phBR().books, n: +n }; phBibleDraw(); $('phBible').scrollTop = 0; };
+A.pnBook = ([n]) => { if (BOOKS[+n].chapters === 1) return A.pnChap([n, 1]); phBR().books = { ...phBR().books, n: +n }; phBibleDraw(); phBTop(); };
 A.pnChap = ([n, c]) => { phBR().books = null; phBAsk(`${brNames(UI.lang)[+n]} ${c}`); };
 const phBBooksHtml = ({ test, n }) => { const names = brNames(UI.lang), at = test === 'ot' ? 0 : 39;
   return n != null ? html`<div class="pn-h2 rm-content">${names[n]}</div><div class="ph-b-chaps">${Array.from({ length: BOOKS[n].chapters }, (_, i) => html`<button data-a="pnChap:${n},${i + 1}">${i + 1}</button>`)}</div>`

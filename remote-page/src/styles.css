@@ -3995,13 +3995,13 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
   body.ph2 .ph-b-up .ph-b-back { flex: none; font-size: 16px; font-weight: 600; color: var(--ink); }
   body.ph2 .ph-b-up .ph-b-name { flex: 1; min-width: 0; display: grid; gap: 4px; padding: 6px 0; } body.ph2 .ph-b-up .ph-b-name > * { overflow-wrap: anywhere; text-align: right; }
   /* the remote page's Bible: a verse's number, or a whole range on one slide; a slide's own references smaller, under its words */
-  body.ph2 .ph-bible.ph-b-rm { padding-bottom: 0; } body.ph2 .ph-b-rm > :empty { display: none; }
-  body.ph2 .ph-b-rm > div:not(.ph-b-find) { display: grid; gap: 8px; }
+  body.ph2 .ph-bible.ph-b-rm { padding-bottom: 0; } body.ph2 .ph-b-list { display: contents; }
+  body.ph2 .ph-b-rm .ph-b-list > div { display: grid; gap: 8px; }
   body.ph2 .ph-b-v-read { grid-template-columns: minmax(30px, max-content) minmax(0, 1fr); } body.ph2 .ph-b-v-read i { max-width: 32vw; overflow-wrap: anywhere; }
   body.ph2 .ph-b-v-read .ph-b-line.ref { font-size: 13px; color: var(--faint); }
   /* what Next brings, and Show under it: always in reach at the foot, with nothing read through them */
-  body.ph2 .ph-b-rm > #phBFoot { position: sticky; bottom: 0; padding: 8px 0 4px; background: var(--chassis); box-shadow: 0 -10px 16px var(--chassis); }
-  body.ph2 #phBFoot > div { display: grid; } body.ph2 #phBFoot > :empty, body.ph2 .ph-b-rm > #phBFoot:not(:has(> :not(:empty))) { display: none; }
+  body.ph2 .ph-b-list > #phBFoot { position: sticky; bottom: 0; padding: 8px 0 4px; background: var(--chassis); box-shadow: 0 -10px 16px var(--chassis); }
+  body.ph2 #phBFoot > div { display: grid; } body.ph2 #phBFoot > :empty, body.ph2 .ph-b-list > #phBFoot:not(:has(> :not(:empty))) { display: none; }
   body.ph2 .ph-b-next { margin: 0; padding: 0 2px; min-width: 0; font: 500 14px/1.35 var(--font); color: var(--dim); }
   body.ph2 .ph-b-next b { color: var(--ink); font-weight: 700; } body.ph2 .ph-b-next em { display: block; font-style: normal; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   body.ph2 .ph-b-show { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 60px; padding: 8px 16px; border: 0; border-radius: 16px; background: var(--ink); color: var(--bg, #000); }
@@ -4272,8 +4272,8 @@ body.role-room [data-a="mode:settings"] { display: none !important; }
   body.ph2 #phRemote > .phr-next .phr-go { font-size: clamp(22px, 8vh, 34px); }
   /* the Bible: the field beside the passage's name, and what Next brings beside Show, so the verses keep the height */
   body.ph2[data-ph="bible"] .ph-bible.ph-b-rm { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-content: start; align-items: start; }
-  body.ph2 .ph-b-rm > #phBMid, body.ph2 .ph-b-rm > #phBFoot, body.ph2 .ph-b-rm:has(> #phBHead:empty) > .ph-b-find { grid-column: 1 / -1; }
-  body.ph2 .ph-b-rm > #phBFoot { grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); align-items: center; padding: 6px 0 2px; }
+  body.ph2 .ph-b-list > #phBMid, body.ph2 .ph-b-list > #phBFoot, body.ph2 .ph-b-rm:has(#phBHead:empty) > .ph-b-find { grid-column: 1 / -1; }
+  body.ph2 .ph-b-list > #phBFoot { grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); align-items: center; padding: 6px 0 2px; }
   body.ph2 .ph-b-show { min-height: 48px; }
 }
 /* Very little height sideways (the browser's own bar takes some): everything a little closer, so the words on screen show two lines
@@ -4390,10 +4390,13 @@ body.role-room [data-a="mode:settings"] { display: none !important; }
   body.ph2.pn .pn-tn { display: flex; justify-content: space-between; gap: 10px; padding: 9px 2px 6px; font: 600 16px/20px var(--font); }
   /* Bible */
   body.ph2.pn #phBible .pn-ph { position: static; padding: 6px 0; }
-  /* the field stays above the list, so another passage can be typed from anywhere in it; a verse brought into sight comes to lie under it */
-  body.ph2.pn #phBible { padding-top: 0; scroll-padding-top: 72px; }
-  body.ph2.pn .ph-b-rm > .ph-b-find { position: sticky; top: 0; z-index: 2; padding: 10px 0 8px; margin-bottom: -8px; background: var(--chassis); }
-  body.ph2.pn .ph-b-rm > :is(#phBHead, #phBMid) { grid-template-columns: minmax(0, 1fr); } body.ph2.pn .ph-b-books { grid-template-columns: repeat(2, minmax(0, 1fr)); } body.ph2.pn .ph-b-books button { overflow-wrap: anywhere; }
+  /* The field stays above the list, so another passage can be typed from anywhere in it. It stands outside what scrolls: held inside it
+     (sticky), a phone's browser looks for it at the list's start when the keyboard comes, and moves the page until it is out of sight. */
+  body.ph2.pn #phBible.ph-b-rm { overflow: visible; padding: 0; gap: 0; }
+  body.ph2.pn .ph-b-rm > .ph-b-find { flex: none; padding: 10px 0 8px; }
+  body.ph2.pn .ph-b-list { display: flex; flex-direction: column; gap: 8px; flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+  body.ph2.pn.role-room[data-room="desk"] .ph-b-list { padding-bottom: 110px; }
+  body.ph2.pn .ph-b-list > :is(#phBHead, #phBMid) { grid-template-columns: minmax(0, 1fr); } body.ph2.pn .ph-b-books { grid-template-columns: repeat(2, minmax(0, 1fr)); } body.ph2.pn .ph-b-books button { overflow-wrap: anywhere; }
   body.ph2.pn #phBible .pn-key { height: 44px; }
   body.ph2.pn .ph-b-v-read .ph-b-line.ref { display: none; }
   body.ph2.pn .pn-h2 { padding: 4px 2px 10px; font: 700 18px/1.2 var(--font); }
@@ -4442,7 +4445,8 @@ body.role-room [data-a="mode:settings"] { display: none !important; }
   body.ph2.pn .pn-nw { white-space: normal; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow-wrap: anywhere; } body.ph2.pn .pn-nw:empty { display: none; }
   body.ph2.pn .pn-im { max-height: none; width: min(100%, 300px); }
   /* the Bible: the field, Look Up and Books in one row; the passage's name is in the field already */
-  body.ph2.pn #phBible { padding-top: 10px; scroll-padding-top: 0; } body.ph2.pn .ph-b-rm > .ph-b-find { position: static; padding: 0; margin: 0; }      /* it scrolls with the list: every row counts here */
+  body.ph2.pn #phBible.ph-b-rm { overflow: hidden auto; padding-top: 10px; gap: 8px; } body.ph2.pn .ph-b-rm > .ph-b-find { padding: 0; }      /* the field scrolls with the list: every row counts here */
+  body.ph2.pn .ph-b-list { display: contents; } body.ph2.pn.role-room[data-room="desk"] #phBible.ph-b-rm { padding-bottom: 110px; }
   body.ph2.pn[data-ph="bible"] .ph-bible.ph-b-rm { grid-template-columns: minmax(0, 1fr) auto; } body.ph2.pn #phBHead .pn-ph > b { display: none; } body.ph2.pn #phBHead .pn-back { max-width: 132px; }
   body.ph2.pn #menu { left: var(--pn-l) !important; right: var(--pn-r); }
   body.ph2.pn .found { left: var(--pn-l); right: var(--pn-r); }

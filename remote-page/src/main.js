@@ -351,10 +351,12 @@ function phBSend(m) {
       m.picked = true; m.found = { ref: w.ref, mark: d.mark, passage, bibles: d.bibles || [], slides: of.slides }; m.recent = [{ ref: w.ref, passage: own }, ...m.recent.filter(x => x.passage !== own && x.ref !== w.ref)].slice(0, 5);
       if (w.again) phBNew(m, w.again); }
     else phBSay(m, !r.ok && r.text ? r.text : `Nothing was found for “${w.ref}”. Type a book, a chapter and a verse.`);      // the passage open stays open
-    phBRedraw(); if (state.mode !== 'bible') { $('phBible').scrollTop = 0; if (found && d.whole) phBSight(m, d); } phBTell(asked, found); });
+    phBRedraw(); if (state.mode !== 'bible') { phBTop(); if (found && d.whole) phBSight(m, d); } phBTell(asked, found); });
 }
 A.phBLook = ([n]) => { const past = n ? phBR().recent[+n] : null, ref = past ? past.ref : phBTyped(); if (!ref) return; if (!past && state.mode === 'bible') brLook(ref); else phBAsk(ref); };
 // The first verse of the passage looked up is brought into sight in its chapter; at the chapter's start the page stays at its top
+// What scrolls is the list under the field held upright, and the whole page of the Bible held sideways (styles.css, ph-b-list).
+const phBTop = () => { for (const e of [$('phBible'), $('phBList')]) if (e) e.scrollTop = 0; };
 function phBSight(m, d) { const n = phBRows(m.found).findIndex(row => row.group === d.slides[0].group), el = n > 0 && document.querySelectorAll('#phBMid .ph-b-v')[n]; if (el) { el.scrollIntoView({ block: 'center' }); m.shifted = Date.now(); } }
 // What sends --show: a verse tapped (phBTap) or the key Show on a phone, and a verse clicked or put up by a key on the wide page (brShow). As with a slide tapped (go, in remote.js), a Next
 // pressed before the app answers already means the passage: it waits for the answer and goes on from there, and is dropped if the
@@ -417,7 +419,7 @@ function phBibleRemoteDraw() {
   const box = $('phBible'), m = phBR(), f = m.found;
   if (!$('phBMid')) { box.classList.add('ph-b-rm');
     put(box, html`<div class="ph-b-find"><input class="field" id="phBRef" placeholder="John 3:16" autocomplete="off" autocapitalize="words" enterkeyhint="search" aria-label="A book, chapter and verse"><button class="btn primary" data-a="phBLook"></button></div>
-      <div id="phBHead"></div><div id="phBMid"></div><div id="phBFoot"><div id="phBNext"></div><div id="phBShow"></div></div>`);
+      <div class="ph-b-list" id="phBList"><div id="phBHead"></div><div id="phBMid"></div><div id="phBFoot"><div id="phBNext"></div><div id="phBShow"></div></div></div>`);
     $('phBRef').value = m.typed || ''; $('phBRef').addEventListener('input', () => { phBSet($('phBRef').value); phBibleDraw(); }); }
   phBMind(m);
   const key = box.querySelector('[data-a="phBLook"]'), looks = phBLooks(), looking = !!looks, says = looking ? 'Looking…' : 'Look Up';

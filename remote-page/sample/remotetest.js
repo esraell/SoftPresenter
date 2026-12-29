@@ -1229,11 +1229,12 @@
     p.chapter = args => { const m = /^John 3:(\d+)$/.exec(args[2]); return m ? B_FOUND(args[2], [B_VERSE(+m[1])]) : B_FOUND('John 3:1-20', Array.from({ length: 20 }, (_, n) => B_VERSE(n + 1))); };
     p.key = v => q(`#phBible [data-a="phBTap:${v - 1}"]`);
     // A finger's tap on a verse: `moved` slides it (px), `scrolls` moves the list under it, `swipe` is a list still running on when the finger comes down, `held` holds it (ms), `bare` is a click no finger made
-    p.tap = async (v, o = {}) => { const el = p.key(v), at = { bubbles: true, cancelable: true, button: 0, pointerType: 'touch', clientX: 200, clientY: 300 + (o.y || 0) }, list = $('phBible'), rolls = () => list.dispatchEvent(new Event('scroll'));
+    p.tap = async (v, o = {}) => { const el = p.key(v), at = { bubbles: true, cancelable: true, button: 0, pointerType: 'touch', clientX: 200, clientY: 300 + (o.y || 0) }, list = p.list(), rolls = () => list.dispatchEvent(new Event('scroll'));
       if (o.swipe) { el.dispatchEvent(new Event('touchmove', { bubbles: true })); rolls(); await wait(o.swipe); }
       if (!o.bare) { el.dispatchEvent(new PointerEvent('pointerdown', at)); if (o.moved) el.dispatchEvent(new PointerEvent('pointermove', { ...at, clientY: 300 + o.moved })); if (o.scrolls) { await wait(20); el.dispatchEvent(new Event('touchmove', { bubbles: true })); rolls(); }
         if (o.held) await wait(o.held); if (o.under) await o.under(); (el.isConnected ? el : document.body).dispatchEvent(new PointerEvent('pointerup', at)); }
       const on = o.lands ? p.key(v) : el; if (on.isConnected) on.dispatchEvent(new MouseEvent('click', { ...at, detail: 1, clientY: 300 + (o.moved || 0) + (o.y || 0) })); await wait(o.after == null ? 80 : o.after); };      // lands: on the key that stands there as the finger lifts
+    p.list = () => { const e = $('phBList'); return e && getComputedStyle(e).display !== 'contents' ? e : $('phBible'); };      // what scrolls
     p.ring = () => all('#phBible .ph-b-v.cued').map(e => e.querySelector('i').textContent).join();
     p.onScreen = () => all('#phBible .ph-b-v.live').map(e => e.querySelector('i').textContent).join();
     const app = REMOTE.parts.app; state.openItem = HK(); remoteOpen('opened');      // the song on screen is the open item, so nothing is lined up
@@ -1243,7 +1244,7 @@
   const putUp = v => `bible text John 3:${v}|bible John 3:${v} --show --expect mark:John 3:${v}`, ups = i => sentSince(i).filter(x => /--show/.test(x));
   await run('The phone’s Bible: a tap on a verse shows it, and nothing less does', () => phoneBible(async p => {
     p.answer = p.chapter; p.shown = () => ({ ok: true, text: '' }); await p.clicks('one'); await p.look('John 3'); await p.live(null);
-    const list = $('phBible'), says = () => q('#phBNext').textContent, fresh = () => wait(560);
+    const list = p.list(), says = () => q('#phBNext').textContent, fresh = () => wait(560);
     ok('every verse is a key of 44 px or more, and the page says what a tap does', all('#phBible button.ph-b-v').length === 20 && all('#phBible .ph-b-v').every(e => box(e).height >= 44) && (phNew() ? !says() : /Tap a verse to show it\./.test(says())));      // the four-place view marks the next verse in the list and needs no words for one tap
     ok('with nothing of it on the screens Show is there for the whole of it', phNew() ? !p.show() : !!p.show() && /John 3:1-20/.test(p.show().textContent));
     list.scrollTop = 300; await wait(200); const top = list.scrollTop;
@@ -1278,7 +1279,7 @@
     for (const [how, o, wants] of [['drawn anew', {}, 1], ['still', { anew: false }, 1], ['drawn anew, the click late', { late: 300 }, 1], ['and the finger drawn sideways', { by: [40, 0] }, 0]]) { const i = REMOTE.sent.length, said = await iphone(p.key(3), o); await wait(120); ok(`the page ${how} (${said} · ${shows(i)})`, shows(i) === wants); await wait(1100); }
   }));
   await run('The four-place view: a verse looked up comes in its chapter', () => phoneBible(async p => {
-    if (!phNew()) return; p.answer = p.chapter; p.shown = () => ({ ok: true, text: '' }); await p.clicks('one'); await p.live(null); let i = REMOTE.sent.length; await p.look('John 3:16'); const list = $('phBible'), at = v => p.key(v).getBoundingClientRect(), box = list.getBoundingClientRect();
+    if (!phNew()) return; p.answer = p.chapter; p.shown = () => ({ ok: true, text: '' }); await p.clicks('one'); await p.live(null); let i = REMOTE.sent.length; await p.look('John 3:16'); const list = p.list(), at = v => p.key(v).getBoundingClientRect(), box = list.getBoundingClientRect();
     ok(`the chapter is read after it, and nothing goes on the screens (${sentSince(i).join('|')})`, sentSince(i).join('|') === 'bible text John 3:16|bible text John 3');
     ok('all its verses are listed, under the chapter’s name', all('#phBible .ph-b-v').length === 20 && p.ready('John 3:1-20') && q('#phBRef').value === 'John 3:1-20');
     ok('and the verse asked for is in sight', list.scrollTop > 0 && at(16).top >= box.top && at(16).bottom <= box.bottom);
@@ -1299,9 +1300,10 @@
     await UI.set('ru'); await wait(60); ok('Playing and its like are no capitals in Russian', UI.t ? UI.t('Playing') === 'Играет' : !/ИГРАЕТ/.test(document.body.textContent)); await UI.set('en'); await wait(60);
   });
   await run('The phone’s Bible: held upright, the field stays above the verses', () => phoneBible(async p => { if (!phNew()) return;
-    const list = $('phBible'), find = q('#phBible .ph-b-find'), field = q('#phBRef'), side = matchMedia('(orientation: landscape) and (max-height: 500px)').matches, over = e => { const b = box(e), t = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); return !!t && e.contains(t); };
+    const list = p.list(), find = q('#phBible .ph-b-find'), field = q('#phBRef'), side = matchMedia('(orientation: landscape) and (max-height: 500px)').matches, over = e => { const b = box(e), t = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); return !!t && e.contains(t); };
     p.answer = p.chapter; await p.look('John 3'); const first = box(find).top; ok('the list is long enough to scroll', list.scrollHeight > list.clientHeight + 200);
-    ok(`at its start nothing lies under the field (${Math.round(box(q('#phBHead')).top - box(find).bottom)})`, box(q('#phBHead')).top >= box(find).bottom - 1 && box(find).top >= box(list).top - 1);
+    ok(`at its start nothing lies under the field (${Math.round(box(q('#phBHead')).top - box(find).bottom)})`, box(q('#phBHead')).top >= box(find).bottom - 1 && box(find).top >= box($('phBible')).top - 1);
+    if (!side) ok('the field stands in nothing that scrolls: a phone’s keyboard would move the page away from it', (() => { for (let e = field.parentElement; e; e = e.parentElement) if (/auto|scroll/.test(getComputedStyle(e).overflowY) && e.scrollHeight > e.clientHeight + 1) return false; return true; })());
     list.scrollTop = list.scrollHeight; await wait(60);
     if (side) return ok('sideways it scrolls away with the list', box(find).bottom <= box(list).top) || (list.scrollTop = 0);
     ok(`at the list’s end the field and Look Up are where they were (${Math.round(first)}, ${Math.round(box(find).top)})`, Math.abs(box(find).top - first) < 1 && over(field) && over(q('#phBible [data-a="phBLook"]')));
@@ -1320,7 +1322,7 @@
     await p.clicks(null); i = REMOTE.sent.length; await p.tap(15); ok('not told which it is, one tap only lights the border', !sentSince(i).length && p.ring() === '15');
   }));
   await run('The phone’s Bible: a verse tapped goes up only as it was read', () => phoneBible(async p => {
-    p.answer = p.chapter; await p.clicks('one'); await p.look('John 3'); await p.live(null); const list = $('phBible'), fresh = () => wait(560);
+    p.answer = p.chapter; await p.clicks('one'); await p.look('John 3'); await p.live(null); const list = p.list(), fresh = () => wait(560);
     p.answer = args => args[2] === 'John 3' ? p.chapter(args) : B_FOUND(args[2], [{ ...B_VERSE(16), words: 'Other words / John 3:16' }]); let i = REMOTE.sent.length; list.scrollTop = 300; await wait(200); await p.tap(16);
     ok('one that reads otherwise by now is not shown: the passage is looked up again, with why', !ups(i).length && sentSince(i).join('|') === 'bible text John 3:16|bible text John 3' && /has changed/.test(q('#phBHead').textContent) && list.scrollTop === 0); await wait(560); i = REMOTE.sent.length; await p.tap(16); ok('and for a second, while it is still to be read, a tap shows nothing', !sentSince(i).length); await wait(900);
     p.answer = p.chapter; p.shown = () => ({ ok: false, code: 'changed', text: 'The Bible page at the computer has changed.' }); i = REMOTE.sent.length; await p.tap(16); await wait(60);
@@ -1355,7 +1357,7 @@
     click('#phBible [data-a="phBLook"]'); await wait(60);
     ok('Look Up sends bible text, and only that', sentSince(i).join('|') === 'bible text Johannes 3,16-17' + (phNew() ? '|bible text Johannes 3' : ''));      // the view of four places reads its chapter too
     ok('its verses are listed, in both translations', q('#phBible').querySelectorAll('.ph-b-v').length === 2 && /Also 16/.test(q('#phBible').textContent) && /For 16/.test(q('#phBible').textContent));
-    q('#phBible').scrollTop = 200; q('#phBible').dispatchEvent(new Event('scroll')); await wait();
+    p.list().scrollTop = 200; p.list().dispatchEvent(new Event('scroll')); await wait();
     ok('scrolling the verses sends no --show', shows(i).length === 0);
     const j = REMOTE.sent.length; if (!phNew()) click('#phBible [data-a="phBShow"]'); await wait();
     if (!phNew()) ok('Show sends the passage with --show and the mark it came with, once', sentSince(j).join('|') === 'bible Johannes 3,16-17 --show --expect mark:Johannes 3,16-17');
