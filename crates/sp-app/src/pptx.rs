@@ -2228,8 +2228,19 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             }
             Fill::Picture(id, shown) => {
                 let path = rels.get(&id).map(|(_, p)| p.clone());
+                let solid = shown.opacity >= 1.0
+                    && !picture_colours::clears(&shown.colours)
+                    && path.as_deref().and_then(|p| self.reader.media(p)).is_some_and(|(b, _)| has_no_clear_dots(&b));
                 match path.and_then(|p| self.picture_object("Background", whole, &p, shown)) {
-                    Some(object) => self.put(object),
+                    Some(object) => {
+                        // Through a faded or clear one it is white.
+                        if !solid {
+                            let mut white = base_object("Background", whole);
+                            white.fill = Some(Rgba::WHITE);
+                            self.put(white);
+                        }
+                        self.put(object);
+                    }
                     None => self.flag(t("notices.pptx.background_unread", "a background picture couldn't be read")),
                 }
             }
@@ -5076,6 +5087,25 @@ pub(crate) mod tests {
         assert_eq!((faint.opacity, solid.opacity), (0.15, 1.0));
         assert!(matches!(outline.kind, ObjectKind::Shape { .. }) && outline.stroke.is_some(), "{outline:?}");
         assert_eq!(read.check[0].1, ["a picture couldn't be read"]);
+    }
+
+    #[test]
+    fn a_faded_background_picture_lies_on_white() {
+        // One that hides all of the slide has nothing behind it.
+        for (fading, behind) in [("<a:alphaModFix amt=\"35000\"/>", 1), ("<a:alphaModFix/>", 0), ("", 0)] {
+            let bg = format!(
+                "<p:bg><p:bgPr><a:blipFill><a:blip r:embed=\"rId2\">{fading}</a:blip><a:stretch/></a:blipFill></p:bgPr></p:bg>"
+            );
+            let deck = frame(
+                &[(String::new(), slide("", &bg, ""), vec![("rId2", "image", "../media/image1.jpg")])],
+                vec![("ppt/media/image1.jpg".to_owned(), b"\xff\xd8\xff only its first bytes".to_vec())],
+            );
+            let mut save = |_: &[u8], _: &str, _: Option<[f32; 4]>| Ok(("1.png".to_owned(), 1));
+            let read = super::read(&deck, "Faded.pptx", 300, &mut save, &on).unwrap();
+            let objects = &read.slides[0].objects;
+            assert_eq!(objects.len(), behind + 1, "{fading}: {objects:?}");
+            assert!(behind == 0 || objects[0].fill == Some(Rgba::WHITE), "{objects:?}");
+        }
     }
 
     #[test]
