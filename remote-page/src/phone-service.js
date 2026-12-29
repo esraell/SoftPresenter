@@ -23,8 +23,10 @@ function phLines(d) {
   if (!d.slides || !d.seq.length) return html`<p class="ph-empty">${d.song && d.song.loaded === false ? 'Looking…' : 'Nothing found'}</p>`;
   return html`<div class="pn-lines">${d.seq.map((s, q) => { const sl = d.slides[s]; if (!sl || sl.enabled === false) return '';
     const live = !!state.on && !!state.live && state.live.deck === d.key && (state.live.q >= 0 ? state.live.q === q : state.live.s === s), name = [sl.group, sl.label].filter(Boolean).join(' · ') || `Slide ${q + 1}`;
-    return html`<button class="pn-line ${live ? 'live' : ''}" style="--g:${sl.bible || sl.vox ? 'var(--c-bible)' : groupColour(sl.group)}" data-a="goAt:${d.key},${q}"><span class="pn-lg"><i class="dot"></i><span class="rm-content">${name}</span></span><span class="pn-lw rm-content">${slideWords(sl)}</span></button>`; })}</div>`;
+    return html`<button class="pn-line ${live ? 'live' : ''}" style="--g:${sl.bible || sl.vox ? 'var(--c-bible)' : groupColour(sl.group)}" data-a="goAt:${d.key},${q}"><span class="pn-lg"><i class="dot"></i><span class="rm-content">${name}</span>${phSteps(sl, live)}</span><span class="pn-lw rm-content">${slideWords(sl)}</span></button>`; })}</div>`;
 }
+// The steps Next goes through on a slide: how many, and on the one that is up where it is
+function phSteps(sl, live) { const up = live ? stepSays() : null, n = stepCount(sl); return up ? html`<em class="pn-st">${`${up.at} of ${up.of}`}</em>` : n ? html`<em class="pn-st">${stepsWord(n)}</em>` : ''; }
 // The item open on its page: { key } an item of the list, { song } one that was found and is in no list here
 function phPageOf() { const p = phLinesHere() && state.mode === 'show' && state.phTab === 'playlist' && !state.phEdit ? state.pnPage : null; return p && (p.song ? byId(DOC.songs, p.song) : deckByKey(p.key)) ? p : null; }
 const phPageTop = () => { const box = $('left'); svcMoved = Date.now(); box.scrollTop = 0; };
@@ -41,10 +43,12 @@ function phAfter(d) {
   if (state.src.type !== 'pl') return ''; const all = decks(), n = all.slice(all.findIndex(x => x.key === d.key) + 1).find(x => phShowAct(x)); if (!n) return '';
   return html`<div class="pn-after"><div class="cap ph-cap">${d.kind === 'song' ? 'After this song' : 'After this'}</div><div class="item"><button class="rowbtn" data-a="openItem:${n.key}"><span class="t"><span class="tt">${n.title}</span></span>${phRowEnd(n)}</button></div></div>`;
 }
+// Show All stands over the slides of what is on screen, away from Next, while its slide has steps left
+function phAllLeft(so, d) { const s = stepSays(), up = so ? !!state.on && state.on.title === so.title : !!d && phLitDeck() === d.key; return up && !!s && s.at < s.of; }
 function phPageDraw() {
   const p = phPageOf(); document.body.classList.toggle('pn-open', !!p); if (!p) return false;
   const d = p.song ? null : deckByKey(p.key), so = p.song && byId(DOC.songs, p.song), of = p.song || p.key, same = $('left').firstElementChild && $('left').firstElementChild.dataset.of === of, at = $('left').scrollTop;
-  put('left', html`<div class="pn-page" data-of="${of}"><div class="pn-ph"><button class="pn-back" data-a="pnBack">${I.prev}<span>Service</span></button><b class="rm-content">${so ? so.title : d.title || (d.media && d.media.name) || ''}</b></div>
+  put('left', html`<div class="pn-page" data-of="${of}"><div class="pn-ph"><button class="pn-back" data-a="pnBack">${I.prev}<span>Service</span></button><b class="rm-content">${so ? so.title : d.title || (d.media && d.media.name) || ''}</b>${phAllLeft(so, d) ? html`<button class="pn-back pn-all" data-a="showAll">Show All</button>` : ''}</div>
     ${so ? phSongLines(so) : phShowAct(d) === 'media' ? html`${phTile(d)}${phMediaUp(d) ? html`<div class="pn-film" data-film></div>` : ''}` : phLines(d)}${d ? phAfter(d) : ''}</div>`);
   if (same) $('left').scrollTop = at; else phPageTop();
   phFilmDraw(); return true;
@@ -130,7 +134,7 @@ const phSong = { id: null, slides: null, failed: false };
 const phSongLine = sl => [sl.group, sl.label].filter(Boolean).join(' · ');
 function phSongLines(so) {
   const up = typeof REMOTE === 'object' && REMOTE.on ? ((REMOTE.parts.live || {}).live || {}) : {}, lit = n => !!state.on && up.song === so.title && +up.slide === n + 1;
-  return phSong.id === so.id && phSong.slides ? html`<div class="pn-lines">${phSong.slides.map((sl, n) => html`<button class="pn-line ${lit(n) ? 'live' : ''}" style="--g:${groupColour(sl.group)}" data-a="phSongShow:${n + 1}"><span class="pn-lg"><i class="dot"></i><span class="rm-content">${phSongLine(sl) || `Slide ${n + 1}`}</span></span><span class="pn-lw rm-content">${slideWords(sl)}</span></button>`)}</div>`
+  return phSong.id === so.id && phSong.slides ? html`<div class="pn-lines">${phSong.slides.map((sl, n) => html`<button class="pn-line ${lit(n) ? 'live' : ''}" style="--g:${groupColour(sl.group)}" data-a="phSongShow:${n + 1}"><span class="pn-lg"><i class="dot"></i><span class="rm-content">${phSongLine(sl) || `Slide ${n + 1}`}</span>${phSteps(sl, lit(n))}</span><span class="pn-lw rm-content">${slideWords(sl)}</span></button>`)}</div>`
     : html`<p class="ph-empty">${phSong.failed ? 'Nothing found' : 'Looking…'}</p>`;
 }
 function phSongOpen(id) {
@@ -141,7 +145,7 @@ function phSongOpen(id) {
 A.phSongShow = ([n]) => { const so = byId(DOC.songs, phSong.id); if (!so || !(typeof REMOTE === 'object' && REMOTE.on)) return;
   remoteOpen('shown'); return remoteSend(['go', so.appId || so.num, +n]).then(r => { if (!r.ok) remoteOpen(''); return r; }); };
 // its lit slide follows the screens
-function phSongFollow() { const p = phPageOf(); if (!p || !p.song || !phSong.slides) return; const L = typeof REMOTE === 'object' && REMOTE.on ? (REMOTE.parts.live || {}).live : null, sig = JSON.stringify([!!state.on, L && L.song, L && L.slide]); if (phSong.sig !== sig) { phSong.sig = sig; renderShowLeft(); } }
+function phSongFollow() { const p = phPageOf(); if (!p || !p.song || !phSong.slides) return; const L = typeof REMOTE === 'object' && REMOTE.on ? (REMOTE.parts.live || {}).live : null, sig = JSON.stringify([!!state.on, L && L.song, L && L.slide, state.build]); if (phSong.sig !== sig) { phSong.sig = sig; renderShowLeft(); } }
 { const find0 = A.findSong; A.findSong = (args, el, ev) => { if (!phLinesHere()) return find0(args, el, ev);
     const id = args[0], f = $('find'); f.value = ''; $('found').hidden = true; f.blur(); renderFind();
     const d = state.src.type === 'pl' ? decks().find(x => x.song && x.song.id === id) : null; if (!d) return phSongOpen(id);
