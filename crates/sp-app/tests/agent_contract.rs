@@ -5789,14 +5789,19 @@ fn a_media_delete_waits_on_a_yes_and_takes_out_just_what_was_asked_about() {
 fn a_question_in_the_window_runs_out() {
     let Some(run) = Run::new("a_question_in_the_window_runs_out") else { return };
     assistants_let_in(&run);
-    let Some(copy) = with_full_control_and(&run, &[("SOFTPRESENTER_CONFIRM_SECONDS", "1")]) else { return };
+    // Long enough to look for the question while it is good, however slowly the copy answers.
+    let Some(copy) = with_full_control_and(&run, &[("SOFTPRESENTER_CONFIRM_SECONDS", "15")]) else { return };
     copy.ok(&["song", "new", "River", "--words", "The river flows"]);
     let (token, _) = hello(&copy, "claude-code");
     let delete = ["song", "delete", "River"];
     let (asked, question) = waits_on_a_yes(&unhurried(&copy, &token, &delete));
     let notice = asked_in_window(&copy, &question).expect("asked");
-    std::thread::sleep(Duration::from_millis(1500));
-    // Answered too late (the notice may be gone already): nothing it says lets the token through.
+    let began = Instant::now();
+    while asked_in_window(&copy, &question).is_some() {
+        assert!(began.elapsed() < Duration::from_secs(90), "the question never ran out{}", run.context());
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    // Answered too late, its notice gone: nothing it says lets the token through.
     let _ = copy.sp(&["notices", "answer", &notice, "agent:allow"]);
     let late = confirmed(&copy, &token, &delete, &asked);
     assert_eq!(late["code"], "refused_assistant", "{late}");

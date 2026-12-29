@@ -8377,11 +8377,10 @@ fn a_library_of_100_videos_is_checked_quietly_and_told_of_in_one_notice() {
             serde_json::json!({ "path": path })
         })
         .collect();
-    // Windows also says when a file was made, which a program can't set back: the last is old enough
-    // after ten seconds.
-    if cfg!(windows) {
-        std::thread::sleep(Duration::from_secs(11));
-    }
+    // The app also goes by when a file was made (Windows, a Mac) and when anything about it last changed
+    // (Linux, a Mac), its time put back just now too, and no program can set those: the last file is old
+    // enough after ten seconds.
+    std::thread::sleep(Duration::from_secs(11));
     let list = serde_json::json!({ "entries": entries, "playlists": [] });
     std::fs::write(run.data.join("media.json"), list.to_string()).expect("the media bin's file");
     let began = Instant::now();

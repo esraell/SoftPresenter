@@ -13429,7 +13429,26 @@ mod tests {
         frame
     }
 
-    /// The AirPlay device's next picture, all of one grey.
+    /// An AirPlay device is there until this is dropped, as the app says from the moment one is let in (after
+    /// [`sp_render::forget_mirror`], which forgets that too) until it goes. Its last picture stays meanwhile,
+    /// however long a busy computer that draws in software takes over one drawing.
+    struct AirplayIsThere;
+
+    impl AirplayIsThere {
+        #[must_use]
+        fn now() -> AirplayIsThere {
+            sp_render::set_mirror_there(true);
+            AirplayIsThere
+        }
+    }
+
+    impl Drop for AirplayIsThere {
+        fn drop(&mut self) {
+            sp_render::set_mirror_there(false);
+        }
+    }
+
+    /// The AirPlay device's next picture, all of one grey. It is there while [`AirplayIsThere`] is.
     fn airplay_picture_comes(grey: u8) {
         let source = sp_model::AIRPLAY_SOURCE;
         let (luma, chroma) = (vec![grey; 16 * 8], [128; 16 * 4]);
@@ -13453,6 +13472,7 @@ mod tests {
         output.frame = frame.clone();
         let mut mirror = crate::mirror::Mirror::for_test();
         mirror.let_in(1, "A phone".to_owned());
+        let there = AirplayIsThere::now();
         sp_render::set_mirror_receiving(true, false);
         let mut textures = Vec::new();
         for grey in [40, 90, 140] {
@@ -13464,6 +13484,7 @@ mod tests {
         }
         assert_eq!(textures, [textures[0]; 3], "one texture for all of them");
         // Its device goes: the last picture is there until it has faded.
+        drop(there);
         assert!(mirror.left(1));
         output.take_video_picture();
         let scene = output.show_for(Uuid::nil(), &frame, 64, 36);
@@ -13476,15 +13497,18 @@ mod tests {
         assert!(!shows_grey(&mut output, &device, &scene, 140), "the screen of a device that has gone");
         // The next one goes too, and is still seen.
         mirror.let_in(2, "The next".to_owned());
+        let there = AirplayIsThere::now();
         sp_render::set_mirror_receiving(true, false);
         airplay_picture_comes(140);
         output.take_video_picture();
+        drop(there);
         assert!(mirror.left(2));
         let scene = output.show_for(Uuid::nil(), &frame, 64, 36);
         assert!(shows_grey(&mut output, &device, &scene, 140), "the next one's");
         // Another is let in meanwhile. It has sent nothing yet, and then only its first picture's
         // arrival is known; drawn before and after the screens look for pictures.
         mirror.let_in(3, "Another".to_owned());
+        let _there = AirplayIsThere::now();
         for looked in [false, true] {
             for (receiving, first) in [(false, false), (true, false), (true, true)] {
                 if receiving {
@@ -13530,8 +13554,7 @@ mod tests {
         let textures = output.painter.moving_pictures();
         airplay_picture_comes(235);
         // (As the app does while the device is there: a still screen sends nothing new.)
-        sp_render::set_mirror_there(true);
-        let mut there = true;
+        let mut there = Some(AirplayIsThere::now());
         // (A first picture that comes long after the box fades in, and so it does where the drawing
         // before it was slow.)
         let coming = Instant::now();
@@ -13565,12 +13588,10 @@ mod tests {
             assert!(visible < 0.1 || seen[0] > empty[0] + 10, "{seen:?} while {visible} visible");
             assert!(began.elapsed() < COMES_WITHIN, "it fades out");
             // (Its time runs from the first look, however long that took.)
-            if std::mem::take(&mut there) {
-                sp_render::set_mirror_there(false);
-            }
+            there = None;
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert!(looks > 0 && !there, "it was looked at before it had faded out");
+        assert!(looks > 0 && there.is_none(), "it was looked at before it had faded out");
         // Faded out: the screens' next look for pictures lets it go, and the painter its texture.
         output.take_video_picture();
         assert!(!output.capture_pictures.contains_key(&source), "kept after it faded out");
@@ -15995,6 +16016,7 @@ mod tests {
         sp_render::forget_mirror();
         output.frame.ndi_media = Some(sp_model::AIRPLAY_SOURCE.to_owned());
         output.frame.media_fit = sp_model::ImageFit::Stretch;
+        let _there = AirplayIsThere::now();
         airplay_picture_comes(235);
         output.take_video_picture();
         output.draw(true);
