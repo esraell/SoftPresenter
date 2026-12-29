@@ -5462,6 +5462,22 @@ fn the_first_picture_waits_for_the_audiences_window_three_seconds_at_most() {
     }
 }
 
+/// The screens' painter is readied for a first video as the app starts, with a graphics card. Where
+/// the processor does the drawing that is left out: it kept the graphics busy for six seconds, and
+/// the first screen's window and the operator's came that much later.
+#[test]
+fn the_painter_is_readied_for_a_video_only_where_a_graphics_card_draws() {
+    let Some(run) = Run::new("the_painter_is_readied_for_a_video_only_where_a_graphics_card_draws") else { return };
+    let copy = run.start(&[]);
+    let software = draws_in_software(&copy);
+    copy.ok(&["status"]);
+    let quitted = copy.quit();
+    quitted.assert_clean(&run);
+    let readied = quitted.log.contains("The screens' painter was readied for a 1920 x 1080 video in ");
+    let left_out = quitted.log.contains("The screens' painter was not readied for a video: the graphics are software");
+    assert_eq!((readied, left_out), (!software, software), "{}", run.context());
+}
+
 /// A window resized while its pictures come late is still drawn, at its size, afterwards. Every
 /// picture of the operator's window comes 150 ms late (SOFTPRESENTER_WINDOW_PICTURE_LATE)
 /// while the window is resized there and back twice, forty sizes each way, some of them the

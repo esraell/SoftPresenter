@@ -5452,6 +5452,13 @@ fn screens_painter(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Painter
     // gives are turned into colours by another: compiled now, not when the first video's first
     // picture comes. So is all else a video's first picture would be the first to need, up to
     // the size FFmpeg gives the screens' videos (1080p).
+    //
+    // Not where the processor does the drawing: the picture made for it then keeps the graphics
+    // busy for six seconds (Windows' software graphics on a Core i5), and all that is given to
+    // them meanwhile waits behind it. So the first screen's window was set up, and the operator's
+    // window came, that much later at every start, and a video's first picture came no sooner.
+    let graphics = device.adapter_info();
+    let software = crate::surface_setup::software_graphics(&graphics.name, graphics.device_type);
     let preparing = Instant::now();
     // (Not with a device that has been lost since the painter was begun: whoever asked for the
     // painter finds that out, and makes another with the next device.)
@@ -5460,9 +5467,14 @@ fn screens_painter(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Painter
         if let Err(e) = painter.prepare_texture_copy(device) {
             crate::applog::problem("output", &format!("Videos the system plays can't be drawn on this computer: {e}"));
         }
-        painter.prepare_video(device, queue, 1920, 1080)
+        if software { Ok(()) } else { painter.prepare_video(device, queue, 1920, 1080) }
     });
     match ready {
+        Some(Ok(())) if software => crate::applog::event(
+            "output",
+            "The screens' painter was not readied for a video: the graphics are software, and would be busy with it \
+             for seconds",
+        ),
         Some(Ok(())) => crate::applog::event(
             "output",
             &format!("The screens' painter was readied for a 1920 x 1080 video in {:?}", preparing.elapsed()),
