@@ -50,5 +50,5 @@ pub use columns::Columns;
 pub use hevc_chip::{HevcDecoder, hevc_decoder_path, hevc_decoder_stopped};
 #[cfg(target_os = "linux")]
 pub use linux::{
-    Card, Display, Encoding, PairFacts, Pixels, Reached, Room, Screen, Video, VideoBuffer, VideoTap, Watch,
+    Card, Display, Encoding, Moved, PairFacts, Pixels, Reached, Room, Screen, Video, VideoBuffer, VideoTap, Watch,
 };

@@ -702,6 +702,11 @@ pub struct OneOnItsWay {
 }
 
 impl OneOnItsWay {
+    /// Which object it is.
+    pub fn id(&self) -> crate::Uuid {
+        self.object.id
+    }
+
     /// Where it is at this point, and how much of its own strength it has, from 0 (not there) to 1: just
     /// as [`Slide::built`] draws it then. Good until the next click.
     pub fn stands(&self, clock: BuildClock) -> (SlideRect, f32) {

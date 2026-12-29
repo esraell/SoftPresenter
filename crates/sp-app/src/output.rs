@@ -2958,6 +2958,10 @@ enum Draw<'a> {
         &'a sp_render::CachedSide,
         #[cfg_attr(not(target_os = "linux"), expect(dead_code))] sp_render::Weights,
     ),
+    /// A step of the one object that moves alone on its slide, on a display's plane of its own: how
+    /// far from where its picture has it, in pixels, and how much of it shows.
+    #[cfg(target_os = "linux")]
+    Moved(&'a planes::Moves, (i32, i32), f32),
 }
 
 impl Fade {
@@ -8474,8 +8478,13 @@ impl Output {
     /// comes: the video draws the same picture (new pixels go into it), and the screen still
     /// shows nothing else that moves. Otherwise the fade goes on drawn from the slides.
     fn over_holds(&self, over: &OverVideo, frame: &Frame) -> bool {
-        self.video_picture.as_ref().is_some_and(|video| over.to.video.same_as(video))
-            && self.steady_allowed(over.to.id, frame)
+        self.kept_holds(&over.to, frame)
+    }
+
+    /// Whether a slide kept over a playing video is still over that video, with nothing else moving.
+    fn kept_holds(&self, kept: &Steady, frame: &Frame) -> bool {
+        self.video_picture.as_ref().is_some_and(|video| kept.video.same_as(video))
+            && self.steady_allowed(kept.id, frame)
     }
 
     /// Whether a fade goes on over the newest picture of what plays behind its two kept slides
@@ -10031,6 +10040,9 @@ impl Output {
             Draw::Over(from, to, weights, of, _) => self.paint_over_video(from, to, weights, of, &target, For::Preview),
             // (Never the preview's: its fades keep nothing for a display's planes.)
             Draw::Leave(_, to, _) => self.paint(to.scene(), &view, w, h, false, For::Preview),
+            // (Only ever a screen's own.)
+            #[cfg(target_os = "linux")]
+            Draw::Moved(moves, by, shows) => self.paint(&moves.scene(by, shows), &view, w, h, false, For::Preview),
         };
         self.painter.set_aside(before);
         if let Err(e) = painted {
@@ -12321,6 +12333,10 @@ impl Output {
             // The planes would not show the step: the new picture, whole, at once.
             (None, Draw::Leave(_, to, _)) => {
                 noted(self.paint(to.scene(), &view, w, h, see_through.is_some(), For::Window(id)))
+            }
+            #[cfg(target_os = "linux")]
+            (None, Draw::Moved(..)) => {
+                Err((Why::Failed, "the display's planes can't show the object that moves on its slide".to_owned()))
             }
         };
         if painted.is_ok() && !shown_already {

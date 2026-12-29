@@ -5091,6 +5091,76 @@ fn the_processor_paints_layers_cuts_and_shadows_as_the_gpu_does() {
     assert_painted_alike("processor-layers", &scene, w, h);
 }
 
+/// A slide painted in three parts around one of its objects, that object a whole number of pixels from
+/// its place and moved back, is the slide painted whole: what a display's planes show of an object that
+/// moves. Every layer above the slide is in the part over the object, and none is in two.
+#[test]
+fn a_slide_in_three_parts_around_an_object_is_the_slide() {
+    use sp_model::{Object, Rgba, Shadow, Shape, SlideRect};
+    use sp_render::vello::kurbo::Affine;
+    use sp_render::{Around, Layers};
+    let (w, h) = (1280, 720);
+    let shape = |x: f32, y: f32, fill: Rgba| {
+        let mut object = Object::shape(Shape::RoundedRect);
+        object.frame = Some(SlideRect { x, y, w: 600.5, h: 300.0 });
+        (object.fill, object.stroke) = (Some(fill), None);
+        object
+    };
+    let mut moves = shape(500.25, 300.0, Rgba::rgb(200, 40, 40));
+    (moves.opacity, moves.shadow) = (0.7, Some(Shadow::default()));
+    let id = moves.id;
+    let slide = Slide::new(vec![
+        shape(200.0, 150.0, Rgba::rgb(40, 90, 200)),
+        moves,
+        shape(900.0, 450.0, Rgba { r: 40, g: 160, b: 60, a: 128 }),
+    ]);
+    let message = Slide::new(vec![shape(60.0, 520.0, Rgba::rgb(240, 200, 30))]);
+    let layers = Layers {
+        slide: Some(&slide),
+        overlay: Some(&message),
+        backdrop: Some(Rgba::rgb(20, 30, 60)),
+        mask: [0.0, 0.0, 700.0, 0.0],
+        ..Default::default()
+    };
+    let (theme, mut fonts) = (Theme::builtin(), Fonts::bundled_only());
+    let whole = sp_render::build_layers(&mut fonts, &layers, &theme, w, h).scene;
+    let mut parted = sp_render::build_layers_around(&mut fonts, &layers, Around::Under(id), &theme, w, h);
+    let over = sp_render::build_layers_around(&mut fonts, &layers, Around::Over(id), &theme, w, h);
+    // (30 pixels to the left of its place and 12 down, of the target's: 1.5 slide units each.)
+    let place = SlideRect { x: 500.25 - 45.0, y: 300.0 + 18.0, w: 600.5, h: 300.0 };
+    let alone = sp_render::build_object(&mut fonts, &slide, (id, place), &theme, w, h).expect("it is on the slide");
+    parted.append(&alone, Some(Affine::translate((30.0, -12.0))));
+    parted.append(&over, None);
+    let [whole, parted] = [&whole, &parted].map(|scene| both_ways(scene, w, h, false).1);
+    let (_, worst, _) = compare(&whole, &parted, 2);
+    assert!(worst <= 2, "{worst} of 255 apart");
+    // The object is there to be seen, and the last part has every layer over it.
+    let bare = sp_render::build_layers_around(&mut fonts, &layers, Around::Under(id), &theme, w, h);
+    assert!(compare(&whole, &both_ways(&bare, w, h, false).1, 2).2 > 50_000);
+    let stranger = sp_model::Uuid::new_v4();
+    assert!(sp_render::build_object(&mut fonts, &slide, (stranger, place), &theme, w, h).is_none());
+}
+
+/// How far an object reaches from its frame is known for a shape or a picture, turned or not, and not
+/// for words, which can leave their box.
+#[test]
+fn an_objects_reach_is_known_but_for_words() {
+    use sp_model::{Object, Shadow, Shape, SlideRect};
+    let place = SlideRect { x: 100.0, y: 200.0, w: 400.0, h: 100.0 };
+    let mut shape = Object::shape(Shape::Rectangle);
+    shape.stroke = None;
+    assert_eq!(sp_render::object_reach(&shape, place), (place, Some(0.0)));
+    shape.shadow = Some(Shadow { offset: 10.0, blur: 15.0, ..Shadow::default() });
+    assert_eq!(sp_render::object_reach(&shape, place).1, Some(40.0));
+    shape.rotation = 90.0;
+    let (turned, _) = sp_render::object_reach(&shape, place);
+    for (is, should) in [(turned.x, 250.0), (turned.y, 50.0), (turned.w, 100.0), (turned.h, 400.0)] {
+        assert!((is - should).abs() < 0.01, "{turned:?}");
+    }
+    let words = Object::text(sp_model::Role::translation(), "Words");
+    assert_eq!(sp_render::object_reach(&words, place).1, None);
+}
+
 /// A see-through screen's picture: clear where nothing is drawn, and each pixel's colour as it
 /// is with how solid it is beside it, the alpha compared too. Then one such picture giving way
 /// to another, which adds the new one's share to the old one's.

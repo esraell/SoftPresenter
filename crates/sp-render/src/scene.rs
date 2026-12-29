@@ -2,7 +2,7 @@ use parley::{Alignment, AlignmentOptions, FontWeight, Layout, LineHeight, Positi
 use sp_model::{
     Align, BoxStyle, ImageFit, ImageMask, Keep, Object, ObjectKind, OutlinePath, OutlineStep, ParagraphStyle, PathFill,
     Placing, Rgba, SLIDE_HEIGHT, SLIDE_WIDTH, Scaling, Shadow, Shape, Slide, SlideRect, SpanStyle, TextSpan, Theme,
-    VAlign,
+    Uuid, VAlign,
 };
 use vello::kurbo::{
     Affine, BezPath, Cap, CircleSegment, Ellipse, Join, ParamCurve as _, ParamCurveArclen as _, PathEl, PathSeg, Rect,
@@ -133,6 +133,30 @@ fn inside(place: Area, shape: (f64, f64)) -> Area {
     (x + (tw - w) / 2.0, y + (th - h) / 2.0, w, h)
 }
 
+/// Which side of one object of the slide is drawn, for one that moves on a plane of its own between the
+/// two ([`build_layers_around`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Around {
+    /// What lies under the slide's object with this id.
+    Under(Uuid),
+    /// What lies over it: the slide's later objects, and every layer above the slide.
+    Over(Uuid),
+}
+
+impl Around {
+    /// The slide with only its objects on that side.
+    fn of(self, slide: &Slide) -> Option<Slide> {
+        let (Around::Under(id) | Around::Over(id)) = self;
+        let mut slide = slide.clone();
+        let at = slide.objects.iter().position(|object| object.id == id)?;
+        let other_side = if matches!(self, Around::Under(_)) { at..slide.objects.len() } else { 0..at + 1 };
+        for object in &mut slide.objects[other_side] {
+            object.hidden = true;
+        }
+        Some(slide)
+    }
+}
+
 /// What is on screen, bottom layer first. A layer that is `None` is clear.
 #[derive(Clone, Copy, Default)]
 pub struct Layers<'a> {
@@ -198,7 +222,7 @@ pub fn build_scene(fonts: &mut Fonts, slide: Option<&Slide>, theme: &Theme, targ
 pub fn build_layers(fonts: &mut Fonts, layers: &Layers, theme: &Theme, target_w: u32, target_h: u32) -> Built {
     let mut scene = Scene::new();
     paint_under(&mut scene, layers, theme, target_w, target_h);
-    let overflow = paint_over(&mut scene, fonts, layers, theme, target_w, target_h);
+    let overflow = paint_over(&mut scene, fonts, (layers, None), theme, target_w, target_h);
     Built { scene, overflow }
 }
 
@@ -231,8 +255,26 @@ pub fn draws_picture(scene: &Scene, picture: &Picture) -> bool {
 pub fn build_layer_parts(fonts: &mut Fonts, layers: &Layers, theme: &Theme, target_w: u32, target_h: u32) -> Parts {
     let under = build_under(layers, theme, target_w, target_h);
     let mut over = Scene::new();
-    let overflow = paint_over(&mut over, fonts, layers, theme, target_w, target_h);
+    let overflow = paint_over(&mut over, fonts, (layers, None), theme, target_w, target_h);
     Parts { under, over, overflow }
+}
+
+/// The layers of [`build_layers`] on one side of an object of the slide: under it, on black as a whole
+/// picture is, or over it, on clear.
+pub fn build_layers_around(
+    fonts: &mut Fonts,
+    layers: &Layers,
+    around: Around,
+    theme: &Theme,
+    target_w: u32,
+    target_h: u32,
+) -> Scene {
+    let mut scene = match around {
+        Around::Under(_) => build_under(layers, theme, target_w, target_h),
+        Around::Over(_) => Scene::new(),
+    };
+    paint_over(&mut scene, fonts, (layers, Some(around)), theme, target_w, target_h);
+    scene
 }
 
 /// Only the lower part of [`Parts`].
@@ -480,7 +522,7 @@ pub fn build_layers_for_editor(
         }
     }
     paint_theme_and_media(&mut scene, layers, theme, !plain_black(theme.background), target_w, target_h);
-    let overflow = paint_over(&mut scene, fonts, layers, theme, target_w, target_h);
+    let overflow = paint_over(&mut scene, fonts, (layers, None), theme, target_w, target_h);
     Built { scene, overflow }
 }
 
@@ -619,7 +661,7 @@ fn paint_theme_and_media(
 fn paint_over(
     scene: &mut Scene,
     fonts: &mut Fonts,
-    layers: &Layers,
+    (layers, around): (&Layers, Option<Around>),
     theme: &Theme,
     target_w: u32,
     target_h: u32,
@@ -627,13 +669,17 @@ fn paint_over(
     let backdrop = layers.backdrop.map_or(Color::BLACK, color);
     let to_target = slide_to_target(layers.placement, target_w, target_h);
     let mut overflow = false;
-    if let Some(slide) = layers.slide {
+    let parted = around.zip(layers.slide).and_then(|(around, slide)| around.of(slide));
+    if let Some(slide) = parted.as_ref().or(layers.slide) {
         // The layout's own shapes, pictures and videos, behind the slide's words, and those it
         // puts in front of them.
-        if let Some(behind) = layout_layer(slide, theme, false) {
+        if let Some(behind) = layout_layer(slide, theme, false).filter(|_| !matches!(around, Some(Around::Over(_)))) {
             draw_objects(scene, fonts, to_target, &behind, theme, layers.time);
         }
         overflow |= draw_objects(scene, fonts, to_target, slide, theme, layers.time).overflow;
+        if matches!(around, Some(Around::Under(_))) {
+            return overflow;
+        }
         if let Some(front) = layout_layer(slide, theme, true) {
             draw_objects(scene, fonts, to_target, &front, theme, layers.time);
         }
@@ -733,6 +779,46 @@ pub fn build_overlay(fonts: &mut Fonts, slide: &Slide, theme: &Theme, target_w: 
     let to_target = Affine::translate((x, y)) * Affine::scale(w / f64::from(SLIDE_WIDTH));
     draw_objects(&mut scene, fonts, to_target, slide, theme, 0.0);
     scene
+}
+
+/// Draws one of a slide's objects alone, on clear, all there and with its frame at `place`: for a slide
+/// that covers the target, a picture of the object to move over the rest. `None` when the slide has no
+/// such object.
+pub fn build_object(
+    fonts: &mut Fonts,
+    slide: &Slide,
+    object: (Uuid, SlideRect),
+    theme: &Theme,
+    target_w: u32,
+    target_h: u32,
+) -> Option<Scene> {
+    let (id, place) = object;
+    let mut slide = slide.clone();
+    for object in &mut slide.objects {
+        object.hidden = object.id != id;
+    }
+    slide.objects.iter_mut().find(|object| object.id == id)?.frame = Some(place);
+    Some(build_overlay(fonts, &slide, theme, target_w, target_h))
+}
+
+/// How far an object with its frame at `place` reaches: the upright rectangle its frame fills, turned as
+/// it is, and what its outline and its shadow add on every side; `None` for that where it isn't known
+/// (words can leave their box, and an outline of its own its frame).
+pub fn object_reach(object: &Object, place: SlideRect) -> (SlideRect, Option<f32>) {
+    let frame = Rect::new(
+        f64::from(place.x),
+        f64::from(place.y),
+        f64::from(place.x) + f64::from(place.w),
+        f64::from(place.y) + f64::from(place.h),
+    );
+    let turned = Affine::rotate_about(f64::from(object.rotation).to_radians(), frame.center());
+    let turned = if object.rotation == 0.0 { frame } else { turned.transform_rect_bbox(frame) };
+    let line = object.stroke.map_or(0.0, |line| line.width.max(0.0));
+    let shadow = object.shadow.map_or(0.0, |look| look.offset.abs() + 2.0 * look.blur.max(0.0));
+    let known = object.outline.is_none() && !matches!(object.kind, ObjectKind::Text { .. });
+    let reach =
+        SlideRect { x: turned.x0 as f32, y: turned.y0 as f32, w: turned.width() as f32, h: turned.height() as f32 };
+    (reach, known.then_some(line + shadow))
 }
 
 /// Where a box's words came to lie when they were drawn, in slide units: the size they were

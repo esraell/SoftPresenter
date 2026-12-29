@@ -874,6 +874,48 @@ pub fn mix_rows(from: &[u8], to: &[u8], into: &mut [u8], rows: Rows, mix: Mix) {
     });
 }
 
+/// Where a picture of the display's size lies when it is moved so many pixels to the right and down:
+/// the part of it that is on the display, one of its pixels on one of the display's. `None` when it
+/// is all beside it.
+pub fn moved_by(display: (u32, u32), by: (i32, i32)) -> Option<Placed> {
+    let side = |length: u32, by: i32| {
+        let left = length.checked_sub(by.unsigned_abs()).filter(|left| *left > 0)?;
+        let (from, onto) = if by < 0 { (by.unsigned_abs(), 0) } else { (0, by.unsigned_abs()) };
+        Some((from << 16, onto, left))
+    };
+    let ((from_x, x, w), (from_y, y, h)) = (side(display.0, by.0)?, side(display.1, by.1)?);
+    Some(Placed { source: [from_x, from_y, w << 16, h << 16], onto: [x, y, w, h] })
+}
+
+/// What the display shows of a picture on a plane `over` another, moved by so much ([`moved_by`]) and
+/// at `alpha`: written into `under`, both of the display's size, rows of four bytes a pixel with no
+/// padding, colours multiplied by the alpha after them.
+pub fn lay_moved(under: &mut [u8], over: &[u8], display: (u32, u32), by: (i32, i32), alpha: u16) {
+    let row = display.0 as usize * 4;
+    let Some(Placed { source, onto: [x, y, w, h] }) = moved_by(display, by) else { return };
+    if under.len() != row * display.1 as usize || over.len() != under.len() {
+        return;
+    }
+    let ([x, y, w, h], [from_x, from_y]) =
+        ([x, y, w, h].map(|side| side as usize), [source[0], source[1]].map(|side| (side >> 16) as usize));
+    let alpha = u32::from(alpha);
+    for line in 0..h {
+        let over = &over[(from_y + line) * row + from_x * 4..][..w * 4];
+        let under = &mut under[(y + line) * row + x * 4..][..w * 4];
+        for (over, under) in over.as_chunks::<4>().0.iter().zip(under.as_chunks_mut::<4>().0) {
+            if *over == [0; 4] {
+                continue;
+            }
+            // (In 65535ths of 255ths; each side of the sum is 255 at the most.)
+            let clear = 255 * 65535 - u32::from(over[3]) * alpha;
+            for (over, under) in over.iter().zip(under) {
+                let shows = u64::from(u32::from(*over) * alpha) * 255 + u64::from(*under) * u64::from(clear);
+                *under = ((shows + 255 * 65535 / 2) / (255 * 65535)).min(255) as u8;
+            }
+        }
+    }
+}
+
 /// What laid over the slide `without` one of its objects gives the slide `with` it (both rows of four
 /// bytes a pixel, no padding, colours multiplied by the alpha after them), written `into` as such a
 /// picture too: on a plane of its own, at an alpha of `t`, it shows `1 - t` of the one and `t` of the
@@ -1798,6 +1840,52 @@ mod tests {
         }
         println!("the most the two are apart: {:.2} of 255, {}", most.0, most.1);
         assert!(most.0 <= 2.0, "{:.2} apart: {}", most.0, most.1);
+    }
+
+    #[test]
+    fn a_picture_moved_over_the_display_is_cut_at_its_edges() {
+        let whole = |pixels: u32| pixels << 16;
+        let (w, h) = (1920, 1080);
+        let placed = |source: [u32; 4], onto| Some(Placed { source: source.map(whole), onto });
+        assert_eq!(moved_by((w, h), (0, 0)), placed([0, 0, w, h], [0, 0, w, h]));
+        assert_eq!(moved_by((w, h), (5, -7)), placed([0, 7, w - 5, h - 7], [5, 0, w - 5, h - 7]));
+        assert_eq!(moved_by((w, h), (-1919, 1079)), placed([1919, 0, 1, 1], [0, 1079, 1, 1]));
+        // Beside the display on any of its sides, it is not on it at all.
+        for by in [(1920, 0), (-1920, 0), (0, 1080), (0, -1080), (5000, 5000), (i32::MIN, 0)] {
+            assert_eq!(moved_by((w, h), by), None, "{by:?}");
+        }
+        // Every part of it is as large on the display as in the picture, and inside both.
+        for by in [(-1000, 333), (17, 1), (-1, -1)] {
+            let Placed { source, onto } = moved_by((w, h), by).expect("on the display");
+            assert_eq!([source[2] >> 16, source[3] >> 16], [onto[2], onto[3]], "never drawn larger or smaller");
+            assert!((source[0] >> 16) + onto[2] <= w && onto[0] + onto[2] <= w, "{by:?}");
+            assert!((source[1] >> 16) + onto[3] <= h && onto[1] + onto[3] <= h, "{by:?}");
+        }
+    }
+
+    #[test]
+    fn a_picture_laid_moved_lies_where_the_plane_has_it() {
+        // Three by two pixels: one solid, one half there, in the first row.
+        let mut over = vec![0; 24];
+        over[..4].copy_from_slice(&[200, 100, 0, 255]);
+        over[4..8].copy_from_slice(&[64, 0, 0, 128]);
+        let ground: Vec<u8> = [10, 20, 30, 255].repeat(6);
+        let laid = |by, alpha| {
+            let mut under = ground.clone();
+            lay_moved(&mut under, &over, (3, 2), by, alpha);
+            under.as_chunks::<4>().0.to_vec()
+        };
+        let (bare, half) = ([10, 20, 30, 255], [69, 10, 15, 255]);
+        assert_eq!(laid((0, 0), SOLID), [[200, 100, 0, 255], half, bare, bare, bare, bare]);
+        assert_eq!(laid((2, 1), SOLID), [bare, bare, bare, bare, bare, [200, 100, 0, 255]]);
+        assert_eq!(laid((-1, 0), SOLID), [half, bare, bare, bare, bare, bare]);
+        assert_eq!(laid((0, 0), 0), [bare; 6]);
+        assert_eq!(laid((3, 0), SOLID), [bare; 6]);
+        assert_eq!(laid((0, 0), SOLID / 2)[0], [105, 60, 15, 255]);
+        // Over what is clear, it stays as clear as it was.
+        let mut under = vec![0; 24];
+        lay_moved(&mut under, &over, (3, 2), (0, 0), SOLID);
+        assert_eq!(under, over);
     }
 
     /// Two slides that differ by more than something laid over the first are not taken apart.
