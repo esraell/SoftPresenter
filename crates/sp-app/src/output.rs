@@ -22,7 +22,7 @@ pub(crate) mod wake;
 use crate::reports::drawing::NotShown;
 #[cfg(target_os = "linux")]
 mod planes;
-use debt::{Debt, GIVEN_UP_AGAIN_AFTER, Pace, Why};
+use debt::{Debt, First, GIVEN_UP_AGAIN_AFTER, Pace, Why};
 use held::{For, Happened, Held, Part, Totals};
 use next_picture::{Next, NextPicture};
 use sp_render::{
@@ -3325,6 +3325,8 @@ struct Target {
     trouble: crate::applog::Lasting,
     /// What it owes, when it doesn't show what it was last asked to.
     debt: Debt,
+    /// How far its window is with its first picture, which may not be seen (see `First`).
+    first: First,
     /// Since when the window has been passed over, its next picture not having come in time
     /// (see `output/next_picture.rs`), and whether the log has been told: it is, once the
     /// picture is as late as a display keeping up never is.
@@ -3356,6 +3358,16 @@ impl Target {
     /// How high its pictures are painted.
     fn high(&self) -> u32 {
         self.part.map_or(self.config.height, |[_, _, _, high]| high)
+    }
+
+    /// How showing it its picture went ([`Debt::hear`]). A new window's first picture is owed once
+    /// more ([`First`]): it is drawn again, as the screens are then, at once or, while a fade
+    /// runs on any of them, by its next step or when it has ended.
+    fn heard(&mut self, shown: Result<(), Why>, pace: Pace, now: Instant) {
+        self.debt.hear(shown, pace, now);
+        if self.first.take_given() {
+            self.debt.owe(Why::First, now);
+        }
     }
 
     /// True when the window shows the picture it was last given: painted, and its window set up
@@ -7102,6 +7114,7 @@ impl Output {
             configured,
             trouble: crate::applog::Lasting::default(),
             debt: Debt::default(),
+            first: First::default(),
             passed_over: None,
             passed_over_said: false,
             pretend_panic: false,
@@ -7257,6 +7270,7 @@ impl Output {
                 configured: false,
                 trouble: crate::applog::Lasting::default(),
                 debt: Debt::default(),
+                first: First::default(),
                 passed_over,
                 passed_over_said,
                 pretend_panic: false,
@@ -12101,7 +12115,7 @@ impl Output {
         self.targets[index].debt.drawing(clears, trouble);
         let shown = self.show_draw(index, draw, pace);
         if let Some(target) = self.targets.get_mut(index) {
-            target.debt.hear(shown, pace, Instant::now());
+            target.heard(shown, pace, Instant::now());
         }
         // A window given no picture to draw into, or not yet, owes one but has it painted: what
         // the next fade starts from is in its texture.
@@ -12405,7 +12419,7 @@ impl Output {
             // What the window has to show is painted, so this settles what it owes, or doesn't: a
             // window whose late picture the system gave up on is tried again like any other.
             if !target.debt.unpainted() {
-                target.debt.hear(shown.owed(), pace, Instant::now());
+                target.heard(shown.owed(), pace, Instant::now());
             }
             // (One still waiting for its next picture costs the X no try: it is shown when that comes.)
             if close_due && shown != Handed::Shown && target.passed_over.is_none() {
@@ -12435,7 +12449,7 @@ impl Output {
             let shown = show_in_window(device, queue, target, &picture, Some(Solid::Key), held, until);
             round.presented |= shown == Handed::Shown;
             round.failed |= shown.owed().is_err() && target.onto.on_planes();
-            target.debt.hear(shown.owed(), pace, Instant::now());
+            target.heard(shown.owed(), pace, Instant::now());
         }
     }
 }
@@ -12613,6 +12627,7 @@ fn show_in_window(
         let shown = display.pop_front().unwrap_or(Handed::Shown);
         if shown == Handed::Shown {
             target.close_shown = target.close;
+            target.first.given();
         }
         return shown;
     }
@@ -12631,7 +12646,10 @@ fn show_in_window(
     let shown = show_in_window_timed(device, queue, target, picture, solid, held, until);
     held.window_shown(shown.is_ok());
     match shown {
-        Ok(()) => Handed::Shown,
+        Ok(()) => {
+            target.first.given();
+            Handed::Shown
+        }
         Err(why) => {
             crate::reports::stats::bump(why.count());
             Why::not_shown(why).map_or(Handed::Covered, Handed::Not)
@@ -15074,6 +15092,7 @@ mod tests {
             configured: true,
             trouble: crate::applog::Lasting::default(),
             debt: Debt::default(),
+            first: First::Past,
             passed_over: None,
             passed_over_said: false,
             close: None,
@@ -15108,6 +15127,52 @@ mod tests {
         while output.fading.is_some() {
             output.step_fade();
             assert!(began.elapsed() < COMES_WITHIN, "the fade ends");
+        }
+    }
+
+    /// A new window's first picture may not be seen (`First`): the screen is drawn once more, at
+    /// once, and then rests. One it wasn't given, being covered, isn't its first.
+    #[test]
+    fn a_new_windows_first_picture_is_given_twice() {
+        let Some((mut output, device)) = with_no_screens("a_new_windows_first_picture_is_given_twice") else { return };
+        output.targets = vec![screen_that_refuses(&device, "New", [])];
+        output.targets[0].first = First::Awaited;
+        output.targets[0].onto = Onto::Aid([Handed::Covered, Handed::Shown, Handed::Shown, Handed::Shown].into());
+        output.look = sp_model::Transition::of(sp_model::TransitionKind::Cut);
+        output.draw(true);
+        assert!(!output.targets[0].debt.owes(), "covered, it was given none");
+        output.draw(true);
+        assert_eq!(refusals_left(&output, 0), 2);
+        assert!(output.targets[0].debt.owes(), "its first may not be seen");
+        assert!(output.draw_again_if_due(), "at once");
+        assert_eq!(refusals_left(&output, 0), 1, "given a second");
+        assert!(output.targets[0].up_to_date() && !output.draw_again_if_due(), "then it rests");
+        assert_eq!(refusals_left(&output, 0), 1);
+    }
+
+    /// Another slide straight after a new window's first picture is its second: nothing is drawn
+    /// after it, so the slide before never comes back. A fade's next step is its second too.
+    #[test]
+    fn a_new_windows_second_picture_is_whatever_comes_next() {
+        let test = "a_new_windows_second_picture_is_whatever_comes_next";
+        let Some((mut output, device)) = with_no_screens(test) else { return };
+        for seconds in [0.0, 0.1] {
+            output.targets = vec![screen_that_refuses(&device, "New", [])];
+            output.targets[0].first = First::Awaited;
+            output.targets[0].onto = Onto::Aid(vec![Handed::Shown; 1000].into());
+            output.targets[0].shown = Some(vello::Scene::new());
+            output.look = sp_model::Transition { seconds, ..sp_model::Transition::default() };
+            output.draw(true);
+            assert!(output.targets[0].debt.owes(), "{seconds} s: its first may not be seen");
+            if seconds > 0.0 {
+                assert!(output.fading.is_some() && !output.draw_again_if_due(), "a fade isn't cut short for it");
+                fade_to_its_end(&mut output);
+            } else {
+                output.draw(true);
+                assert_eq!(refusals_left(&output, 0), 998);
+            }
+            assert!(!output.targets[0].debt.owes(), "{seconds} s: it was given its second");
+            assert!(!output.draw_again_if_due(), "{seconds} s: nothing more is drawn");
         }
     }
 

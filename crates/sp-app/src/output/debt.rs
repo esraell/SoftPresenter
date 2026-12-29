@@ -67,6 +67,8 @@ pub(super) enum Why {
     /// Its window was uncovered while a fade was under way: the picture it was given while it was
     /// covered may not have reached it.
     Uncovered,
+    /// It was the first picture of a new window, which may not be seen ([`First`]).
+    First,
     /// A picture or a font it shows has been read since it was drawn.
     Changed,
     /// It was cleared by a plain pass while the graphics were in trouble. Should they have dropped
@@ -100,7 +102,7 @@ impl Why {
 
     /// Whether the picture must be painted again: for the others the screen's texture has it.
     fn unpainted(self) -> bool {
-        !matches!(self, Why::NoPicture | Why::Late | Why::Uncovered | Why::Cleared)
+        !matches!(self, Why::NoPicture | Why::Late | Why::Uncovered | Why::First | Why::Cleared)
     }
 
     /// What the operator is told once it is not coming for now.
@@ -119,6 +121,44 @@ pub(super) enum Pace {
     /// The next step is its next try, so it counts none.
     Step,
     Whole,
+}
+
+/// How far a window is with its first picture, which is not taken as seen.
+///
+/// Seen on a Windows PC (Intel UHD 770, Vulkan): a new window's first picture was taken without a
+/// complaint, at the window's size, and in more than half of the tries never came up. The display
+/// stayed white until the screen was drawn again: a screen switched off and on with a slide up
+/// showed no slide before the next one. In every try the window's second picture came up, however
+/// soon after. So did the only one given after a change of the window's size, and the first
+/// through DirectX 12. Nothing tells a first picture that came up from one that didn't, so a new window
+/// owes its picture once more ([`Why::First`]), on every system.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum First {
+    /// It has been given none.
+    #[default]
+    Awaited,
+    /// It has just been given its first.
+    Given,
+    /// Its first has been counted as owed: every later one is taken as seen.
+    Past,
+}
+
+impl First {
+    /// The window was given a picture.
+    pub(super) fn given(&mut self) {
+        if *self == First::Awaited {
+            *self = First::Given;
+        }
+    }
+
+    /// Whether the picture just given was its first: said once.
+    pub(super) fn take_given(&mut self) -> bool {
+        let given = *self == First::Given;
+        if given {
+            *self = First::Past;
+        }
+        given
+    }
 }
 
 /// What one screen owes (see the module's notes). The default owes nothing.
