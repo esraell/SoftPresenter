@@ -983,6 +983,11 @@ impl Stage {
 }
 
 impl Flips {
+    /// What was asked for last: the display shows it, or will.
+    fn newest(&self) -> Option<&Look> {
+        self.wanted.as_ref().map(|(look, _)| look).or(self.shown.as_ref())
+    }
+
     /// The commit in flight has reached the display, at `at`; or, with `None`, is given up
     /// (the display never said). What it took off the display is free again.
     fn flipped(&mut self, card: &Card, at: Option<Instant>) {
@@ -2272,6 +2277,11 @@ impl Screen {
                 return Ok(at);
             }
             let left = until.saturating_duration_since(Instant::now());
+            // (No wait brings one: this step is refused, and what is painted then takes one buffer.)
+            let last = |at: usize| state.newest().is_some_and(|look| look.has(at));
+            if !plan::comes_free(self.buffers.len(), last, beside) {
+                return Err(other("no display buffer can come free".to_owned()));
+            }
             if left.is_zero() {
                 // (None has come free: the display is still taking what it was given, as in `post`.)
                 return Err(io::Error::from_raw_os_error(16));
@@ -2403,6 +2413,18 @@ impl Screen {
                 (false, false) => true,
                 _ => self.shows_apart(),
             }
+    }
+
+    /// How the first step of an object that moves goes to the display now ([`plan::first_step`]), when it
+    /// needs so many pictures.
+    pub fn first_step(&self, needs: usize) -> plan::FirstStep {
+        let mut state = self.stage.lock();
+        state.give_up_if_late(&self.card);
+        let free = |looks: &[Option<&Look>]| {
+            (0..self.buffers.len()).filter(|&at| !looks.iter().flatten().any(|look| look.has(at))).count()
+        };
+        let newest = state.newest();
+        plan::first_step(free(&[state.on_glass.as_ref(), state.shown.as_ref(), newest]), free(&[newest]), needs)
     }
 
     /// Shows an object on a plane of its own, over the slide without it ([`Moved`]) and, with

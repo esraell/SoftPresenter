@@ -8,6 +8,7 @@
 
 use std::time::Instant;
 
+use sp_kms::plan::FirstStep;
 use sp_model::{BuildClock, OneOnItsWay, SLIDE_WIDTH, SlideRect};
 use sp_render::vello::Scene;
 use sp_render::vello::kurbo::{Affine, Rect};
@@ -31,6 +32,8 @@ pub(in super::super) struct Moves {
     painted: SlideRect,
     scale: f64,
     size: (u32, u32),
+    /// Its pictures are in buffers of the display's: each step from now on only says where they lie.
+    pub(super) placed: bool,
 }
 
 impl Moves {
@@ -154,7 +157,7 @@ impl Output {
             (self.painter.paint_pixels(&under, w, h)?, under, None)
         };
         self.held.since(Part::Paint, For::Window(id), painting);
-        Some(Moves { slide, under, over, object: (object, alone), above, painted, scale, size: (w, h) })
+        Some(Moves { slide, under, over, object: (object, alone), above, painted, scale, size: (w, h), placed: false })
     }
 
     /// Shows a step of an object that moves; why not, when the planes can't.
@@ -204,12 +207,40 @@ impl Output {
             let Some(under) = kept.side.under().cloned() else { return };
             return self.keep_mixed(kept, under, &mixed);
         }
-        let Some(target) = self.targets.iter_mut().find(|target| target.id == id) else { return };
-        if let Onto::Planes(planes) = &mut target.onto {
-            let held = mixed.held();
+        if let Some(index) = self.targets.iter().position(|target| target.id == id) {
             // (Refused, it goes on showing what it does, and the drawing that follows is tried by itself.)
-            let _ = planes.screen.show(sp_kms::Pixels { bytes: mixed.bytes(), held: &held });
+            self.show_as_one(index, &mixed);
         }
+    }
+
+    /// While the display has no buffers yet for the pictures of an object that moves: what it shows (a
+    /// fade's two, or another object's) leaves too few, or is about to go. The step is then shown as one
+    /// picture, which lets go of the others. Whether it was; `None` once the planes can have it. Over a
+    /// video it only waits for the next refresh: nothing shown there takes more than two.
+    pub(super) fn before_its_planes(
+        &mut self,
+        index: usize,
+        moves: &Moves,
+        by: (i32, i32),
+        shows: f32,
+    ) -> Option<bool> {
+        let Onto::Planes(planes) = &self.targets[index].onto else { return None };
+        match planes.screen.first_step(2 + usize::from(moves.above.is_some())) {
+            FirstStep::Planes => None,
+            // (Refused, it is tried by the planes, and painted if they refuse it too.)
+            FirstStep::OnePicture if moves.over.is_none() => {
+                let mixed = moves.mixed(by, shows)?;
+                self.show_as_one(index, &mixed).then_some(true)
+            }
+            FirstStep::OnePicture | FirstStep::Later => Some(false),
+        }
+    }
+
+    /// Shows such a step in one buffer of the display's. False when it was refused.
+    fn show_as_one(&mut self, index: usize, mixed: &Pixels) -> bool {
+        let Onto::Planes(planes) = &mut self.targets[index].onto else { return false };
+        let held = mixed.held();
+        planes.screen.show(sp_kms::Pixels { bytes: mixed.bytes(), held: &held }).is_ok()
     }
 }
 

@@ -916,6 +916,35 @@ pub fn lay_moved(under: &mut [u8], over: &[u8], display: (u32, u32), by: (i32, i
     }
 }
 
+/// How the first step of an object with a plane of its own goes to a display ([`first_step`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FirstStep {
+    /// Each of its pictures into a buffer of its own.
+    Planes,
+    /// All of it as one picture: the display then lets go of the buffers it shows now.
+    OnePicture,
+    /// Not at this refresh: the display is about to let go of what it needs.
+    Later,
+}
+
+/// How the first of its steps goes to a display with so many of its buffers `free` now, and so many `then`,
+/// once what was asked for last is on it, when its pictures need so many. Never by waiting: what the display
+/// shows may leave too few for as long as it is shown. (One picture after another at each refresh would too:
+/// one of them is on the display and the next on its way.)
+pub fn first_step(free: usize, then: usize, needs: usize) -> FirstStep {
+    match free {
+        _ if free >= needs => FirstStep::Planes,
+        _ if free == 0 || then >= needs => FirstStep::Later,
+        _ => FirstStep::OnePicture,
+    }
+}
+
+/// Whether the display lets go of a buffer once what was asked for last is on it. If not, no wait for it
+/// brings one. `last` says which of `all` buffers that uses, `beside` which are taken for the next look.
+pub fn comes_free(all: usize, last: impl Fn(usize) -> bool, beside: &[usize]) -> bool {
+    (0..all).any(|at| !last(at) && !beside.contains(&at))
+}
+
 /// What laid over the slide `without` one of its objects gives the slide `with` it (both rows of four
 /// bytes a pixel, no padding, colours multiplied by the alpha after them), written `into` as such a
 /// picture too: on a plane of its own, at an alpha of `t`, it shows `1 - t` of the one and `t` of the
@@ -2079,6 +2108,47 @@ mod tests {
             assert!(banded[pitch * (h - 1)..].iter().any(|byte| *byte != 9), "the last row is mixed");
             assert_eq!(&banded[w * 4..pitch], &[9u8; 12], "padding is left alone");
         }
+    }
+
+    /// An object that moves with more above it needs three of the four buffers, a fade or another object
+    /// that moves two. Whatever the display shows and whatever is on its way to it, a click brings the next
+    /// one onto planes of its own within a few refreshes, and no step asks for a buffer that never comes.
+    #[test]
+    fn what_moves_next_gets_its_buffers_whatever_the_display_shows() {
+        const ALL: usize = 4;
+        let looks: [&[usize]; 5] = [&[0], &[0, 1], &[2, 3], &[1, 3], &[0, 1, 2]];
+        for (glass, coming) in looks.iter().flat_map(|glass| looks.iter().map(move |coming| (glass, coming))) {
+            for needs in [2, 3] {
+                let (mut on_glass, mut last) = (glass.to_vec(), coming.to_vec());
+                let at = format!("{glass:?}, then {coming:?}, and {needs} more");
+                let mut refreshes = 0;
+                loop {
+                    let mut free: Vec<usize> =
+                        (0..ALL).filter(|at| !on_glass.contains(at) && !last.contains(at)).collect();
+                    let step = first_step(free.len(), ALL - last.len(), needs);
+                    let takes = match step {
+                        FirstStep::Planes => needs,
+                        FirstStep::OnePicture => 1,
+                        FirstStep::Later => 0,
+                    };
+                    assert!(takes <= free.len(), "{at}: it would wait");
+                    // The refresh: what was asked for last is on the display.
+                    on_glass.clone_from(&last);
+                    if takes > 0 {
+                        free.truncate(takes);
+                        last = free;
+                    }
+                    if step == FirstStep::Planes {
+                        break;
+                    }
+                    refreshes += 1;
+                    assert!(refreshes < 4, "{at}: never on planes of its own");
+                }
+            }
+        }
+        // Beside a fade's two pictures, or another object's that moves, a third never comes free.
+        assert!(comes_free(ALL, |at| at < 2, &[2]) && !comes_free(ALL, |at| at < 2, &[2, 3]));
+        assert!(comes_free(ALL, |at| at < 1, &[2, 3]) && !comes_free(ALL, |at| at < 3, &[3]));
     }
 
     #[test]

@@ -890,6 +890,18 @@ impl Output {
             self.build_fade = Some(build);
             return true;
         }
+        if let Way::Moves(moves) = &build.way
+            && !moves.placed
+            && let Some(as_one) = self.before_its_planes(index, moves, by, shows)
+        {
+            if as_one {
+                build.steps += u32::from(!as_shown);
+                (build.shows, build.by) = (shows, by);
+                self.targets[index].shown = Some(moves.scene(by, shows));
+            }
+            self.build_fade = Some(build);
+            return true;
+        }
         let (w, h) = (self.targets[index].wide(), self.targets[index].high());
         let draw = match &build.way {
             Way::Fade(fade) => fade.plain(BUILD_LOOK, shows),
@@ -907,6 +919,9 @@ impl Output {
             // (A picture of the video alone is no step of the fade.)
             build.steps += u32::from(!as_shown);
             (build.shows, build.by) = (shows, by);
+            if let Way::Moves(moves) = &mut build.way {
+                moves.placed = true;
+            }
             // (What a fade to the next slide starts from, should it come now.)
             self.targets[index].shown = Some(match &build.way {
                 Way::Fade(fade) => fade.mixed(BUILD_LOOK, shows, w, h),
