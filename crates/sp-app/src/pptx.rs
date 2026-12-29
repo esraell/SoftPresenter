@@ -745,6 +745,8 @@ struct Repeated {
     corner: [f64; 2],
     /// Whether every second one is mirrored, across and down.
     mirrored: [bool; 2],
+    /// It isn't repeated: it lies over the whole slide, and the box shows what is behind it.
+    over_slide: bool,
 }
 
 /// Which way up a picture we change is read: as its camera held it, as one shown unchanged. (A part is
@@ -771,6 +773,7 @@ fn repeated(tile: Node) -> Repeated {
         from: [num(tile, "tx").unwrap_or(0.0), num(tile, "ty").unwrap_or(0.0)],
         corner: [across, down],
         mirrored: [matches!(flip, "x" | "xy"), matches!(flip, "y" | "xy")],
+        over_slide: false,
     }
 }
 
@@ -1797,6 +1800,8 @@ struct SlideCx<'a, 'p> {
     group_fill: Option<(Fill, SlideRect)>,
     /// What fills the slide's background, for the shapes filled with the same (`useBgFill`).
     behind: Option<Fill>,
+    /// The file of that background's picture, where it is one that covers all of the slide.
+    behind_from: Option<String>,
     /// The objects, by their place among `objects`, whose gradient is still the whole background's:
     /// each gets its part of it where it comes to stand.
     as_behind: HashSet<usize>,
@@ -2306,10 +2311,20 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         // One a master's shape has is asked for again on every slide.
         let part = crop.map_or([u32::MAX; 4], |crop| crop.map(f32::to_bits));
         let stretched = how.is_none();
-        let how = how.unwrap_or(Repeated { scale: [0.0; 2], from: [0.0; 2], corner: [0.0; 2], mirrored: [false; 2] });
+        let how = how.unwrap_or(Repeated {
+            scale: [0.0; 2],
+            from: [0.0; 2],
+            corner: [0.0; 2],
+            mirrored: [false; 2],
+            over_slide: false,
+        });
         // The slide's own box for a background, which on a slide of another shape is not all of
         // the screen: the pictures start at its corner.
-        let own = if frame == sp_model::WHOLE_SLIDE { self.geometry.slide() } else { frame };
+        let own = match frame {
+            _ if how.over_slide => sp_model::WHOLE_SLIDE,
+            sp_model::WHOLE_SLIDE => self.geometry.slide(),
+            frame => frame,
+        };
         let corner = [own.x - frame.x + own.w * how.corner[0] as f32, own.y - frame.y + own.h * how.corner[1] as f32];
         let corner: [f64; 2] =
             std::array::from_fn(|side| f64::from(corner[side]) + how.from[side] * self.geometry.scale);
@@ -2344,6 +2359,11 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             let mut tile = [long(own.0, inch[0], how.scale[0]), long(own.1, inch[1], how.scale[1])];
             if stretched {
                 tile = size.map(f64::from);
+            }
+            if how.over_slide {
+                // (As large as it is drawn, not cut to whole dots of its own: a small one would be seen
+                // to have moved.)
+                tile = [sp_model::SLIDE_WIDTH, sp_model::SLIDE_HEIGHT].map(f64::from);
             }
             let start = std::array::from_fn(|side| corner[side] - tile[side] * how.corner[side]);
             let mut all = repeat(picture, size, tile, start, how.mirrored);
@@ -2393,6 +2413,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                     && !leaves_room(shown.crop)
                     && !picture_colours::clears(&shown.colours)
                     && path.as_deref().and_then(|p| self.reader.media(p)).is_some_and(|(b, _)| has_no_clear_dots(&b));
+                self.behind_from = path.clone().filter(|_| solid && shown.repeated.is_none());
                 match path.and_then(|p| self.picture_object("Background", whole, &p, shown)) {
                     Some(object) => self.put_background(object, solid),
                     None => self.flag(t("notices.pptx.background_unread", "a background picture couldn't be read")),
@@ -2410,6 +2431,36 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             self.put(white);
         }
         self.put(object);
+    }
+
+    /// The part of the slide's background picture that is behind a shape in this box, and the picture's
+    /// file. `None` where it isn't known, and for a shape that is turned or mirrored, by itself or
+    /// with a group: its picture would be too.
+    fn picture_behind(&self, shape: Node, frame: SlideRect) -> Option<(Fill, String)> {
+        let Some(Fill::Picture(id, shown)) = &self.behind else { return None };
+        let from = self.behind_from.clone()?;
+        let stands = |own: Node| {
+            let turned =
+                |xfrm| turn_of(xfrm) != 0.0 || ["flipH", "flipV"].iter().any(|way| flag(xfrm, way) == Some(true));
+            !xfrm_of(own).is_some_and(turned)
+        };
+        if !shape.ancestors().filter(|node| is(*node, "sp") || is(*node, "grpSp")).all(stands) {
+            return None;
+        }
+        let fits = |side: f32| (1.0..=WIDEST_REPEATED).contains(&side);
+        if !fits(frame.w) || !fits(frame.h) {
+            return None;
+        }
+        let over = Repeated {
+            // (Unlike any other's, by which the pictures made are told apart.)
+            scale: [-1.0; 2],
+            from: [0.0; 2],
+            corner: [0.0; 2],
+            mirrored: [false; 2],
+            over_slide: true,
+        };
+        let shown = Shown { repeated: Some(over), ..*shown };
+        Some((Fill::Picture(id.clone(), shown), from))
     }
 
     /// The slide's background: its own, else its layout's, else its master's, else white.
@@ -3192,8 +3243,15 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         {
             (look.fill, look.stroke, as_behind) = (None, None, None);
         }
+        let mut from_behind = None;
         if as_behind == Some(true) {
+            let part = self.picture_behind(shape, frame);
             look.fill = match &self.behind {
+                Some(Fill::Picture(..)) if part.is_some() => {
+                    let (fill, from) = part.unzip();
+                    from_behind = from;
+                    fill
+                }
                 Some(Fill::Picture(..)) => {
                     self.flag(t("notices.pptx.shape_not_drawn", "a shape couldn't be drawn"));
                     // (Its words don't cast its shadow: it has a fill, which we don't draw.)
@@ -3252,11 +3310,14 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                     [parts.layout, parts.master].into_iter().flatten().find(its)
                 })
                 .filter(|_| !own);
-            let path = from.map_or(parts.rels, |base| &base.rels).get(id);
-            let solid = path.and_then(|(_, p)| self.reader.media(p)).is_some_and(|(b, _)| has_no_clear_dots(&b))
+            let path = from_behind.as_deref().or_else(|| {
+                let (_, path) = from.map_or(parts.rels, |base| &base.rels).get(id)?;
+                Some(path)
+            });
+            let solid = path.and_then(|p| self.reader.media(p)).is_some_and(|(b, _)| has_no_clear_dots(&b))
                 && !picture_colours::clears(&shown.colours)
                 && !leaves_room(shown.crop);
-            Some((path.and_then(|(_, path)| self.coloured_picture(&chain, &name, frame, path, *shown)), solid))
+            Some((path.and_then(|path| self.coloured_picture(&chain, &name, frame, path, *shown)), solid))
         } else {
             None
         };
@@ -3899,6 +3960,7 @@ fn read_slides(reader: &Reader, most: usize, save: &mut Save<'_>) -> Option<Read
             own_plots: Vec::new(),
             group_fill: None,
             behind: None,
+            behind_from: None,
             as_behind: HashSet::new(),
             unbroken: HashMap::new(),
             steps: Cell::new(0),
@@ -5680,6 +5742,66 @@ pub(crate) mod tests {
         assert_eq!(ends(&upper, Some("rot=\"10800000\"")), (100, 200, 270.0));
     }
 
+    /// The picture of each is made of the dots behind it, and cut to the shape's own form.
+    #[test]
+    fn a_shape_filled_with_a_background_picture_has_the_part_of_it_that_is_behind() {
+        // Each dot says where it is.
+        let picture = |solid: bool| {
+            let dots = image::RgbImage::from_fn(160, 90, |x, y| image::Rgb([x as u8, y as u8, 0]));
+            let mut picture = std::io::Cursor::new(Vec::new());
+            let dots = image::DynamicImage::from(dots);
+            let dots = if solid { dots } else { dots.into_rgba8().into() };
+            dots.write_to(&mut picture, image::ImageFormat::Png).unwrap();
+            picture.into_inner()
+        };
+        let come = |xfrm: &str, form: &str, bg: &str, solid: bool| {
+            let shape = text_shape("Part", "", &format!("{xfrm}<a:prstGeom prst=\"{form}\"/>"), "<a:p/>")
+                .replace("<p:sp>", "<p:sp useBgFill=\"1\">");
+            let bg = format!("<p:bg><p:bgPr><a:blipFill><a:blip r:embed=\"rId2\"/>{bg}</a:blipFill></p:bgPr></p:bg>");
+            let links = vec![("rId2", "image", "../media/image1.png")];
+            let deck = frame(
+                &[(String::new(), slide("", &bg, &shape), links)],
+                vec![("ppt/media/image1.png".to_owned(), picture(solid))],
+            );
+            let mut made = Vec::new();
+            let mut save = |bytes: &[u8], _: &str, _: Option<[f32; 4]>| {
+                made.push(image::load_from_memory(bytes).unwrap().into_rgb8());
+                Ok((format!("{}.png", made.len()), 1))
+            };
+            let read = read(&deck, "Part.pptx", 300, &mut save, &on).unwrap();
+            let part = read.slides[0].objects.iter().find(|object| object.name == "Part").map(|o| o.kind.clone());
+            let ends = made.get(1).map(|made| {
+                let (w, h) = made.dimensions();
+                let ends = [made.get_pixel(0, 0).0, made.get_pixel(w - 1, h - 1).0];
+                ((w, h), ends.map(|dot| [dot[0], dot[1]]))
+            });
+            (ends, part, read.check.len())
+        };
+        // A box a quarter in from each side of the slide.
+        let place = xfrm(2_286_000, 1_285_875, 4_572_000, 2_571_750);
+        let whole = "<a:stretch><a:fillRect/></a:stretch>";
+        let near = |ends: Option<(_, [[u8; 2]; 2])>, want: [[u8; 2]; 2]| {
+            let (size, ends) = ends.unwrap();
+            assert_eq!(size, (960, 540));
+            let all = ends.iter().flatten().zip(want.iter().flatten());
+            assert!(all.clone().all(|(a, b)| a.abs_diff(*b) <= 1), "{ends:?} {want:?}");
+        };
+        let (ends, kind, marks) = come(&place, "roundRect", whole, true);
+        near(ends, [[40, 22], [119, 67]]);
+        assert_eq!((kind.unwrap().image_mask().unwrap().0, marks), (ImageMask::Rounded, 0));
+        // Of a background that shows only the right half of its picture.
+        let half = format!("<a:srcRect l=\"50000\"/>{whole}");
+        near(come(&place, "rect", &half, true).0, [[100, 22], [139, 67]]);
+        // What we can't have right is marked, as before.
+        let turned = place.replace("<a:xfrm>", "<a:xfrm rot=\"5400000\">");
+        let mirrored = place.replace("<a:xfrm>", "<a:xfrm flipH=\"1\">");
+        assert!(turned != place && mirrored != place);
+        for (place, solid) in [(&turned, true), (&mirrored, true), (&place, false)] {
+            let (ends, _, marks) = come(place, "rect", whole, solid);
+            assert_eq!((ends, marks), (None, 1));
+        }
+    }
+
     /// A shape with this fill, first on its slide.
     fn filled_with(fill: &str) -> Object {
         let shape = text_shape(
@@ -5873,12 +5995,13 @@ pub(crate) mod tests {
             let slide = slide.replacen("<p:sp>", filled, 1).replace(end, &format!("{end}{shadow}"));
             let deck = with_part(&deck, "ppt/slides/slide2.xml", &slide);
             let read = read(&deck, "Sample.pptx", 300, &mut numbered_saver(), &on).unwrap();
-            let words = &read.slides[1].objects[1];
+            let of = &read.slides[1].objects;
+            let words = of.iter().find(|object| matches!(object.kind, ObjectKind::Text { .. })).unwrap();
             let marked = read.check.iter().any(|(n, _)| *n == 2);
             (words.shadow.is_some() || text_of(words).1.shadow == Some(true), marked)
         };
         assert_eq!(casts("<p:sp>"), (true, false), "without a fill the words cast it");
-        assert_eq!(casts("<p:sp useBgFill=\"1\">"), (false, true));
+        assert_eq!(casts("<p:sp useBgFill=\"1\">"), (false, false), "with one its fill does");
     }
 
     /// They move the words, as high as the file says they are.

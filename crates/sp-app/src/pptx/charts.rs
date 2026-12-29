@@ -3278,6 +3278,7 @@ impl SlideCx<'_, '_> {
                 own_plots: Vec::new(),
                 group_fill: None,
                 behind: self.behind.clone(),
+                behind_from: None,
                 as_behind: HashSet::new(),
                 unbroken: HashMap::new(),
                 steps: Cell::new(self.steps.get()),
