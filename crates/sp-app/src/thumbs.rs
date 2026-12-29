@@ -6,8 +6,10 @@ use std::time::{Duration, Instant};
 use sp_model::{Slide, Theme, Uuid};
 use sp_render::{Fonts, Layers, Painter, Picture, build_layers, target_texture, wgpu};
 
+mod small;
 mod turns;
 
+use self::small::Small;
 use self::turns::Turns;
 pub use self::turns::Who;
 use crate::Gpu;
@@ -33,88 +35,138 @@ const FRAME_BUDGET: Duration = Duration::from_millis(8);
 /// are fewer, so they take about the same.
 const MAX_CACHED: usize = 160;
 
-struct Thumb<Texture> {
+/// A texture and what the interface knows it by. (The texture is kept for as long as that may show it.)
+struct Shown {
+    texture: wgpu::Texture,
     id: egui::TextureId,
-    /// The slide it was drawn from: its own key, or the slide a picture of it in a theme
-    /// version was drawn from, so forgetting the slide forgets both.
-    of: Uuid,
+}
+
+/// A thumbnail that came.
+struct Tile<Texture> {
+    id: egui::TextureId,
+    overflow: bool,
+    _texture: Texture,
+}
+
+/// What a thumbnail is to show, beside what [`Thumbs::forget`] says has changed.
+#[derive(Clone)]
+struct TileLook {
     /// Its size in pixels: one of another size (the window draws at another scale now) is
     /// shown until it has been drawn again at the new one.
     size: (u32, u32),
-    overflow: bool,
-    /// The picture drawn for a media tile, which can change while its id stays the same.
+    /// The picture of a live input's tile, which changes while its id stays the same.
     media: Option<Picture>,
+}
+
+impl PartialEq for TileLook {
+    fn eq(&self, other: &TileLook) -> bool {
+        self.size == other.size
+            && match (&self.media, &other.media) {
+                (None, None) => true,
+                (Some(one), Some(another)) => one.same_as(another),
+                _ => false,
+            }
+    }
+}
+
+struct Thumb<Texture> {
+    /// The slide it is drawn from: its own key, or the slide a picture of it in a theme
+    /// version is drawn from, so forgetting the slide forgets both.
+    of: Uuid,
+    small: Small<(), TileLook, Tile<Texture>>,
     /// The frame this thumbnail was last shown in.
     last_used: u64,
     /// The addresses of the web page boxes it shows (its slide's and its layout's), so it can be
     /// drawn again when one of those pages has its first picture.
     pages: Vec<String>,
-    /// Picture files still being read when this thumbnail was drawn.
-    pending_pictures: HashSet<String>,
     /// It has a box showing a timer, so it is drawn again when the timers change (see
     /// [`Thumbs::set_timers`]).
     timer: bool,
-    /// When drawing it failed: it is left blank, and tried again a while later rather than on
-    /// every frame.
-    failed: Option<std::time::Instant>,
-    /// What it shows has changed: it is shown until it has been drawn again.
-    outdated: bool,
-    // Kept alive for as long as the interface may show it.
-    _texture: Texture,
 }
 
-struct SlidePictures<Texture> {
+/// The preview's picture is wanted anew each time it is asked for: what it shows comes from all over the app.
+type PreviewPicture<Texture> = Small<PreviewOf, (), Texture>;
+
+/// What is known of each of the window's small pictures.
+struct SlidePictures<Texture, Large> {
     cache: HashMap<Uuid, Thumb<Texture>>,
-    preview_pending: HashSet<String>,
-    canvas_pending: HashSet<String>,
-    /// The frame's drawing budget ran out before all its thumbnails had been drawn.
-    deferred: bool,
+    preview: PreviewPicture<Large>,
+    canvas: Small<CanvasOf, CanvasLook, Large>,
+    /// A plain dark tile, shown for a media item whose picture is still being read.
+    waiting: Small<(), (), Large>,
 }
 
-impl<Texture> SlidePictures<Texture> {
+impl<Texture, Large> SlidePictures<Texture, Large> {
     fn new() -> Self {
-        Self { cache: HashMap::new(), preview_pending: HashSet::new(), canvas_pending: HashSet::new(), deferred: false }
+        Self { cache: HashMap::new(), preview: Small::new(), canvas: Small::new(), waiting: Small::new() }
     }
 
     fn picture_read(&mut self, file: &str) -> (bool, bool, bool) {
+        let now = Instant::now();
         let mut waited = false;
-        for thumb in self.cache.values_mut().filter(|thumb| thumb.pending_pictures.contains(file)) {
-            thumb.pending_pictures.clear();
-            thumb.outdated = true;
-            waited = true;
+        for thumb in self.cache.values_mut() {
+            waited |= thumb.small.file_read(file, now);
         }
-        (self.preview_pending.remove(file), self.canvas_pending.remove(file), waited)
+        (self.preview.file_read(file, now), self.canvas.file_read(file, now), waited)
     }
 
     fn pending(&self) -> bool {
-        self.deferred
-            || !self.preview_pending.is_empty()
-            || !self.canvas_pending.is_empty()
-            || self.cache.values().any(|thumb| !thumb.pending_pictures.is_empty())
+        self.preview.owed()
+            || self.preview.lacks_a_file()
+            || self.canvas.owed()
+            || self.canvas.lacks_a_file()
+            || self.cache.values().any(|thumb| thumb.small.owed() || thumb.small.lacks_a_file())
+    }
+
+    /// Has the thumbnails `which` says drawn again. Each is shown as it was until then.
+    fn outdated(&mut self, which: impl Fn(&Uuid, &Thumb<Texture>) -> bool) {
+        let now = Instant::now();
+        for (key, thumb) in &mut self.cache {
+            if which(key, thumb) {
+                thumb.small.outdated(now);
+            }
+        }
     }
 }
 
-/// How long a thumbnail that couldn't be drawn waits before it is tried again.
-const RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
-
-/// What one of the window's two large pictures is of: a picture of anything else is never shown in its place.
+/// What the preview is of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Big {
-    AudiencePreview,
-    /// This stage screen's, or the first's.
-    StagePreview(Option<Uuid>),
-    /// The slide being edited: its place, its own id, and the theme whose editor is open.
-    Canvas(sp_engine::SlideRef, Uuid, Option<usize>),
+pub enum PreviewOf {
+    Audience,
+    /// This stage screen, or the first.
+    Stage(Option<Uuid>),
 }
 
-/// What to do for a large picture now ([`Thumbs::turn_for`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Turn {
-    Paint,
-    /// It waits, and what is shown is the same as it was a moment ago.
-    Stays,
-    /// It waits, and what is shown is of something else: nothing is better.
-    Blank,
+/// The slide being edited: its place, its own id, and the theme whose editor is open.
+pub type CanvasOf = (sp_engine::SlideRef, Uuid, Option<usize>);
+
+/// What the slide being edited shows: its words and boxes, and what is behind them. (Its theme changing is
+/// said, [`Thumbs::canvas_changed`].)
+#[derive(Clone)]
+pub struct CanvasLook {
+    pub slide: Slide,
+    pub backdrop: crate::home::EditBackdrop,
+    pub media: Option<Picture>,
+}
+
+impl PartialEq for CanvasLook {
+    fn eq(&self, other: &CanvasLook) -> bool {
+        self.backdrop == other.backdrop
+            && match (&self.media, &other.media) {
+                (None, None) => true,
+                (Some(one), Some(another)) => one.same_as(another),
+                _ => false,
+            }
+            && self.slide == other.slide
+    }
+}
+
+/// What the window shows as its own preview: the picture, the one it fades in over, and since when.
+#[derive(Clone, Copy)]
+pub struct PreviewShown {
+    pub now: Option<egui::TextureId>,
+    pub before: Option<egui::TextureId>,
+    pub changed: Instant,
 }
 
 /// A picture of the window's that waited for this long is said in the log, at most this often.
@@ -125,21 +177,13 @@ const LATE_SAID_EVERY: Duration = Duration::from_secs(60);
 const STUCK: Duration = Duration::from_secs(15);
 
 /// Testing aid: with SOFTPRESENTER_HOLD_WINDOW_PICTURES_UNTIL=<file> the graphics count as busy with the
-/// window's own small pictures from the start until that file is there, and the renderer waits for them as
-/// it does for real ones: for a test that the window waits for none of them.
-fn hold_aid(painter: &Painter) {
-    let Some(until) = crate::testing_aids::var_os("SOFTPRESENTER_HOLD_WINDOW_PICTURES_UNTIL") else { return };
-    let until = std::path::PathBuf::from(until);
-    if until.exists() {
-        return;
-    }
-    let held = painter.pretend_unfinished(2, 1);
-    std::thread::spawn(move || {
-        while !until.exists() {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        drop(held);
-    });
+/// window's own small pictures for as long as that file isn't there, and the renderer waits for them as
+/// it does for real ones: for a test that the window waits for none of them. The log says what the window
+/// shows of the slide being edited and as its own preview, each time that changes.
+struct HoldAid {
+    until: std::path::PathBuf,
+    held: Option<Box<dyn Send>>,
+    said: String,
 }
 
 /// The kinds of picture the window's painter draws.
@@ -167,29 +211,29 @@ pub struct Thumbs {
     fonts: Fonts,
     /// What the thumbnails of slides draw, worked out on a thread of its own.
     scenes: Scenes,
-    pictures: SlidePictures<wgpu::Texture>,
+    pictures: SlidePictures<wgpu::Texture, Shown>,
     /// The new thumbnails drawn in this frame, and the time they took.
     drawn_this_frame: usize,
     spent_this_frame: Duration,
     frame: u64,
-    /// The two pictures the preview alternates between, and which one is in front.
-    previews: [Option<(wgpu::Texture, egui::TextureId)>; 2],
-    preview_front: usize,
-    canvas: Option<(wgpu::Texture, egui::TextureId)>,
-    /// A plain dark tile, shown for a media item whose picture is still being read.
-    waiting: Option<(wgpu::Texture, egui::TextureId)>,
+    /// The preview's pictures that aren't there any more, which the next is painted into, the older first; the
+    /// last is the one it may fade in over (`preview_fades`: it was shown until then). And when what the
+    /// preview shows changed.
+    preview_spare: Vec<Shown>,
+    preview_fades: bool,
+    preview_changed: Instant,
+    /// What the next picture of the slide being edited is painted into: only while an editor is open.
+    canvas_spare: Option<Shown>,
+    /// Shown for a thumbnail that couldn't be drawn and has none from before: nothing.
+    blank: Option<Shown>,
     /// The size thumbnails and the preview are drawn at now, and how many thumbnails are kept
     /// (see [`Thumbs::set_scale`]).
     thumb_size: (u32, u32),
     preview_size: (u32, u32),
     max_cached: usize,
-    /// A thumbnail of the size before was shown in this frame, or a slide's is being worked
-    /// out: the window is drawn again, so the new one is shown soon.
-    stale_shown: bool,
+    hold_aid: Option<HoldAid>,
     /// Who waits for a picture, the graphics being still at one before (see [`Thumbs::room_for`]).
     turns: Turns,
-    /// What the preview and the canvas show, or nothing (see [`Thumbs::turn_for`]).
-    big_shown: [Option<Big>; 2],
     /// The graphics were not found to have finished since they were asked for longer than a moment.
     busy: bool,
     /// When a late picture was last said in the log, and whether it says that they wait without end.
@@ -206,7 +250,11 @@ impl Thumbs {
         // The window's thread never waits for the graphics: they paint its pictures aside.
         let mut painter = Painter::new(device)?;
         painter.set_aside(true);
-        hold_aid(&painter);
+        let hold_aid = crate::testing_aids::var_os("SOFTPRESENTER_HOLD_WINDOW_PICTURES_UNTIL").map(|until| HoldAid {
+            until: until.into(),
+            held: None,
+            said: String::new(),
+        });
         Ok(Thumbs {
             painter,
             device: device.clone(),
@@ -221,16 +269,16 @@ impl Thumbs {
             drawn_this_frame: 0,
             spent_this_frame: Duration::ZERO,
             frame: 0,
-            previews: [None, None],
-            preview_front: 0,
-            canvas: None,
-            waiting: None,
+            preview_spare: Vec::new(),
+            preview_fades: false,
+            preview_changed: Instant::now(),
+            canvas_spare: None,
+            blank: None,
+            hold_aid,
             thumb_size: (THUMB_W, THUMB_H),
             preview_size: (PREVIEW_W, PREVIEW_H),
             max_cached: MAX_CACHED,
-            stale_shown: false,
             turns: Turns::default(),
-            big_shown: [Some(Big::AudiencePreview), None],
             busy: false,
             late_said: None,
             waits_told: false,
@@ -251,10 +299,7 @@ impl Thumbs {
         self.timers_said = Some(said);
         self.timers = timers.to_vec();
         self.scenes.all_changed();
-        let gone: Vec<Uuid> = self.pictures.cache.iter().filter(|(_, thumb)| thumb.timer).map(|(id, _)| *id).collect();
-        for id in gone {
-            self.forget(id);
-        }
+        self.pictures.outdated(|_, thumb| thumb.timer);
     }
 
     /// Draws the window's thumbnails and preview `scale` times their usual size (1 to 2: see
@@ -267,10 +312,17 @@ impl Thumbs {
         self.max_cached = ((MAX_CACHED as f32 / (scale * scale)).round() as usize).max(PER_FRAME * 4);
     }
 
-    /// True when a thumbnail of the size before was shown in this frame (see `set_scale`), or
-    /// one is being worked out.
-    pub fn stale_shown(&self) -> bool {
-        self.stale_shown
+    /// When the window is to be drawn again for the thumbnails in sight that are still to come: at once, or
+    /// once one that couldn't be drawn is tried again. (For those in the line it is asked to be drawn as
+    /// their turn comes, [`Thumbs::call_next`].)
+    pub fn drawn_again_in(&self, now: Instant) -> Option<Duration> {
+        let tiles = self.pictures.cache.iter().filter(|(key, _)| !self.turns.waits(Who::Tile(**key)));
+        let again = |due: bool, at: Option<Instant>| if due { Some(now) } else { at };
+        tiles
+            .filter_map(|(_, thumb)| again(thumb.small.due(now), thumb.small.tried_again_at()))
+            .chain(self.pictures.waiting.tried_again_at())
+            .min()
+            .map(|at| at.saturating_duration_since(now))
     }
 
     /// The bytes of GPU memory the painter keeps ready between pictures.
@@ -284,9 +336,37 @@ impl Thumbs {
         self.spent_this_frame = Duration::ZERO;
         self.frame += 1;
         self.turns.frame_begins(self.frame);
-        self.stale_shown = false;
-        self.pictures.deferred = false;
         self.scenes.begin_frame();
+        // Wanted are those the frame asks for. (One without a picture is only a note that it is.)
+        let frame = self.frame;
+        self.pictures.cache.retain(|_, thumb| {
+            thumb.small.unwanted();
+            thumb.small.show().is_some() || thumb.last_used + 2 >= frame
+        });
+        self.pictures.waiting.unwanted();
+    }
+
+    /// See [`HoldAid`].
+    fn tick_hold_aid(&mut self) {
+        let Some(mut aid) = self.hold_aid.take() else { return };
+        if aid.until.exists() {
+            aid.held = None;
+        } else if aid.held.is_none() {
+            aid.held = Some(Box::new(self.painter.pretend_unfinished(2, 1)));
+        }
+        let shown = |there: bool| if there { "shown" } else { "nothing yet" };
+        let canvas = self.pictures.canvas.who().filter(|_| self.pictures.canvas.is_wanted()).map_or_else(
+            || "closed".to_owned(),
+            |(at, ..)| format!("{}.{}: {}", at.presentation, at.slide, shown(self.canvas_shown().is_some())),
+        );
+        let covered = if self.preview_is_covered() { ", covered" } else { "" };
+        let preview = shown(self.preview_shown().now.is_some());
+        let said = format!("Testing aid: the editor {canvas}; the own preview {preview}{covered}");
+        if said != aid.said {
+            crate::applog::event("window", &said);
+            aid.said = said;
+        }
+        self.hold_aid = Some(aid);
     }
 
     /// Whether `who` may paint its picture now, with the window waiting for nothing: it is its turn, and the
@@ -296,6 +376,7 @@ impl Thumbs {
     /// called ([`Thumbs::call_next`]). (Always, where the graphics work pictures out by themselves:
     /// `Painter::set_aside`.)
     pub fn room_for(&mut self, who: Who) -> bool {
+        self.tick_hold_aid();
         let may = self.turns.is_next(who) && self.room_soon();
         let now = Instant::now();
         if !may {
@@ -305,22 +386,6 @@ impl Thumbs {
             self.say_late(now, since);
         }
         may
-    }
-
-    /// [`Thumbs::room_for`] one of the two large pictures, and what is shown in its place if not.
-    pub fn turn_for(&mut self, of: Big) -> Turn {
-        let canvas = matches!(of, Big::Canvas(..));
-        let may = self.room_for(if canvas { Who::Canvas } else { Who::Preview });
-        let shown = &mut self.big_shown[usize::from(canvas)];
-        if may {
-            *shown = Some(of);
-            Turn::Paint
-        } else if *shown == Some(of) {
-            Turn::Stays
-        } else {
-            *shown = None;
-            Turn::Blank
-        }
     }
 
     /// `who` wants no picture any more.
@@ -354,6 +419,7 @@ impl Thumbs {
 
     /// Says once whose turn it is, when somebody waits and there is room. Only asks, never waits.
     pub fn call_next(&mut self, now: Instant) -> Option<Who> {
+        self.tick_hold_aid();
         if !self.behind() {
             return None;
         }
@@ -503,13 +569,38 @@ impl Thumbs {
     }
 
     /// The thumbnail kept under `key`, when there is one to show, without drawing anything.
-    pub fn kept(&mut self, key: Uuid) -> Option<(egui::TextureId, bool)> {
+    pub fn kept(
+        &mut self,
+        gpu: &Gpu,
+        egui_renderer: &mut egui_wgpu::Renderer,
+        key: Uuid,
+    ) -> Option<(egui::TextureId, bool)> {
+        let (now, size) = (Instant::now(), self.thumb_size);
         let thumb = self.pictures.cache.get_mut(&key)?;
-        if thumb.outdated || thumb.failed.is_some_and(|at| at.elapsed() >= RETRY_AFTER) {
+        let look = thumb.small.look().filter(|look| look.size == size)?.clone();
+        thumb.small.want((), look, now);
+        if thumb.small.due(now) {
             return None;
         }
         thumb.last_used = self.frame;
-        Some((thumb.id, thumb.overflow))
+        self.tile_shown(gpu, egui_renderer, key)
+    }
+
+    /// The thumbnail there is to show under `key`: one that was tried and never came is blank, so that the
+    /// window doesn't ask to be drawn again on every frame.
+    fn tile_shown(
+        &mut self,
+        gpu: &Gpu,
+        egui_renderer: &mut egui_wgpu::Renderer,
+        key: Uuid,
+    ) -> Option<(egui::TextureId, bool)> {
+        let small = &self.pictures.cache.get(&key)?.small;
+        if let Some(tile) = small.show() {
+            return Some((tile.id, tile.overflow));
+        }
+        small.why()?;
+        let blank = self.blank.get_or_insert_with(|| new_picture(gpu, egui_renderer, (16, 9)));
+        Some((blank.id, false))
     }
 
     /// The thumbnail for a picture in the media bin, or for an NDI item the newest picture of its
@@ -552,31 +643,33 @@ impl Thumbs {
     /// shared by every item waiting. It is not kept under the item, so the item's own thumbnail
     /// is drawn as soon as its picture is there.
     pub fn waiting(&mut self, gpu: &Gpu, egui_renderer: &mut egui_wgpu::Renderer) -> Option<egui::TextureId> {
-        if let Some((_, id)) = &self.waiting {
-            return Some(*id);
+        const SIZE: (u32, u32) = (16, 9);
+        let now = Instant::now();
+        self.pictures.waiting.want((), (), now);
+        if let Some(shown) = self.pictures.waiting.show() {
+            return Some(shown.id);
         }
-        if !self.room_for(Who::Tile(Uuid::nil())) {
+        if !self.pictures.waiting.due(now) || !self.room_for(Who::Tile(Uuid::nil())) {
             return None;
         }
-        const W: u32 = 16;
-        const H: u32 = 9;
-        let texture = target_texture(&gpu.device, W, H);
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let drawn = self.paint(gpu, &sp_render::vello::Scene::new(), &view, (W, H));
+        let shown = new_picture(gpu, egui_renderer, SIZE);
+        let drawn = self.paint(gpu, &sp_render::vello::Scene::new(), &shown.view(), SIZE);
         self.note_drawn(Kind::WaitingTile, &drawn);
-        drawn.ok()?;
-        let id = egui_renderer.register_native_texture(&gpu.device, &view, wgpu::FilterMode::Linear);
-        self.waiting = Some((texture, id));
-        Some(id)
+        match drawn {
+            Ok(()) => drop(self.pictures.waiting.came(shown, HashSet::new(), false)),
+            Err(why) => {
+                egui_renderer.free_texture(&shown.id);
+                self.pictures.waiting.not_come(&why, now);
+            }
+        }
+        self.pictures.waiting.show().map(|shown| shown.id)
     }
 
     /// Has one thumbnail drawn again, for when a slide's words change, with the pictures of it
     /// in theme versions. Each is shown as it was until then.
     pub fn forget(&mut self, key: Uuid) {
         self.scenes.changed(key);
-        for (_, thumb) in self.pictures.cache.iter_mut().filter(|(have, thumb)| **have == key || thumb.of == key) {
-            thumb.outdated = true;
-        }
+        self.pictures.outdated(|have, thumb| *have == key || thumb.of == key);
     }
 
     /// Has the thumbnails of a song's slides drawn again, for when its file's version takes its
@@ -591,9 +684,7 @@ impl Thumbs {
     /// then: a box dragged in the Theme Editor comes here at every frame.
     pub fn forget_all(&mut self) {
         self.scenes.all_changed();
-        for thumb in self.pictures.cache.values_mut() {
-            thumb.outdated = true;
-        }
+        self.pictures.outdated(|_, _| true);
     }
 
     /// The thumbnail of `layers` kept under `key`, drawn when it isn't kept or is out of date.
@@ -608,39 +699,28 @@ impl Thumbs {
         theme: &Theme,
         live: bool,
     ) -> Option<(egui::TextureId, bool)> {
-        let may_draw = may_begin_another(self.drawn_this_frame, self.spent_this_frame);
+        let now = Instant::now();
         let media = layers.media.filter(|_| live && layers.slide.is_none());
-        let thumb_size = self.thumb_size;
-        let kept = |thumb: &Thumb<wgpu::Texture>, may_draw: bool| {
-            let retry = thumb.failed.is_some_and(|at| at.elapsed() >= RETRY_AFTER);
-            let new_picture = media.is_some_and(|picture| thumb.media.as_ref().is_none_or(|old| !old.same_as(picture)));
-            // Out of date, or of the size before: either is shown until it is drawn again.
-            let resized = thumb.outdated || thumb.size != thumb_size;
-            kept_thumb(live, (resized, new_picture), (thumb.failed.is_some(), retry), may_draw)
-        };
-        // Room is asked for only where one is to be painted.
-        let stays = self.pictures.cache.get(&key).is_some_and(|thumb| matches!(kept(thumb, true), Kept::Shown { .. }));
-        let may_draw = may_draw && (stays || self.room_for(Who::Tile(key)));
-        if !may_draw && !stays {
-            self.turns.still_waits(Who::Tile(key), self.frame);
+        let look = TileLook { size: self.thumb_size, media: media.cloned() };
+        let frame = self.frame;
+        let thumb = self.pictures.cache.entry(key).or_insert_with(|| Thumb {
+            of,
+            small: if live { Small::live() } else { Small::new() },
+            last_used: frame,
+            pages: Vec::new(),
+            timer: false,
+        });
+        thumb.last_used = frame;
+        thumb.small.want((), look, now);
+        if !thumb.small.due(now) {
+            return self.tile_shown(gpu, egui_renderer, key);
         }
-        if let Some(thumb) = self.pictures.cache.get_mut(&key) {
-            match kept(thumb, may_draw) {
-                Kept::Shown { stale } => {
-                    thumb.last_used = self.frame;
-                    self.stale_shown |= stale;
-                    self.pictures.deferred |= stale;
-                    return Some((thumb.id, thumb.overflow));
-                }
-                Kept::DrawnOver => {}
-                // A slide's is shown until the new one is there.
-                Kept::DrawnAgain if layers.slide.is_some() => {}
-                Kept::DrawnAgain => {
-                    if let Some(thumb) = self.pictures.cache.remove(&key) {
-                        egui_renderer.free_texture(&thumb.id);
-                    }
-                }
-            }
+        // A turn is taken only where one is to be painted: its words are worked out, and there is time.
+        let ready = layers.slide.is_none() || self.scenes.ready(key, self.thumb_size);
+        let may_draw =
+            ready && may_begin_another(self.drawn_this_frame, self.spent_this_frame) && self.room_for(Who::Tile(key));
+        if !may_draw {
+            self.turns.still_waits(Who::Tile(key), frame);
         }
         let (w, h) = self.thumb_size;
         let timer = layers.slide.is_some_and(crate::links::shows_a_timer);
@@ -659,11 +739,7 @@ impl Thumbs {
             None => Answer::Later,
         };
         if matches!(made, Answer::Later) || !may_draw {
-            self.pictures.deferred = true;
-            self.stale_shown |= layers.slide.is_some();
-            let old = self.pictures.cache.get_mut(&key)?;
-            old.last_used = self.frame;
-            return Some((old.id, old.overflow));
+            return self.tile_shown(gpu, egui_renderer, key);
         }
         self.drawn_this_frame += 1;
         let drawing = Instant::now();
@@ -677,12 +753,9 @@ impl Thumbs {
                 Made { built, pending, took: drawing.elapsed(), outdated: false }
             }
         };
-        let texture = target_texture(&gpu.device, w, h);
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        // One that can't be drawn is kept blank (a new texture is clear), so the window doesn't
-        // try again, and ask to be drawn again, on every frame.
+        let shown = new_picture(gpu, egui_renderer, (w, h));
         let painting = Instant::now();
-        let drawn = self.paint(gpu, &built.scene, &view, (w, h));
+        let drawn = self.paint(gpu, &built.scene, &shown.view(), (w, h));
         crate::gpu_finish::handed(&gpu.device, &gpu.queue, "a thumbnail");
         if let Some(words) = slow_thumbnail_words(laid_out, painting.elapsed()) {
             crate::applog::event("window", &words);
@@ -700,43 +773,34 @@ impl Thumbs {
                 }
             }
         }
-        // An NDI tile that couldn't be drawn keeps its last picture.
-        if drawn.is_err()
-            && media.is_some()
-            && let Some(thumb) = self.pictures.cache.get_mut(&key)
-        {
-            thumb.failed = Some(Instant::now());
-            thumb.last_used = self.frame;
-            return Some((thumb.id, thumb.overflow));
-        }
-        let failed = drawn.is_err().then(std::time::Instant::now);
-        let overflow = built.overflow && failed.is_none();
-        let id = egui_renderer.register_native_texture(&gpu.device, &view, wgpu::FilterMode::Linear);
-        let pages = web_pages(layers.slide, theme);
-        let thumb = Thumb {
-            id,
-            of,
-            size: (w, h),
-            overflow,
-            last_used: self.frame,
-            pages,
-            pending_pictures,
-            timer,
-            failed,
-            outdated,
-            media: media.cloned(),
-            _texture: texture,
+        let thumb = self.pictures.cache.get_mut(&key)?;
+        (thumb.pages, thumb.timer) = (web_pages(layers.slide, theme), timer);
+        let gone = match drawn {
+            Ok(()) => {
+                let Shown { texture, id } = shown;
+                let tile = Tile { id, overflow: built.overflow, _texture: texture };
+                thumb.small.came(tile, pending_pictures, outdated).picture.map(|tile| tile.id)
+            }
+            // (The one before stays, if there is one.)
+            Err(why) => {
+                thumb.small.not_come(&why, now);
+                Some(shown.id)
+            }
         };
-        if let Some(old) = self.pictures.cache.insert(key, thumb) {
-            egui_renderer.free_texture(&old.id);
+        if let Some(gone) = gone {
+            egui_renderer.free_texture(&gone);
         }
         let ages: Vec<(Uuid, u64)> = self.pictures.cache.iter().map(|(id, thumb)| (*id, thumb.last_used)).collect();
         for old in to_evict(&ages, self.max_cached, self.frame) {
-            if let Some(thumb) = self.pictures.cache.remove(&old) {
-                egui_renderer.free_texture(&thumb.id);
-            }
+            self.let_go(egui_renderer, old);
         }
-        Some((id, overflow))
+        self.tile_shown(gpu, egui_renderer, key)
+    }
+
+    fn let_go(&mut self, egui_renderer: &mut egui_wgpu::Renderer, key: Uuid) {
+        if let Some(tile) = self.pictures.cache.remove(&key).and_then(|mut thumb| thumb.small.take()) {
+            egui_renderer.free_texture(&tile.id);
+        }
     }
 
     /// Draws a picture as a thumbnail is drawn, with the same painter and fonts, into a texture of
@@ -778,16 +842,7 @@ impl Thumbs {
     /// they are drawn again (with the page's picture in place of the placeholder).
     pub fn forget_showing(&mut self, shows: impl Fn(&str) -> bool) {
         self.scenes.page_changed(&shows);
-        let gone: Vec<Uuid> = self
-            .pictures
-            .cache
-            .iter()
-            .filter(|(_, thumb)| thumb.pages.iter().any(|url| shows(url)))
-            .map(|(id, _)| *id)
-            .collect();
-        for id in gone {
-            self.forget(id);
-        }
+        self.pictures.outdated(|_, thumb| thumb.pages.iter().any(|url| shows(url)));
     }
 
     /// Forgets the thumbnails of slides that are no longer shown, for when another song is
@@ -796,16 +851,49 @@ impl Thumbs {
         self.scenes.clear_except(&keep);
         let gone: Vec<Uuid> = self.pictures.cache.keys().filter(|id| !keep(id)).copied().collect();
         for id in gone {
-            if let Some(thumb) = self.pictures.cache.remove(&id) {
-                egui_renderer.free_texture(&thumb.id);
-            }
+            self.let_go(egui_renderer, id);
         }
     }
 
-    /// Redraws the Edit view's large picture of the slide being edited and returns its texture.
+    /// The Edit view's picture of the slide being edited is wanted, showing `look`: whether it is to be
+    /// painted now ([`Thumbs::canvas`]). If not, it is there, or waits.
+    pub fn wants_canvas(&mut self, of: CanvasOf, look: CanvasLook) -> bool {
+        let now = Instant::now();
+        self.pictures.canvas.want(of, look, now);
+        if !self.pictures.canvas.due(now) {
+            return false;
+        }
+        let may = self.room_for(Who::Canvas);
+        if !may {
+            self.pictures.canvas.waits();
+        }
+        may
+    }
+
+    /// The slide being edited looks different, though its words and boxes are as they were.
+    pub fn canvas_changed(&mut self) {
+        self.pictures.canvas.outdated(Instant::now());
+    }
+
+    /// The picture of the slide being edited, once there is one of it.
+    pub fn canvas_shown(&self) -> Option<egui::TextureId> {
+        self.pictures.canvas.show().map(|shown| shown.id)
+    }
+
+    /// The editor is closed. The last picture is kept, for the same slide opened again. Whether it was open.
+    pub fn close_canvas(&mut self, egui_renderer: &mut egui_wgpu::Renderer) -> bool {
+        let open = self.pictures.canvas.is_wanted();
+        self.pictures.canvas.unwanted();
+        if let Some(gone) = self.canvas_spare.take() {
+            egui_renderer.free_texture(&gone.id);
+        }
+        open
+    }
+
+    /// Redraws the Edit view's large picture of the slide being edited.
     /// `backdrop` is what shows where the slide is see-through or plain black (`None`: as on a
     /// screen), and `media` the picture on the media layer, when the backdrop is that.
-    /// Ask [`Thumbs::turn_for`] first.
+    /// Only once [`Thumbs::wants_canvas`] has said so.
     pub fn canvas(
         &mut self,
         gpu: &Gpu,
@@ -813,7 +901,7 @@ impl Thumbs {
         slide: &Slide,
         theme: &Theme,
         (backdrop, media): (Option<sp_render::EditorBackdrop>, Option<(&Picture, sp_model::ImageFit)>),
-    ) -> Option<egui::TextureId> {
+    ) {
         // Large enough to stay sharp when the slide is zoomed in on a Retina screen.
         const W: u32 = 2560;
         const H: u32 = 1440;
@@ -839,28 +927,100 @@ impl Thumbs {
             Some(backdrop) => sp_render::build_layers_for_editor(&mut self.fonts, &layers, theme, backdrop, W, H),
             None => build_layers(&mut self.fonts, &layers, theme, W, H),
         });
-        self.pictures.canvas_pending = pending;
         sp_render::shade_empty_boxes(false);
-        if self.canvas.is_none() {
-            let texture = target_texture(&gpu.device, W, H);
-            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-            let id = egui_renderer.register_native_texture(&gpu.device, &view, wgpu::FilterMode::Linear);
-            self.canvas = Some((texture, id));
-        }
-        let (texture, id) = self.canvas.as_ref()?;
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let id = *id;
-        let drawn = self.paint(gpu, &built.scene, &view, (W, H));
+        // Into the one not shown: the one there is stays as it is until this has come.
+        let shown = self.canvas_spare.take().unwrap_or_else(|| new_picture(gpu, egui_renderer, (W, H)));
+        let drawn = self.paint(gpu, &built.scene, &shown.view(), (W, H));
         crate::gpu_finish::handed(&gpu.device, &gpu.queue, "a thumbnail");
         self.note_drawn(Kind::Canvas, &drawn);
-        Some(id)
+        self.canvas_spare = match drawn {
+            Ok(()) => self.pictures.canvas.came(shown, pending, false).picture,
+            Err(why) => {
+                self.pictures.canvas.not_come(&why, Instant::now());
+                Some(shown)
+            }
+        };
     }
 
-    /// Draws the audience screen's picture for the preview. Returns it, and the picture that
-    /// was there before, which is kept so the new one can fade in over it.
+    /// What the preview shows has changed, or it shows another screen; `fade`: the new picture fades in, as
+    /// the screens' do. Whether it is to be painted now ([`Thumbs::preview`]). If not it is painted, as
+    /// things are then, once [`Thumbs::preview_due`] says so or its turn is called.
+    pub fn wants_preview(&mut self, of: PreviewOf, fade: bool) -> bool {
+        let now = Instant::now();
+        self.preview_asked(of, now);
+        if fade {
+            self.pictures.preview.fade();
+        }
+        let may = self.pictures.preview.due(now) && self.room_for(Who::Preview);
+        if !may {
+            self.pictures.preview.waits();
+        }
+        may
+    }
+
+    fn preview_asked(&mut self, of: PreviewOf, now: Instant) {
+        self.pictures.preview.want(of, (), now);
+        self.pictures.preview.outdated(now);
+    }
+
+    /// What the preview shows has changed as [`Thumbs::wants_preview`] says, and the screens' own picture is
+    /// shown in its place: nothing is painted that nobody sees, and the one there soon shows what was long ago.
+    pub fn preview_covered(&mut self, of: PreviewOf, fade: bool) {
+        let now = Instant::now();
+        self.preview_asked(of, now);
+        self.pictures.preview.unwanted();
+        self.preview_spare.extend(self.pictures.preview.take());
+        self.preview_fades = false;
+        self.turns.leave(Who::Preview);
+        self.preview_changes(fade, now);
+    }
+
+    fn preview_changes(&mut self, fade: bool, now: Instant) {
+        self.preview_changed = if fade { now } else { now.checked_sub(Duration::from_secs(60)).unwrap_or(now) };
+    }
+
+    /// Whether the preview is still to be painted, may be now, and isn't in the line for it: it was tried in
+    /// vain a while ago (or the graphics were lost, and the line with them).
+    pub fn preview_due(&self, now: Instant) -> bool {
+        self.pictures.preview.due(now) && !self.turns.waits(Who::Preview)
+    }
+
+    /// Whether the preview isn't being kept, the screens' own picture having been shown in its place.
+    pub fn preview_is_covered(&self) -> bool {
+        !self.pictures.preview.is_wanted()
+    }
+
+    /// What the preview was last asked for.
+    pub fn preview_of(&self) -> Option<PreviewOf> {
+        self.pictures.preview.who().copied()
+    }
+
+    /// When the preview or the slide being edited is tried again, having been tried in vain; and whether the
+    /// window is to be drawn for the latter now.
+    pub fn tried_again(&self, now: Instant) -> (Option<Instant>, bool) {
+        let canvas = self.pictures.canvas.tried_again_at().filter(|_| !self.turns.waits(Who::Canvas));
+        let preview = self.pictures.preview.tried_again_at();
+        ([preview, canvas].into_iter().flatten().filter(|at| *at > now).min(), canvas.is_some_and(|at| at <= now))
+    }
+
+    /// The window's own preview, as it is to be shown.
+    pub fn preview_shown(&self) -> PreviewShown {
+        let now = self.pictures.preview.show().map(|shown| shown.id);
+        let before = self.preview_spare.last().filter(|_| now.is_some() && self.preview_fades);
+        PreviewShown { now, before: before.map(|shown| shown.id), changed: self.preview_changed }
+    }
+
+    /// The first preview, of nothing.
+    pub fn first_preview(&mut self, gpu: &Gpu, egui_renderer: &mut egui_wgpu::Renderer, theme: &Theme) {
+        self.preview_asked(PreviewOf::Audience, Instant::now());
+        self.preview(gpu, egui_renderer, &Layers::default(), theme, None);
+    }
+
+    /// Draws the audience screen's picture for the preview. The picture that was there before is
+    /// kept, so the new one can fade in over it.
     /// If a stage layout shows an audience screen, that screen's layers are drawn first and
     /// shown in its place.
-    /// Ask [`Thumbs::turn_for`] first.
+    /// Only once [`Thumbs::wants_preview`] has said so.
     pub fn preview(
         &mut self,
         gpu: &Gpu,
@@ -868,36 +1028,51 @@ impl Thumbs {
         layers: &Layers,
         theme: &Theme,
         screen: Option<(sp_model::Uuid, &Layers, &Theme)>,
-    ) -> (Option<egui::TextureId>, Option<egui::TextureId>) {
+    ) {
         let (w, h) = self.preview_size;
         let (built, pending) = build_preview(&mut self.fonts, layers, theme, screen, (w, h));
-        self.pictures.preview_pending = pending;
-        let before = self.previews[self.preview_front].as_ref().map(|(_, id)| *id);
-        // Draw into the picture that is not in front, then bring it to the front. One of the
+        // Drawn into the picture that is not in front, and then brought there. One of the
         // size before (the window draws at another scale now) is made again at the new size;
         // it is the one not shown, so letting it go hides nothing.
-        let back = 1 - self.preview_front;
-        if let Some((texture, id)) = &self.previews[back]
-            && (texture.width(), texture.height()) != (w, h)
+        for gone in self.preview_spare.extract_if(.., |spare| (spare.texture.width(), spare.texture.height()) != (w, h))
         {
-            egui_renderer.free_texture(id);
-            self.previews[back] = None;
+            egui_renderer.free_texture(&gone.id);
         }
-        if self.previews[back].is_none() {
-            let texture = target_texture(&gpu.device, w, h);
-            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-            let id = egui_renderer.register_native_texture(&gpu.device, &view, wgpu::FilterMode::Linear);
-            self.previews[back] = Some((texture, id));
-        }
-        let Some((texture, id)) = self.previews[back].as_ref() else { return (before, None) };
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let id = *id;
-        let drawn = self.paint(gpu, &built.scene, &view, (w, h));
+        let back = (!self.preview_spare.is_empty()).then(|| self.preview_spare.remove(0));
+        self.preview_fades &= back.is_some();
+        let shown = back.unwrap_or_else(|| new_picture(gpu, egui_renderer, (w, h)));
+        let drawn = self.paint(gpu, &built.scene, &shown.view(), (w, h));
         crate::gpu_finish::handed(&gpu.device, &gpu.queue, "a thumbnail");
         self.note_drawn(Kind::Preview, &drawn);
-        self.preview_front = back;
-        (Some(id), before)
+        let now = Instant::now();
+        match drawn {
+            Ok(()) => {
+                let before = self.pictures.preview.came(shown, pending, false);
+                self.preview_fades = before.shown && before.picture.is_some();
+                self.preview_spare.extend(before.picture);
+                self.preview_changes(before.fade, now);
+            }
+            // (Its texture keeps what it had, too: a fade going on goes on.)
+            Err(why) => {
+                self.pictures.preview.not_come(&why, now);
+                self.preview_spare.push(shown);
+            }
+        }
     }
+}
+
+impl Shown {
+    fn view(&self) -> wgpu::TextureView {
+        self.texture.create_view(&wgpu::TextureViewDescriptor::default())
+    }
+}
+
+/// A picture for the interface to show, with nothing on it yet.
+fn new_picture(gpu: &Gpu, egui_renderer: &mut egui_wgpu::Renderer, (w, h): (u32, u32)) -> Shown {
+    let texture = target_texture(&gpu.device, w, h);
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let id = egui_renderer.register_native_texture(&gpu.device, &view, wgpu::FilterMode::Linear);
+    Shown { texture, id }
 }
 
 fn build_preview(
@@ -941,39 +1116,6 @@ pub fn web_pages(slide: Option<&Slide>, theme: &Theme) -> Vec<String> {
             _ => None,
         })
         .collect()
-}
-
-/// What becomes of a kept thumbnail this frame (see `kept_thumb`).
-#[derive(Debug, PartialEq, Eq)]
-enum Kept {
-    /// Shown as it is; `stale` asks for the window to be drawn again soon, to draw it anew.
-    Shown { stale: bool },
-    /// Drawn anew now, and shown as it is until the new one takes its place.
-    DrawnOver,
-    /// Let go, and drawn anew now if there is time this frame.
-    DrawnAgain,
-}
-
-/// What becomes of a kept thumbnail: the thumbnails' size changed, or an NDI tile's picture
-/// (`resized`, `new_picture`); it couldn't be drawn, and may be tried again (`failed`,
-/// `retry`); there is time to draw
-/// another this frame (`may_draw`). An NDI tile (`live`) is drawn over its last picture, kept
-/// meanwhile so it never blinks, and one that couldn't be drawn waits for its retry whatever
-/// changed: its picture changes a few times a second. Any other is drawn again at once at a new
-/// size, failed or not.
-fn kept_thumb(live: bool, (resized, new_picture): (bool, bool), (failed, retry): (bool, bool), may_draw: bool) -> Kept {
-    if live {
-        let stale = resized || new_picture;
-        if !may_draw || (!retry && (!stale || failed)) {
-            Kept::Shown { stale: stale && !failed }
-        } else {
-            Kept::DrawnOver
-        }
-    } else if !retry && (!resized || !may_draw) {
-        Kept::Shown { stale: resized }
-    } else {
-        Kept::DrawnAgain
-    }
 }
 
 /// Whether another new thumbnail may be drawn in this frame, `drawn` having been drawn in it
@@ -1047,8 +1189,9 @@ mod tests {
         for _ in 0..40 {
             assert_eq!(frame(&mut thumbs, slides[0]), Some(first), "shown as it was");
             assert_eq!(frame(&mut thumbs, slides[1]), None);
-            assert!(thumbs.behind() && thumbs.call_next(Instant::now()).is_none());
+            assert!(thumbs.call_next(Instant::now()).is_none());
         }
+        assert!(thumbs.behind());
         assert_eq!(thumbs.painter.paints(), paints, "nothing more is asked of the graphics");
         // One drawn all the same (the start's first picture is) isn't waited for in vain.
         let picture = thumbs.draw_alone(&gpu, &Layers::default(), &theme);
@@ -1076,9 +1219,28 @@ mod tests {
     fn every_picture_has_its_turn_and_none_stands_in_for_another() {
         let Some((device, queue)) = crate::test_gpu::gpu() else { return };
         let mut thumbs = Thumbs::new(&device, &queue).expect("thumbs");
-        let slide =
-            |n: usize| Big::Canvas(sp_engine::SlideRef { presentation: 0, slide: n }, Uuid::from_u128(n as u128), None);
-        assert_eq!(thumbs.turn_for(slide(1)), Turn::Paint, "nothing before it");
+        let wants = |thumbs: &mut Thumbs, n: usize, words: &str| {
+            let of = (sp_engine::SlideRef { presentation: 0, slide: n }, Uuid::from_u128(n as u128), None);
+            let slide = Slide::new(vec![sp_model::Object::text(sp_model::Role::primary(), words.to_owned())]);
+            thumbs.wants_canvas(of, CanvasLook { slide, backdrop: Default::default(), media: None })
+        };
+        let gpu = Gpu { device, queue };
+        let format = wgpu::TextureFormat::Bgra8Unorm;
+        let mut egui_renderer = egui_wgpu::Renderer::new(&gpu.device, format, egui_wgpu::RendererOptions::default());
+        // Painted, as the window paints it once it may: which picture comes under which name.
+        let mut paint = |thumbs: &mut Thumbs, canvas: bool| {
+            let (theme, layers) = (Theme::builtin(), Layers::default());
+            if canvas {
+                thumbs.canvas(&gpu, &mut egui_renderer, &Slide::new(Vec::new()), &theme, (None, None));
+            } else {
+                thumbs.preview(&gpu, &mut egui_renderer, &layers, &theme, None);
+            }
+        };
+        assert!(wants(&mut thumbs, 1, "one"), "nothing before it");
+        paint(&mut thumbs, true);
+        thumbs.wants_preview(PreviewOf::Audience, false);
+        paint(&mut thumbs, false);
+        assert!(thumbs.canvas_shown().is_some() && thumbs.preview_shown().now.is_some());
         let tile = |n: u128| Who::Tile(Uuid::from_u128(n));
         let mut had = Vec::new();
         let mut slow = Some(thumbs.painter.pretend_unfinished(0, 1));
@@ -1087,11 +1249,16 @@ mod tests {
             // Each asks, always in this order; the first to paint has the graphics busy for the rest.
             for name in ["preview", "live tile", "slide's tile", "canvas", "page", "deck"] {
                 let may = match name {
-                    "preview" | "canvas" => {
-                        let of = if name == "canvas" { slide(2) } else { Big::StagePreview(None) };
-                        let turn = thumbs.turn_for(of);
-                        assert!(round > 0 || turn == Turn::Blank, "{name}: another's picture never stays");
-                        turn == Turn::Paint
+                    "preview" => {
+                        let may = thumbs.wants_preview(PreviewOf::Stage(None), false);
+                        assert!(round > 0 || thumbs.preview_shown().now.is_none(), "another's never stays");
+                        may
+                    }
+                    "canvas" => {
+                        // (Its words change all the time.)
+                        let may = wants(&mut thumbs, 2, &round.to_string());
+                        assert!(round > 0 || thumbs.canvas_shown().is_none(), "another's never stays");
+                        may
                     }
                     "live tile" => thumbs.room_for(tile(1)),
                     "slide's tile" => thumbs.room_for(tile(2)),
@@ -1100,6 +1267,9 @@ mod tests {
                 };
                 if may {
                     assert!(slow.is_none(), "{name} has the window wait");
+                    if name == "preview" || name == "canvas" {
+                        paint(&mut thumbs, name == "canvas");
+                    }
                     slow = Some(thumbs.painter.pretend_unfinished(0, 1));
                     had.push(name);
                 }
@@ -1108,10 +1278,212 @@ mod tests {
         }
         let kinds = |tile| ["preview", tile, "canvas", "page", "deck"];
         assert_eq!(had[..10], [kinds("live tile"), kinds("slide's tile")].concat(), "one each, in turn");
-        // The same slide's picture as it was stays while its words change.
+        // The same slide's picture as it was stays while its words change; another's isn't shown for it, and
+        // it is there at once for one who goes back before the other came.
         slow = Some(thumbs.painter.pretend_unfinished(0, 1));
-        assert_eq!((thumbs.turn_for(slide(2)), thumbs.turn_for(slide(3))), (Turn::Stays, Turn::Blank));
-        assert_eq!(thumbs.turn_for(slide(2)), Turn::Blank, "gone is gone");
+        let two = thumbs.canvas_shown();
+        assert!(two.is_some() && !wants(&mut thumbs, 2, "new words") && thumbs.canvas_shown() == two);
+        assert!(!wants(&mut thumbs, 3, "three") && thumbs.canvas_shown().is_none());
+        assert!(!wants(&mut thumbs, 2, "new words") && thumbs.canvas_shown() == two, "back at once");
+        assert!(thumbs.pictures_pending(), "and its new words are still to come");
+        drop(slow);
+    }
+
+    /// Quick graphics, as almost everywhere: the slide being edited and the preview have their new picture as
+    /// soon as they ask for it, a thumbnail in the first frame after its words are worked out, each in one
+    /// drawing, and what was there is shown until then.
+    #[test]
+    fn with_quick_graphics_an_edit_shows_at_once_and_nothing_blinks() {
+        let Some((device, queue)) = crate::test_gpu::gpu() else { return };
+        let gpu = Gpu { device, queue };
+        let format = wgpu::TextureFormat::Bgra8Unorm;
+        let mut egui_renderer = egui_wgpu::Renderer::new(&gpu.device, format, egui_wgpu::RendererOptions::default());
+        let mut thumbs = Thumbs::new(&gpu.device, &gpu.queue).expect("thumbs");
+        let (scenes, words_come) = crate::thumb_scenes::tests::slow(&[]);
+        thumbs.scenes = scenes;
+        let theme = Theme::builtin();
+        // (Those of a computer that draws in software have finished before each.)
+        let finished = |thumbs: &Thumbs| {
+            let until = Instant::now() + Duration::from_secs(60);
+            while !thumbs.room() {
+                assert!(Instant::now() < until, "the graphics finish");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        let slide = |id: u128, words: &str| Slide {
+            id: Uuid::from_u128(id),
+            ..Slide::new(vec![sp_model::Object::text(sp_model::Role::primary(), words.to_owned())])
+        };
+        let mut had = [None; 3];
+        for (step, edited) in
+            [slide(1, "one"), slide(1, "one, edited"), slide(2, "two"), slide(2, "two, edited"), slide(1, "one")]
+                .iter()
+                .enumerate()
+        {
+            let paints = thumbs.painter.paints();
+            finished(&thumbs);
+            let of = (sp_engine::SlideRef { presentation: 0, slide: 0 }, edited.id, None);
+            let look = CanvasLook { slide: edited.clone(), backdrop: Default::default(), media: None };
+            assert!(thumbs.wants_canvas(of, look.clone()), "step {step}: painted at once");
+            thumbs.canvas(&gpu, &mut egui_renderer, edited, &theme, (None, None));
+            assert!(!thumbs.wants_canvas(of, look), "and once");
+            finished(&thumbs);
+            let layers = Layers { slide: Some(edited), ..Layers::default() };
+            assert!(thumbs.wants_preview(PreviewOf::Audience, true));
+            thumbs.preview(&gpu, &mut egui_renderer, &layers, &theme, None);
+            let preview = thumbs.preview_shown();
+            assert_eq!(preview.before, had[1], "it fades in over the one before");
+
+            // The thumbnail (one place, so one key): as it was until its words are there, then the new one.
+            let tile = Slide { id: Uuid::from_u128(9), ..edited.clone() };
+            thumbs.forget(tile.id);
+            finished(&thumbs);
+            let mut frame = |thumbs: &mut Thumbs| {
+                thumbs.begin_frame();
+                thumbs.get(&gpu, &mut egui_renderer, &tile, None, &theme).map(|(id, _)| id)
+            };
+            for _ in 0..3 {
+                assert_eq!(frame(&mut thumbs), had[2], "as it was");
+                assert!(thumbs.drawn_again_in(Instant::now()).is_some_and(|wait| wait.is_zero()));
+            }
+            words_come.send(()).expect("its thread");
+            let until = Instant::now() + Duration::from_secs(20);
+            while !thumbs.scenes.ready(tile.id, thumbs.thumb_size) {
+                assert!(Instant::now() < until, "its words are worked out");
+                std::thread::sleep(Duration::from_millis(1));
+                thumbs.scenes.begin_frame();
+                thumbs.scenes.get((tile.id, tile.id), thumbs.thumb_size, false, Vec::new, || unreachable!());
+            }
+            let now = frame(&mut thumbs);
+            let shown = [thumbs.canvas_shown(), preview.now, now];
+            assert!((0..3).all(|at| shown[at].is_some() && shown[at] != had[at]), "step {step}: {shown:?} {had:?}");
+            assert_eq!(frame(&mut thumbs), now);
+            assert!(thumbs.drawn_again_in(Instant::now()).is_none() && !thumbs.pictures_pending());
+            assert_eq!(thumbs.painter.paints(), paints + 3, "one drawing each");
+            had = shown;
+        }
+        thumbs.close_canvas(&mut egui_renderer);
+        assert!(thumbs.canvas_spare.is_none(), "let go with the editor");
+    }
+
+    /// A picture the graphics refuse: the slide being edited is empty and not the one before, the preview and
+    /// a thumbnail stay as they were, and each is tried again by itself, a fade still owed with it.
+    #[test]
+    fn a_picture_refused_stands_for_nothing_else_and_is_tried_again() {
+        let Some((device, queue)) = crate::test_gpu::gpu() else { return };
+        let gpu = Gpu { device, queue };
+        let format = wgpu::TextureFormat::Bgra8Unorm;
+        let mut egui_renderer = egui_wgpu::Renderer::new(&gpu.device, format, egui_wgpu::RendererOptions::default());
+        let mut thumbs = Thumbs::new(&gpu.device, &gpu.queue).expect("thumbs");
+        let theme = Theme::builtin();
+        let finished = |thumbs: &Thumbs| {
+            let until = Instant::now() + Duration::from_secs(60);
+            while !thumbs.room() {
+                assert!(Instant::now() < until, "the graphics finish");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        let words = |words: &str| Slide::new(vec![sp_model::Object::text(sp_model::Role::primary(), words.to_owned())]);
+        let (one, two) = (words("one"), words("two"));
+        let mut edit = |thumbs: &mut Thumbs, slide: &Slide| {
+            finished(thumbs);
+            let of = (sp_engine::SlideRef { presentation: 0, slide: 0 }, slide.id, None);
+            let look = CanvasLook { slide: slide.clone(), backdrop: Default::default(), media: None };
+            let paints = thumbs.wants_canvas(of, look);
+            if paints {
+                thumbs.canvas(&gpu, &mut egui_renderer, slide, &theme, (None, None));
+            }
+            (paints, thumbs.canvas_shown())
+        };
+        let (_, first) = edit(&mut thumbs, &one);
+        assert!(first.is_some());
+        thumbs.painter.drop_pictures(1);
+        assert_eq!(edit(&mut thumbs, &two), (true, None), "never the other slide");
+        assert_eq!(edit(&mut thumbs, &two), (false, None), "and not again at every frame");
+        let (again, _) = thumbs.tried_again(Instant::now());
+        std::thread::sleep(again.expect("by itself").saturating_duration_since(Instant::now()));
+        assert!(thumbs.tried_again(Instant::now()).1, "the window is asked to be drawn for it");
+        let (paints, shown) = edit(&mut thumbs, &two);
+        assert!(paints && shown.is_some() && shown != first);
+
+        let layers = Layers { slide: Some(&one), ..Layers::default() };
+        finished(&thumbs);
+        assert!(thumbs.wants_preview(PreviewOf::Audience, false));
+        thumbs.preview(&gpu, &mut egui_renderer, &layers, &theme, None);
+        let shown = thumbs.preview_shown().now;
+        finished(&thumbs);
+        assert!(shown.is_some() && thumbs.wants_preview(PreviewOf::Audience, true));
+        thumbs.painter.drop_pictures(1);
+        thumbs.preview(&gpu, &mut egui_renderer, &layers, &theme, None);
+        assert_eq!(thumbs.preview_shown().now, shown, "as it was");
+        let changed = thumbs.preview_shown().changed;
+        assert!(!thumbs.preview_due(Instant::now()));
+        std::thread::sleep(Duration::from_millis(260));
+        finished(&thumbs);
+        assert!(thumbs.preview_due(Instant::now()) && thumbs.wants_preview(PreviewOf::Audience, false));
+        thumbs.preview(&gpu, &mut egui_renderer, &layers, &theme, None);
+        let now = thumbs.preview_shown();
+        assert!(now.now != shown && now.before == shown && now.changed > changed, "it fades in after all");
+
+        let mut until_painted = |thumbs: &mut Thumbs| {
+            let (paints, until) = (thumbs.painter.paints(), Instant::now() + Duration::from_secs(20));
+            loop {
+                std::thread::sleep(Duration::from_millis(5));
+                thumbs.begin_frame();
+                let shown = thumbs.get(&gpu, &mut egui_renderer, &one, None, &theme).map(|(id, _)| id);
+                if thumbs.painter.paints() > paints {
+                    return shown;
+                }
+                assert!(Instant::now() < until, "it is painted");
+            }
+        };
+        let first = until_painted(&mut thumbs);
+        thumbs.forget(one.id);
+        thumbs.painter.drop_pictures(1);
+        assert_eq!(until_painted(&mut thumbs), first, "as it was");
+        let again = thumbs.drawn_again_in(Instant::now()).expect("the window is drawn for it");
+        assert!(again > Duration::ZERO && again <= Duration::from_millis(250), "{again:?}");
+        assert_ne!(until_painted(&mut thumbs), first);
+    }
+
+    /// The screens' own picture is shown as the preview: nothing is painted for it, and it holds up nobody.
+    #[test]
+    fn a_preview_nobody_sees_takes_no_turn() {
+        let Some((device, queue)) = crate::test_gpu::gpu() else { return };
+        let mut thumbs = Thumbs::new(&device, &queue).expect("thumbs");
+        let slow = thumbs.painter.pretend_unfinished(0, 1);
+        assert!(!thumbs.wants_preview(PreviewOf::Audience, true));
+        thumbs.room_for(Who::Tile(Uuid::from_u128(1)));
+        thumbs.preview_covered(PreviewOf::Audience, true);
+        assert!(thumbs.preview_is_covered() && !thumbs.preview_due(Instant::now()));
+        assert!(thumbs.preview_shown().now.is_none(), "what was there is not what is on now");
+        drop(slow);
+        for _ in 0..3 {
+            assert!(thumbs.turns.is_next(Who::Tile(Uuid::from_u128(1))), "the preview goes before nobody");
+            thumbs.preview_covered(PreviewOf::Audience, false);
+        }
+        thumbs.room_for(Who::Tile(Uuid::from_u128(1)));
+        assert!(thumbs.wants_preview(PreviewOf::Audience, false) && !thumbs.preview_is_covered(), "seen again");
+    }
+
+    /// Another picture was waiting as the words of a thumbnail were still being worked out, and has come: the
+    /// window goes on being drawn until the thumbnail has its own.
+    #[test]
+    fn a_thumbnail_whose_words_come_late_is_still_drawn() {
+        let Some((device, queue)) = crate::test_gpu::gpu() else { return };
+        let gpu = Gpu { device, queue };
+        let format = wgpu::TextureFormat::Bgra8Unorm;
+        let mut egui_renderer = egui_wgpu::Renderer::new(&gpu.device, format, egui_wgpu::RendererOptions::default());
+        let mut thumbs = Thumbs::new(&gpu.device, &gpu.queue).expect("thumbs");
+        let (scenes, _words_come) = crate::thumb_scenes::tests::slow(&[]);
+        thumbs.scenes = scenes;
+        let slide = Slide::new(Vec::new());
+        let slow = thumbs.painter.pretend_unfinished(0, 1);
+        assert!(!thumbs.room_for(Who::Page));
+        thumbs.begin_frame();
+        assert!(thumbs.get(&gpu, &mut egui_renderer, &slide, None, &Theme::builtin()).is_none());
+        assert!(!thumbs.turns.waits(Who::Tile(slide.id)), "it takes no turn it can't use");
+        assert!(thumbs.drawn_again_in(Instant::now()).is_some(), "nobody else would say so");
         drop(slow);
     }
 
@@ -1137,7 +1509,10 @@ mod tests {
         };
         for _ in 0..5 {
             assert_eq!(frame(&mut thumbs), None);
-            assert!(thumbs.stale_shown() && thumbs.pictures_pending(), "the window is drawn again");
+            assert!(
+                thumbs.drawn_again_in(Instant::now()).is_some() && thumbs.pictures_pending(),
+                "the window is drawn again"
+            );
         }
         disk_answers.send(()).expect("its thread");
         let until = Instant::now() + Duration::from_secs(20);
@@ -1146,18 +1521,18 @@ mod tests {
             first = frame(&mut thumbs);
         }
         assert!(first.is_some());
-        assert!(!thumbs.stale_shown() && !thumbs.pictures_pending(), "nothing more to come");
+        assert!(!thumbs.drawn_again_in(Instant::now()).is_some() && !thumbs.pictures_pending(), "nothing more to come");
         // The slide's words change: the thumbnail there was stays, however long the new one takes.
         thumbs.forget(slide.id);
         for _ in 0..50 {
             assert_eq!(frame(&mut thumbs), first);
-            assert!(thumbs.stale_shown() && thumbs.pictures_pending());
+            assert!(thumbs.drawn_again_in(Instant::now()).is_some() && thumbs.pictures_pending());
         }
         disk_answers.send(()).expect("its thread");
-        while thumbs.stale_shown() && Instant::now() < until {
+        while thumbs.drawn_again_in(Instant::now()).is_some() && Instant::now() < until {
             assert!(frame(&mut thumbs).is_some(), "never a gap");
         }
-        assert!(!thumbs.stale_shown() && !thumbs.pictures_pending(), "the new one is there");
+        assert!(!thumbs.drawn_again_in(Instant::now()).is_some() && !thumbs.pictures_pending(), "the new one is there");
     }
 
     /// A song whose file changed outside has its own thumbnails drawn again, shown meanwhile; the
@@ -1378,102 +1753,55 @@ mod tests {
     }
 
     #[test]
-    fn picture_read_invalidates_only_the_drawings_that_were_waiting() {
-        let mut pictures = SlidePictures::new();
-        let version = Uuid::new_v4();
-        let slide = Uuid::new_v4();
-        let unrelated = Uuid::new_v4();
-        let thumb = |texture, of, files: &[&str]| Thumb {
-            id: egui::TextureId::User(texture),
-            of,
-            size: (THUMB_W, THUMB_H),
-            overflow: false,
-            media: None,
-            last_used: 0,
-            pages: Vec::new(),
-            pending_pictures: files.iter().map(|file| (*file).to_owned()).collect(),
-            timer: false,
-            failed: None,
-            outdated: false,
-            _texture: (),
+    fn a_file_read_has_only_the_pictures_drawn_without_it_drawn_again() {
+        let mut pictures: SlidePictures<(), &str> = SlidePictures::new();
+        let now = Instant::now();
+        let ready = |pictures: &SlidePictures<(), &str>| {
+            crate::home_capture_ready(true, false, || pictures.pending(), true, true)
         };
-        pictures.cache.insert(slide, thumb(1, slide, &["clip.mp4", "photo.png"]));
-        pictures.cache.insert(version, thumb(2, slide, &["clip.mp4"]));
-        pictures.cache.insert(unrelated, thumb(3, unrelated, &["other.png"]));
-        pictures.preview_pending.extend(["clip.mp4".to_owned(), "photo.png".to_owned()]);
-        pictures.canvas_pending.insert("clip.mp4".to_owned());
-        assert!(pictures.pending());
-
-        assert_eq!(pictures.picture_read("missing.png"), (false, false, false));
-        let outdated = |pictures: &SlidePictures<()>| {
-            [slide, version, unrelated]
-                .map(|key| pictures.cache.get(&key).expect("shown until it is drawn again").outdated)
-        };
-        assert_eq!(outdated(&pictures), [false; 3]);
-        assert_eq!(pictures.picture_read("clip.mp4"), (true, true, true));
-        assert_eq!(outdated(&pictures), [true, true, false]);
-        assert_eq!(pictures.picture_read("clip.mp4"), (false, false, false));
-        assert!(pictures.pending());
-        assert_eq!(pictures.picture_read("photo.png"), (true, false, false));
-        assert!(pictures.pending(), "the other thumbnail is still waiting");
-        assert_eq!(pictures.picture_read("other.png"), (false, false, true));
-        assert!(!pictures.pending());
-    }
-
-    #[test]
-    fn capture_waits_for_each_slide_picture_and_thumbnails_deferred_to_another_frame() {
-        let mut pictures: SlidePictures<()> = SlidePictures::new();
-        pictures.preview_pending.insert("preview.mp4".to_owned());
-        assert!(pictures.pending());
-        pictures.preview_pending.clear();
-        pictures.canvas_pending.insert("canvas.mp4".to_owned());
-        assert!(pictures.pending());
-        pictures.canvas_pending.clear();
-        pictures.deferred = true;
-        assert!(pictures.pending());
-        pictures.deferred = false;
-        assert!(!pictures.pending());
-    }
-
-    #[test]
-    fn home_capture_waits_for_pending_slide_pictures() {
-        let mut pictures = SlidePictures::new();
-        let ready =
-            |pictures: &SlidePictures<()>| crate::home_capture_ready(true, false, || pictures.pending(), true, true);
         assert!(ready(&pictures));
+        let files = |files: &[&str]| files.iter().map(|file| (*file).to_owned()).collect::<HashSet<String>>();
+        let look = TileLook { size: (THUMB_W, THUMB_H), media: None };
+        let [slide, version, unrelated] = [1, 2, 3].map(Uuid::from_u128);
+        for (key, of, without) in [
+            (slide, slide, &["clip.mp4", "photo.png"][..]),
+            (version, slide, &["clip.mp4"]),
+            (unrelated, unrelated, &["other.png"]),
+        ] {
+            let mut small = Small::new();
+            small.want((), look.clone(), now);
+            pictures.cache.insert(key, Thumb { of, small, last_used: 0, pages: Vec::new(), timer: false });
+            assert!(!ready(&pictures), "one to come in another frame is waited for");
+            let tile = Tile { id: egui::TextureId::User(1), overflow: false, _texture: () };
+            pictures.cache.get_mut(&key).expect("there").small.came(tile, files(without), false);
+        }
+        pictures.preview.want(PreviewOf::Audience, (), now);
+        pictures.preview.came("preview", files(&["clip.mp4", "photo.png"]), false);
+        let canvas = CanvasLook { slide: Slide::new(Vec::new()), backdrop: Default::default(), media: None };
+        pictures.canvas.want((sp_engine::SlideRef { presentation: 0, slide: 0 }, slide, None), canvas, now);
+        pictures.canvas.came("canvas", files(&["clip.mp4"]), false);
 
-        pictures.preview_pending.insert("preview.mp4".to_owned());
-        assert!(!ready(&pictures), "the preview is waiting for a picture");
-        pictures.preview_pending.clear();
-
-        pictures.canvas_pending.insert("canvas.mp4".to_owned());
-        assert!(!ready(&pictures), "the canvas is waiting for a picture");
-        pictures.canvas_pending.clear();
-
-        let slide = Uuid::new_v4();
-        pictures.cache.insert(
-            slide,
-            Thumb {
-                id: egui::TextureId::User(1),
-                of: slide,
-                size: (THUMB_W, THUMB_H),
-                overflow: false,
-                media: None,
-                last_used: 0,
-                pages: Vec::new(),
-                pending_pictures: HashSet::from(["thumbnail.mp4".to_owned()]),
-                timer: false,
-                failed: None,
-                outdated: false,
-                _texture: (),
-            },
-        );
-        assert!(!ready(&pictures), "a thumbnail is waiting for a picture");
-        pictures.cache.clear();
-
-        pictures.deferred = true;
-        assert!(!ready(&pictures), "a thumbnail was deferred to another frame");
-        pictures.deferred = false;
+        let due = |pictures: &SlidePictures<(), &str>| {
+            [slide, version, unrelated].map(|key| {
+                let small = &pictures.cache[&key].small;
+                assert!(small.show().is_some(), "shown until it is drawn again");
+                small.due(now)
+            })
+        };
+        assert_eq!((pictures.picture_read("missing.png"), due(&pictures)), ((false, false, false), [false; 3]));
+        assert_eq!((pictures.picture_read("clip.mp4"), due(&pictures)), ((true, true, true), [true, true, false]));
+        assert_eq!(pictures.picture_read("clip.mp4"), (false, false, false));
+        assert_eq!(pictures.picture_read("photo.png"), (true, false, true));
+        assert!(!ready(&pictures));
+        pictures.preview.came("preview", files(&[]), false);
+        pictures.canvas.came("canvas", files(&[]), false);
+        for key in [slide, version] {
+            let tile = Tile { id: egui::TextureId::User(1), overflow: false, _texture: () };
+            pictures.cache.get_mut(&key).expect("there").small.came(tile, files(&[]), false);
+        }
+        assert!(!ready(&pictures), "the other thumbnail is still waiting");
+        assert_eq!(pictures.picture_read("other.png"), (false, false, true));
+        pictures.cache.remove(&unrelated);
         assert!(ready(&pictures));
     }
 
@@ -1531,27 +1859,13 @@ mod tests {
     }
 
     #[test]
-    fn only_an_ndi_tile_that_could_not_be_drawn_waits_for_its_retry_at_a_new_size() {
-        let (fresh, failed, retry) = ((false, false), (true, false), (true, true));
-        let (resized, new_picture, same) = ((true, false), (false, true), (false, false));
-        // A slide's or a picture's thumbnail that couldn't be drawn is drawn again at once at a
-        // new size, as it always was; an NDI tile's waits for its retry, showing what it has.
-        assert_eq!(kept_thumb(false, resized, failed, true), Kept::DrawnAgain);
-        assert_eq!(kept_thumb(true, resized, failed, true), Kept::Shown { stale: false });
-        assert_eq!(kept_thumb(true, new_picture, failed, true), Kept::Shown { stale: false });
-        assert_eq!(kept_thumb(true, new_picture, retry, true), Kept::DrawnOver, "once it may be tried again");
-        // An NDI tile's new picture is drawn over the one it shows; with no time left this
-        // frame it shows that one, and the window is drawn again soon.
-        assert_eq!(kept_thumb(true, new_picture, fresh, true), Kept::DrawnOver);
-        assert_eq!(kept_thumb(true, new_picture, fresh, false), Kept::Shown { stale: true });
-        assert_eq!(kept_thumb(true, same, fresh, true), Kept::Shown { stale: false });
-        // The others as before: kept while nothing changed, stale with no time to draw it
-        // anew, let go and drawn again at a new size or a retry.
-        assert_eq!(kept_thumb(false, same, fresh, true), Kept::Shown { stale: false });
-        assert_eq!(kept_thumb(false, resized, fresh, false), Kept::Shown { stale: true });
-        assert_eq!(kept_thumb(false, resized, fresh, true), Kept::DrawnAgain);
-        assert_eq!(kept_thumb(false, same, retry, true), Kept::DrawnAgain);
-        assert_eq!(kept_thumb(false, same, retry, false), Kept::DrawnAgain, "no time: let go, drawn next frame");
+    fn a_thumbnail_is_as_wanted_only_at_its_size_and_with_the_inputs_picture() {
+        let picture = |shade| Picture::from_rgba(1, 1, vec![shade; 4]).expect("a picture");
+        let (one, another) = (picture(1), picture(2));
+        let look = |size, media: Option<&Picture>| TileLook { size, media: media.cloned() };
+        assert!(look((2, 1), Some(&one)) == look((2, 1), Some(&one)) && look((2, 1), None) == look((2, 1), None));
+        assert!(look((2, 1), None) != look((4, 2), None) && look((2, 1), Some(&one)) != look((2, 1), Some(&another)));
+        assert!(look((2, 1), Some(&one)) != look((2, 1), None));
     }
 
     fn ages(used: &[u64]) -> Vec<(Uuid, u64)> {

@@ -68,6 +68,12 @@ impl Turns {
         self.kinds.iter().map(|one| now.saturating_duration_since(one.since)).max().unwrap_or_default()
     }
 
+    /// Whether `who` is in the line.
+    pub fn waits(&self, who: Who) -> bool {
+        let line = if let Who::Tile(_) = who { &self.tiles } else { &self.kinds };
+        line.iter().any(|one| one.who == who)
+    }
+
     /// Whether nobody else goes before `who`.
     pub fn is_next(&self, who: Who) -> bool {
         self.kinds.front().is_none_or(|first| first.who == who.kind())

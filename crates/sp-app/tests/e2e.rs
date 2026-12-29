@@ -3550,6 +3550,56 @@ fn a_window_whose_small_pictures_are_late_goes_on() {
     copy.quit().assert_clean(&run);
 }
 
+/// A slide is open in the editor when the graphics come late, a theme's is opened there, and then the slide
+/// again: another's is never shown for either, and none stays blank until it is edited.
+/// (Testing aids: as above.)
+#[test]
+fn the_editor_shows_the_slide_open_in_it_or_nothing_when_the_graphics_are_late() {
+    let Some(run) = Run::new("the_editor_shows_the_slide_open_in_it_or_nothing_when_the_graphics_are_late") else {
+        return;
+    };
+    let go_on = run.file("go-on");
+    std::fs::write(&go_on, "").expect("the file");
+    let held = go_on.to_string_lossy().into_owned();
+    let copy = run.start(&[
+        ("SOFTPRESENTER_EARLY_ON_PROCESSOR", "1"),
+        ("SOFTPRESENTER_HOLD_WINDOW_PICTURES_UNTIL", held.as_str()),
+    ]);
+    for title in ["Harbour Lights", "Morning Tide"] {
+        let file = run.file(&format!("{title}.txt"));
+        std::fs::write(&file, song_text(&[("Verse 1", title)])).expect("the song's file");
+        copy.ok(&["song", "import", &file.to_string_lossy()]);
+    }
+    // What the log says last of the editor, once it says something else than `before`.
+    let editor = |before: &str| {
+        let mut said = String::new();
+        wait_until(&run, "the editor's picture", Duration::from_secs(60), || {
+            let log = run.log();
+            let last = log.lines().rev().find_map(|line| line.split_once("the editor ")?.1.split_once(';'));
+            said = last.map(|(editor, _)| editor.to_owned()).unwrap_or_default();
+            !said.is_empty() && said != before && said != "closed"
+        });
+        said
+    };
+    copy.ok(&["select", "Harbour Lights"]);
+    copy.ok(&["view", "edit"]);
+    wait_until(&run, "the first slide", Duration::from_secs(60), || editor("").ends_with(": shown"));
+    let first = editor("");
+    std::fs::remove_file(&go_on).expect("the file");
+    copy.ok(&["view", "themes"]);
+    let other = editor(&first);
+    assert!(other.ends_with(": nothing yet"), "{other}{}", run.context());
+    copy.ok(&["view", "edit"]);
+    let back = editor(&other);
+    assert_eq!(back, first, "it is there: {other}{}", run.context());
+    std::fs::write(&go_on, "").expect("the file");
+    copy.ok(&["view", "themes"]);
+    wait_until(&run, "the other slide", Duration::from_secs(60), || {
+        editor(&first) == other.replace("nothing yet", "shown")
+    });
+    copy.quit().assert_clean(&run);
+}
+
 /// A page asks for a picture while the graphics are at one of the window's for 12 s: it has it as soon as
 /// it is there, where it was told after 10 s that the app is too busy.
 #[test]
