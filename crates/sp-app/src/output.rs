@@ -7591,6 +7591,10 @@ impl Output {
         // it. It is set up before the next picture is shown, once that one has come.
         target.configured = !next.waiting()
             && crate::first_picture::set_up(false, || configure(&self.device, next.surface(), &target.config));
+        if crate::testing_aids::var("SOFTPRESENTER_SCREEN_RESIZE_AID").is_some() {
+            let said = format!("Testing aid: the window of \"{}\" is given another size, {w}x{h}", target.name);
+            crate::applog::event("output", &said);
+        }
         target.texture = target_texture(&self.device, target.wide(), target.high());
         // Pictures built for the old size cannot be faded at the new one.
         target.shown = None;

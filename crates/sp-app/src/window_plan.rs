@@ -18,6 +18,17 @@ use crate::screens::{Kind, Output, Placed, Screen};
 /// is hidden instead.
 pub const TRIES: u8 = 3;
 
+/// The size to set a screen's window up at when a message of its size comes: `said` by the message,
+/// `now` by the window itself. A message can come long after its size was true. Windows makes
+/// every window at a size of its own first and is then told ours, and both messages wait until the
+/// app's start lets them through: the window, set up at its size by then, was set up again at the one
+/// it no longer had and once more at its own, seconds each where the processor draws. A window
+/// said to have no size (minimised) is taken at its word: what it was shown meanwhile is owed
+/// to it once the next message says a size.
+pub fn size_to_take(said: (u32, u32), now: impl FnOnce() -> (u32, u32)) -> (u32, u32) {
+    if said.0 == 0 || said.1 == 0 { said } else { now() }
+}
+
 /// What a screen's window is made as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Made {
@@ -392,6 +403,66 @@ mod tests {
             assert_eq!(run(one, &displays, &[Seen { shown: false, made, ..window }]), [Step::OpenWindow]);
         }
         assert_eq!(run(one, &displays, &[Seen { made: Made::Cover, ..window }]), [Step::OpenWindow]);
+    }
+
+    /// A window is changed four times (dragged, full screen, on a display at 150 %, back), minimised
+    /// in between, and its messages come as late as they like, each of them twice: at every moment
+    /// it is set up only at a size it has then, and in the end at its last one.
+    #[test]
+    fn however_late_a_windows_sizes_are_told_it_is_set_up_only_at_one_it_has() {
+        const FIRST: (u32, u32) = (960, 540);
+        const CHANGES: [(u32, u32); 5] = [(1200, 700), (1920, 1080), (0, 0), (1440, 810), FIRST];
+        // Each bit of `order`: whether the window changes next, or its next message is read.
+        let steps = CHANGES.len() * 3 + 2;
+        let mut orders = 0;
+        for order in 0u32..1 << steps {
+            if order.count_ones() as usize != CHANGES.len() {
+                continue;
+            }
+            // Set up as it opened, with Windows' own first size and ours still to be told.
+            let mut told = std::collections::VecDeque::from([(1424, 714), FIRST]);
+            let (mut is, mut set_up, mut changes) = (FIRST, FIRST, CHANGES.iter());
+            let mut set_ups = Vec::new();
+            let (mut possible, mut minimised) = (true, false);
+            for step in 0..steps {
+                if order >> step & 1 == 1 {
+                    is = *changes.next().expect("as many as there are");
+                    told.extend([is, is]);
+                    continue;
+                }
+                let Some(said) = told.pop_front() else {
+                    possible = false;
+                    break;
+                };
+                let taken = size_to_take(said, || is);
+                // (As `Output::resize`: nothing for no size, nor for the one it is set up at.)
+                minimised = taken.0 == 0 || taken.1 == 0;
+                if !minimised && taken != set_up {
+                    assert_eq!(taken, is, "order {order:b}: set up at a size it no longer has");
+                    set_up = taken;
+                    set_ups.push(taken);
+                }
+            }
+            if possible {
+                orders += 1;
+                assert_eq!((set_up, minimised), (FIRST, false), "order {order:b}: {set_ups:?}");
+                assert!(set_ups.len() <= 4, "order {order:b}: {set_ups:?}");
+            }
+        }
+        assert!(orders > 500, "{orders}");
+        // One change told at once is one set-up.
+        assert_eq!(size_to_take((1200, 700), || (1200, 700)), (1200, 700));
+    }
+
+    /// Minimised between a message of a size and the asking: it has no size then, so nothing is set
+    /// up. Its own message says the same, and the one of its coming back brings the size.
+    #[test]
+    fn a_window_minimised_since_its_size_was_told_is_not_set_up_until_it_is_back() {
+        assert_eq!(size_to_take((1200, 700), || (0, 0)), (0, 0));
+        assert_eq!(size_to_take((0, 0), || (0, 0)), (0, 0));
+        // (Back already as that one is read: it is taken at its word, and the next brings it back.)
+        assert_eq!(size_to_take((0, 0), || (1200, 700)), (0, 0));
+        assert_eq!(size_to_take((1200, 700), || (1200, 700)), (1200, 700));
     }
 
     #[test]

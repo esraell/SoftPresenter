@@ -17914,6 +17914,53 @@ impl App {
         }
     }
 
+    /// Testing aid: SOFTPRESENTER_SCREEN_RESIZE_AID=<from>x<to>x<rounds>@<seconds> resizes the first
+    /// screen's window as SOFTPRESENTER_RESIZE_AID does the operator's: in 20 steps, 50 ms apart,
+    /// from that width (points; 16:9) to the other and back, that many times, beginning that many
+    /// seconds after the start. The log says each set-up of a screen's window at another size
+    /// (`Output::resize`), and the size the window has a second after the last step.
+    fn screen_resize_testing_aid(&mut self) {
+        static STEP: std::sync::Mutex<(u32, Option<Instant>)> = std::sync::Mutex::new((0, None));
+        let Some(wanted) = testing_aids::var("SOFTPRESENTER_SCREEN_RESIZE_AID").and_then(|a| resize_aid_wanted(&a))
+        else {
+            return;
+        };
+        let Some((rounds, after)) = wanted.stays else { return };
+        let Some(running) = self.running.as_mut() else { return };
+        let Some(have) = running.screen_windows.first() else { return };
+        let Ok(mut step) = STEP.lock() else { return };
+        let now = Instant::now();
+        if step.0 > rounds * 40 {
+            return;
+        }
+        let due = step.1.unwrap_or(now + after.saturating_sub(applog::since_start()));
+        step.1 = Some(due);
+        if now < due {
+            repaints::wake_at(&mut running.next_repaint, due, repaints::Timer::Toolkit);
+            return;
+        }
+        if step.0 == rounds * 40 {
+            let size = have.window.inner_size();
+            applog::event(
+                "screens",
+                &format!(
+                    "Testing aid: the window of \"{}\" is {}x{} after its resizes",
+                    have.name, size.width, size.height
+                ),
+            );
+            step.0 += 1;
+            return;
+        }
+        step.0 += 1;
+        let at = (step.0 - 1) % 40 + 1;
+        let fraction = f64::from(if at <= 20 { at } else { 40 - at }) / 20.0;
+        let width = wanted.from + (wanted.to - wanted.from) * fraction;
+        let _ = have.window.request_inner_size(winit::dpi::LogicalSize::new(width, width * 9.0 / 16.0));
+        let next = now + Duration::from_millis(if step.0 == rounds * 40 { 1000 } else { 50 });
+        step.1 = Some(next);
+        repaints::wake_at(&mut running.next_repaint, next, repaints::Timer::Toolkit);
+    }
+
     /// Testing aid: SOFTPRESENTER_RESIZE_AID=<from>x<to> (window widths in points) resizes the
     /// operator's window in 20 steps, 50 ms apart, from that width to the other and back to the
     /// first, as a drag does, and says on stderr for each step the size asked for, the size the
@@ -22184,7 +22231,16 @@ impl App {
             match event {
                 // Also how a display going is noticed at once on Windows: the system moves its
                 // windows to the main display, which moves or resizes them.
-                WindowEvent::Resized(size) => {
+                WindowEvent::Resized(said) => {
+                    // The size it has now, not the one it had when this was sent (on Windows, where
+                    // the window library keeps what a window says until the app comes to it).
+                    let said = (said.width, said.height);
+                    let window = running.screen_windows.iter().find(|have| have.screen == screen);
+                    let (width, height) = match window.filter(|_| cfg!(windows)) {
+                        Some(have) => window_plan::size_to_take(said, || have.window.inner_size().into()),
+                        None => said,
+                    };
+                    let size = winit::dpi::PhysicalSize::new(width, height);
                     if let Some(output) = &running.output {
                         output.send(OutputMsg::Resized(screen, size.width, size.height));
                     }
@@ -22475,6 +22531,7 @@ impl App {
                 reports::stats::ui_frame(drawing.elapsed(), &steps);
                 reports::stats::phase(reports::stats::Who::Ui, reports::stats::UI_DRAWN);
                 self.resize_testing_aid();
+                self.screen_resize_testing_aid();
                 // A command chosen from a right-click menu in the window, done as the menu bar's.
                 if let Some(action) = self.running.as_mut().and_then(|r| r.home_state.menu_asked.take()) {
                     self.menu_action(el, action);

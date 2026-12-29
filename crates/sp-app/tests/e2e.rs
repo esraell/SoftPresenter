@@ -5478,6 +5478,60 @@ fn the_painter_is_readied_for_a_video_only_where_a_graphics_card_draws() {
     assert_eq!((readied, left_out), (!software, software), "{}", run.context());
 }
 
+/// A screen's window is set up again only at a size it has, and in the end at its last one: at a
+/// start not at all, though Windows tells the size it first made the window at once the window is
+/// set up at ours (that cost two set-ups, seconds each where the processor draws), and dragged
+/// larger and smaller, never at a size after its last.
+#[test]
+fn a_screens_window_is_set_up_again_only_at_a_size_it_has() {
+    let name = "a_screens_window_is_set_up_again_only_at_a_size_it_has";
+    const AGAIN: &str = "Testing aid: the window of \"Screen 1\" is given another size, ";
+    const AFTER: &str = "Testing aid: the window of \"Screen 1\" is ";
+    let Some(run) = Run::new(name) else { return };
+    let copy = run.start(&[("SOFTPRESENTER_SCREEN_RESIZE_AID", "960x1300x2@12")]);
+    copy.ok(&["go", "Sample song", "1"]);
+    let began = Instant::now();
+    let after = loop {
+        let log = run.log();
+        let said = log.lines().find(|line| line.contains(AFTER) && line.contains(" after its resizes"));
+        if let Some(line) = said {
+            break line.split_once(AFTER).and_then(|(_, size)| size.split(' ').next()).unwrap_or_default().to_owned();
+        }
+        assert!(began.elapsed() < Duration::from_secs(60), "the window's resizes never ended{}", run.context());
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    // What the screens' thread still has to read, where the processor draws.
+    let sizes = || -> Vec<(f64, String)> {
+        let log = run.log();
+        let again = log.lines().filter_map(|line| {
+            let (before, size) = line.split_once(AGAIN)?;
+            let at = before.split_once('+')?.1.split_once('s')?.0.parse().ok()?;
+            Some((at, size.trim().to_owned()))
+        });
+        again.collect()
+    };
+    let began = Instant::now();
+    while sizes().last().map(|(_, size)| size) != Some(&after) {
+        assert!(
+            began.elapsed() < Duration::from_secs(30),
+            "left at {:?}, not {after}{}",
+            sizes().last(),
+            run.context()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let all = sizes();
+    say(&format!(
+        "{name}: {} sizes, the last {after}; at the start: {:?}",
+        all.len(),
+        all.iter().filter(|(at, _)| *at < 12.0).collect::<Vec<_>>()
+    ));
+    copy.ok(&["go", "Sample song", "2"]);
+    copy.quit().assert_clean(&run);
+    assert!(all.iter().all(|(at, _)| *at >= 12.0), "set up again before anything resized it: {all:?}");
+    assert!((2..=80).contains(&all.len()), "{all:?}");
+}
+
 /// A window resized while its pictures come late is still drawn, at its size, afterwards. Every
 /// picture of the operator's window comes 150 ms late (SOFTPRESENTER_WINDOW_PICTURE_LATE)
 /// while the window is resized there and back twice, forty sizes each way, some of them the
