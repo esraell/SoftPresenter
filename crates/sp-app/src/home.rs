@@ -559,6 +559,9 @@ pub struct HomeState {
     /// The playlist in front, its open item and the song chosen when the slides last looked,
     /// so that whichever of them changes next brings the others into step.
     pub open_seen: Option<(usize, Option<usize>, usize)>,
+    /// What was on screen as an item was opened ([`HomeState::open_the_item`]), until the slides are
+    /// drawn next: they don't open that slide's item again.
+    pub opened_over: Option<Option<SlideRef>>,
     /// The playlist item whose slide went on screen last (a click on it, or a key starting
     /// it), so a song the playlist holds twice is known to be on screen from the right place.
     pub live_item: Option<usize>,
@@ -3417,6 +3420,7 @@ impl Default for HomeState {
             drop_flash: None,
             live_seen: None,
             open_seen: None,
+            opened_over: None,
             passages: slides::PassageDecks::default(),
             rows: slides::RowHeights::default(),
             removed_songs: Vec::new(),
@@ -4135,12 +4139,16 @@ impl HomeState {
         self.services.chosen.filter(|_| self.playlist_open)
     }
 
-    /// Opens an item of the playlist in front that names no song (a picture, a passage), with
-    /// `selected` the song chosen as ever. A song chosen just before is older than this, though the
-    /// window hasn't been drawn since: it doesn't take the open item back (`slides::keep_in_step`).
-    pub fn open_beside_the_song(&mut self, item: usize, selected: usize) {
+    /// Opens an item of the playlist in front, by a click, a key or a command. `song`: it names one,
+    /// which its caller chooses. What was chosen or went on screen just before is older than this,
+    /// though the window hasn't been drawn since: it doesn't take the open item back at the next
+    /// drawing (`slides::keep_in_step`, and the slides that follow the one on screen).
+    pub fn open_the_item(&mut self, item: usize, song: bool, live: Option<SlideRef>, selected: usize) {
         self.services.chosen = Some(item);
-        self.open_seen = Some((self.services.current, Some(item), selected));
+        self.opened_over = Some(live);
+        if !song {
+            self.open_seen = Some((self.services.current, Some(item), selected));
+        }
     }
 
     /// The open item's `uid`, while the left column lists the playlist in front.

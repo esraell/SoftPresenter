@@ -5924,7 +5924,7 @@ pub fn carry_out_item_ask(show: &Show, state: &mut HomeState, commands: &mut Vec
         ItemAsk::Rename(index) => state.rename_item(index),
         ItemAsk::Open(index) => {
             let Some(item) = state.services.front().items.get(index).cloned() else { return };
-            state.services.chosen = Some(index);
+            state.open_the_item(index, matches!(item, Item::Song { .. }), show.live(), show.selected());
             // Opened again, it counts as chosen too: Next goes by it, not by what a command put up.
             state.opened_here();
             // Delete then takes it (or the items picked with it) out of the playlist.
@@ -5950,7 +5950,7 @@ pub fn carry_out_item_ask(show: &Show, state: &mut HomeState, commands: &mut Vec
         }
         ItemAsk::Bible(index) => {
             if let Some(Item::Passage(saved)) = state.services.front().items.get(index).cloned() {
-                state.services.chosen = Some(index);
+                state.open_the_item(index, false, show.live(), show.selected());
                 state.opened_here();
                 state.bible_open = true;
                 state.bible.open_saved(&saved, show.live().map(|at| at.presentation), crate::home::SlidesOf::Page);

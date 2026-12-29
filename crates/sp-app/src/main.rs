@@ -10978,12 +10978,11 @@ impl App {
         };
         let running = self.running.as_mut()?;
         if open_it {
+            let song = matches!(stops.get(item), Some(running::Stop::Song { .. }));
+            running.home_state.open_the_item(item, song, self.show.live(), self.show.selected());
             // A song opened is chosen.
-            if matches!(stops.get(item), Some(running::Stop::Song { .. })) {
-                running.home_state.services.chosen = Some(item);
+            if song {
                 running.home_state.song_chosen();
-            } else {
-                running.home_state.open_beside_the_song(item, self.show.selected());
             }
         }
         if !matches!(stops.get(item), Some(running::Stop::Media(_))) {

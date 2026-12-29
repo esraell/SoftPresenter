@@ -1236,6 +1236,7 @@ pub fn slide_scroll(
         // The menu of the slide on screen asked for (modifier-O): its slide is brought into view
         // too, without making its item the open one again.
         let changed = live_now != state.live_seen;
+        let opened_since = state.opened_over.take() == Some(live_now.map(|(live, _)| live));
         if changed || state.live_menu.is_some() {
             state.live_seen = live_now;
             let (open, started) = (state.services.chosen, state.live_item);
@@ -1261,6 +1262,7 @@ pub fn slide_scroll(
                 let beside = by_command && item.is_some() && item != open;
                 if changed
                     && !by_command
+                    && !opened_since
                     && let Some(item) = item
                 {
                     state.services.chosen = Some(item);
@@ -4845,28 +4847,63 @@ mod tests {
         assert_eq!(state.services.chosen, Some(0), "which opens its item");
     }
 
-    /// Two items opened by commands before the window is drawn again, a song and then a picture:
-    /// the picture stays open. The song is no longer news by then.
+    /// However many things come before the window is drawn again (it can take a tenth of a second),
+    /// the item opened last stays open, and Next goes by it: after a song a command chose, and after
+    /// a slide that went on screen from the window, whether a click or a command opens it.
     #[test]
-    fn a_picture_opened_right_after_a_song_stays_the_open_item() {
+    fn the_item_opened_last_before_a_drawing_stays_open() {
         let (mut show, mut state) = playlist(&[("Alpha", 2), ("Beta", 2)]);
         show.add_media(sp_model::MediaItem::new("Garden.png".into(), "Garden.png".into()));
         let garden = show.media()[0].id;
         state.services.add(Item::Media { id: garden, name: "Garden.png".to_owned() });
         let (ctx, mut time) = (egui::Context::default(), 0.0);
-        state.services.chosen = Some(1);
-        show.apply(Command::Select(1));
-        run(&ctx, &show, &mut state, Vec::new(), &mut time);
-        // `sp playlist go 1`, then `go 3`, with no drawing between them.
-        state.services.chosen = Some(0);
+        let click = |show: &Show, state: &mut HomeState, item: usize| {
+            let mut asked = Vec::new();
+            crate::studio::carry_out_item_ask(show, state, &mut asked, crate::studio::ItemAsk::Open(item));
+            asked
+        };
+        // Drawn twice: what the first drawing puts right, the second must leave alone.
+        let mut drawn = |show: &mut Show, state: &mut HomeState| {
+            for _ in 0..2 {
+                run(&ctx, show, state, Vec::new(), &mut time).into_iter().for_each(|command| show.apply(command));
+            }
+            state.services.chosen
+        };
+        for by_click in [true, false] {
+            // Beta is open. A command opens Alpha, and then the picture is opened.
+            click(&show, &mut state, 1).into_iter().for_each(|command| show.apply(command));
+            assert_eq!(drawn(&mut show, &mut state), Some(1));
+            state.open_the_item(0, true, show.live(), show.selected());
+            show.apply(Command::Select(0));
+            if by_click {
+                click(&show, &mut state, 2);
+            } else {
+                state.open_the_item(2, false, show.live(), show.selected());
+            }
+            assert_eq!(drawn(&mut show, &mut state), Some(2), "over a song chosen, by a click: {by_click}");
+            // Beta goes on screen from the window, and then the picture, or Alpha, is opened.
+            for (item, song) in [(2, false), (0, true)] {
+                show.apply(Command::ClearAll);
+                drawn(&mut show, &mut state);
+                show.apply(Command::GoTo(SlideRef { presentation: 1, slide: 0 }));
+                if by_click {
+                    click(&show, &mut state, item).into_iter().for_each(|command| show.apply(command));
+                } else {
+                    state.open_the_item(item, song, show.live(), show.selected());
+                    if song {
+                        show.apply(Command::Select(0));
+                    }
+                }
+                assert_eq!(drawn(&mut show, &mut state), Some(item), "over a slide, by a click: {by_click}");
+            }
+        }
+        // The other way round, what comes after the item opened is followed as ever.
+        click(&show, &mut state, 2);
+        show.apply(Command::GoTo(SlideRef { presentation: 1, slide: 1 }));
+        assert_eq!(drawn(&mut show, &mut state), Some(1), "a slide after it");
+        click(&show, &mut state, 2);
         show.apply(Command::Select(0));
-        state.open_beside_the_song(2, show.selected());
-        run(&ctx, &show, &mut state, Vec::new(), &mut time);
-        assert_eq!((state.services.chosen, show.selected()), (Some(2), 0), "Garden.png is still open");
-        // A song chosen after it opens its item, as ever.
-        show.apply(Command::Select(1));
-        run(&ctx, &show, &mut state, Vec::new(), &mut time);
-        assert_eq!(state.services.chosen, Some(1));
+        assert_eq!(drawn(&mut show, &mut state), Some(0), "a song after it");
     }
 
     #[test]
