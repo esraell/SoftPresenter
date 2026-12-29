@@ -317,9 +317,13 @@ pub struct BinPictures {
     full_coming: HashSet<Uuid>,
     /// Items whose full-size picture couldn't be read, not tried again until their file changes.
     full_refused: HashSet<Uuid>,
-    /// Items whose small copy this computer hadn't the memory for just then, or whose video FFmpeg gave no
-    /// answer about, with what was said and when to try again.
+    /// Items whose small copy this computer hadn't the memory for just then, with what was said and
+    /// when to try again.
     short: HashMap<Uuid, (String, Instant)>,
+    /// Videos FFmpeg gave no answer about, and when it is asked again. Apart from [`Self::short`]: such a
+    /// video is marked, refused and gone past like any other without a picture, until its check or its
+    /// picture says that it plays.
+    asked_again: HashMap<Uuid, Instant>,
     /// Items whose reading ended without an answer when last tried ([`Unread::unanswered`]), and how many
     /// times in a row.
     unanswered: HashMap<Uuid, u32>,
@@ -361,6 +365,7 @@ impl BinPictures {
             full_coming: HashSet::new(),
             full_refused: HashSet::new(),
             short: HashMap::new(),
+            asked_again: HashMap::new(),
             unanswered: HashMap::new(),
             full_short: None,
             full_short_said: None,
@@ -426,15 +431,22 @@ impl BinPictures {
         self.short.get(&id).map(|(said, _)| said.as_str())
     }
 
-    /// Whether nothing is known against an item that was refused: it is read again (see
+    /// Whether nothing is known against an item that was refused: there was no memory for it (see
     /// [`BinPictures::short`]), or FFmpeg never answered about it.
     pub fn may_be_good(&self, id: Uuid) -> bool {
         self.short.contains_key(&id) || self.unanswered.contains_key(&id)
     }
 
-    /// The items to be read again now, as this computer hadn't the memory for them.
+    /// The items to be read again, and when.
+    fn again(&self) -> impl Iterator<Item = (Uuid, Instant)> + '_ {
+        let short = self.short.iter().map(|(id, (_, at))| (*id, *at));
+        let asked = self.asked_again.iter().map(|(id, at)| (*id, *at));
+        short.chain(asked).filter(|(id, _)| !self.reading(*id))
+    }
+
+    /// The items to be read again now, as this computer hadn't the memory for them or FFmpeg gave no answer.
     pub fn short_due(&self, now: Instant) -> Vec<Uuid> {
-        self.short.iter().filter(|(id, (_, at))| *at <= now && !self.reading(**id)).map(|(id, _)| *id).collect()
+        self.again().filter(|(_, at)| *at <= now).map(|(id, _)| id).collect()
     }
 
     /// Whether the full-size picture of the item on screen is to be asked for again now.
@@ -444,7 +456,7 @@ impl BinPictures {
 
     /// When either is to be looked at next.
     pub fn next_short(&self) -> Option<Instant> {
-        let small = self.short.iter().filter(|(id, _)| !self.reading(**id)).map(|(_, (_, at))| *at);
+        let small = self.again().map(|(_, at)| at);
         let full = self.full_short.filter(|(id, _)| self.on_screen == Some(*id)).map(|(_, at)| at);
         small.chain(full).min()
     }
@@ -580,6 +592,7 @@ impl BinPictures {
         self.whole.remove(&id);
         self.small_coming.remove(&id);
         self.short.remove(&id);
+        self.asked_again.remove(&id);
         self.unanswered.remove(&id);
         if self.on_screen == Some(id) {
             self.on_screen = None;
@@ -741,6 +754,7 @@ impl BinPictures {
                 match read.result {
                     Ok((picture, whole)) => {
                         self.short.remove(&id);
+                        self.asked_again.remove(&id);
                         self.unanswered.remove(&id);
                         if self.small.insert(id, picture).is_some() {
                             self.had_small.insert(id);
@@ -773,12 +787,16 @@ impl BinPictures {
                         };
                         // (A video FFmpeg crashes on each time isn't asked about for ever.)
                         let asked = problem.ask_again && tries > 0;
-                        let passing = problem.passing || asked && tries < UNANSWERED_TRIES;
-                        if asked && !passing {
+                        if asked && tries < UNANSWERED_TRIES {
+                            self.asked_again.insert(id, at);
+                        } else {
+                            self.asked_again.remove(&id);
+                        }
+                        if asked && tries >= UNANSWERED_TRIES {
                             let said = &problem.said;
                             crate::applog::event("media", &format!("{said} Asked {tries} times: the file stays"));
                         }
-                        let was = if passing {
+                        let was = if problem.passing {
                             self.short.insert(id, (problem.said.clone(), at))
                         } else {
                             self.short.remove(&id)
@@ -1278,7 +1296,10 @@ mod tests {
                 gone,
             };
             assert!(matches!(pictures.arrived(read), Some(Arrived::Refused(..))));
-            (pictures.short(id).is_some(), pictures.may_be_good(id))
+            assert_eq!(pictures.short(id), None, "marked meanwhile, as any video without a picture");
+            let due = pictures.short_due(Instant::now() + SHORT_LOOK_EVERY) == [id];
+            assert_eq!((due, pictures.next_short().is_some()), (pictures.asked_again.contains_key(&id), due));
+            (due, pictures.may_be_good(id))
         };
         for _ in 1..UNANSWERED_TRIES {
             assert_eq!(refused(true, false), (true, true), "asked about again");
