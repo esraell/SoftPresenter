@@ -1534,6 +1534,12 @@ fn turn_of(xfrm: Node) -> f32 {
     (num(xfrm, "rot").unwrap_or(0.0) / 60_000.0) as f32
 }
 
+/// How a shape or a picture is turned as it is seen: by its own turn, then by its camera's.
+fn turn_seen(shape: Node) -> f32 {
+    let camera = child(shape, "spPr").map_or(0.0, depth::turned_by_camera);
+    (xfrm_of(shape).map_or(0.0, turn_of) + camera) % 360.0
+}
+
 /// An `xfrm`'s offset and extent, in EMU.
 fn box_of(xfrm: Node) -> Option<[f64; 4]> {
     let off = child(xfrm, "off")?;
@@ -1550,7 +1556,7 @@ fn xfrm_of<'a, 'b>(shape: Node<'a, 'b>) -> Option<Node<'a, 'b>> {
 fn stands_upright(shape: Node) -> bool {
     let turned = |xfrm| turn_of(xfrm) != 0.0 || ["flipH", "flipV"].iter().any(|way| flag(xfrm, way) == Some(true));
     let own = |node: &Node| is(*node, "sp") || is(*node, "grpSp");
-    !shape.ancestors().filter(own).filter_map(xfrm_of).any(turned)
+    !shape.ancestors().filter(own).any(|own| turn_seen(own) != 0.0 || xfrm_of(own).is_some_and(turned))
 }
 
 fn name_of(shape: Node) -> String {
@@ -3032,7 +3038,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             return;
         };
         if let Some(own) = xfrm_of(shape) {
-            object.rotation = turn_of(own);
+            object.rotation = turn_seen(shape);
             object.flip_h = flag(own, "flipH") == Some(true);
             object.flip_v = flag(own, "flipV") == Some(true);
         }
@@ -3080,6 +3086,8 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         if !matches!(fill, Fill::Gradient(..)) {
             return fill;
         }
+        // (A camera turns all of what is seen, its colours too.)
+        let turned = (xfrm_of(shape).map_or(0.0, turn_of), turned.1, turned.2);
         let settled = |gradient: Node| Some(fills::settled(&fill, gradient, frame, turned));
         let settled = match filled_by {
             Some(own) => child(own, "gradFill").and_then(settled),
@@ -3262,7 +3270,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         let Some(boxed) = chain.iter().find_map(|n| xfrm_of(*n).and_then(box_of)) else { return };
         let frame = self.geometry.rect(place.apply_turned(boxed, xfrm_of(shape).map_or(0.0, turn_of)));
         let own_xfrm = xfrm_of(shape);
-        let rotation = own_xfrm.map_or(0.0, turn_of);
+        let rotation = turn_seen(shape);
         let flip_h = own_xfrm.and_then(|x| flag(x, "flipH")) == Some(true);
         let flip_v = own_xfrm.and_then(|x| flag(x, "flipV")) == Some(true);
         let form = form_of(&chain);
@@ -3451,7 +3459,9 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             .and_then(|v| v.trim().parse::<f64>().ok())
             .filter(|v| v.abs() <= LARGEST_NUMBER)
             .map_or(0.0, |v| (v / 60_000.0) as f32);
-        let leaning = words_turn + further + side;
+        let by_camera =
+            child(shape, "txBody").and_then(|body| child(body, "bodyPr")).map_or(0.0, depth::turned_by_camera);
+        let leaning = words_turn + further + side + by_camera;
         let words_turn = (rotation + leaning + if flip_v { 180.0 } else { 0.0 }) % 360.0;
         let words_in = if side == 0.0 { words_in } else { on_its_side(words_in) };
         if let Some(words) = self.text(&chain, key.as_ref(), parts, words_in) {
@@ -3462,7 +3472,8 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                 let more = |margins: [f32; 4]| std::array::from_fn(|at| margins[at] + form[at]);
                 style.margins = style.margins.map(|margins| margins_on_side(more(margins), side));
             }
-            let unbroken = if self.bend_words(&chain, &mut text, form, side != 0.0) {
+            let bent = self.bend_words(&chain, &mut text, form, side != 0.0);
+            let unbroken = if bent {
                 false
             } else {
                 self.reader.leave_out_lines_that_only_shrink(&mut text);
@@ -3470,6 +3481,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                 unbroken
             };
             // How wide the longest line is on one row.
+            let one_row = unbroken;
             let line = unbroken.then(|| self.reader.longest_line(&text)).flatten().unwrap_or(0.0);
             let sides = match &text.kind {
                 ObjectKind::Text { style, .. } => style.margins.map_or(0.0, |[left, _, right, _]| left + right),
@@ -3488,6 +3500,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             let boxed = box_fill.is_some() || box_stroke.is_some();
             if boxed
                 && (runs_over
+                    || by_camera != 0.0
                     || (leaning - side) % 180.0 != 0.0
                     || (leaning % 360.0 != 0.0 && (box_gradient.is_some() || edge.gradient.is_some())))
             {
@@ -3504,6 +3517,10 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             self.paragraphs.insert(self.objects.len(), clicks::paragraphs_here(&text, line_of));
             text.name = name;
             text.rotation = words_turn;
+            if by_camera != 0.0 && !bent {
+                self.turn_about_the_words(&mut text, by_camera, one_row);
+            }
+            let unbroken = unbroken.filter(|_| by_camera == 0.0);
             text.fill = box_fill;
             text.gradient = box_gradient;
             text.stroke = box_stroke;
@@ -3539,6 +3556,54 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         }
         if as_behind == Some(true) {
             self.as_behind.extend((first..self.objects.len()).filter(|at| self.objects[*at].gradient.is_some()));
+        }
+    }
+
+    /// Moves the box of words their camera turned by this much: they turn round the middle of what is
+    /// written, not of the box it is in. (`one_row`: whose lines run past the box and aren't broken.)
+    fn turn_about_the_words(&mut self, text: &mut Object, by: f32, one_row: bool) {
+        let ObjectKind::Text { style, .. } = &text.kind else { return };
+        let [left, above, right, below] = style.margins.unwrap_or_default();
+        let Some(line) = self.reader.longest_line(text) else { return };
+        let mut wide = text.clone();
+        if let Some(frame) = wide.frame.as_mut().filter(|_| one_row) {
+            frame.w = frame.w.max(line * 1.03 + left + right);
+        }
+        let Some(high) = self.reader.height_of(&wide) else { return };
+        let Some(frame) = &mut text.frame else { return };
+        // How far the words' middle is from the box's.
+        let room = frame.w - left - right;
+        if room <= 0.0 {
+            // (Where words stand that their margins leave no room we don't know to the dot.)
+            self.flag(t("notices.pptx.shape_nearly", "a shape may look a little different"));
+        }
+        let line = if one_row { line } else { line.min(room) };
+        let across = match style.align {
+            Some(Align::Center) => 0.0,
+            Some(Align::Right) => (room - line) / 2.0,
+            _ => (line - room) / 2.0,
+        } + (left - right) / 2.0;
+        let room = frame.h - high;
+        let down = match style.valign {
+            Some(VAlign::Top) => -room / 2.0,
+            Some(VAlign::Bottom) => room / 2.0,
+            _ => 0.0,
+        } + (above - below) / 2.0;
+        let at = |turn: f32| {
+            let (sin, cos) = turn.to_radians().sin_cos();
+            (across * cos - down * sin, across * sin + down * cos)
+        };
+        let (before, now) = (at(text.rotation - by), at(text.rotation));
+        if !one_row {
+            (frame.x, frame.y) = (frame.x + before.0 - now.0, frame.y + before.1 - now.1);
+            return;
+        }
+        // (A box round the words alone: one with its margins could reach far past the slide.)
+        let middle = (frame.x + frame.w / 2.0 + before.0, frame.y + frame.h / 2.0 + before.1);
+        let (w, h) = (line * 1.03 + 1.0, high - above - below + 1.0);
+        *frame = SlideRect { x: middle.0 - w / 2.0, y: middle.1 - h / 2.0, w, h };
+        if let ObjectKind::Text { style, .. } = &mut text.kind {
+            style.margins = Some([0.0; 4]);
         }
     }
 
@@ -5616,7 +5681,7 @@ pub(crate) mod tests {
         read.slides.remove(0).objects.split_off(1)
     }
 
-    const RED_FILL: &str = "<a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill>";
+    pub(super) const RED_FILL: &str = "<a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill>";
 
     #[test]
     fn only_what_is_filled_casts_a_shadow_and_no_stronger_than_it_is_solid() {
