@@ -920,7 +920,8 @@ fn keep_in_step(show: &Show, state: &mut HomeState, songs: &[Option<usize>], com
     }
     // An item put into the playlist and opened (a picture dropped there, say) after the song was
     // chosen, with no drawing between, is newer than the song.
-    let open = state.services.open_uid();
+    // (One that names a song is settled above.)
+    let open = state.services.open_uid().filter(|_| names(chosen).is_none());
     if open.is_some() && open_as_chosen.is_some_and(|as_chosen| as_chosen != open) {
         return true;
     }
