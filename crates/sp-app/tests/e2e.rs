@@ -3751,7 +3751,8 @@ fn an_idle_window_is_left_alone_after_a_themes_version_has_gone() {
 /// SOFTPRESENTER_FAIL_WINDOW_PICTURES_UNTIL, and SOFTPRESENTER_LOG_REPAINTS says what the window is drawn for.)
 #[test]
 fn a_window_whose_small_pictures_all_fail_is_left_alone() {
-    let Some(run) = Run::new("a_window_whose_small_pictures_all_fail_is_left_alone") else { return };
+    let name = "a_window_whose_small_pictures_all_fail_is_left_alone";
+    let Some(run) = Run::new(name) else { return };
     let go_on = run.file("go-on");
     let until = go_on.to_string_lossy().into_owned();
     let copy = run.start(&[
@@ -3766,7 +3767,19 @@ fn a_window_whose_small_pictures_all_fail_is_left_alone() {
     std::fs::write(&file, song_text(&verses)).expect("the song's file");
     copy.ok(&["song", "import", &file.to_string_lossy()]);
     copy.ok(&["go", "Harbour Lights", "1"]);
-    wait_for_log(&run, 0, "[window] Could not draw a thumbnail", Duration::from_secs(60));
+    // The pictures are made to fail in the graphics card's own painting. Where the processor works them
+    // out instead, they are drawn all the same, and there is nothing here to look at.
+    let on_processor = run.log().contains("pictures are worked out on the processor");
+    let (began, within) = (Instant::now(), Duration::from_secs(if on_processor { 20 } else { 60 }));
+    while !run.log().contains("[window] Could not draw a thumbnail") {
+        if began.elapsed() >= within {
+            assert!(on_processor, "the pictures were made to fail, and none did{}", run.context());
+            say_skipped(name, "the pictures can't be made to fail here: the processor works them out");
+            copy.quit().assert_clean(&run);
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
     std::thread::sleep(Duration::from_secs(10));
     let reports = || -> Vec<String> {
         let log = run.log();
