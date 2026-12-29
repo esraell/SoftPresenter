@@ -6012,6 +6012,16 @@ fn a_check_of_a_step_says_what_it_would_do() {
     assert!(next["nothing"].is_null(), "{next}");
     assert!(step(&["previous"])["nothing"].is_string(), "at the first slide");
     assert!(step(&["clear", "slide"]).is_null(), "not a step");
+    let all = step(&["show-all"]);
+    assert!(
+        all["nothing"].as_str().is_some_and(|said| said.starts_with("Everything on the slide is shown already.")),
+        "{all}"
+    );
+    copy.ok(&["object", "build", "slide", "River", "1", "main", "in", "dissolve", "start=click"]);
+    copy.ok(&["go", "River", "2"]);
+    copy.ok(&["go", "River", "1"]);
+    let all = step(&["show-all"]);
+    assert_eq!((&all["does"], &all["nothing"]), (&json!("show_all"), &json!(null)), "{all}");
     assert_eq!(copy.ok(&["status"]).data()["live"]["slide"], 1, "nothing moved");
     copy.quit();
 }

@@ -629,14 +629,22 @@ impl Show {
     /// Puts an edit into the presentation, keeping the live slide as it was until it is shown
     /// again, unless the operator has switched on Live Edit.
     pub fn edit_presentation(&mut self, index: usize, presentation: Arc<Presentation>, live_edit: bool) -> Changes {
+        let mut held = None;
         if let Some(at) = self.live.filter(|at| at.presentation == index) {
             if live_edit {
-                self.held_live = None;
+                held = self.held_live.take();
             } else if self.held_live.is_none() {
                 self.held_live = self.presentations.get(index).map(|song| (song.clone(), at.slide));
             }
         }
         let mut changes = self.put_presentation(index, presentation);
+        // (Everything at Once may have been switched while it was held.)
+        if let Some((was, at)) = held
+            && let Some((_, slide)) = was.slide(at)
+            && !self.keep_what_is_up(slide)
+        {
+            self.held_live = Some((was, at));
+        }
         if !live_edit && self.live.is_some() {
             changes.slides = false;
         }
