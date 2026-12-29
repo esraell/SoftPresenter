@@ -791,9 +791,91 @@ fn first_came_in(title: &str, of: Of, came: usize, all: usize) -> Option<String>
 /// The most pixels a picture taken from a presentation may have.
 pub(crate) const MOST_PIXELS: u64 = 64 * 1024 * 1024;
 
+/// The most dots a picture has along a side once the room it leaves clear in its box is part of it.
+const MOST_ALONG: f64 = 4096.0;
+
+/// And the fewest, so that the room of a picture a few dots wide is as wide as the file says.
+const LEAST_ALONG: f64 = 64.0;
+
+/// A picture with the room it leaves in its box: the size of all of it, and where the picture lies.
+#[derive(Debug, PartialEq)]
+pub(crate) struct WithRoom {
+    all: [u32; 2],
+    at: [u32; 2],
+    size: [u32; 2],
+}
+
+impl WithRoom {
+    pub(crate) fn dots(&self) -> usize {
+        self.all[0] as usize * self.all[1] as usize
+    }
+}
+
+/// The part of a picture this large that its `crop` leaves: from where, and how much of it.
+fn part_of(width: u32, height: u32, crop: [f32; 4]) -> [u32; 4] {
+    let [left, top, right, bottom] = crop.map(|side| side.max(0.0));
+    let (x, y) = ((left * width as f32) as u32, (top * height as f32) as u32);
+    let (x, y) = (x.min(width.saturating_sub(1)), y.min(height.saturating_sub(1)));
+    let w = (((1.0 - left - right) * width as f32) as u32).max(1).min(width - x);
+    let h = (((1.0 - top - bottom) * height as f32) as u32).max(1).min(height - y);
+    [x, y, w, h]
+}
+
+/// How a picture this large lies in the clear room its `crop` leaves (the sides below 0). `None` when it
+/// leaves none. (It is stretched over its box later, so a side is made shorter or longer by itself.)
+pub(crate) fn with_room(width: u32, height: u32, crop: [f32; 4]) -> Option<WithRoom> {
+    if crop.iter().all(|side| *side >= 0.0) {
+        return None;
+    }
+    let [_, _, w, h] = part_of(width, height, crop);
+    let along = |dots: u32, shown: u32, before: f32, after: f32| {
+        let [first, last] = [before, after].map(|side| f64::from(-side).max(0.0) * f64::from(dots));
+        let shown = f64::from(shown);
+        let all = first + shown + last;
+        let times = if all < LEAST_ALONG { (LEAST_ALONG / all).ceil() } else { (MOST_ALONG / all).min(1.0) };
+        let [first, shown, last] = [first, shown, last].map(|part| (part * times).round() as u32);
+        let shown = shown.max(1);
+        [first + shown + last, first, shown]
+    };
+    let (x, y) = (along(width, w, crop[0], crop[2]), along(height, h, crop[1], crop[3]));
+    Some(WithRoom { all: [x[0], y[0]], at: [x[1], y[1]], size: [x[2], y[2]] })
+}
+
+/// A `part` of a picture laid in clear room. Made smaller, each dot is the mean of those it stands for.
+fn laid_in_room(picture: &image::RgbaImage, part: [u32; 4], room: &WithRoom) -> image::RgbaImage {
+    // (Which of the picture's dots one of ours stands for, along a side.)
+    let stands_for = |at: u32, from: u32, dots: u32, ours: u32| {
+        let edge = |at: u32| (u64::from(at) * u64::from(dots) / u64::from(ours)) as u32;
+        from + edge(at)..from + edge(at + 1).max(edge(at) + 1)
+    };
+    let mut all = image::RgbaImage::new(room.all[0], room.all[1]);
+    for down in 0..room.size[1] {
+        let rows = stands_for(down, part[1], part[3], room.size[1]);
+        for across in 0..room.size[0] {
+            let columns = stands_for(across, part[0], part[2], room.size[0]);
+            let dot = if rows.len() == 1 && columns.len() == 1 {
+                *picture.get_pixel(columns.start, rows.start)
+            } else {
+                let (mut colour, mut solid) = ([0_u64; 3], 0_u64);
+                for (x, y) in rows.clone().flat_map(|y| columns.clone().map(move |x| (x, y))) {
+                    let [red, green, blue, alpha] = picture.get_pixel(x, y).0.map(u64::from);
+                    for (sum, own) in colour.iter_mut().zip([red, green, blue]) {
+                        *sum += own * alpha;
+                    }
+                    solid += alpha;
+                }
+                let [red, green, blue] = colour.map(|sum| (sum / solid.max(1)) as u8);
+                image::Rgba([red, green, blue, (solid / (rows.len() * columns.len()) as u64) as u8])
+            };
+            all.put_pixel(room.at[0] + across, room.at[1] + down, dot);
+        }
+    }
+    all
+}
+
 /// Keeps a picture from a presentation file in the Images folder, optionally cropped to the
-/// part the slide shows, and says its name and size. A picture with too many pixels, or in a
-/// form the app doesn't read, is refused.
+/// part the slide shows, with the room it leaves clear beside it (a side below 0), and says its
+/// name and size. A picture with too many pixels, or in a form the app doesn't read, is refused.
 fn keep_picture(
     folder: &Path,
     bytes: &[u8],
@@ -805,7 +887,7 @@ fn keep_picture(
         "png" | "jpg" | "gif" | "bmp" | "webp" => ending,
         _ => return Err("not a picture format the app reads".to_owned()),
     };
-    use crate::picture_reading::{Bounds, Refused, Way, pixels, stored_size};
+    use crate::picture_reading::{Bounds, Refused, pixels, stored_size};
     let bounds = Bounds { pixels: MOST_PIXELS, ..Bounds::default() };
     let why = |refused| {
         match refused {
@@ -817,19 +899,19 @@ fn keep_picture(
     };
     let (width, height) = stored_size(std::io::Cursor::new(bytes), &bounds).map_err(why)?;
     let id = Uuid::new_v4();
-    let Some([left, top, right, bottom]) = crop else {
+    let Some(crop) = crop else {
         let file = format!("{id}.{ending}");
         std::fs::write(folder.join(&file), bytes).map_err(|e| e.to_string())?;
         return Ok((file, width, height));
     };
-    // (The part is given in the picture's own measures, as it lies in its file.)
-    let picture = pixels(std::io::Cursor::new(bytes), 0, Way::Stored, &bounds).map_err(why)?;
-    let (x, y) = ((left * width as f32) as u32, (top * height as f32) as u32);
-    let (w, h) = (
-        (((1.0 - left - right) * width as f32) as u32).max(1).min(width - x.min(width - 1)),
-        (((1.0 - top - bottom) * height as f32) as u32).max(1).min(height - y.min(height - 1)),
-    );
-    let cropped = picture.crop_imm(x.min(width - 1), y.min(height - 1), w, h);
+    let picture = pixels(std::io::Cursor::new(bytes), 0, crate::pptx::way_of(Some(crop)), &bounds).map_err(why)?;
+    // (One turned as its camera held it has its sides the other way round.)
+    let (width, height) = (picture.width(), picture.height());
+    let part = part_of(width, height, crop);
+    let cropped = match with_room(width, height, crop) {
+        Some(room) => laid_in_room(&picture.into_rgba8(), part, &room).into(),
+        None => picture.crop_imm(part[0], part[1], part[2], part[3]),
+    };
     let file = format!("{id}.png");
     cropped.save(folder.join(&file)).map_err(|e| e.to_string())?;
     Ok((file, cropped.width(), cropped.height()))
@@ -1496,6 +1578,40 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_keeps_the_room_beside_it_however_long_or_thin_it_is() {
+        // As much of all of it as the file says, and never many dots.
+        let is = |width, height, crop: [f32; 4], across: [f64; 2], down: [f64; 2]| {
+            let room = with_room(width, height, crop).unwrap();
+            assert!(room.dots() <= 17 << 20, "{width} x {height}: {room:?}");
+            for (side, want) in [across, down].into_iter().enumerate() {
+                assert!(room.at[side] + room.size[side] <= room.all[side], "{room:?}");
+                let shares = [room.at[side], room.size[side]].map(|dots| f64::from(dots) / f64::from(room.all[side]));
+                let near = |(a, b): (&f64, &f64)| (a - b).abs() < 0.02;
+                assert!(shares.iter().zip(&want).all(near), "{width} x {height}: {shares:?}, not {want:?}");
+            }
+        };
+        is(1_000, 800, [-0.5, 0.0, -0.5, 0.0], [0.25, 0.5], [0.0, 1.0]);
+        is(1, 256, [-0.5, 0.0, -0.5, 0.0], [0.25, 0.5], [0.0, 1.0]);
+        is(1, 1, [-0.125, 0.0, -0.125, -1.0], [0.1, 0.8], [0.0, 0.5]);
+        is(67_108_864, 1, [-100.0, 0.0, 0.0, 0.0], [0.99, 0.01], [0.0, 1.0]);
+        is(8_192, 8_192, [-100.0; 4], [0.4975, 0.005], [0.4975, 0.005]);
+        assert_eq!(with_room(1_000, 800, [0.2, 0.0, 0.0, 0.0]), None);
+        // Neither larger nor smaller when it needn't be, however the cut falls between the dots.
+        let room = with_room(1_000, 800, [0.3333, 0.0, -0.5, 0.0]).unwrap();
+        assert_eq!(room.size, [part_of(1_000, 800, [0.3333, 0.0, -0.5, 0.0])[2], 800]);
+
+        // Made smaller, a dot is the mean of those it stands for, and a clear one lends no colour.
+        let mut stripes = image::RgbaImage::from_pixel(8_192, 1, image::Rgba([200, 100, 0, 255]));
+        for x in (1..8_192).step_by(2) {
+            stripes.put_pixel(x, 0, image::Rgba([0, 0, 255, 0]));
+        }
+        let room = with_room(8_192, 1, [-1.0, 0.0, 0.0, 0.0]).unwrap();
+        let laid = laid_in_room(&stripes, part_of(8_192, 1, [-1.0, 0.0, 0.0, 0.0]), &room);
+        assert_eq!((laid.dimensions(), room.at, room.size), ((4_096, 64), [2_048, 0], [2_048, 64]));
+        assert_eq!((laid.get_pixel(2_047, 0).0, laid.get_pixel(4_095, 63).0), ([0; 4], [200, 100, 0, 127]));
+    }
+
+    #[test]
     fn a_picture_from_a_presentation_is_cropped_and_a_huge_or_odd_one_is_refused() {
         let folder = temp("keep");
         let whole = rgb_png(4, 4);
@@ -1505,6 +1621,15 @@ mod tests {
         let (file, w, h) = keep_picture(&folder, &whole, "png", Some([0.5, 0.0, 0.0, 0.25])).unwrap();
         assert_eq!((w, h), (2, 3));
         assert_eq!(image::image_dimensions(folder.join(&file)).unwrap(), (2, 3));
+        // With the room it leaves in its box, clear, beside what is left of it (and large enough for it).
+        let (file, w, h) = keep_picture(&folder, &whole, "png", Some([-0.5, 0.25, 0.0, -0.25])).unwrap();
+        assert_eq!((w, h), (66, 64));
+        let (kept, all) = (image::open(folder.join(&file)).unwrap().into_rgba8(), image::load_from_memory(&whole));
+        let all = all.unwrap().into_rgba8();
+        for (x, y, dot) in kept.enumerate_pixels() {
+            let want = if x >= 22 && y < 48 { *all.get_pixel((x - 22) / 11, 1 + y / 16) } else { image::Rgba([0; 4]) };
+            assert_eq!(*dot, want, "{x}, {y}");
+        }
         // A picture that says it has more pixels than the limit is refused before it is decoded.
         let huge = png(10_000, 10_000, png::BitDepth::One, png::ColorType::Grayscale, &vec![0; 1250 * 10_000]);
         assert!(huge.len() < 100_000, "{} bytes", huge.len());

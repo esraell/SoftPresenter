@@ -333,7 +333,7 @@ impl SlideCx<'_, '_> {
     ) -> Option<(Object, Starts)> {
         let media = media_of(shape).filter(|media| is_video(*media))?;
         // (A box shows the whole of a video, once.)
-        if how.crop.is_some() || how.repeated.is_some() || !self.reader.counts.goes_on() {
+        if how.crop.and_then(only_cut).is_some() || how.repeated.is_some() || !self.reader.counts.goes_on() {
             return None;
         }
         let file = self.reader.videos?.take(&part_of(shape, media, parts.rels)?)?;

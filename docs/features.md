@@ -611,7 +611,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   - **As Slides** maps each slide's text boxes (the font, size, bold, italic, underline, colour,
     alignment, line spacing and bullets most of a box's letters have; a small picture that stands
     before a line in place of its dot comes in too), pictures (cropped as the
-    slide crops them), solid, gradient and picture backgrounds, rectangles, rounded rectangles,
+    slide crops them, and with clear room beside one that fills only part of its box), solid, gradient and picture backgrounds, rectangles, rounded rectangles,
     ellipses and a few other simple shapes with their fill and outline, and lines, in their
     places, scaled from the deck's slide to SoftPresenter's (a 4:3 deck is centred, not
     stretched). What a placeholder leaves unsaid comes from its own style if it has one (its fill,

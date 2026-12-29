@@ -705,6 +705,8 @@ const MOST_DIAGRAM_LINES: usize = 20_000;
 /// How a picture is shown in its box.
 #[derive(Clone, Copy)]
 struct Shown {
+    /// What is cut off at its left, top, right and bottom, as shares of it; below 0, the room it leaves
+    /// clear there.
     crop: Option<[f32; 4]>,
     /// From 0 (invisible) to 1 (solid).
     opacity: f32,
@@ -728,9 +730,9 @@ struct Repeated {
 }
 
 /// Which way up a picture we change is read: as its camera held it, as one shown unchanged. (A part is
-/// cut in the file's own measures.)
-fn way_of(crop: Option<[f32; 4]>) -> Way {
-    if crop.is_some() { Way::Stored } else { Way::Up }
+/// cut in the file's own measures; room is left beside it as it shows.)
+pub(crate) fn way_of(crop: Option<[f32; 4]>) -> Way {
+    if crop.and_then(only_cut).is_some() { Way::Stored } else { Way::Up }
 }
 
 fn repeated(tile: Node) -> Repeated {
@@ -923,26 +925,56 @@ const WHOLE: Shown = Shown { crop: None, opacity: 1.0, repeated: None, colours: 
 
 /// How a `blipFill` shows its picture.
 fn shown(fill: Node, colours: &Colours) -> Shown {
+    let repeated = child(fill, "tile").map(repeated);
     let faint = child(fill, "blip").and_then(|blip| child(blip, "alphaModFix")).and_then(|a| num(a, "amt"));
     Shown {
-        crop: crop_of(fill),
+        crop: crop_of(fill).and_then(|crop| if repeated.is_some() { only_cut(crop) } else { Some(crop) }),
         opacity: faint.map_or(1.0, |amount| (amount / 100_000.0).clamp(0.0, 1.0) as f32),
-        repeated: child(fill, "tile").map(repeated),
+        repeated,
         colours: picture_colours::changes(child(fill, "blip"), colours),
     }
 }
 
+/// Less room than this share of a picture beside it isn't left: decks have such slips, and it would only
+/// make the picture's file large.
+const LEAST_ROOM: f64 = 0.003;
+
 /// The part of a picture that shows, if not all of it: what `srcRect` cuts off, and what a
-/// `fillRect` larger than the box puts outside it.
+/// `fillRect` larger than the box puts outside it. Where the picture fills only part of its box (the one
+/// below 0, or the other above it), the side is below 0.
 fn crop_of(fill: Node) -> Option<[f32; 4]> {
     let share = |cut: Option<Node>, name: &str| cut.and_then(|cut| num(cut, name)).unwrap_or(0.0) / 100_000.0;
     let cut = child(fill, "srcRect");
-    let [l, t, r, b] = ["l", "t", "r", "b"].map(|side| share(cut, side).clamp(0.0, 1.0));
     let placed = child(fill, "stretch").and_then(|stretch| child(stretch, "fillRect"));
-    let [out_l, out_t, out_r, out_b] = ["l", "t", "r", "b"].map(|side| (-share(placed, side)).clamp(0.0, 100.0));
-    let (wide, high) = ((1.0 - l - r) / (1.0 + out_l + out_r), (1.0 - t - b) / (1.0 + out_t + out_b));
-    let c = [l + wide * out_l, t + high * out_t, r + wide * out_r, b + high * out_b].map(|side| side as f32);
-    (c.iter().any(|v| *v > 0.0) && c[0] + c[2] < 1.0 && c[1] + c[3] < 1.0).then_some(c)
+    let sides = ["l", "t", "r", "b"];
+    let cuts = sides.map(|side| share(cut, side).clamp(-100.0, 1.0));
+    let out = sides.map(|side| (-share(placed, side)).clamp(-1.0, 100.0));
+    // (One cut at a side and then drawn in from it would show there what was cut: it reaches the side.)
+    let out: [f64; 4] = std::array::from_fn(|at| if cuts[at] > 0.0 { out[at].max(0.0) } else { out[at] });
+    let within = |[l, t, r, b]: [f64; 4], [out_l, out_t, out_r, out_b]: [f64; 4]| {
+        let (across, down) = (1.0 + out_l + out_r, 1.0 + out_t + out_b);
+        if across < 0.01 || down < 0.01 {
+            return None;
+        }
+        let (wide, high) = ((1.0 - l - r) / across, (1.0 - t - b) / down);
+        let c = [l + wide * out_l, t + high * out_t, r + wide * out_r, b + high * out_b];
+        let c = c.map(|side| if side > -LEAST_ROOM { side.max(0.0) } else { side });
+        (c[0].max(0.0) + c[2].max(0.0) < 1.0 && c[1].max(0.0) + c[3].max(0.0) < 1.0).then(|| c.map(|side| side as f32))
+    };
+    let reaching = |sides: [f64; 4]| sides.map(|side| side.max(0.0));
+    let c = within(cuts, out).or_else(|| within(reaching(cuts), reaching(out)))?;
+    c.iter().any(|side| *side != 0.0).then_some(c)
+}
+
+/// What is cut off a picture, without the room it leaves.
+fn only_cut(crop: [f32; 4]) -> Option<[f32; 4]> {
+    let crop = crop.map(|side| side.max(0.0));
+    crop.iter().any(|side| *side > 0.0).then_some(crop)
+}
+
+/// Whether a picture leaves part of its box clear.
+fn leaves_room(crop: Option<[f32; 4]>) -> bool {
+    crop.is_some_and(|crop| crop.iter().any(|side| *side < 0.0))
 }
 
 fn read_fill(holder: Node, colours: &Colours) -> Option<Fill> {
@@ -2153,7 +2185,10 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         if crop.is_some() || changed {
             // (One too large isn't unpacked.)
             let bounds = Bounds { pixels: crate::deck::MOST_PIXELS, ..Bounds::default() };
-            let pixels = stored_size(std::io::Cursor::new(bytes), &bounds).map_or(0, |(w, h)| w as usize * h as usize);
+            let pixels = stored_size(std::io::Cursor::new(bytes), &bounds).map_or(0, |(w, h)| {
+                w as usize * h as usize
+                    + crop.map_or(0, |crop| crate::deck::with_room(w, h, crop).map_or(0, |all| all.dots()))
+            });
             if !counts.add(|now| &mut now.cut, 1) || !counts.add(|now| &mut now.unpacked, pixels.div_ceil(1_000)) {
                 return None;
             }
@@ -2287,11 +2322,12 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             Fill::Picture(id, shown) => {
                 let path = rels.get(&id).map(|(_, p)| p.clone());
                 let solid = shown.opacity >= 1.0
+                    && !leaves_room(shown.crop)
                     && !picture_colours::clears(&shown.colours)
                     && path.as_deref().and_then(|p| self.reader.media(p)).is_some_and(|(b, _)| has_no_clear_dots(&b));
                 match path.and_then(|p| self.picture_object("Background", whole, &p, shown)) {
                     Some(object) => {
-                        // Through a faded or clear one it is white.
+                        // Beside one that doesn't fill the slide, and through a faded or clear one, it is white.
                         if !solid {
                             let mut white = base_object("Background", whole);
                             white.fill = Some(Rgba::WHITE);
@@ -2805,7 +2841,9 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         }
         let picture = path.as_ref().and_then(|p| self.reader.media(p));
         let solid = video.is_some()
-            || picture.is_some_and(|(b, _)| has_no_clear_dots(&b)) && !picture_colours::clears(&how.colours);
+            || picture.is_some_and(|(b, _)| has_no_clear_dots(&b))
+                && !picture_colours::clears(&how.colours)
+                && !leaves_room(how.crop);
         // What a video that waits for a click lies over until then.
         let still = (starts == Some(videos::Starts::AtClick))
             .then(|| self.picture(path.as_ref()?, None, &how.colours))
@@ -3145,7 +3183,8 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                 .filter(|_| !own);
             let path = from.map_or(parts.rels, |base| &base.rels).get(id);
             let solid = path.and_then(|(_, p)| self.reader.media(p)).is_some_and(|(b, _)| has_no_clear_dots(&b))
-                && !picture_colours::clears(&shown.colours);
+                && !picture_colours::clears(&shown.colours)
+                && !leaves_room(shown.crop);
             Some((path.and_then(|(_, path)| self.coloured_picture(&chain, &name, frame, path, *shown)), solid))
         } else {
             None
@@ -5194,6 +5233,58 @@ pub(crate) mod tests {
             assert_eq!(objects.len(), behind + 1, "{fading}: {objects:?}");
             assert!(behind == 0 || objects[0].fill == Some(Rgba::WHITE), "{objects:?}");
         }
+    }
+
+    #[test]
+    fn a_picture_that_fills_part_of_its_box_leaves_the_rest_clear() {
+        let crop = |inside: &str| {
+            let xml = format!("<blipFill>{inside}</blipFill>");
+            crop_of(parse(&xml).unwrap().root_element())
+        };
+        let is = |inside: &str, want: Option<[f32; 4]>| {
+            let found = crop(inside);
+            let near = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.001);
+            assert!(found.zip(want).map_or(found == want, |(a, b)| near(a, b)), "{inside}: {found:?}, not {want:?}");
+        };
+        // Said by the one or the other: a picture in the middle half of its box.
+        is("<srcRect l=\"-50000\" r=\"-50000\"/>", Some([-0.5, 0.0, -0.5, 0.0]));
+        is("<stretch><fillRect l=\"25000\" r=\"25000\"/></stretch>", Some([-0.5, 0.0, -0.5, 0.0]));
+        // Cut above, with room below it.
+        is("<srcRect t=\"20000\" b=\"-40000\"/>", Some([0.0, 0.2, 0.0, -0.4]));
+        // A slip of a hair is none, nor is a box with no picture left in it.
+        is("<srcRect l=\"-200\" t=\"-1\"/>", None);
+        is("<stretch><fillRect l=\"60000\" r=\"60000\"/></stretch>", None);
+        is("<srcRect l=\"60000\" r=\"50000\"/>", None);
+        // Cut at a side and drawn in from it: what was cut doesn't show there.
+        is("<srcRect l=\"20000\"/><stretch><fillRect l=\"25000\"/></stretch>", Some([0.2, 0.0, 0.0, 0.0]));
+
+        // On the slide: the box keeps its size and its line, a colour behind shows in the room, and
+        // beside a background it is white.
+        let pic = format!(
+            "<p:pic><p:nvPicPr><p:cNvPr id=\"4\" name=\"Logo\"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>\
+             <p:blipFill><a:blip r:embed=\"rId2\"/><a:srcRect l=\"-50000\" r=\"-50000\"/></p:blipFill>\
+             <p:spPr>{}<a:prstGeom prst=\"rect\"/><a:solidFill><a:srgbClr val=\"00FF00\"/></a:solidFill>\
+             <a:ln w=\"25400\"><a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill></a:ln></p:spPr></p:pic>",
+            xfrm(1_000_000, 1_000_000, 3_000_000, 1_000_000)
+        );
+        let bg = "<p:bg><p:bgPr><a:blipFill><a:blip r:embed=\"rId2\"/><a:stretch><a:fillRect t=\"50000\"/></a:stretch></a:blipFill></p:bgPr></p:bg>";
+        let links = vec![("rId2", "image", "../media/image1.jpg")];
+        let deck = frame(
+            &[(String::new(), slide("", bg, &pic), links)],
+            vec![("ppt/media/image1.jpg".to_owned(), b"\xff\xd8\xff only its first bytes are looked at".to_vec())],
+        );
+        let mut crops = Vec::new();
+        let mut save = |_: &[u8], _: &str, crop: Option<[f32; 4]>| {
+            crops.push(crop);
+            Ok((format!("{}.png", crops.len()), 1))
+        };
+        let read = read(&deck, "Room.pptx", 300, &mut save, &on).unwrap();
+        assert_eq!(crops, [Some([0.0, -1.0, 0.0, 0.0]), Some([-0.5, 0.0, -0.5, 0.0])]);
+        let [white, _, logo] = &read.slides[0].objects[..] else { panic!("{:?}", read.slides[0].objects) };
+        assert_eq!(white.fill, Some(Rgba::WHITE));
+        let place = logo.frame.unwrap();
+        assert!((place.w / place.h - 3.0).abs() < 0.01, "{place:?}");
+        assert!(logo.stroke.is_some() && logo.fill.is_some(), "{logo:?}");
     }
 
     #[test]
