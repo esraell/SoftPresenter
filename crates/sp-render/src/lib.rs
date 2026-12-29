@@ -38,7 +38,7 @@ pub use lost::{
 pub use media_pass::{LoneMedia, MediaPass};
 pub use old_pictures::draw_old_picture;
 pub use picture::{Picture, PixelOrder};
-pub use pictures::{MIRROR_SOURCE, forget_mirror, keep_mirror, mirror_quiet, set_mirror_receiving, show_mirror};
+pub use pictures::{MIRROR_SOURCE, forget_mirror, mirror_quiet, set_mirror_receiving, set_mirror_there, show_mirror};
 pub use pictures::{
     NDI_FADE, NDI_HOLD, forget_ndi, input_picture_came, ndi_activity, ndi_changes, ndi_quiet, ndi_ready, ndi_taken,
     ndi_visibility, note_input_picture, on_taken_picture, set_ndi_receiving, show_input_thumbnail, show_ndi,

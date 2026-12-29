@@ -3706,18 +3706,24 @@ fn log_keys() -> bool {
 /// (GitHub's Windows runners take half a second to a second and a half for one), so that what must
 /// not wait for the window's drawing (a change sent to the phone pages) can be tried on any
 /// computer. SOFTPRESENTER_SLOW_DRAWING=acquire:<ms> spends them where the drawing waits for the
-/// window's next picture (`acquiring`), as a slow graphics card does. Each drawing held back says
-/// so in the log. Only for a copy with its own data folder; read once.
+/// window's next picture (`acquiring`), as a slow graphics card does. With @<file> after them, one
+/// drawing alone, the next once that file (its whole path) is there: it is taken away as the
+/// drawing begins to wait. Each drawing held back says so in the log. Only for a copy with its own
+/// data folder; read once.
 fn slow_drawing_testing_aid(acquiring: bool) {
-    static SLOW: std::sync::OnceLock<Option<(bool, Duration)>> = std::sync::OnceLock::new();
+    static SLOW: std::sync::OnceLock<Option<(bool, Duration, Option<PathBuf>)>> = std::sync::OnceLock::new();
     let slow = SLOW.get_or_init(|| {
         let asked = testing_aids::var("SOFTPRESENTER_SLOW_DRAWING")?;
         let (acquiring, ms) = asked.trim().strip_prefix("acquire:").map_or((false, asked.trim()), |ms| (true, ms));
+        let (ms, once) = ms.split_once('@').map_or((ms, None), |(ms, file)| (ms, Some(PathBuf::from(file))));
         let ms = ms.parse::<u64>().ok().filter(|ms| *ms > 0)?;
-        Some((acquiring, Duration::from_millis(ms.min(10_000))))
+        Some((acquiring, Duration::from_millis(ms.min(10_000)), once))
     });
-    if let Some((_, slow)) = slow.filter(|(there, _)| *there == acquiring) {
-        std::thread::sleep(slow);
+    if let Some((_, slow, once)) = slow.as_ref().filter(|(there, ..)| *there == acquiring) {
+        if once.as_ref().is_some_and(|file| std::fs::remove_file(file).is_err()) {
+            return;
+        }
+        std::thread::sleep(*slow);
         applog::event("window", &format!("Testing aid: a drawing of the window held back {} ms", slow.as_millis()));
     }
 }
@@ -22785,8 +22791,7 @@ impl App {
         // What Settings › Integrations asked of the switcher, the mixer and the decks, and what
         // it shows of them, while it is open.
         self.tick_studio_cards(el);
-        // AirPlay: what Settings asked, what the receiving program said, and a still
-        // screen's picture kept from fading.
+        // AirPlay: what Settings asked, and what the receiving program said.
         let mirror_at = self.tick_mirror();
         let testing_at = self.testing_aids_look_again();
         let Some(running) = self.running.as_mut() else {

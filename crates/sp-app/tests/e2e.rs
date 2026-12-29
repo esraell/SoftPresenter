@@ -35212,13 +35212,18 @@ done
 
     /// Sends one picture of this device's as two planes, all one colour.
     fn sends(&self, session: u32) {
+        self.sends_grey(session, 90);
+    }
+
+    /// The same, this bright.
+    fn sends_grey(&self, session: u32, bright: u8) {
         let (width, height) = (320_u32, 180_u32);
         let mut bytes = b"SPM2".to_vec();
         for number in [2, width, height, session, width * height * 3 / 2] {
             bytes.extend(number.to_le_bytes());
         }
         bytes.extend(0_u64.to_le_bytes());
-        bytes.extend([90].repeat((width * height) as usize));
+        bytes.extend([bright].repeat((width * height) as usize));
         bytes.extend([100, 200].repeat((width * height / 4) as usize));
         self.give("send", &bytes);
     }
@@ -35358,6 +35363,116 @@ fn a_phones_screen_is_a_video_input_that_only_a_person_shows() {
     copy.ok(&["media", "delete", "AirPlay", "--yes"]);
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(copy.ok(&["mirror"]).data["on"], true);
+    copy.quit().assert_clean(&run);
+}
+
+/// A device whose screen stands still sends no new picture: its last one stays in the box on the
+/// audience's screens for as long as the device is there, though the operator's window can do
+/// nothing for five seconds (`SOFTPRESENTER_SLOW_DRAWING`, once). It once faded out after two
+/// and stayed away until something moved on the device. One that goes while the window is held so
+/// leaves the screens meanwhile, and the next one's picture is its own.
+#[test]
+#[cfg(unix)]
+fn a_still_airplay_picture_stays_on_the_screens_while_the_window_is_held() {
+    let name = "a_still_airplay_picture_stays_on_the_screens_while_the_window_is_held";
+    const HELD: Duration = Duration::from_secs(5);
+    if sp_video::ffmpeg_program().is_none() {
+        return say_skipped(name, "FFmpeg isn't on this computer");
+    }
+    let Some(run) = Run::new(name) else { return };
+    let mirror = StandInMirror::new(&run);
+    let screens = r#"{"format":"softpresenter-screens","version":1,"screens":[
+        {"id":"6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5e22","name":"Stream",
+         "output":{"decklink":{"device":"Pretend DeckLink (1)","mode":"1080p29.97"}}}]}"#;
+    std::fs::create_dir_all(&run.data).expect("the copy's data folder");
+    std::fs::write(run.data.join("screens.json"), screens).expect("the screens' file");
+    let hold = run.file("hold");
+    let copy = run.start(&[
+        ("SOFTPRESENTER_MIRROR_HELPER", &mirror.program()),
+        ("SOFTPRESENTER_PRETEND_DECKLINK", "1"),
+        // Away from the words.
+        ("SOFTPRESENTER_NDI_SAMPLE", "40,40,200,100"),
+        ("SOFTPRESENTER_SLOW_DRAWING", &format!("{}@{}", HELD.as_millis(), hold.display())),
+    ]);
+    let sent = |from: usize| -> Vec<f64> {
+        sent_pictures(run.log().get(from..).unwrap_or_default()).into_iter().map(|(_, mean)| mean).collect()
+    };
+    // The box as bright as this on the screens, for a second and more.
+    let rests_at = |what: &str, right: &dyn Fn(f64) -> bool| -> f64 {
+        let (began, mut since) = (Instant::now(), Instant::now());
+        let mut last = None;
+        loop {
+            let now = sent(0).last().copied();
+            if now != last {
+                (last, since) = (now, Instant::now());
+            }
+            if let Some(mean) = last.filter(|mean| right(*mean) && since.elapsed() >= Duration::from_millis(1200)) {
+                return mean;
+            }
+            assert!(began.elapsed() < Duration::from_secs(60), "{what}: the screens rest at {last:?}{}", run.context());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    // The window's next drawing is held, once; the place in the log before it.
+    let window_is_held = || {
+        let from = run.log().len();
+        std::fs::write(&hold, "").expect("the file that has it held");
+        copy.ok(&["select", "Sample song"]);
+        let began = Instant::now();
+        while hold.exists() {
+            assert!(began.elapsed() < Duration::from_secs(20), "no drawing was held{}", run.context());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        (from, Instant::now())
+    };
+    let held_until = |from: usize| -> usize {
+        let began = Instant::now();
+        loop {
+            if let Some(at) = run.log().get(from..).and_then(|log| log.find("a drawing of the window held back")) {
+                return from + at;
+            }
+            assert!(began.elapsed() < Duration::from_secs(30), "the drawing never went on{}", run.context());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    copy.ok(&["settings", "set", "transition=cut"]);
+    copy.ok(&["mirror", "on"]);
+    wait_for_mirror(&copy, "it listening", |mirror| !mirror["port"].is_null());
+    copy.ok(&["object", "add", "slide", "Sample song", "1", "airplay", "x=0", "y=0", "w=1920", "h=1080"]);
+    copy.ok(&["go", "Sample song", "1"]);
+    let empty = rests_at("the empty box", &|_| true);
+    mirror.connects(&copy, 1, "Anna's iPhone");
+    mirror.sends_grey(1, 200);
+    let whole = rests_at("its picture", &|mean| mean > empty + 100.0);
+
+    // Held, and then not: the picture stands there all the while, and after.
+    let (from, _) = window_is_held();
+    held_until(from);
+    std::thread::sleep(Duration::from_secs(3));
+    let seen = sent(from);
+    assert!(seen.iter().all(|mean| (mean - whole).abs() < 1.0), "it was {whole} and went to {seen:?}{}", run.context());
+
+    // It goes while the window is held: off the screens before the window goes on.
+    let (from, at) = window_is_held();
+    mirror.says(&serde_json::json!({"event": "stopped", "id": 1, "name": "Anna's iPhone", "why": "it said goodbye"}));
+    assert!(at.elapsed() < HELD / 4, "said too late to show anything{}", run.context());
+    let until = held_until(from);
+    let seen: Vec<f64> = sent_pictures(&run.log()[from..until]).into_iter().map(|(_, mean)| mean).collect();
+    assert!(
+        seen.last().is_some_and(|mean| (mean - empty).abs() < 1.0),
+        "it went to {seen:?} of {empty}{}",
+        run.context()
+    );
+
+    // The next one shows its own.
+    let from = run.log().len();
+    mirror.connects(&copy, 2, "Tom's iPad");
+    let next = rests_at("the next one's picture", &|mean| mean > empty + 20.0);
+    assert!(next < whole - 50.0, "{next} beside {whole}");
+    std::thread::sleep(Duration::from_secs(4));
+    assert_eq!(sent(from).last(), Some(&next), "it stands still too{}", run.context());
+    let seen = sent(from);
+    assert!(seen.iter().all(|mean| *mean < whole - 50.0), "the one before was seen: {seen:?}{}", run.context());
     copy.quit().assert_clean(&run);
 }
 

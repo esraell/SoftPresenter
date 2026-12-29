@@ -13529,8 +13529,9 @@ mod tests {
         let empty = middle_of(&mut output, &device, &scene);
         let textures = output.painter.moving_pictures();
         airplay_picture_comes(235);
-        // (As the app does while the device sends: a still screen sends nothing new.)
-        let mut sends = Some(Beat::of(sp_render::keep_mirror));
+        // (As the app does while the device is there: a still screen sends nothing new.)
+        sp_render::set_mirror_there(true);
+        let mut there = true;
         // (A first picture that comes long after the box fades in, and so it does where the drawing
         // before it was slow.)
         let coming = Instant::now();
@@ -13564,10 +13565,12 @@ mod tests {
             assert!(visible < 0.1 || seen[0] > empty[0] + 10, "{seen:?} while {visible} visible");
             assert!(began.elapsed() < COMES_WITHIN, "it fades out");
             // (Its time runs from the first look, however long that took.)
-            sends = None;
+            if std::mem::take(&mut there) {
+                sp_render::set_mirror_there(false);
+            }
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert!(looks > 0 && sends.is_none(), "it was looked at before it had faded out");
+        assert!(looks > 0 && !there, "it was looked at before it had faded out");
         // Faded out: the screens' next look for pictures lets it go, and the painter its texture.
         output.take_video_picture();
         assert!(!output.capture_pictures.contains_key(&source), "kept after it faded out");

@@ -1794,8 +1794,39 @@ struct NdiTiming {
     receiving: bool,
     /// The app says the source isn't there (not on the network, or not answering).
     missing: bool,
+    /// Its sender is there and sends a new picture only when something moves ([`set_mirror_there`]):
+    /// while it is received its last picture is as good as new, however long ago it came.
+    there: bool,
     /// When its newest picture was taken, for a source that says ([`show_taken`]).
     taken: Option<Instant>,
+}
+
+impl NdiTiming {
+    /// A source nothing is known of yet.
+    fn new(now: Instant) -> NdiTiming {
+        NdiTiming {
+            revision: 0,
+            has_picture: false,
+            last: now,
+            back: None,
+            receiving: false,
+            missing: false,
+            there: false,
+            taken: None,
+        }
+    }
+
+    /// When its picture was last good: its newest one's arrival, or now while its sender is there.
+    fn good_at(&self, now: Instant) -> Instant {
+        if self.there && self.receiving { now } else { self.last }
+    }
+
+    /// Changes what [`NdiTiming::good_at`] goes by. A picture that was good until now is held and
+    /// fades from now on, not from when it came.
+    fn change(&mut self, now: Instant, change: impl FnOnce(&mut NdiTiming)) {
+        self.last = self.good_at(now);
+        change(self);
+    }
 }
 
 static NDI: Mutex<Option<HashMap<String, NdiTiming>>> = Mutex::new(None);
@@ -1848,12 +1879,13 @@ pub fn note_input_picture(source: &str, taken: Option<Instant>) {
     let now = Instant::now();
     if let Ok(mut all) = NDI.lock() {
         let all = all.get_or_insert_with(HashMap::new);
-        let back = all.get(source).and_then(|was| ndi_comes_back(was.last, was.back, now));
+        let back = all.get(source).and_then(|was| ndi_comes_back(was.good_at(now), was.back, now));
         let receiving = all.get(source).is_none_or(|was| was.receiving);
+        let there = all.get(source).is_some_and(|was| was.there);
         let revision = next_ndi_revision();
         all.insert(
             source.to_owned(),
-            NdiTiming { revision, has_picture: true, last: now, back, receiving, missing: false, taken },
+            NdiTiming { revision, has_picture: true, last: now, back, receiving, missing: false, there, taken },
         );
     }
     // Whoever draws the screens is told at once, so the picture doesn't wait for its next look.
@@ -1900,15 +1932,7 @@ pub fn set_ndi_receiving(source: &str, receiving: bool, missing: bool) {
     if let Ok(mut all) = NDI.lock() {
         let all = all.get_or_insert_with(HashMap::new);
         let now = Instant::now();
-        let timing = all.entry(source.to_owned()).or_insert(NdiTiming {
-            revision: 0,
-            has_picture: false,
-            last: now,
-            back: None,
-            receiving: false,
-            missing: false,
-            taken: None,
-        });
+        let timing = all.entry(source.to_owned()).or_insert_with(|| NdiTiming::new(now));
         starts = receiving && !timing.receiving;
         let stops = timing.receiving && !receiving;
         if starts {
@@ -1919,7 +1943,7 @@ pub fn set_ndi_receiving(source: &str, receiving: bool, missing: bool) {
         if timing.receiving != receiving || timing.missing != missing {
             timing.revision = next_ndi_revision();
         }
-        timing.receiving = receiving;
+        timing.change(now, |timing| timing.receiving = receiving);
         timing.missing = missing;
         stopped = stops.then_some(timing.revision);
     }
@@ -2031,9 +2055,10 @@ pub(crate) fn ndi_shown(source: &str) -> NdiShown {
     match timing {
         None => NdiShown { visible: if picture.is_some() { most } else { 0.0 }, picture, stopped: false },
         Some(timing) => {
-            let quiet = now.saturating_duration_since(timing.last) > NDI_HOLD;
+            let good_at = timing.good_at(now);
+            let quiet = now.saturating_duration_since(good_at) > NDI_HOLD;
             NdiShown {
-                visible: if picture.is_some() { ndi_visible(timing.last, timing.back, now).min(most) } else { 0.0 },
+                visible: if picture.is_some() { ndi_visible(good_at, timing.back, now).min(most) } else { 0.0 },
                 stopped: timing.receiving && (timing.missing || quiet),
                 picture,
             }
@@ -2046,7 +2071,8 @@ pub(crate) fn ndi_shown(source: &str) -> NdiShown {
 pub fn ndi_quiet(source: &str) -> Option<Duration> {
     let all = NDI.lock().ok()?;
     let timing = all.as_ref()?.get(source)?;
-    timing.receiving.then(|| Instant::now().saturating_duration_since(timing.last))
+    let now = Instant::now();
+    timing.receiving.then(|| now.saturating_duration_since(timing.good_at(now)))
 }
 
 /// A number that changes whenever any NDI picture arrives or a source starts or stops being
@@ -2064,7 +2090,7 @@ pub fn ndi_activity<'a>(sources: impl IntoIterator<Item = &'a String>) -> Vec<(u
         .into_iter()
         .map(|source| {
             all.as_ref().and_then(|all| all.as_ref().and_then(|all| all.get(source))).map_or((0, 0.0), |timing| {
-                let visible = if timing.has_picture { ndi_visible(timing.last, timing.back, now) } else { 0.0 };
+                let visible = if timing.has_picture { ndi_visible(timing.good_at(now), timing.back, now) } else { 0.0 };
                 (timing.revision, visible)
             })
         })
@@ -2097,17 +2123,29 @@ pub fn set_mirror_receiving(receiving: bool, missing: bool) {
     set_ndi_receiving(MIRROR_SOURCE, receiving, missing);
 }
 
-/// The sender is still there though no new picture has come: a screen that isn't moving sends
-/// none, and its last picture must stay rather than fade as a source that stopped does. Does
-/// nothing once the picture has begun to fade (the sender was away too long; its next picture
-/// fades it back in).
-pub fn keep_mirror() {
+/// Says whether the device that shows its screen is there. While it is, its last picture stays: a
+/// screen that isn't moving sends no other, and that is no source that stopped. Once it has gone
+/// the picture is held and fades as such a source's does.
+///
+/// Said once as the device is let in and once as it goes, by whoever hears of it, so that nothing
+/// has to go on saying it: the picture is on the audience's screens, however busy the
+/// operator's window is.
+pub fn set_mirror_there(there: bool) {
     let now = Instant::now();
-    if let Ok(mut all) = NDI.lock()
-        && let Some(timing) = all.as_mut().and_then(|all| all.get_mut(MIRROR_SOURCE))
-        && now.saturating_duration_since(timing.last) <= NDI_HOLD
-    {
-        timing.last = now;
+    if let Ok(mut all) = NDI.lock() {
+        let all = all.get_or_insert_with(HashMap::new);
+        if there {
+            // (Received until the app says otherwise, as with a first picture: that one may come
+            // before the app says so, and would be taken for one from before.)
+            all.entry(MIRROR_SOURCE.to_owned()).or_insert_with(|| NdiTiming {
+                revision: next_ndi_revision(),
+                receiving: true,
+                ..NdiTiming::new(now)
+            });
+        }
+        if let Some(timing) = all.get_mut(MIRROR_SOURCE) {
+            timing.change(now, |timing| timing.there = there);
+        }
     }
 }
 
@@ -2144,23 +2182,57 @@ mod mirror_tests {
         assert!(mirror_quiet().is_some_and(|quiet| quiet < Duration::from_secs(1)));
         // No NDI source of any name shows it.
         assert!(ndi_shown("mirror").picture.is_none() && ndi_shown("").picture.is_none());
-        // A still screen: kept alive, the picture's time moves on and it never starts to fade.
-        if let Ok(mut all) = NDI.lock() {
-            let timing = all.as_mut().unwrap().get_mut(MIRROR_SOURCE).unwrap();
-            timing.last = Instant::now().checked_sub(Duration::from_millis(1500)).unwrap();
-        }
-        keep_mirror();
-        assert!(mirror_quiet().unwrap() < Duration::from_millis(500));
-        // Away longer than the hold: keeping does nothing, and it fades as an NDI source does.
-        if let Ok(mut all) = NDI.lock() {
-            let timing = all.as_mut().unwrap().get_mut(MIRROR_SOURCE).unwrap();
-            timing.last = Instant::now().checked_sub(Duration::from_secs(5)).unwrap();
-        }
-        keep_mirror();
-        assert!(mirror_quiet().unwrap() >= Duration::from_secs(5));
+        // A still screen whose device is there: its picture never starts to fade, however long
+        // ago it came and though nobody says a word meanwhile.
+        let came = |ago: Duration| {
+            if let Ok(mut all) = NDI.lock() {
+                let timing = all.as_mut().unwrap().get_mut(MIRROR_SOURCE).unwrap();
+                timing.last = Instant::now().checked_sub(ago).unwrap();
+            }
+        };
+        set_mirror_there(true);
+        came(Duration::from_secs(600));
+        let shown = ndi_shown(MIRROR_SOURCE);
+        assert!(shown.visible == 1.0 && !shown.stopped);
+        assert_eq!(ndi_visibility([MIRROR_SOURCE.to_owned()].iter()), [1.0]);
+        assert_eq!(mirror_quiet(), Some(Duration::ZERO));
+        // Its next picture is no return from a dropout: whole at once.
+        show_mirror(Picture::from_rgba(2, 2, vec![200; 16]).unwrap());
+        assert_eq!(ndi_shown(MIRROR_SOURCE).visible, 1.0);
+        // No box wants it for a while: as for any source, and whole again with the next.
+        came(Duration::from_secs(600));
+        set_mirror_receiving(false, false);
+        assert!(mirror_quiet().is_none() && ndi_shown(MIRROR_SOURCE).visible == 1.0, "it is held from now on");
+        came(Duration::from_secs(5));
+        assert_eq!(ndi_shown(MIRROR_SOURCE).visible, 0.0);
+        set_mirror_receiving(true, false);
+        show_mirror(Picture::from_rgba(2, 2, vec![200; 16]).unwrap());
+        assert_eq!(ndi_shown(MIRROR_SOURCE).visible, 1.0);
+        // It goes: held from that moment, not from when its picture came, then faded out.
+        came(Duration::from_secs(600));
+        set_mirror_there(false);
+        assert!(ndi_shown(MIRROR_SOURCE).visible == 1.0 && mirror_quiet().unwrap() < Duration::from_secs(1));
+        came(NDI_HOLD + NDI_FADE / 2);
+        let fading = ndi_shown(MIRROR_SOURCE).visible;
+        assert!(fading > 0.0 && fading < 1.0, "{fading}");
+        came(Duration::from_secs(5));
         assert_eq!(ndi_shown(MIRROR_SOURCE).visible, 0.0);
         assert!(ndi_shown(MIRROR_SOURCE).stopped);
+        // Another is let in: nothing of the one before, and its own first picture stays though it
+        // comes before the app says that it is received.
         forget_mirror();
+        set_mirror_there(true);
+        assert!(ndi_shown(MIRROR_SOURCE).picture.is_none());
+        show_mirror(Picture::from_rgba(2, 2, vec![100; 16]).unwrap());
+        set_mirror_receiving(true, false);
+        came(Duration::from_secs(600));
+        let shown = ndi_shown(MIRROR_SOURCE);
+        assert!(shown.picture.is_some() && shown.visible == 1.0 && !shown.stopped);
+        set_mirror_there(false);
+        forget_mirror();
+        // Nobody's going leaves nothing behind.
+        set_mirror_there(false);
+        assert!(mirror_quiet().is_none());
         assert!(ndi_shown(MIRROR_SOURCE).picture.is_none());
         assert!(mirror_quiet().is_none());
     }
