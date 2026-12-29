@@ -450,9 +450,30 @@ pub(crate) fn drawn_slide(
     words_hidden: bool,
     end_mark: Option<f32>,
 ) -> Arc<Slide> {
+    drawn_slide_with(slide, theme, version, (clock, None), values, words_hidden, end_mark)
+}
+
+/// [`drawn_slide`]; or, where one object alone is on its way at this point
+/// ([`Slide::one_on_its_way`]), the slide with that one all there or not at all (the second of
+/// `at`): the two pictures it fades between.
+fn drawn_slide_with(
+    slide: &Slide,
+    theme: &Theme,
+    version: Option<Uuid>,
+    at: (sp_model::BuildClock, Option<bool>),
+    values: &crate::links::Values,
+    words_hidden: bool,
+    end_mark: Option<f32>,
+) -> Arc<Slide> {
+    let (clock, there) = at;
     let in_version = version.and_then(|version| theme.slide_in_version(slide, version));
     let of = in_version.as_ref().unwrap_or(slide);
-    let (built, moving) = of.built(theme, clock);
+    let (mut built, moving) = of.built(theme, clock);
+    if let Some(there) = there
+        && let Some(one) = of.one_on_its_way(theme, clock)
+    {
+        one.all_or_nothing(&mut built, there);
+    }
     let filled = crate::links::fill(&built, values);
     let mut drawn = filled.into_owned();
     crate::links::fill_layout(&mut drawn, theme, values);
@@ -4316,6 +4337,17 @@ struct Output {
     /// Whether a build was still moving, or waiting to, as the last whole drawing of the screens
     /// began: they may be without its last step (see `building`).
     build_unfinished: bool,
+    /// On a display's planes: the one object that fades in or out alone on its slide, shown by the
+    /// planes (`output/planes.rs`); from its first step until anything else is drawn.
+    #[cfg(target_os = "linux")]
+    build_fade: Option<planes::BuildFade>,
+    /// The build that is painted at each step after all, and how far ahead of now it is drawn,
+    /// for it to go on from where the planes had it.
+    #[cfg(target_os = "linux")]
+    build_painted: Option<(planes::BuildAt, Duration)>,
+    /// While one of such a fade's two pictures is laid out: at which moment, and which.
+    #[cfg(target_os = "linux")]
+    build_side: Option<(sp_model::BuildClock, bool)>,
     /// Restrict a drawing from a picture poll to the inputs that changed.
     drawing_picture_changes: bool,
     video_changed: bool,
@@ -5601,6 +5633,9 @@ impl Output {
             self.held.since(Part::Locks, For::Nothing, asking);
         }
         let going = going_on(&self.frame, &frame);
+        // (What the planes show of a build is what a fade to this frame starts from.)
+        #[cfg(target_os = "linux")]
+        self.leave_build_fade();
         if going.new_slide {
             // Another slide: a mark left out is said again should it come back.
             self.end_mark_left_out = None;
@@ -5938,6 +5973,12 @@ impl Output {
             ndi_pictures: NdiPictures::default(),
             input_delay: InputDelay::default(),
             build_unfinished: false,
+            #[cfg(target_os = "linux")]
+            build_fade: None,
+            #[cfg(target_os = "linux")]
+            build_painted: None,
+            #[cfg(target_os = "linux")]
+            build_side: None,
             drawing_picture_changes: false,
             video_changed: false,
             preview_shown: None,
@@ -6200,8 +6241,14 @@ fn one_pass(output: &mut Output, rx: &Inbox, mut woken: Option<Woken>) -> Result
                 output.step_fade();
                 output.pace_steps(began);
             } else {
-                output.take_video_picture();
-                output.draw(false);
+                #[cfg(target_os = "linux")]
+                let stepped = output.step_build();
+                #[cfg(not(target_os = "linux"))]
+                let stepped = false;
+                if !stepped {
+                    output.take_video_picture();
+                    output.draw(false);
+                }
                 output.pace_steps(began);
             }
             continue;
@@ -7656,8 +7703,12 @@ impl Output {
         // words while they are hidden; with the end of a song's mark when it is due. (A stage
         // screen never gets here: no mark, as no copyright line.)
         let slide = frame.slide.as_ref().filter(|_| slide_shown).map(|slide| {
-            let clock = self.build_clock();
-            drawn_slide(slide, &theme, frame.version, clock, &values, frame.words_hidden, frame.end_mark)
+            // (Or one of the two pictures the object that fades in alone fades between.)
+            #[cfg(target_os = "linux")]
+            let at = self.build_side.map_or_else(|| (self.build_clock(), None), |(clock, there)| (clock, Some(there)));
+            #[cfg(not(target_os = "linux"))]
+            let at = (self.build_clock(), None);
+            drawn_slide_with(slide, &theme, frame.version, at, &values, frame.words_hidden, frame.end_mark)
         });
         let media = self.video_picture.clone().or_else(|| frame.media.clone());
         let announcement = self
@@ -7856,7 +7907,16 @@ impl Output {
 
     /// Where the slide on screen is in its builds now.
     fn build_clock(&self) -> sp_model::BuildClock {
-        clock_of(self.frame.build_step, self.slide_on, self.step_at, self.builds_done, Instant::now())
+        #[cfg(target_os = "linux")]
+        let ahead = self.build_painted.filter(|(at, _)| *at == self.build_at()).map_or(Duration::ZERO, |(_, by)| by);
+        #[cfg(not(target_os = "linux"))]
+        let ahead = Duration::ZERO;
+        self.build_clock_in(ahead)
+    }
+
+    /// Where it is in its builds so long from now.
+    fn build_clock_in(&self, ahead: Duration) -> sp_model::BuildClock {
+        clock_of(self.frame.build_step, self.slide_on, self.step_at, self.builds_done, Instant::now() + ahead)
     }
 
     /// True while a build on the slide on screen is moving, or waiting to, so it is drawn again
@@ -10065,6 +10125,8 @@ impl Output {
         // A whole drawing is made for anything that could change a slide: the slides kept over
         // a video are made again from what is shown now.
         // (Those kept until now are what a fade to the next slide starts from.)
+        #[cfg(target_os = "linux")]
+        self.leave_build_fade();
         if which == Which::All {
             self.steady_before = std::mem::take(&mut self.steady);
             // (The last live input's picture isn't kept after it.)
@@ -10149,6 +10211,11 @@ impl Output {
                 }
                 fades && !stands
             };
+            // On a display's planes, the one object that fades in or out alone is shown by them.
+            #[cfg(target_os = "linux")]
+            if which == Which::All && !fades && !stands && self.begin_build_fade(index, &frame) {
+                continue;
+            }
             // A screen that shows the video on a display plane of its own keeps the slide over
             // it in a whole drawing too (a new slide that cuts in): painted whole, the picture
             // would leave the plane for this one drawing and come back with the next.
@@ -14407,6 +14474,99 @@ mod tests {
             wanted[at] = true;
             assert_eq!(hidden(&left), wanted, "{at}");
         }
+    }
+
+    /// The one object that fades in or out alone, shown by two of a display's planes: at each step the
+    /// slide without it and the slide with it, mixed as the hardware mixes them, are the slide as it is
+    /// painted then, whatever lies under the object or on it, and over a video too.
+    #[test]
+    fn an_object_that_fades_alone_is_the_same_on_planes_as_painted() {
+        use sp_kms::plan;
+        use sp_model::{Build, BuildClock, BuildEffect, Object, Rgba, Shape, SlideRect};
+        let shape = |rect: [f32; 4], colour: (u8, u8, u8), opacity| {
+            let mut object = Object::shape(Shape::Rectangle);
+            object.frame = Some(SlideRect { x: rect[0], y: rect[1], w: rect[2], h: rect[3] });
+            object.fill = Some(Rgba { r: colour.0, g: colour.1, b: colour.2, a: 255 });
+            object.opacity = opacity;
+            object
+        };
+        let fades = Some(Build { on_click: true, seconds: 1.0, ..Build::of(BuildEffect::Dissolve) });
+        let mut goes = shape([300.0, 200.0, 1300.0, 700.0], (240, 60, 20), 0.8);
+        (goes.build_in, goes.build_out) = (fades, fades);
+        // Under it, over it (and beside it), and one that isn't solid itself.
+        let slide = Slide::new(vec![
+            shape([0.0, 0.0, 1000.0, 1080.0], (20, 90, 200), 1.0),
+            goes,
+            shape([900.0, 500.0, 900.0, 400.0], (30, 200, 80), 0.5),
+        ]);
+        let theme = Theme::builtin();
+        let (w, h) = (480, 270);
+        let mut painter = sp_render::ProcessorPainter::new();
+        let mut paint = |clock: BuildClock, there: Option<bool>, over: bool| {
+            let drawn = drawn_slide_with(&slide, &theme, None, (clock, there), &no_values(), false, None);
+            let layers = Layers {
+                media: None,
+                ndi_media: None,
+                media_fit: sp_model::ImageFit::Fill,
+                slide: Some(&drawn),
+                overlay: None,
+                time: 0.0,
+                backdrop: None,
+                backdrop_picture: None,
+                mask: [0.0; 4],
+                announcement: None,
+                waiting: None,
+                placement: Default::default(),
+            };
+            let parts = sp_render::build_layer_parts(&mut Fonts::new(), &layers, &theme, w, h);
+            let mut scene = parts.over;
+            if !over {
+                scene = parts.under;
+                scene.append(&sp_render::build_layer_parts(&mut Fonts::new(), &layers, &theme, w, h).over, None);
+            }
+            let mut pixels = painter.paint(&scene, w, h, over, &[]).expect("painted").to_vec();
+            if over {
+                plan::premultiply(&mut pixels);
+            }
+            pixels
+        };
+        let most_apart = |a: &[u8], b: &[u8]| a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+        let mut seen_between = 0;
+        for step in [1, 2] {
+            for since_step in [0.0, 0.08, 0.31, 0.5, 0.77, 0.99] {
+                let clock = BuildClock { step, since_on: Some(30.0), since_step };
+                let one = slide.one_on_its_way(&theme, clock).expect("it is on its way alone");
+                assert!(one.only_fades);
+                let (_, shows) = one.stands(clock);
+                let weights = sp_render::blend_weights(sp_model::TransitionKind::Dissolve, shows).expect("a dissolve");
+                let at = format!("click {step}, {since_step} s");
+                // Alone: the lower plane over black, then the upper, each by its alpha.
+                let (without, with) = (paint(clock, Some(false), false), paint(clock, Some(true), false));
+                let painted = paint(clock, None, false);
+                let alphas = plan::alphas(weights.from, weights.to, weights.plus).expect("planes show it");
+                let share = |alpha: u16| f32::from(alpha) / f32::from(plan::SOLID);
+                let (lower, upper) = (share(alphas.from), share(alphas.to));
+                let shown: Vec<u8> = (without.iter().zip(&with).enumerate())
+                    .map(|(at, (a, b))| match at % 4 {
+                        3 => 255,
+                        _ => (f32::from(*b) * upper + (1.0 - upper) * f32::from(*a) * lower).round() as u8,
+                    })
+                    .collect();
+                assert!(most_apart(&shown, &painted) <= 2, "{at}: {} apart", most_apart(&shown, &painted));
+                seen_between += usize::from(most_apart(&shown, &with) > 20 && most_apart(&shown, &without) > 20);
+                // Over a video, on the plane above it: as solid as the painted one everywhere, so the
+                // same of any picture shows through.
+                let (without, with) = (paint(clock, Some(false), true), paint(clock, Some(true), true));
+                let painted = paint(clock, None, true);
+                let (mix, video) = plan::over_video(weights.from, weights.to, weights.plus).expect("planes show it");
+                assert_eq!(video, plan::SOLID, "{at}");
+                let mut shown = vec![0; with.len()];
+                let rows = plan::Rows { w: w as usize, h: h as usize, pitch: w as usize * 4, swap: false };
+                plan::mix_rows(&without, &with, &mut shown, rows, mix);
+                assert!(most_apart(&shown, &painted) <= 2, "{at}, over a video: {}", most_apart(&shown, &painted));
+            }
+        }
+        assert!(seen_between >= 6, "steps between the two pictures: {seen_between}");
     }
 
     #[test]

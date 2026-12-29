@@ -2187,19 +2187,41 @@ impl Painter {
         queue: &wgpu::Queue,
         pixels: &Pixels,
     ) -> Result<CachedSide, PaintError> {
+        self.cache_pixels_over(device, queue, None, pixels)
+    }
+
+    /// As [`Painter::cache_pixels`], for a slide's own part, clear where `under`, which is drawn
+    /// live, shows: a side in two parts, as [`Painter::cache_split`] keeps one.
+    pub fn cache_split_pixels(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        under: Scene,
+        pixels: &Pixels,
+    ) -> Result<CachedSide, PaintError> {
+        self.cache_pixels_over(device, queue, Some(under), pixels)
+    }
+
+    fn cache_pixels_over(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        under: Option<Scene>,
+        pixels: &Pixels,
+    ) -> Result<CachedSide, PaintError> {
         if !self.paints_on_processor() {
             return Err(PaintError::Failed("pictures are not kept as pixels by this painter".to_owned()));
         }
         let (w, h) = (u32::from(pixels.0.width()), u32::from(pixels.0.height()));
         let picture = self.cache_texture(device, w, h)?;
         self.moved(&picture.picture.image, Some(pixels.0.clone()));
-        let owed: Owed = Arc::new(Mutex::new(Some((pixels.0.clone(), false))));
+        let owed: Owed = Arc::new(Mutex::new(Some((pixels.0.clone(), under.is_some()))));
         if self.sides_late {
             self.unsent_sides.push((picture.texture.clone(), picture.picture.image.data.id(), owed.clone()));
         } else if send_owed(queue, &self.texture_of(device, &picture.texture, &picture.picture.image), &owed) {
             self.renderer.mark_override_image_dirty(&picture.picture.image);
         }
-        Ok(CachedSide { scene: CachedSide::compose(None, &picture), picture, under: None, owed, content: None })
+        Ok(CachedSide { scene: CachedSide::compose(under.as_ref(), &picture), picture, under, owed, content: None })
     }
 
     /// Keeps a picture already painted whole (a screen's window's, into a texture
