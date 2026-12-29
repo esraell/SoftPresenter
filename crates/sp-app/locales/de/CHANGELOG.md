@@ -101,6 +101,7 @@ PowerPoint-Folien laufen jetzt Klick für Klick ab, so wie sie gebaut wurden, un
 - **Verfolgte Ordner.** Bilder, die dieser Computer nicht öffnen kann, etwa die HEIC-Bilder eines iPhones unter Windows, werden in einer Meldung genannt. IMG_2 steht jetzt vor IMG_10.
 - **Text, der von selbst Absatz für Absatz erscheint.** Der letzte Absatz bleibt nicht mehr aus.
 - **„Weiter“ übergeht nicht mehr, was noch kommt.** Wenn auf einer Folie etwas nach einigen Sekunden von selbst kommt und du vorher „Weiter“ gedrückt hast, ging es bisher ohne das weiter. Jetzt wird es zuerst gezeigt.
+- **Unter Windows: ein Bildschirm, den du einschaltest oder hinzufügst, während eine Folie gezeigt wird.** Er zeigt die Folie. Bisher blieb er oft weiß, bis die nächste Folie kam oder alles ausgeblendet wurde. Gesehen haben wir das auf einem Computer mit Intel-Grafik.
 - **Unter Windows: ein Bildschirm, den du auf ein Fenster und dann wieder auf seinen Monitor stellst.** Er füllt den Monitor wieder ganz. Bisher blieb er ein Fenster mit Titelleiste, obwohl SoftPresenter „Vollbild“ anzeigte.
 - **Auf dem Mac: ein Bildschirm, den du wieder auf ein Fenster stellst.** Das Fenster erscheint wieder, auch wenn der Bildschirm vorher auf den Hauptmonitor oder auf einen nicht angeschlossenen Monitor gestellt war. Bisher blieb es verborgen.
 - **Video bei eingeschaltetem NDI-Bildschirm.** Es lässt nicht mehr viele Bilder aus.

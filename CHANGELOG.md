@@ -104,6 +104,7 @@ PowerPoint slides now go through their clicks as they were built, and much more 
 - **Followed folders.** Pictures this computer can't open, such as an iPhone's HEIC pictures on Windows, are named in a notice. IMG_2 now comes before IMG_10.
 - **Text that comes a paragraph at a time by itself.** The last paragraph no longer stays away.
 - **Next no longer passes over what is still to come.** Where something on a slide comes by itself after some seconds, Next pressed before that went on without it. It now shows it first.
+- **On Windows, a screen switched on or added while a slide is up.** It shows the slide. Before, it often stayed white until the next slide or a Clear, as seen on a computer with Intel graphics.
 - **On Windows, a screen set to a window and then back to its display.** It fills the display again. Before, it stayed a window with its title bar, though SoftPresenter said it filled the display.
 - **On a Mac, a screen set back to a window.** The window shows again after the screen was set to the main display, or to one that isn't connected. Before, it stayed hidden.
 - **Video with an NDI screen on.** It no longer drops many pictures.

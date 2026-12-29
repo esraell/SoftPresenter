@@ -101,6 +101,7 @@ Las diapositivas de PowerPoint avanzan ahora clic a clic, tal como se crearon, y
 - **Carpetas seguidas.** Un aviso nombra las imágenes que este ordenador no puede abrir, como las HEIC de un iPhone en Windows. IMG_2 va ahora antes que IMG_10.
 - **Texto que aparece solo, párrafo a párrafo.** El último párrafo ya no se queda sin aparecer.
 - **Siguiente ya no se salta lo que falta por aparecer.** Si algo de una diapositiva aparecía por sí solo al cabo de unos segundos y pulsabas Siguiente antes, se avanzaba sin mostrarlo. Ahora se muestra primero.
+- **En Windows, una pantalla que se enciende o se añade mientras se muestra una diapositiva.** Muestra la diapositiva. Antes se quedaba a menudo en blanco hasta la siguiente diapositiva o hasta que se quitaba todo. Lo vimos en un ordenador con gráficos Intel.
 - **En Windows, una pantalla puesta en una ventana y luego otra vez en su monitor.** Vuelve a ocupar todo el monitor. Antes se quedaba en una ventana con su barra de título, aunque SoftPresenter decía que ocupaba el monitor.
 - **En un Mac, una pantalla que vuelve a ponerse en una ventana.** La ventana aparece de nuevo aunque se hubiera elegido la pantalla principal o un monitor que no está conectado. Antes se quedaba oculta.
 - **Un vídeo con una pantalla NDI encendida.** Ya no pierde muchos fotogramas.
