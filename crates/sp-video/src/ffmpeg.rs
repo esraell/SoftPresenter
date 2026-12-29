@@ -361,11 +361,78 @@ pub(crate) fn no_av1_aid() -> bool {
     crate::testing_aid("SOFTPRESENTER_NO_AV1").is_some()
 }
 
+/// [`missing`], as a reason a video wasn't read.
+fn no_ffmpeg(path: &Path) -> NotRead {
+    NotRead { said: missing(path), unanswered: true, passing: false }
+}
+
 fn missing(path: &Path) -> String {
     format!(
         "{}: this video needs FFmpeg to play, and FFmpeg isn't on this computer. Most MP4 and MOV videos play without it.",
         shown_name(path)
     )
+}
+
+/// Why a video wasn't read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotRead {
+    /// The sentence for the operator.
+    pub said: String,
+    /// It says nothing of the video: FFmpeg isn't here, couldn't be started, or ended without an answer
+    /// (it was ended, it crashed, there was no memory). Never a reason to throw the file away.
+    pub unanswered: bool,
+    /// Asked again, FFmpeg may answer.
+    pub passing: bool,
+}
+
+impl NotRead {
+    /// FFmpeg gave no answer this time.
+    fn unanswered(said: String) -> NotRead {
+        NotRead { said, unanswered: true, passing: true }
+    }
+}
+
+impl From<String> for NotRead {
+    fn from(said: String) -> NotRead {
+        NotRead { said, unanswered: false, passing: false }
+    }
+}
+
+impl std::fmt::Display for NotRead {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.said)
+    }
+}
+
+/// Runs FFmpeg or ffprobe about a file, and gives how it ended with all it wrote.
+fn run_about(command: &mut Command, path: &Path) -> Result<std::process::Output, NotRead> {
+    #[cfg(unix)]
+    if killed_for_a_test(path) {
+        *command = Command::new("/bin/sh");
+        command.args(["-c", "kill -9 $$"]);
+    }
+    command
+        .output()
+        .map_err(|e| NotRead::unanswered(format!("{}: FFmpeg could not be started ({e}).", shown_name(path))))
+}
+
+/// Why there is nothing to use in what FFmpeg or ffprobe wrote of a file: `no`, if it says so of the file
+/// itself, or that it gave no answer.
+fn refusal(out: &std::process::Output, path: &Path, no: String) -> NotRead {
+    if measuring::says_no(out.status.success(), out.status.code(), &out.stderr, path) {
+        return no.into();
+    }
+    NotRead::unanswered(format!("{}: FFmpeg gave no answer about this video ({}).", shown_name(path), out.status))
+}
+
+/// Testing aid: SOFTPRESENTER_FFMPEG_KILLED=<part of a name> has the system end each FFmpeg asked what a
+/// video with that in its name is, or for a still of it, until the file SOFTPRESENTER_FFMPEG_KILLED_UNTIL
+/// names is there.
+#[cfg(unix)]
+fn killed_for_a_test(path: &Path) -> bool {
+    crate::testing_aid("SOFTPRESENTER_FFMPEG_KILLED")
+        .is_some_and(|part| path.file_name().is_some_and(|name| name.to_string_lossy().contains(&part)))
+        && !crate::testing_aid("SOFTPRESENTER_FFMPEG_KILLED_UNTIL").is_some_and(|until| Path::new(&until).exists())
 }
 
 /// What FFmpeg says a video is.
@@ -1408,17 +1475,14 @@ fn decoding_words(name: &str, decoder: &str, codec: Codec, fallback: Option<&str
 
 /// What a video is: its size, frame rate, length and whether it has sound. Runs ffprobe every
 /// time: [`probe_remembered`] asks it once for a file that hasn't changed.
-fn probe(path: &Path) -> Result<Info, String> {
-    let ffprobe = tool("ffprobe").ok_or_else(|| missing(path))?;
-    let out = quiet(ffprobe)
-        .args(["-v", "error", "-print_format", "json", "-show_streams", "-show_format"])
-        .arg(path)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("{}: FFmpeg could not be started ({e}).", shown_name(path)))?;
+fn probe(path: &Path) -> Result<Info, NotRead> {
+    let ffprobe = tool("ffprobe").ok_or_else(|| no_ffmpeg(path))?;
+    let mut command = quiet(ffprobe);
+    command.args(["-v", "error", "-print_format", "json", "-show_streams", "-show_format"]);
+    let out = run_about(command.arg(path).stdin(Stdio::null()), path)?;
     let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
-    let mut info =
-        info_from(&json).ok_or_else(|| format!("{}: not a video SoftPresenter can open.", shown_name(path)))?;
+    let mut info = info_from(&json)
+        .ok_or_else(|| refusal(&out, path, format!("{}: not a video SoftPresenter can open.", shown_name(path))))?;
     if info.pictures_length_unsaid
         && std::fs::metadata(path).is_ok_and(|file| file.len() <= READ_FOR_LENGTHS)
         && let Some((pictures, sound)) = read_lengths(path, &json)
@@ -1658,13 +1722,13 @@ impl<V: Clone> Remembered<V> {
 /// It never waits for longer than its own asking would have had to: if the first has no answer
 /// (the file can't be read, or its thread panicked) the second asks for itself and says what
 /// it is told, as before, and after `share_for` it stops waiting and asks for itself too.
-fn remembered<V: Clone>(
+fn remembered<V: Clone, E>(
     memory: &Memory<V>,
     path: &Path,
     stamp: Option<Stamp>,
     share_for: Duration,
-    ask: impl FnOnce(&Path) -> Result<V, String>,
-) -> Result<(V, Answer), String> {
+    ask: impl FnOnce(&Path) -> Result<V, E>,
+) -> Result<(V, Answer), E> {
     let Some(stamp) = stamp else { return ask(path).map(|value| (value, Answer::Asked)) };
     let waiting_since = Instant::now();
     let mut how = Answer::Remembered;
@@ -1705,7 +1769,7 @@ fn remembered<V: Clone>(
 /// What a video is, as [`probe`] says, asked of ffprobe only the first time for a file that
 /// hasn't changed since (its length and its time of change the same), and only once by threads
 /// that ask at the same moment; with it, how the answer was come by.
-pub fn probe_remembered(path: &Path) -> Result<(Info, Answer), String> {
+pub fn probe_remembered(path: &Path) -> Result<(Info, Answer), NotRead> {
     remembered(&PROBED, path, Stamp::of(path), SHARED_FOR, probe)
 }
 
@@ -2033,14 +2097,14 @@ fn fitted(info: &Info, max_w: u32, max_h: u32) -> (u32, u32) {
 
 /// A still from a video, about `at` seconds in (sooner in a short video), no larger than
 /// `max_side` on its longer side.
-pub fn still(path: &Path, max_side: u32, at: f64) -> Result<Frame, String> {
+pub fn still(path: &Path, max_side: u32, at: f64) -> Result<Frame, NotRead> {
     still_with(path, max_side, at, HARDWARE)
 }
 
 /// [`still`], asking FFmpeg to decode with `hardware` first.
-fn still_with(path: &Path, max_side: u32, at: f64, hardware: Option<&'static str>) -> Result<Frame, String> {
+fn still_with(path: &Path, max_side: u32, at: f64, hardware: Option<&'static str>) -> Result<Frame, NotRead> {
     let (info, _) = probe_remembered(path)?;
-    let ffmpeg = tool("ffmpeg").ok_or_else(|| missing(path))?;
+    let ffmpeg = tool("ffmpeg").ok_or_else(|| no_ffmpeg(path))?;
     let (w, h) = fitted(&info, max_side, max_side);
     let at = info.duration.map_or(0.0, |length| at.min(length * 0.5));
     // As for playing: the graphics chip's decoder where the codec allows (and FFmpeg's own
@@ -2058,18 +2122,18 @@ fn still_with(path: &Path, max_side: u32, at: f64, hardware: Option<&'static str
         input(&mut command, path, (at, read), false);
         command
             .args(["-frames:v", "1", "-an", "-sn", "-vf", &format!("scale={w}:{h},setsar=1")])
-            .args(["-pix_fmt", "rgba", "-f", "rawvideo", "pipe:1"])
-            .stderr(Stdio::null())
-            .output()
-            .map_err(|e| format!("{}: FFmpeg could not be started ({e}).", shown_name(path)))
+            .args(["-pix_fmt", "rgba", "-f", "rawvideo", "pipe:1"]);
+        run_about(&mut command, path)
     };
     let wanted = (w as usize) * (h as usize) * 4;
-    let mut out = made(hardware)?;
-    if out.stdout.len() != wanted && hardware.is_some() {
-        out = made(None)?;
+    let mut out = made(hardware);
+    if hardware.is_some() && !out.as_ref().is_ok_and(|out| out.stdout.len() == wanted) {
+        out = made(None);
     }
+    let out = out?;
     if out.stdout.len() != wanted {
-        return Err(format!("{}: FFmpeg could not read a picture from this video.", shown_name(path)));
+        let no = format!("{}: FFmpeg could not read a picture from this video.", shown_name(path));
+        return Err(refusal(&out, path, no));
     }
     Ok(Frame { width: w, height: h, rgba: out.stdout })
 }
@@ -5625,7 +5689,7 @@ fn play_on_this_thread(opening: Opening, asks: &Receiver<Ask>, told: &Arc<Mutex<
     let (info, how_known) = match probe_remembered(&path) {
         Ok(probed) => probed,
         Err(problem) => {
-            tell(told, |told| told.problem = Some(problem));
+            tell(told, |told| told.problem = Some(problem.said));
             // Kept until the player is let go, with nothing more to do.
             while asks.recv().is_ok() {}
             return;
@@ -7076,6 +7140,31 @@ pub(crate) mod tests {
         assert!(!drm_retry_needed(&first, true, limit, limit), "playback already gave a picture");
     }
 
+    /// A program that was ended has said nothing of the file, one that couldn't be started neither; what
+    /// is no video is refused by FFmpeg's own word.
+    #[cfg(unix)]
+    #[test]
+    fn what_a_program_that_was_ended_leaves_is_no_answer() {
+        let path = Path::new("/videos/Welcome.mkv");
+        let sh = |words: &str| run_about(Command::new("/bin/sh").args(["-c", words]), path).expect("it runs");
+        let of = |words: &str| refusal(&sh(words), path, "no".to_owned());
+        assert_eq!(sh("echo so").stdout, b"so\n");
+        assert_eq!(of("echo Invalid data found when processing input >&2; exit 1"), "no".to_owned().into());
+        for ended in ["echo half; kill -9 $$", "echo Invalid data found >&2; exit 255", "exit 1"] {
+            let why = of(ended);
+            assert!(why.unanswered && why.passing && why.said.starts_with("Welcome.mkv: "), "{ended}: {why:?}");
+        }
+        assert!(run_about(&mut Command::new("/no/such/ffmpeg"), path).is_err_and(|why| why.unanswered));
+        if tool("ffprobe").is_none() {
+            return;
+        }
+        let broken = crate::test_folder::folder().join(format!("sp-broken-{}.mkv", std::process::id()));
+        std::fs::write(&broken, [7u8; 4096]).expect("a broken file");
+        let why = probe(&broken).expect_err("no video");
+        let _ = std::fs::remove_file(&broken);
+        assert!(!why.unanswered && !why.passing, "{why:?}");
+    }
+
     /// A file looked at once isn't looked at again while it stays as it was; one changed (its
     /// length or its time of change) is, and so is one whose look failed. The oldest used goes
     /// past the bound.
@@ -7194,7 +7283,7 @@ pub(crate) mod tests {
         assert_eq!(a.join().unwrap(), Ok((1, Answer::Shared)));
         assert_eq!(b.join().unwrap(), Ok((1, Answer::Shared)));
         assert_eq!(asks.load(Ordering::Relaxed), 0, "asked once, by the first");
-        assert_eq!(remembered(shared, file, stamp(100), LONG, |_| Ok(9)), Ok((1, Answer::Remembered)));
+        assert_eq!(remembered(shared, file, stamp(100), LONG, |_| Ok::<_, String>(9)), Ok((1, Answer::Remembered)));
         assert!(shared.lock().asking.is_empty());
 
         // The first has no answer (not a video): the second asks for itself and says its own.
@@ -7220,7 +7309,7 @@ pub(crate) mod tests {
         assert_eq!(waiter.join().unwrap(), Ok((5, Answer::Asked)));
         assert_eq!(asks.swap(0, Ordering::Relaxed), 1);
         assert!(broken.lock().asking.is_empty());
-        assert_eq!(remembered(broken, file, stamp(100), LONG, |_| Ok(9)), Ok((5, Answer::Remembered)));
+        assert_eq!(remembered(broken, file, stamp(100), LONG, |_| Ok::<_, String>(9)), Ok((5, Answer::Remembered)));
 
         // The first takes longer than the second may wait: the second asks for itself, and the
         // first's asking is still noted for those who come after, until it is done.
@@ -7251,7 +7340,7 @@ pub(crate) mod tests {
         assert_eq!(second(changed, 101, LONG, Ok(8)).join().unwrap(), Ok((8, Answer::Asked)));
         assert_eq!(asks.swap(0, Ordering::Relaxed), 1);
         // One whose stamp can't be read is asked every time, and waits for nobody.
-        let unread = remembered(changed, file, None, LONG, |_| Ok(4));
+        let unread = remembered(changed, file, None, LONG, |_| Ok::<_, String>(4));
         assert_eq!(unread, Ok((4, Answer::Asked)));
         leader.answer.send(Ok(1)).unwrap();
         let _ = leader.thread.join();

@@ -12008,9 +12008,15 @@ impl App {
             if self.video_plays(*id) {
                 continue;
             }
+            // Nor one a page sent that nothing is known against: it stays, and is read again.
+            let stays = self.upload_waits(*id) && (*gone || self.bin_pictures.may_be_good(*id));
+            if stays && self.bin_pictures.short(*id).is_some() {
+                continue;
+            }
             // What is the matter with a video that is there, its
             // check says. (One a page sent is refused: see `take_media_read`.)
-            let there = !gone && !self.upload_waits(*id);
+            let refused_upload = !stays && self.upload_waits(*id);
+            let there = !gone && !refused_upload;
             let video = self.show.media().iter().find(|item| item.id == *id && there && media::is_video(&item.path));
             // One known to play goes up without its still: whoever asked for it isn't told that it can't.
             let plays = |item: &MediaItem| {
@@ -12031,7 +12037,8 @@ impl App {
                 && let Some(item) = self.show.media().iter().find(|item| item.id == *id)
                 // (A video that is there stays in the bin, marked, and so in its playlists.)
                 // (Not one a page sent, which is refused: see `take_media_read`.)
-                && (*gone || !media::is_video(&item.path) || self.upload_waits(*id))
+                && !stays
+                && (*gone || !media::is_video(&item.path) || refused_upload)
             {
                 turned_away.push(*id);
             }
@@ -12181,6 +12188,14 @@ impl App {
                     // stay where nobody can play it: it goes, its file with it, and the page is
                     // told why.
                     let by_hand = self.added_by_hand.remove(&id);
+                    // Nor one a page sent that nothing is known against (no memory for it just then, its drive
+                    // away, or FFmpeg ended before it answered): its file, maybe the only one, is never
+                    // deleted for that. The page is told it was added, which it was.
+                    let stays = self.upload_waits(id) && (gone || self.bin_pictures.may_be_good(id));
+                    if stays {
+                        self.upload_read(id, None);
+                    }
+                    let by_hand = by_hand && !stays;
                     let checked = self.show.media().get(index).is_some_and(|item| media::is_video(&item.path));
                     if by_hand && (gone || !never_read || !checked || self.upload_waits(id)) {
                         if never_read {

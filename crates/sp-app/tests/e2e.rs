@@ -23236,6 +23236,110 @@ fn remote_pictures_sent_from_a_page_are_added_and_deleted_with_their_files() {
     assert!(!listed().contains("Sent.png"), "a file sent from a page joined it: {}", listed());
 }
 
+/// Turns Remote Control on and signs a page in: the page, and its cookie.
+fn page_signed_in(run: &Run, copy: &Copy) -> (remote::Page, String) {
+    const PASSWORD: &str = "a password for this test";
+    let set = run.sp_with_input(&["remote", "password"], Some(PASSWORD));
+    assert!(set.ok, "{}", set.text);
+    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    copy.ok(&["remote", "port", &port.to_string()]);
+    copy.ok(&["remote", "on"]);
+    let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
+    let page = remote::Page::new(port, certificate);
+    let login = serde_json::json!({ "password": PASSWORD }).to_string();
+    let headers = [("Origin", &*page.origin()), ("Content-Type", "application/json")];
+    let right = page.http("POST", "/api/login", &headers, &login);
+    assert_eq!(right.status, 200, "{}", right.body);
+    let token = right
+        .header("set-cookie")
+        .and_then(|cookie| cookie.strip_prefix(&format!("{}=", remote::COOKIE)))
+        .and_then(|rest| rest.split(';').next())
+        .expect("the device's token")
+        .to_owned();
+    (page, format!("{}={token}", remote::COOKIE))
+}
+
+/// Sends a file from a page to the bin, and gives the answer's words.
+fn sent_from(page: &remote::Page, cookie: &str, name: &str, bytes: &[u8]) -> String {
+    let origin = page.origin();
+    let kind = ("Content-Type", "application/octet-stream");
+    let headers = [("Origin", origin.as_str()), ("Cookie", cookie), kind, ("X-SP-Name", name)];
+    page.post_bytes("/api/media/upload", &headers, bytes).body
+}
+
+/// A video sent from a page whose FFmpeg is ended before it answers (as when the app quits, FFmpeg crashes
+/// or somebody ends it) stays, file and tile: through more such tries, through quitting, and until it is
+/// read. One FFmpeg itself can't read is still turned away, its file with it.
+#[cfg(unix)]
+#[test]
+fn a_video_sent_from_a_page_stays_when_ffmpeg_is_ended_before_it_answers() {
+    let name = "a_video_sent_from_a_page_stays_when_ffmpeg_is_ended_before_it_answers";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = video_of_length(&run, name, "Sent.mkv", 5) else { return };
+    let bytes = std::fs::read(&video).expect("the video");
+    let until = run.file("answers");
+    // Testing aid: the system ends each FFmpeg that looks at the file, until `until` is there.
+    let aids =
+        [("SOFTPRESENTER_FFMPEG_KILLED", "Sent"), ("SOFTPRESENTER_FFMPEG_KILLED_UNTIL", &*until.to_string_lossy())];
+    let copy = run.start(&aids);
+    let (page, cookie) = page_signed_in(&run, &copy);
+    let kept = run.data.join("Media").join("Uploads").join("Sent.mkv");
+    let stays = |copy: &Copy, when: &str| {
+        assert!(kept.exists(), "{when}: its file was deleted{}", run.context());
+        assert_eq!(copy.ok(&["media"]).data, serde_json::json!(["Sent.mkv"]), "{when}{}", run.context());
+    };
+    let answer = sent_from(&page, &cookie, "Sent.mkv", &bytes);
+    assert!(answer.contains("Added Sent.mkv"), "{answer}{}", run.context());
+    assert!(run.log().contains("FFmpeg gave no answer about this video"), "{}", run.context());
+    stays(&copy, "FFmpeg was ended");
+    copy.quit().assert_clean(&run);
+    assert!(kept.exists(), "its file was deleted as the app quit{}", run.context());
+
+    // It is asked about again, three times in all.
+    let from = run.log().len();
+    let copy = run.start(&aids);
+    wait_for_log(&run, from, "Asked 3 times: the file stays", Duration::from_secs(40));
+    stays(&copy, "three times ended");
+    copy.quit().assert_clean(&run);
+
+    let from = run.log().len();
+    std::fs::write(&until, b"").expect("FFmpeg answers from now on");
+    let copy = run.start(&aids);
+    wait_for_log(&run, from, "read the bin's", Duration::from_secs(30));
+    assert!(!run.log()[from..].contains("FFmpeg gave no answer"), "{}", run.context());
+    stays(&copy, "FFmpeg answered");
+
+    let (page, cookie) = page_signed_in(&run, &copy);
+    let answer = sent_from(&page, &cookie, "Broken.mkv", &[7u8; 4096]);
+    assert!(!answer.contains("Added"), "{answer}{}", run.context());
+    assert!(!kept.with_file_name("Broken.mkv").exists(), "a file that is no video was kept{}", run.context());
+    stays(&copy, "beside a broken one");
+    copy.quit().assert_clean(&run);
+}
+
+/// A picture sent from a page that there is no memory for just then stays, file and tile, and is read once
+/// there is.
+#[test]
+fn a_picture_sent_from_a_page_stays_when_there_is_no_memory_for_it() {
+    let Some(run) = Run::new("a_picture_sent_from_a_page_stays_when_there_is_no_memory_for_it") else { return };
+    let picture = run.file("Sent.png");
+    write_png(&picture, [200, 40, 40]);
+    // Testing aid: no memory for it the first time.
+    let copy = run.start(&[("SOFTPRESENTER_SHORT_PICTURES", "1:Sent")]);
+    let (page, cookie) = page_signed_in(&run, &copy);
+    let answer = sent_from(&page, &cookie, "Sent.png", &std::fs::read(&picture).expect("the picture"));
+    assert!(answer.contains("Added Sent.png"), "{answer}{}", run.context());
+    assert!(run.log().contains("no memory for it just now"), "{}", run.context());
+    let kept = run.data.join("Media").join("Uploads").join("Sent.png");
+    assert!(kept.exists(), "its file was deleted{}", run.context());
+    copy.ok(&["announce", "media", "Sent.png"]);
+    copy.wait_for("the picture", Duration::from_secs(40), |status| status["announcements"] == "Sent.png");
+    std::thread::sleep(Duration::from_secs(12));
+    assert!(kept.exists(), "its file was deleted later{}", run.context());
+    assert_eq!(copy.ok(&["media"]).data, serde_json::json!(["Sent.png"]), "{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
 /// A video sent from a page and announced while its still is being read plays on when the still can't be
 /// read, and its file, which is the app's own, isn't deleted under it. (Behind the words, one just added
 /// waits for its still, so it can't be playing yet: `without_unavailable_media`.)

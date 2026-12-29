@@ -1348,11 +1348,22 @@ pub struct Unread {
     pub said: String,
     /// Nothing is wrong with it: this computer hadn't the memory just then. It is tried again.
     pub passing: bool,
+    /// Reading it ended without an answer, which says nothing of the file: FFmpeg was ended, say, or isn't
+    /// here ([`sp_video::NotRead`]).
+    pub unanswered: bool,
+    /// FFmpeg may answer if it is asked again: the bin does, a few times.
+    pub ask_again: bool,
 }
 
 impl From<String> for Unread {
     fn from(said: String) -> Unread {
-        Unread { said, passing: false }
+        Unread { said, passing: false, unanswered: false, ask_again: false }
+    }
+}
+
+impl From<sp_video::NotRead> for Unread {
+    fn from(why: sp_video::NotRead) -> Unread {
+        Unread { said: why.said, passing: false, unanswered: why.unanswered, ask_again: why.passing }
     }
 }
 
@@ -1385,7 +1396,8 @@ pub fn read_picture(path: &Path, max_side: u32, first: bool, wanted: &Wanted) ->
     };
     if VIDEOS.contains(&ext.as_str()) {
         picture_reading::read_start(path);
-        return from_system(sp_video::still(path, max_side.min(VIDEO_STILL_SIDE))).map_err(Unread::from);
+        let still = sp_video::still(path, max_side.min(VIDEO_STILL_SIDE))?;
+        return from_system(Ok(still)).map_err(Unread::from);
     }
     let system = SYSTEM_PICTURES.contains(&ext.as_str());
     if !system && !OWN_PICTURES.contains(&ext.as_str()) {
@@ -1458,6 +1470,8 @@ fn decode_here(path: &Path, max_side: u32, bounds: &Bounds) -> Result<Picture, U
     picture_reading::decode_file(path, max_side, bounds).map_err(|refused| Unread {
         said: refused.said(&shown_name(path)),
         passing: matches!(refused, Refused::NoMemory { .. }),
+        unanswered: false,
+        ask_again: false,
     })
 }
 

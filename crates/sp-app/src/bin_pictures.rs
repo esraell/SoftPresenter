@@ -195,7 +195,7 @@ impl Reads<Job> for BinReads {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match job.want {
             Want::Small if short_for_a_test(&job.path) => {
                 let said = format!("{}: there is no memory for it just now (a test's).", job.path.display());
-                Err(Unread { said, passing: true })
+                Err(Unread { said, passing: true, unanswered: false, ask_again: false })
             }
             Want::Small => crate::media::read_small(&job.path, self.first, &job.stamp.wanted),
             Want::FullNow | Want::FullAhead => {
@@ -203,7 +203,11 @@ impl Reads<Job> for BinReads {
             }
             Want::Length => Err(String::new().into()),
         }))
-        .unwrap_or_else(|_| Err(format!("{}: the picture could not be read.", job.path.display()).into()));
+        .unwrap_or_else(|_| {
+            // (Whatever it was, it is no reason to throw the file away.)
+            let said = format!("{}: the picture could not be read.", job.path.display());
+            Err(Unread { said, passing: false, unanswered: true, ask_again: false })
+        });
         // Deleted or written over meanwhile: nobody waits for it.
         if !job.stamp.wanted.still() {
             return;
@@ -216,7 +220,9 @@ impl Reads<Job> for BinReads {
         {
             let kind = at_file::ask(|| crate::applog::file_kind::of(&job.path));
             // What a reader makes of a video that isn't all there says nothing of the video.
-            let said = match crate::media::is_video(&job.path)
+            // (Nor does an FFmpeg that gave no answer: that is told as it is.)
+            let said = match !problem.unanswered
+                && crate::media::is_video(&job.path)
                 && at_file::ask(|| crate::media_check::may_be_copied(&job.path))
             {
                 true => format!("{} has no picture yet: its file is new, or still being copied", job.path.display()),
@@ -250,6 +256,10 @@ impl Reads<Job> for BinReads {
         (self.wake)();
     }
 }
+
+/// How many times in a row FFmpeg is asked about a video it gives no answer about, before its tile says
+/// that it can't be read.
+const UNANSWERED_TRIES: u32 = 3;
 
 /// What came in from the readers, for the app to act on.
 #[derive(Debug, PartialEq)]
@@ -307,9 +317,12 @@ pub struct BinPictures {
     full_coming: HashSet<Uuid>,
     /// Items whose full-size picture couldn't be read, not tried again until their file changes.
     full_refused: HashSet<Uuid>,
-    /// Items whose small copy this computer hadn't the memory for just then, with what was said and
-    /// when to try again.
+    /// Items whose small copy this computer hadn't the memory for just then, or whose video FFmpeg gave no
+    /// answer about, with what was said and when to try again.
     short: HashMap<Uuid, (String, Instant)>,
+    /// Items whose reading ended without an answer when last tried ([`Unread::unanswered`]), and how many
+    /// times in a row.
+    unanswered: HashMap<Uuid, u32>,
     /// The same for the full-size picture of the item on screen.
     full_short: Option<(Uuid, Instant)>,
     /// The item whose full-size picture the log last said there was no memory for (once, not at
@@ -348,6 +361,7 @@ impl BinPictures {
             full_coming: HashSet::new(),
             full_refused: HashSet::new(),
             short: HashMap::new(),
+            unanswered: HashMap::new(),
             full_short: None,
             full_short_said: None,
             on_screen: None,
@@ -410,6 +424,12 @@ impl BinPictures {
     /// tried: nothing is wrong with it, and it is tried again.
     pub fn short(&self, id: Uuid) -> Option<&str> {
         self.short.get(&id).map(|(said, _)| said.as_str())
+    }
+
+    /// Whether nothing is known against an item that was refused: it is read again (see
+    /// [`BinPictures::short`]), or FFmpeg never answered about it.
+    pub fn may_be_good(&self, id: Uuid) -> bool {
+        self.short.contains_key(&id) || self.unanswered.contains_key(&id)
     }
 
     /// The items to be read again now, as this computer hadn't the memory for them.
@@ -560,6 +580,7 @@ impl BinPictures {
         self.whole.remove(&id);
         self.small_coming.remove(&id);
         self.short.remove(&id);
+        self.unanswered.remove(&id);
         if self.on_screen == Some(id) {
             self.on_screen = None;
         }
@@ -709,6 +730,7 @@ impl BinPictures {
                 // Another file than the one read before, even if what came between was refused.
                 let before = self.files.get(&id).copied();
                 if before.zip(read.file).is_some_and(|(before, now)| !before.same_file(now)) {
+                    self.unanswered.remove(&id);
                     self.changed.insert(id);
                 }
                 // The same one: its drive was away, or this is its copy in the library, and its kept
@@ -719,6 +741,7 @@ impl BinPictures {
                 match read.result {
                     Ok((picture, whole)) => {
                         self.short.remove(&id);
+                        self.unanswered.remove(&id);
                         if self.small.insert(id, picture).is_some() {
                             self.had_small.insert(id);
                         }
@@ -739,7 +762,23 @@ impl BinPictures {
                     }
                     Err(problem) => {
                         let at = Instant::now() + SHORT_LOOK_EVERY;
-                        let was = if problem.passing {
+                        // (Of one that isn't there it is known why: it is missing, and marked so at once.)
+                        let tries = if problem.unanswered && !read.gone {
+                            let tries = self.unanswered.entry(id).or_default();
+                            *tries += 1;
+                            *tries
+                        } else {
+                            self.unanswered.remove(&id);
+                            0
+                        };
+                        // (A video FFmpeg crashes on each time isn't asked about for ever.)
+                        let asked = problem.ask_again && tries > 0;
+                        let passing = problem.passing || asked && tries < UNANSWERED_TRIES;
+                        if asked && !passing {
+                            let said = &problem.said;
+                            crate::applog::event("media", &format!("{said} Asked {tries} times: the file stays"));
+                        }
+                        let was = if passing {
                             self.short.insert(id, (problem.said.clone(), at))
                         } else {
                             self.short.remove(&id)
@@ -1219,6 +1258,37 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// A video FFmpeg gave no answer about is asked about again, a few times, and nothing is held against
+    /// it even then; FFmpeg's own answer is.
+    #[test]
+    fn a_video_ffmpeg_gave_no_answer_about_is_asked_about_again_a_few_times() {
+        let mut pictures = quiet();
+        let id = Uuid::new_v4();
+        let mut refused = |unanswered: bool, gone: bool| {
+            pictures.read(id, Path::new("/nowhere/none.mkv"));
+            let why = Unread { said: "none.mkv: why".to_owned(), passing: false, unanswered, ask_again: unanswered };
+            let read = Read {
+                id,
+                stamp: pictures.stamps[&id].at,
+                want: Want::Small,
+                result: Err(why),
+                length: None,
+                file: None,
+                stored: None,
+                gone,
+            };
+            assert!(matches!(pictures.arrived(read), Some(Arrived::Refused(..))));
+            (pictures.short(id).is_some(), pictures.may_be_good(id))
+        };
+        for _ in 1..UNANSWERED_TRIES {
+            assert_eq!(refused(true, false), (true, true), "asked about again");
+        }
+        assert_eq!(refused(true, false), (false, true), "often enough");
+        assert_eq!(refused(false, false), (false, false), "it says no");
+        assert_eq!(refused(true, false), (true, true), "counted anew");
+        assert_eq!(refused(true, true), (false, false), "one that isn't there is missing, at once");
+    }
+
     /// What this computer hadn't the memory for just then isn't taken for a picture that can't be
     /// read: it is asked for again, a while later or as it goes on screen anew.
     #[test]
@@ -1229,7 +1299,12 @@ mod tests {
             id,
             want,
             stamp: pictures.stamps[&id].at,
-            result: Err(Unread { said: "none.png: not enough".to_owned(), passing: true }),
+            result: Err(Unread {
+                said: "none.png: not enough".to_owned(),
+                passing: true,
+                unanswered: false,
+                ask_again: false,
+            }),
             length: None,
             gone: false,
             stored: None,
@@ -1300,7 +1375,9 @@ mod tests {
             stored: None,
             file: None,
         };
-        let short = || Err(Unread { said: "none.png: not enough".to_owned(), passing: true });
+        let short = || {
+            Err(Unread { said: "none.png: not enough".to_owned(), passing: true, unanswered: false, ask_again: false })
+        };
         for came in [Ok((picture(8), false)), Err("half written".to_owned().into())] {
             pictures.forget(id);
             pictures.for_screens(Some((id, path)));
