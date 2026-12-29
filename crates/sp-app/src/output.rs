@@ -18622,7 +18622,7 @@ mod tests {
         assert_eq!(held_picture("1000", now), Some((ms(1000), then(0), false)));
         assert_eq!(held_picture(" 1000 @ 90 ", now), Some((ms(1000), then(90), false)));
         assert_eq!(held_picture("1000@6:none", now), Some((ms(1000), then(6), true)));
-        let file = std::env::temp_dir().join("now");
+        let file = crate::test_folder::folder().join("now");
         let asked = format!("0@{}:none", file.display());
         assert_eq!(held_picture(&asked, now), Some((ms(0), HeldFrom::Once(file), true)));
         for bad in ["", "x", "-5", "1000@", "1000@-1", "1000@nan", "@3", "1.5@3", "1000@6:no"] {
