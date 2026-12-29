@@ -271,7 +271,9 @@ fn work_of(steps: &[Step], shape: f64) -> f64 {
                     let one = (line.width * shape.min(1.0)).max(0.003);
                     long[1] * 0.006 / (line.dashes.iter().sum::<f64>() * one).max(1e-9)
                 });
-                area(over) + long[0] * 0.1 + dashes
+                // (Each corner of a wide line is made round of many small lines.)
+                let corners = path.len() as f64 * line.as_ref().map_or(0.0, |line| line.width).sqrt() * 0.01;
+                area(over) + long[0] * 0.1 + dashes + corners
             }
             Step::Words(words) => {
                 let (High::Letters(high) | High::Line(high)) = words.high;
