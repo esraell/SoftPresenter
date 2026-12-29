@@ -1272,6 +1272,39 @@ fn value(library: &Path, name: &str) -> Value {
 /// A slide of the song, and an object of it by its place.
 const SLIDE: &str = "/groups/0/slides/0";
 
+/// What 1.2.0 was published with. A field that came after it says so: named as one 1.2.0 knows, it
+/// would be lost when somebody goes back to 1.2.0 and saves there.
+#[test]
+fn a_field_since_1_2_0_isnt_named_as_one_it_has() {
+    let published = Version::parse("1.2.0").unwrap();
+    let (since, had): (Vec<&Added>, Vec<&Added>) = ADDED.iter().partition(|added| added.since(&published));
+    assert_eq!(had.len(), 37, "1.2.0 has these, and never one more");
+    assert!(since.iter().all(|added| added.version == IN_WORK));
+    assert!(since.iter().any(|added| added.field == "cut"));
+}
+
+/// 1.2.0 saves an imported slide without where its edge cuts an object. The newer version, put in
+/// again, finds it back.
+#[test]
+fn what_1_2_0_drops_comes_back_with_the_newer_version() {
+    let library = library("dropped by 1.2.0");
+    let song = all_filled().into_iter().find(|(name, _)| *name == SONG).unwrap().1;
+    put(&library, SONG, &song.to_string());
+    went(&library, "1.3.0", "1.2.0", NOW);
+    let mut saved = song.clone();
+    saved["title"] = json!("Amazing");
+    let objects = saved.pointer_mut(&format!("{SLIDE}/objects")).unwrap().as_array_mut().unwrap();
+    let cut = objects.iter_mut().filter_map(|object| object.as_object_mut().unwrap().remove("cut")).count();
+    assert_eq!(cut, 1);
+    put(&library, SONG, &saved.to_string());
+
+    let (said, log) = at_start(&library, "1.3.0", Some("1.2.0"), NOW + DAY, &free);
+    assert_eq!(said, [Said::BroughtBack], "{log:?}");
+    let mut back = song;
+    back["title"] = json!("Amazing");
+    assert_eq!(value(&library, SONG), back);
+}
+
 /// 1.0.2 saves songs, themes, props, stage layouts, screens, settings and media playlists without
 /// what it doesn't know: exactly the fields of [`ADDED`]. The newer version, put in again, finds
 /// every one of them back, with what was changed meanwhile.
