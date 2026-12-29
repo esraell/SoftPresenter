@@ -108,8 +108,8 @@ struct Amounts {
     shapes: usize,
     /// The objects they became.
     objects: usize,
-    /// The steps (lines and curves) of the outlines some of those have of their own, and
-    /// [`PATH_STEPS`] for each path. Past the most the shape is marked and the rest comes in.
+    /// The steps (lines and curves) of the outlines some of those have of their own, as [`steps_of`]
+    /// counts them. Past the most the shape is marked and the rest comes in.
     steps: usize,
     /// Runs of letters, each with its look.
     runs: usize,
@@ -162,6 +162,24 @@ const MOST: Amounts = Amounts {
 /// long. A step is then at most some 66 letters in the song's file (a curve of six numbers of ten
 /// letters), and all of a deck's 10 MB of the 16 MiB a song file may be when it is opened.
 const PATH_STEPS: usize = 3;
+
+/// The letters of the longest step.
+const STEP_LETTERS: usize = 66;
+
+/// The fewest letters a step counts as: a straight line to a point in its box is saved as about as
+/// many. However short its numbers are, it is drawn each time the slide is.
+const LEAST_STEP_LETTERS: usize = 16;
+
+/// What an outline counts as: its paths, and the steps its letters would be if each were as long as
+/// can be. One of straight lines takes a third to a quarter of the room of one of curves. A small one
+/// counts all of its steps: the object round it is as long.
+fn steps_of(outline: &sp_model::Outline) -> usize {
+    let steps = |path: &sp_model::OutlinePath| {
+        let letters = path.letters().max(LEAST_STEP_LETTERS * path.steps.len());
+        PATH_STEPS + letters.div_ceil(STEP_LETTERS).max(path.steps.len().min(4))
+    };
+    outline.paths().iter().map(steps).sum()
+}
 
 /// The most of these on one slide. They are drawn again each time the slide is, and in each pass of
 /// a shadow. And a room's message, of 1 MiB at the most, holds the slide and the one after it.
@@ -3005,8 +3023,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         }
         let read = if is(form, "custGeom") { crate::pptx_outline::custom } else { forms::outline };
         let outline = read(form, size)?;
-        let steps: usize = outline.paths().iter().map(|path| path.steps.len() + PATH_STEPS).sum();
-        self.steps_fit(steps).then_some(outline)
+        self.steps_fit(steps_of(&outline)).then_some(outline)
     }
 
     /// Counts the steps of outlines to be drawn, if the slide and the deck have room for them.
@@ -6713,6 +6730,45 @@ pub(crate) mod tests {
         assert_eq!(all_outlined(&read).len(), 2 * room);
         assert_eq!(read.check.iter().map(|(slide, _)| *slide).collect::<Vec<_>>(), [1, 2]);
         assert!(read.slides.iter().all(|slide| text_of(slide.objects.last().unwrap()).0 == "Grace"));
+    }
+
+    /// Flow charts drawn of many short lines, as other programs write rounded boxes: 336 shapes of 60
+    /// steps have room on one slide, and what a room is sent is no longer than it may be.
+    #[test]
+    fn a_slide_of_many_shapes_of_short_lines_comes_in_whole() {
+        const SHAPES: usize = 336;
+        let points: String = (0..58)
+            .map(|n| {
+                let turn = std::f64::consts::TAU * f64::from(n) / 58.0;
+                let at = |v: f64| (47_123.0 * (1.0 + v)) as i64;
+                format!("<a:lnTo><a:pt x=\"{}\" y=\"{}\"/></a:lnTo>", at(turn.cos()), at(turn.sin()))
+            })
+            .collect();
+        let shape = |n: usize| {
+            format!(
+                "<p:sp><p:nvSpPr><p:cNvPr id=\"{}\" name=\"Box\"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>{}<a:custGeom>\
+                 <a:pathLst><a:path w=\"94246\" h=\"94246\"><a:moveTo><a:pt x=\"94246\" y=\"47123\"/></a:moveTo>{points}<a:close/>\
+                 </a:path></a:pathLst></a:custGeom>{RED_FILL}</p:spPr></p:sp>",
+                n + 4,
+                xfrm(1000 * n as i64, 0, 900_000, 900_000)
+            )
+        };
+        let read = |shapes: usize| {
+            let deck = one_slide(&(0..shapes).map(shape).collect::<String>());
+            read_counted(&deck, MOST, &on).0.unwrap()
+        };
+        let whole = read(SHAPES);
+        assert_eq!((all_outlined(&whole).len(), whole.check.len()), (SHAPES, 0));
+        // Two of them in a row, as a room is sent them.
+        let mut frame = crate::room::wire::tests::frame();
+        let slide = std::sync::Arc::new(whole.slides[0].clone());
+        (frame.slide, frame.next) = (Some(slide.clone()), Some(slide));
+        let tee = crate::room::link::Tee::new().unwrap();
+        tee.take(&crate::output::OutputMsg::Show(frame));
+        let sent = tee.current().unwrap().text.clone();
+        assert!(sent.len() <= crate::room::wire::MOST_TEXT_BYTES, "{}", sent.len());
+        // There is still a most.
+        assert_eq!(read(2 * SHAPES).check.len(), 1);
     }
 
     /// A deck of as many steps as one may have, each as long as one is written: it is saved as any

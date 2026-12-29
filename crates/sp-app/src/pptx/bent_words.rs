@@ -77,8 +77,7 @@ impl SlideCx<'_, '_> {
             [((left + f64::from(x) * size.0) / w) as f32, ((top + f64::from(y) * size.1) / h) as f32]
         };
         let lines = sp_model::Outline::new(inside.paths().iter().map(|path| path.moved(place)).collect())?;
-        let steps = lines.paths().iter().map(|path| path.steps.len() + PATH_STEPS).sum();
-        self.steps_fit(steps).then_some(lines)
+        self.steps_fit(steps_of(&lines)).then_some(lines)
     }
 }
 
