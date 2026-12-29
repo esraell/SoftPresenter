@@ -895,6 +895,7 @@ fn keep_in_step(show: &Show, state: &mut HomeState, songs: &[Option<usize>], com
     let chosen = state.services.chosen;
     let now = (state.services.current, chosen, selected);
     let seen = state.open_seen.replace(now);
+    let open_as_chosen = state.open_as_chosen.take();
     let names = |item: Option<usize>| item.and_then(|item| songs.get(item).copied().flatten());
     if names(chosen) == Some(selected) {
         return true;
@@ -915,6 +916,11 @@ fn keep_in_step(show: &Show, state: &mut HomeState, songs: &[Option<usize>], com
             commands.push(Command::Select(song));
         }
         state.open_seen = Some((now.0, chosen, song));
+        return true;
+    }
+    // An item put into the playlist and opened (a picture dropped there, say) after the song was
+    // chosen, with no drawing between, is newer than the song.
+    if chosen.is_some() && was_chosen != chosen && open_as_chosen.is_some_and(|open| open != chosen) {
         return true;
     }
     // A Bible passage in one of the Bible's own places leaves the playlist showing.
@@ -4995,6 +5001,42 @@ mod tests {
         run(&ctx, &show, &mut state, Vec::new(), &mut time);
         assert!(state.playlist_open, "the playlist asked for stays listed");
         assert_eq!((state.services.current, state.services.chosen), (1, None));
+    }
+
+    /// A picture put into the playlist, which opens it, and a song chosen, with no drawing between:
+    /// the later of the two stays.
+    #[test]
+    fn a_picture_added_right_after_a_song_is_chosen_stays_the_open_item() {
+        let (mut show, mut state) = playlist(&[("Alpha", 2), ("Beta", 2)]);
+        show.add_media(sp_model::MediaItem::new("Garden.png".into(), "Garden.png".into()));
+        let garden = Item::Media { id: show.media()[0].id, name: "Garden.png".to_owned() };
+        let (ctx, mut time) = (egui::Context::default(), 0.0);
+        // As the app carries it out (`App::apply`).
+        let choose = |show: &mut Show, state: &mut HomeState, song: usize| {
+            state.open_as_chosen = Some(state.services.chosen);
+            state.song_chosen();
+            show.apply(Command::Select(song));
+        };
+        let add = |state: &mut HomeState| {
+            let open = state.services.chosen;
+            crate::studio::add_items(state, 0, vec![garden.clone()]);
+            assert_ne!(state.services.chosen, open, "what is added is opened");
+            state.services.chosen
+        };
+        run(&ctx, &show, &mut state, Vec::new(), &mut time);
+        choose(&mut show, &mut state, 1);
+        let picture = add(&mut state);
+        for _ in 0..2 {
+            run(&ctx, &show, &mut state, Vec::new(), &mut time);
+            assert_eq!(state.services.chosen, picture, "added after the song");
+        }
+        let beta = state.services.front().items.iter().position(|item| item.title() == "Beta");
+        choose(&mut show, &mut state, 0);
+        run(&ctx, &show, &mut state, Vec::new(), &mut time);
+        add(&mut state);
+        choose(&mut show, &mut state, 1);
+        run(&ctx, &show, &mut state, Vec::new(), &mut time);
+        assert_eq!(state.services.chosen, beta.map(|at| at + 1), "a song chosen after it");
     }
 
     #[test]

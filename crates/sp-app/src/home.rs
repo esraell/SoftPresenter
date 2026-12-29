@@ -559,6 +559,9 @@ pub struct HomeState {
     /// The playlist in front, its open item and the song chosen when the slides last looked,
     /// so that whichever of them changes next brings the others into step.
     pub open_seen: Option<(usize, Option<usize>, usize)>,
+    /// The item open as a song was last chosen (`App::apply`), until the slides are drawn next: one
+    /// open since is newer than that song.
+    pub open_as_chosen: Option<Option<usize>>,
     /// The window is being drawn once more for the same drawing (`egui` asks for a second pass now and
     /// then): what the first pass asked for isn't carried out yet, so nothing is brought into step.
     pub later_pass: bool,
@@ -3424,6 +3427,7 @@ impl Default for HomeState {
             live_seen: None,
             open_seen: None,
             opened_over: None,
+            open_as_chosen: None,
             later_pass: false,
             passages: slides::PassageDecks::default(),
             rows: slides::RowHeights::default(),
