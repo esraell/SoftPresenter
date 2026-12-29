@@ -7865,6 +7865,77 @@ fn a_video_that_cant_play_in_a_followed_folder_is_told_of() {
     copy.quit().assert_clean(&run);
 }
 
+/// A video the app may not open, put into a folder a media playlist follows, comes in and is told of as what
+/// it is, not held back as one FFmpeg gave no answer about.
+#[cfg(unix)]
+#[test]
+fn a_video_the_app_may_not_open_in_a_followed_folder_is_told_of() {
+    use std::os::unix::fs::PermissionsExt;
+    let name = "a_video_the_app_may_not_open_in_a_followed_folder_is_told_of";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = small_video(&run, name, "Closed.mp4") else { return };
+    std::fs::set_permissions(&video, std::fs::Permissions::from_mode(0o000)).expect("its mode");
+    if std::fs::File::open(&video).is_ok() {
+        println!("SKIPPED: {name}: this user may open any file");
+        return;
+    }
+    let folder = run.file("Loops");
+    std::fs::create_dir_all(&folder).expect("the folder");
+    write_png(&folder.join("Blue.png"), [30, 90, 200]);
+    let from = run.log().len();
+    let copy = run.start(&[]);
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "follow", "Loop", &folder.to_string_lossy()]);
+    std::fs::rename(&video, folder.join("Closed.mp4")).expect("into the folder");
+    wait_until(&run, "the notice", Duration::from_secs(40), || {
+        notices_said(&copy).iter().any(|text| text.contains("Closed.mp4 couldn't be opened"))
+    });
+    let log = run.log()[from..].to_owned();
+    let came = log.find("Closed.mp4 appeared in a followed folder");
+    let asked = log.find("Asked 3 times").unwrap_or(log.len());
+    assert!(came.is_some_and(|came| came < asked), "it came in only once FFmpeg was no longer asked{}", run.context());
+    assert!(copy.ok(&["media"]).text.contains("Closed.mp4"), "{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
+/// A video known to play whose picture FFmpeg gave no answer about has its turn in a media playlist: it
+/// isn't gone past until FFmpeg is asked again.
+#[cfg(unix)]
+#[test]
+fn a_media_playlist_plays_a_video_while_its_picture_is_asked_for_again() {
+    let name = "a_media_playlist_plays_a_video_while_its_picture_is_asked_for_again";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = video_of_length(&run, name, "Grey.mkv", 20) else { return };
+    let copy = with_pictures_in_the_bin(&run, &["Blue.png"], &[]);
+    copy.ok(&["media", "add", &video.to_string_lossy()]);
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "add", "Grey.mkv", "Blue.png", "to", "Loop"]);
+    let checks = run.data.join("video-checks.json");
+    wait_until(&run, "its check to be kept", Duration::from_secs(60), || {
+        std::fs::read_to_string(&checks).is_ok_and(|kept| kept.contains("Grey.mkv"))
+    });
+    copy.quit().assert_clean(&run);
+
+    let (from, until) = (run.log().len(), run.file("answers"));
+    // Testing aid: the system ends each FFmpeg that looks at the file, until `until` is there.
+    let aids =
+        [("SOFTPRESENTER_FFMPEG_KILLED", "Grey"), ("SOFTPRESENTER_FFMPEG_KILLED_UNTIL", &*until.to_string_lossy())];
+    let copy = run.start(&aids);
+    // (What was found the last time is taken in some seconds after the start.)
+    let plays = "the still of a video that plays couldn't be read: it can be shown";
+    wait_for_log(&run, from, plays, Duration::from_secs(40));
+    assert!(!run.log()[from..].contains("Asked 3 times"), "gone past until it was no longer asked{}", run.context());
+    std::fs::write(&until, b"").expect("FFmpeg answers from now on");
+    copy.ok(&["media-playlist", "play", "Loop"]);
+    let mut first = Value::Null;
+    wait_until(&run, "the playlist's first", Duration::from_secs(8), || {
+        first = copy.status()["media"].clone();
+        !first.is_null()
+    });
+    assert_eq!(first, "Grey.mkv", "{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
 /// A picture this computer can't read, in a folder a media playlist follows, is named in a notice, which
 /// goes once the picture is taken out: it used to be left out with a line in the log alone.
 #[test]
