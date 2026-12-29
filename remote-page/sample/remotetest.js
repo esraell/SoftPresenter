@@ -61,6 +61,13 @@
       ok('a slide that can’t be drawn shows its number', await until(() => no() === '"2"', 6000) && (!place.querySelector('.sl-img') || place.querySelector('.sl-img').hidden));
       const n = await asked(); draw(song.slides[1]); await wait(2300); ok('and isn’t asked for again, drawn anew too', n === 2 && await asked() === n && !place.querySelector('.sl-img') && no() === '"2"');
       draw({ ...song.slides[1], objects: [{ kind: 'text', role: 'main', text: 'Lanterns' }] }); ok('or its words, when the page has them', place.querySelector('.sl-words').textContent === 'Lanterns' && no() === 'none'); place.remove(); }
+    // The slide was changed, to one with too much on it, as its picture was asked for (307, then 422): that one can't be drawn, and the one asked for still can, as after an undo
+    { const of = `/thumb/${crypto.randomUUID()}/usual/`, late = document.createElement('img'); late.className = 'sl-img'; document.body.append(late); late.src = of + '0ld.jpg';
+      ok('the picture the app sent the page on to is the one that can’t be drawn', await until(() => pictureCant.has(of + '70b16.jpg'), 6000) && !pictureCant.has(of + '0ld.jpg')); late.remove(); }
+    // One that has been asked for with longer and longer pauses is asked for soon when its place is there anew
+    { const name = `/thumb/${crypto.randomUUID()}/usual/57a11.jpg`, place = () => { const img = document.createElement('img'); img.className = 'sl-img'; document.body.append(img); img.src = name; return img; };
+      const one = place(); await until(() => pictures.has(name), 6000); pictures.get(name).wait = PICTURE_AGAIN_MOST; one.remove();
+      ok('a picture’s pause goes with its place', await until(() => !pictures.has(name), 1500)); const two = place(); ok('and starts anew with it', await until(() => pictures.has(name), 6000) && pictures.get(name).wait === PICTURE_AGAIN); two.remove(); }
     // A picture whose place has gone from the page is no longer asked for
     { const had = window.fetch; let signal = null; window.fetch = (a, o) => { if (String(a).includes('57a11')) signal = o.signal; return had(a, o); };
       const gone = document.createElement('img'); gone.className = 'sl-img'; document.body.append(gone); gone.src = `/thumb/${crypto.randomUUID()}/usual/57a11.jpg`;

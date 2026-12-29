@@ -47,6 +47,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self.answer(503)
         if path.startswith('/thumb/'):
             ASKED[path] = ASKED.get(path, 0) + 1
+            if path.endswith('/0ld.jpg'):      # one of a slide that has another by now
+                return self.answer(307, to=path.replace('0ld', '70b16'))
             if path.endswith('/70b16.jpg'):      # one with too much on it to draw
                 return self.answer(422)
             if path.endswith('/57a11.jpg'):      # one the app never answers
@@ -61,8 +63,10 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             bundle.write_sample()      # packed again at every load, from what src/ holds now
         super().do_GET()
 
-    def answer(self, code, body=b'', kind='text/plain'):
+    def answer(self, code, body=b'', kind='text/plain', to=None):
         self.send_response(code)
+        if to:
+            self.send_header('Location', to)
         self.send_header('Content-Type', kind)
         self.send_header('Content-Length', str(len(body)))
         self.end_headers()
