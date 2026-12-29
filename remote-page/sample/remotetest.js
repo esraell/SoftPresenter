@@ -64,6 +64,11 @@
     // The slide was changed, to one with too much on it, as its picture was asked for (307, then 422): that one can't be drawn, and the one asked for still can, as after an undo
     { const of = `/thumb/${crypto.randomUUID()}/usual/`, late = document.createElement('img'); late.className = 'sl-img'; document.body.append(late); late.src = of + '0ld.jpg';
       ok('the picture the app sent the page on to is the one that can’t be drawn', await until(() => pictureCant.has(of + '70b16.jpg'), 6000) && !pictureCant.has(of + '0ld.jpg')); late.remove(); }
+    // The slide was changed as its picture was asked for (307, then 200): the new one is shown in its place, but isn't what is there under the old address once the change is undone. (A browser that keeps a picture as refused says so again: Safari.)
+    { const of = `/thumb/${crypto.randomUUID()}/usual/`, place = () => { const img = document.createElement('img'); img.className = 'sl-img'; document.body.append(img); img.src = of + 'm0ved.jpg'; return img; };
+      const one = place(); ok('a slide changed meanwhile shows its new picture', await until(() => !one.hidden && one.naturalWidth === 96, 6000)); one.remove(); await fetch(of + 'und0.jpg');
+      const two = place(); two.dispatchEvent(new Event('error')); await wait(100);
+      ok('and its own again once that is undone', await until(() => !two.hidden && two.complete && two.naturalWidth > 0 && two.getAttribute('src').includes('?again='), 6000) && two.naturalWidth !== 96); two.remove(); }
     // One that has been asked for with longer and longer pauses is asked for soon when its place is there anew
     { const name = `/thumb/${crypto.randomUUID()}/usual/57a11.jpg`, place = () => { const img = document.createElement('img'); img.className = 'sl-img'; document.body.append(img); img.src = name; return img; };
       const one = place(); await until(() => pictures.has(name), 6000); pictures.get(name).wait = PICTURE_AGAIN_MOST; one.remove();

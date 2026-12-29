@@ -1135,7 +1135,8 @@ function pictureAsk(name, p, wait) { if (!picturesWatch) picturesWatch = setInte
   const address = `${name}?again=${++picturesAgain}`; p.off = new AbortController(); let status = 0, told = 0, its = name;
   try { const answer = await fetch(address, { signal: p.off.signal }); status = answer.status; told = 1000 * (answer.headers.get('Retry-After') || 0); its = new URL(answer.url).pathname; if (status === 200) await answer.blob(); } catch (_) { status = 0; /* away for a moment, or off */ }
   if (pictures.get(name) !== p) return;
-  if (status === 200) { p.asking = 0; p.came = address; for (const img of picturePlaces(name)) img.src = address; return; }
+  // (Where the app sent the page on, it is the picture of what the slide is now: shown, but not kept under the old address, which is the slide's again after an undo.)
+  if (status === 200) { p.asking = 0; p.came = its === name ? address : ''; for (const img of picturePlaces(name)) img.src = address; return; }
   // (The slide may look different by now, and the app have sent the page on: what can't be drawn is what it was sent to.)
   if (status === 422) { pictureCant.add(its); for (const img of picturePlaces(its)) { if (img.previousElementSibling && img.previousElementSibling.matches('.sl-words')) img.previousElementSibling.classList.add('sl-cant'); img.hidden = true; } }
   if (status === 422 ? its === name : status && status !== 503) return pictureGone(name, p);

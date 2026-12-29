@@ -21,6 +21,7 @@ PICTURE = (b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 270"><rect
 
 BUSY = {}      # how often each picture asked for as one that comes late is still refused
 ASKED = {}     # how often each picture was asked for
+UNDONE = set()      # the slides changed back to what they were
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
@@ -51,6 +52,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return self.answer(307, to=path.replace('0ld', '70b16'))
             if path.endswith('/70b16.jpg'):      # one with too much on it to draw
                 return self.answer(422)
+            if path.endswith('/m0ved.jpg') and path not in UNDONE:      # too busy the first time; by the second the slide has another
+                return self.answer(503) if ASKED[path] < 2 else self.answer(307, to=path.replace('m0ved', '0ther'))
+            if path.endswith('/0ther.jpg'):      # that one: a narrow picture
+                return self.answer(200, PICTURE.replace(b'<svg ', b'<svg width="96" height="54" '), 'image/svg+xml')
+            if path.endswith('/und0.jpg'):      # the slide is changed back
+                UNDONE.add(path.replace('und0', 'm0ved'))
             if path.endswith('/57a11.jpg'):      # one the app never answers
                 time.sleep(4)
                 return self.answer(503)
