@@ -481,9 +481,9 @@ impl Slide {
     /// Whether something of the last click, or that comes with the slide by itself, still waits for its
     /// time: the next press brings that first.
     pub fn waiting(&self, clock: BuildClock) -> bool {
-        let waits = self.waits(clock.step);
         let since = if clock.step == 0 { clock.since_on } else { Some(clock.since_step) };
-        waits > 0.0 && since.is_none_or(|since| since < waits)
+        // (While the slide is on its way on, all that comes with it by itself waits.)
+        since.map_or_else(|| self.starts_by_itself(), |since| since < self.waits(clock.step))
     }
 
     /// The slide with only the words that are there at this point in its builds, those on their way too:
@@ -493,10 +493,11 @@ impl Slide {
         if !self.objects.iter().any(Object::has_builds) {
             return Cow::Borrowed(self);
         }
-        // (What starts now has started: at that very moment nothing of it would show.)
+        // (What starts now has started: at that very moment nothing of it would show. And what comes with
+        // the slide comes with it: its words are told while the slide is still on its way on.)
         const STARTED: f32 = 0.002;
-        let (since_on, since_step) = (clock.since_on.map(|since| since + STARTED), clock.since_step + STARTED);
-        let clock = BuildClock { since_on, since_step, ..clock };
+        let since_on = Some(clock.since_on.unwrap_or(0.0) + STARTED);
+        let clock = BuildClock { since_on, since_step: clock.since_step + STARTED, ..clock };
         let away = self.away_in(clock);
         let mut slide = self.clone();
         for (object, moments) in slide.objects.iter_mut().zip(self.moments().0) {
@@ -1050,6 +1051,18 @@ mod tests {
         assert_eq!(next(at(1, 11.0)), Some(vec!["one\ntwo\nthree".to_owned()]));
         assert_eq!(next(at(2, 0.0)), None);
         assert_eq!(said(&slide.first_words()), ["one\ntwo"]);
+        // What comes with the slide is told while the slide is on its way on, what waits then isn't; and
+        // the next press brings all of that first.
+        let late = Moment { after: 3.0, seconds: 0.5, ..comes(0, Paragraphs(1, 1)) };
+        let first = Moment { seconds: 0.5, ..comes(0, Paragraphs(0, 0)) };
+        let slide = Slide::new(vec![words("one\ntwo\nthree", &[first, late, comes(1, Paragraphs(2, 2))])]);
+        let on = |since_on| BuildClock { step: 0, since_on, since_step: 0.0 };
+        for since_on in [None, Some(1.0)] {
+            assert_eq!(said(&slide.words_in(on(since_on))), ["one"]);
+            assert_eq!(slide.words_next(on(since_on)).map(|slide| said(&slide)), Some(vec!["one\ntwo".to_owned()]));
+        }
+        let next = slide.words_next(on(Some(4.0))).map(|slide| said(&slide));
+        assert_eq!(next, Some(vec!["one\ntwo\nthree".to_owned()]));
     }
 
     #[test]

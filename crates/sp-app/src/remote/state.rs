@@ -608,21 +608,20 @@ impl crate::App {
         let slide = self.show.live().zip(self.show.live_slide()).and_then(|(at, (song, _))| song.slide(at.slide));
         let group = slide.map(|(group, _)| group.name.trim()).filter(|name| !name.is_empty());
         let label = slide.and_then(|(_, slide)| slide.label.as_deref());
-        let one_line = |slide: &Slide| {
-            slide.texts().into_iter().map(|(_, text)| text.replace('\n', " / ")).collect::<Vec<_>>().join(" / ")
-        };
-        // Of a slide clicks bring step by step, what has come so far: a stream's words are never ahead
-        // of the screens. With its live values filled in, as the screens have them.
-        let clock = self.show.build_clock();
-        let so_far = self.show.live_slide().map(|(_, slide)| slide.words_in(clock));
-        let values = self.running.as_ref().map(|running| running.home_state.live_values.shared());
-        let lines: Option<Vec<String>> = so_far.as_deref().map(|slide| {
-            let filled = values.as_ref().and_then(|values| crate::links::shown_words(slide, values));
+        // Its words with their live values filled in, as the screens have them.
+        let live_values = self.running.as_ref().map(|running| running.home_state.live_values.shared());
+        let words_of = |slide: &Slide| -> Vec<String> {
+            let filled = live_values.as_ref().and_then(|values| crate::links::shown_words(slide, values));
             filled.unwrap_or_else(|| slide.texts().into_iter().map(|(_, text)| text).collect())
-        });
-        let words = lines
-            .as_ref()
-            .map(|lines| lines.iter().map(|text| text.replace('\n', " / ")).collect::<Vec<_>>().join(" / "));
+        };
+        let in_one =
+            |lines: &[String]| lines.iter().map(|text| text.replace('\n', " / ")).collect::<Vec<_>>().join(" / ");
+        let one_line = |slide: &Slide| in_one(&words_of(slide));
+        // Of a slide clicks bring step by step, what has come so far: a stream's words are never ahead
+        // of the screens.
+        let clock = self.show.build_clock();
+        let lines = self.show.live_slide().map(|(_, slide)| words_of(&slide.words_in(clock)));
+        let words = lines.as_deref().map(in_one);
         // What Next would put on screen, as the line under the preview says it.
         let (next_kind, next_song, next_slide, next_group, next_words) = match self.next_up() {
             crate::running::NextUp::Slide { name, number } => {

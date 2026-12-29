@@ -28997,7 +28997,8 @@ fn what_is_on_screen_reaches_the_files_and_osc_outputs_and_a_clear_empties_them(
         sp_model::Build { on_click: true, by_paragraph: true, ..sp_model::Build::of(sp_model::BuildEffect::Dissolve) };
     stepped.groups.iter_mut().for_each(|group| group.slides[0].objects[0].build_in = Some(by_paragraph));
     const LATE: f32 = 2.0;
-    stepped.groups[2].slides[0].objects[0].build_in = Some(sp_model::Build { delay: LATE, ..by_paragraph });
+    stepped.groups[2].slides[0].objects[0].build_in =
+        Some(sp_model::Build { delay: LATE, by_paragraph: false, ..by_paragraph });
     let song = run.file("Steps.sppres");
     std::fs::write(&song, sp_model::to_json(&stepped)).expect("the song");
     copy.ok(&["song", "import", &song.to_string_lossy()]);
