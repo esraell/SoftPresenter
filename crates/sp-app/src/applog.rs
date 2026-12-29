@@ -133,7 +133,7 @@ pub fn start() {
         }
         // A picture with more on it than the renderer has room for, which the renderer catches (it
         // refuses the picture, and whoever asked for it says so): no crash.
-        if sp_render::panic_is_too_heavy_a_scene() {
+        if sp_render::panic_is_too_heavy_a_scene(info) {
             let at = info.location().map(|at| format!("{}:{}", at.file(), at.line())).unwrap_or_default();
             let why = info.payload_as_str().unwrap_or("no reason given");
             write_line(&line("gpu", &format!("A picture had too much on it for the renderer ({at}: {why})")));

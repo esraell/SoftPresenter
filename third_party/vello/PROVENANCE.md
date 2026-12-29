@@ -191,8 +191,9 @@ Everything is marked `SoftPresenter:` in the source. Removed from the published 
   more at most, for a scene with pictures, whose place in the atlas has changed), the pictures are
   forgotten, as after a frame the GPU dropped, and what the engine still held for the stopped
   recording is let go (`WgpuEngine::forget_stopped_recording`). While such a stage runs,
-  `stage_on_processor_runs` says so on its thread, so SoftPresenter's panic hook logs that panic
-  as a drawing refused and not as a crash. `Render` now takes the scene's
+  `stage_on_processor_runs` says so on its thread, so SoftPresenter's panic hook logs a panic
+  past a buffer's end as a drawing refused and not as a crash (any other in there is a crash to it;
+  `as_stage_on_processor` lets a test try both). `Render` now takes the scene's
   fingerprint for every frame, not only for one given scratch sizes. Nothing in such a frame
   waits for the GPU, so one is begun only when the GPU has finished all but two of those
   before it (`FRAMES_AHEAD`; the device is asked, never waited in), and given up with

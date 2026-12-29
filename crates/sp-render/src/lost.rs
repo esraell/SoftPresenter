@@ -57,11 +57,14 @@ pub fn panic_is_the_loss() -> bool {
     CAUGHT.with(Cell::get).is_some_and(lost_since)
 }
 
-/// Whether a panic on this thread now is only a scene with too much on it for the renderer's stages
-/// that run on the processor ([`crate::early_stages_on_processor`]). The renderer catches it, and
-/// the scene is refused ([`crate::PaintError::TooHeavy`]): no crash.
-pub fn panic_is_too_heavy_a_scene() -> bool {
+/// Whether this panic, on this thread now, is only a scene with too much on it for the renderer's
+/// stages that run on the processor ([`crate::early_stages_on_processor`]): one of them wrote past the
+/// end of its room. The renderer catches it, and the scene is refused ([`crate::PaintError::TooHeavy`]):
+/// no crash. It catches and refuses for any other panic in there too, but that is a fault of the
+/// renderer, to be told as every other.
+pub fn panic_is_too_heavy_a_scene(info: &std::panic::PanicHookInfo<'_>) -> bool {
     crate::vello::stage_on_processor_runs()
+        && info.payload_as_str().is_some_and(|why| why.contains("index out of bounds"))
 }
 
 /// Runs what draws, on a thread that catches its panics itself ([`panic_is_the_loss`]).

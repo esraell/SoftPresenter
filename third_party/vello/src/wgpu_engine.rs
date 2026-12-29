@@ -75,25 +75,31 @@ thread_local! {
 }
 
 /// SoftPresenter: whether a stage of a frame runs on the processor on this thread now. A panic
-/// that finds it so is a scene with more on it than the stages have room for:
-/// `Renderer::render_on_processor`, the only one that runs them, catches it and refuses the scene.
-/// For the program's panic hook.
+/// that finds it so is caught by `Renderer::render_on_processor`, the only one that runs them, which
+/// refuses the scene: mostly one with more on it than the stages have room for. For the program's
+/// panic hook.
 pub fn stage_on_processor_runs() -> bool {
     STAGE_RUNS.with(Cell::get)
 }
 
+/// SoftPresenter: runs `stage` as a stage on the processor (see [`stage_on_processor_runs`]). Public for
+/// tests of what a panic in one is taken for.
+pub fn as_stage_on_processor<R>(stage: impl FnOnce() -> R) -> R {
+    // Over also when the stage panics (the hook is asked before that).
+    struct Over;
+    impl Drop for Over {
+        fn drop(&mut self) {
+            STAGE_RUNS.with(|runs| runs.set(false));
+        }
+    }
+    let _over = Over;
+    STAGE_RUNS.with(|runs| runs.set(true));
+    stage()
+}
+
 impl CpuShader {
     fn run(&self, workgroups: u32, resources: &[CpuBinding<'_>]) {
-        // Over also when the stage panics (the hook is asked before that).
-        struct Over;
-        impl Drop for Over {
-            fn drop(&mut self) {
-                STAGE_RUNS.with(|runs| runs.set(false));
-            }
-        }
-        let _over = Over;
-        STAGE_RUNS.with(|runs| runs.set(true));
-        (self.shader)(workgroups, resources);
+        as_stage_on_processor(|| (self.shader)(workgroups, resources));
     }
 }
 

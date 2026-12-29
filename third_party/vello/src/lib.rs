@@ -151,7 +151,7 @@ pub use scene::{DrawGlyphs, Scene};
 #[cfg(feature = "wgpu")]
 pub use scratch::{ScratchPlan, ScratchRoom, ScratchSizes};
 #[cfg(feature = "wgpu")]
-pub use wgpu_engine::stage_on_processor_runs;
+pub use wgpu_engine::{as_stage_on_processor, stage_on_processor_runs};
 
 /// SoftPresenter: where a renderer's own time has gone, in all, since it was made: running
 /// totals, for a caller to read before and after some drawing and say what that drawing's time
