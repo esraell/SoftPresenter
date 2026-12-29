@@ -3284,7 +3284,7 @@ impl SlideCx<'_, '_> {
                 sign_letters: Cell::new(self.sign_letters.get()),
                 leaning: HashMap::new(),
                 still: HashSet::new(),
-                see_through: HashSet::new(),
+                see_through: HashMap::new(),
                 cell_look: None,
                 table_looks: tables::Looks::new(),
                 letters: Letters::new(),

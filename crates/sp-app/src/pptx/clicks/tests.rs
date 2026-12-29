@@ -503,19 +503,32 @@ fn a_picture_with_clear_parts_is_cut_there_even_if_it_fills_our_screen() {
             xfrm(-2_000_000, -1_000_000, 13_144_000, 8_858_000)
         )
     };
-    let shapes = picture("rId2", "") + &picture("rId3", "") + &picture("rId3", BLUE);
-    let links = vec![("rId2", "image", "../media/image1.jpg"), ("rId3", "image", "../media/image2.png")];
+    let shapes = ["rId2", "rId3", "rId4"].map(|link| picture(link, "")).concat() + &picture("rId3", BLUE);
+    let links = vec![
+        ("rId2", "image", "../media/image1.jpg"),
+        ("rId3", "image", "../media/image2.png"),
+        ("rId4", "image", "../media/image3.png"),
+    ];
+    let png = |last: u8| {
+        let dots =
+            image::RgbaImage::from_fn(8, 8, |x, y| image::Rgba([0, 0, 200, if x + y == 14 { last } else { 255 }]));
+        let mut file = std::io::Cursor::new(Vec::new());
+        dots.write_to(&mut file, image::ImageFormat::Png).unwrap();
+        file.into_inner()
+    };
     let deck = frame_so_high(
         6_858_000,
         &[(String::new(), super::super::tests::slide("", "", &shapes), links)],
         vec![
             ("ppt/media/image1.jpg".to_owned(), b"\xff\xd8\xff only its first bytes".to_vec()),
-            ("ppt/media/image2.png".to_owned(), b"\x89PNG\r\n\x1a\n only its first bytes".to_vec()),
+            ("ppt/media/image2.png".to_owned(), png(0)),
+            ("ppt/media/image3.png".to_owned(), png(255)),
         ],
     );
     let (objects, _) = come_in(&deck);
     let cut: Vec<_> = objects.iter().map(|object| object.cut.is_some()).collect();
-    assert_eq!(cut, [false, false, true, false], "the background, a photo, one with clear parts, and one on a colour");
+    let what = "the background, a photo, one with a clear dot, one that could have some, and one on a colour";
+    assert_eq!(cut, [false, false, true, false, false], "{what}");
 }
 
 #[test]

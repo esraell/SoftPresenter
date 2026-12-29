@@ -1280,6 +1280,8 @@ struct Reader<'p> {
     bases: RefCell<HashMap<String, Rc<Base<'p>>>>,
     /// Pictures already kept, by part name and crop, so one used on every slide is kept once.
     pictures: RefCell<HashMap<String, Crops>>,
+    /// Whether a picture has clear dots, by part name, where its dots were looked at.
+    clear: RefCell<HashMap<String, bool>>,
     /// Those repeated over a box, each kept as one picture.
     repeated: RefCell<HashMap<RepeatedKey, Option<Kept>>>,
     tables: tables::Kept<'p>,
@@ -1304,6 +1306,7 @@ impl<'p> Reader<'p> {
             themes: RefCell::default(),
             bases: RefCell::default(),
             pictures: RefCell::default(),
+            clear: RefCell::default(),
             repeated: RefCell::default(),
             tables: tables::Kept::default(),
             drawings: RefCell::default(),
@@ -1312,6 +1315,29 @@ impl<'p> Reader<'p> {
             parts: RefCell::default(),
             videos: None,
         }
+    }
+
+    /// Whether any dot of a picture is clear, by looking at them all: many programs save a picture that
+    /// has none as one that could. (One that can't be looked at is taken to have none.)
+    fn shows_clear_dots(&self, path: &str) -> bool {
+        if let Some(known) = self.clear.borrow().get(path) {
+            return *known;
+        }
+        let bounds = Bounds { pixels: crate::deck::MOST_PIXELS, ..Bounds::default() };
+        let look = || {
+            let (bytes, _) = self.media(path)?;
+            let (wide, high) = stored_size(std::io::Cursor::new(&*bytes), &bounds).ok()?;
+            let dots = (wide as usize * high as usize).div_ceil(1_000);
+            if !self.counts.add(|now| &mut now.unpacked, dots) {
+                return None;
+            }
+            let picture =
+                crate::picture_reading::pixels(std::io::Cursor::new(&*bytes), 0, way_of(None), &bounds).ok()?;
+            Some(picture.color().has_alpha() && picture.into_rgba8().pixels().any(|dot| dot[3] < 255))
+        };
+        let clear = look().unwrap_or(false);
+        self.clear.borrow_mut().insert(path.to_owned(), clear);
+        clear
     }
 
     /// A part, read and counted; not kept.
@@ -1767,8 +1793,9 @@ struct SlideCx<'a, 'p> {
     leaning: HashMap<usize, f32>,
     /// Which of the objects have a shadow that falls the same way however they are turned.
     still: HashSet<usize>,
-    /// Which of the objects are pictures that something may show through.
-    see_through: HashSet<usize>,
+    /// Which of the objects are pictures that something may show through, with the picture's part where
+    /// only its dots can tell.
+    see_through: HashMap<usize, Option<String>>,
     /// While a table's cell or a diagram's shape is read: what the table's style, or the diagram's
     /// colours, say of its words.
     cell_look: Option<Level>,
@@ -2140,11 +2167,14 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             let Some(placed) = object.frame else { continue };
             let words = matches!(&object.kind, ObjectKind::Text { text, .. } if !text.trim().is_empty());
             let fills = object.rotation == 0.0
-                && !self.see_through.contains(&at)
                 && placed.x < 0.5
                 && placed.y < 0.5
                 && placed.x + placed.w > sp_model::SLIDE_WIDTH - 0.5
-                && placed.y + placed.h > sp_model::SLIDE_HEIGHT - 0.5;
+                && placed.y + placed.h > sp_model::SLIDE_HEIGHT - 0.5
+                && !self
+                    .see_through
+                    .get(&at)
+                    .is_some_and(|path| path.as_ref().is_none_or(|path| self.reader.shows_clear_dots(path)));
             if words || fills {
                 continue;
             }
@@ -2159,7 +2189,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
     fn keep_objects(&mut self, count: usize) {
         self.objects.truncate(count);
         self.still.retain(|at| *at < count);
-        self.see_through.retain(|at| *at < count);
+        self.see_through.retain(|at, _| *at < count);
         self.as_behind.retain(|at| *at < count);
         self.leaning.retain(|at, _| *at < count);
         self.unbroken.retain(|at, _| *at < count);
@@ -2863,10 +2893,8 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             return;
         }
         let picture = path.as_ref().and_then(|p| self.reader.media(p));
-        let solid = video.is_some()
-            || picture.is_some_and(|(b, _)| has_no_clear_dots(&b))
-                && !picture_colours::clears(&how.colours)
-                && !leaves_room(how.crop);
+        let cleared = picture_colours::clears(&how.colours) || leaves_room(how.crop);
+        let solid = video.is_some() || picture.is_some_and(|(b, _)| has_no_clear_dots(&b)) && !cleared;
         // What a video that waits for a click lies over until then.
         let still = (starts == Some(videos::Starts::AtClick))
             .then(|| self.picture(path.as_ref()?, None, &how.colours))
@@ -2875,7 +2903,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         if video.is_some() && overlays::overlay_of(&chain).is_some() {
             self.flag_colours();
         }
-        let Some(mut object) = video.or_else(|| self.coloured_picture(&chain, &name, rect, &path?, how)) else {
+        let Some(mut object) = video.or_else(|| self.coloured_picture(&chain, &name, rect, path.as_ref()?, how)) else {
             self.flag(t("notices.pptx.picture_unread", "a picture couldn't be read"));
             return;
         };
@@ -2910,7 +2938,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             object = self.start_at_a_click(object, still, look.still, clicks);
         }
         if !solid && object.fill.is_none() {
-            self.see_through.insert(self.objects.len());
+            self.see_through.insert(self.objects.len(), path.filter(|_| !cleared));
         }
         self.put_shadowed(object, look.still);
     }
@@ -3860,7 +3888,7 @@ fn read_slides(reader: &Reader, most: usize, save: &mut Save<'_>) -> Option<Read
             sign_letters: Cell::new(0),
             leaning: HashMap::new(),
             still: HashSet::new(),
-            see_through: HashSet::new(),
+            see_through: HashMap::new(),
             cell_look: None,
             table_looks: tables::Looks::new(),
             letters: Letters::default(),
