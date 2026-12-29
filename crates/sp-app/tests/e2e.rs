@@ -13612,8 +13612,8 @@ fn a_window_refused_its_picture_at_once_is_asked_again() {
 /// The picture is the first the window asks for once the test says so, just before the Clear (not so
 /// many seconds after the start: drawn in software, a window can take ten to come). On a Mac running
 /// other tests, whose windows come and go over it, the window may be uncovered just then: drawn
-/// again for that, it has asked, and has been asked again, before the Clear. Such a try says
-/// nothing of the Clear, and is made again.
+/// again for that, it may have been given no picture for that one, and not for the Clear's. Such a
+/// try says nothing of the Clear, and is made again.
 fn a_window_given_no_picture_is_asked_again(name: &'static str, after_ms: u32) {
     const TRIES: u32 = 3;
     for attempt in 1..=TRIES {
@@ -13625,7 +13625,7 @@ fn a_window_given_no_picture_is_asked_again(name: &'static str, after_ms: u32) {
     panic!("in each of {TRIES} tries the window was drawn again before the Clear");
 }
 
-/// One try of it: false when the picture was asked for before the Clear.
+/// One try of it: false when the window was uncovered before the Clear was done.
 fn a_window_given_no_picture_was_tried(name: &'static str, after_ms: u32) -> bool {
     const ASKED_AGAIN: &str = "a window is asked for a picture after the one that never came";
     let Some(run) = Run::new(name) else { return true };
@@ -13644,11 +13644,12 @@ fn a_window_given_no_picture_was_tried(name: &'static str, after_ms: u32) -> boo
     copy.ok(&["clear", "slide"]);
     std::thread::sleep(Duration::from_secs(5));
     let quitted = copy.quit();
-    if quitted.log.get(..from).unwrap_or_default().contains(ASKED_AGAIN) {
+    let after = quitted.log.get(from..).unwrap_or_default();
+    let cleared = after.find("[control] [\"clear\"").expect("the Clear in the log");
+    if after[..cleared].contains("the window is uncovered") {
         quitted.assert_clean(&run);
         return false;
     }
-    let after = quitted.log.get(from..).unwrap_or_default();
     // (The screens' thread waits 50 ms for a window. One refused at once can be late too, on a
     // computer that is busy.)
     if after_ms > 50 {

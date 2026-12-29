@@ -2472,7 +2472,8 @@ fn go_to_a_slide_added_outside_the_app_reads_the_song_again_and_shows_it() {
     let copy = run.start();
     copy.ok(&["song", "new", "River", "--words", "[Verse 1]\nThe river flows\n\n[Chorus]\nAnd on"]);
     copy.quit();
-    let copy = run.start();
+    // Without its own look at the library's folders, which may find the slide before the dry run asks.
+    let copy = run.start_with(&[("SOFTPRESENTER_LIBRARY_LOOK", "off")]);
     let file = song_file_with(&run.data, "The river flows").expect("River's file");
     let text = std::fs::read_to_string(&file).expect("River's file");
     let mut song: Value = serde_json::from_str(&text).expect("River as data");

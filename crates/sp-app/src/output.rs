@@ -3777,10 +3777,10 @@ fn next_screen_texture(surface: &wgpu::Surface<'static>) -> Option<wgpu::Current
 /// window asks for that many seconds after its first one come MS milliseconds late, once, as when
 /// the window system is slow to give a window back a picture it has shown (on a Mac it can
 /// take a second). With a file's path for the seconds it is the first picture asked for once that
-/// file is there: a test that makes it then doesn't depend on how long the start took. It works in a quiet run, whose windows are covered and otherwise answer at
-/// once. The operator's window is never held. With `:none` after it the picture doesn't come at
-/// all, as when the window system gives up on it (true here then), and the log says when a
-/// screen's window is next asked for one.
+/// file is there: a test that makes it then doesn't depend on how long the start took. It works in
+/// a quiet run, whose windows are covered and otherwise answer at once. The operator's window is
+/// never held. With `:none` after it the picture doesn't come at all, as when the window system
+/// gives up on it (true here then), and the log says when a screen's window is next asked for one.
 fn hold_next_texture_once() -> bool {
     static ASKED: std::sync::OnceLock<Option<(Duration, HeldFrom, bool)>> = std::sync::OnceLock::new();
     static HELD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
