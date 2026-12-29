@@ -190,6 +190,15 @@ fn a_video_that_waits_for_a_click_comes_in_over_its_still_picture_at_one() {
     let (slide, check) = read(&film(STILL, ""), &along);
     assert!(slide.objects.iter().all(|object| object.moments.is_empty()));
     assert_eq!(check, ["a move or a change by animation was left out"]);
+    // So does one that turns once round and is hidden then.
+    let turns = "<p:par><p:cTn presetID=\"8\" presetClass=\"emph\" fill=\"hold\" nodeType=\"withEffect\"><p:stCondLst><p:cond delay=\"0\"/></p:stCondLst>\
+        <p:childTnLst><p:animRot by=\"21600000\"><p:cBhvr><p:cTn dur=\"500\" fill=\"hold\"/><p:tgtEl><p:spTgt spid=\"4\"/></p:tgtEl></p:cBhvr></p:animRot></p:childTnLst>\
+        <p:subTnLst><p:set><p:cBhvr><p:cTn dur=\"1\"/><p:tgtEl><p:spTgt spid=\"4\"/></p:tgtEl><p:attrNameLst><p:attrName>style.visibility</p:attrName></p:attrNameLst></p:cBhvr>\
+        <p:to><p:strVal val=\"hidden\"/></p:to></p:set></p:subTnLst></p:cTn></p:par>";
+    let along = click.replacen("<p:par><p:cTn id=\"5\"", &format!("{turns}<p:par><p:cTn id=\"5\""), 1);
+    let (slide, check) = read(&film(STILL, ""), &along);
+    assert!(slide.objects.iter().all(|object| object.moments.is_empty()));
+    assert_eq!(check, ["a move or a change by animation was left out"]);
 
     // Without a still nothing would be there before the click: it starts with its slide.
     let (slide, check) = read(&film("", ""), &click);

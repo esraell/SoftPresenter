@@ -2429,6 +2429,162 @@ fn write_presentation_of_boxes(path: &Path, boxes: usize) {
     zip.finish().expect("the zip");
 }
 
+/// A presentation file of two slides, each with a box at the left that moves to the middle: a red one at a
+/// click, over three seconds, and a green one with its slide.
+fn write_presentation_of_moves(path: &Path) {
+    const NAMESPACES: &str = "xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" \
+        xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" \
+        xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\"";
+    let slide = |colour: &str, begins: &str, when: &str, long: u32| {
+        format!(
+            "<p:sld {NAMESPACES}><p:cSld><p:spTree><p:sp><p:nvSpPr><p:cNvPr id=\"2\" name=\"Box\"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>\
+             <p:spPr><a:xfrm><a:off x=\"300000\" y=\"1571750\"/><a:ext cx=\"2000000\" cy=\"2000000\"/></a:xfrm><a:prstGeom prst=\"rect\"/>\
+             <a:solidFill><a:srgbClr val=\"{colour}\"/></a:solidFill></p:spPr></p:sp></p:spTree></p:cSld>\
+             <p:timing><p:tnLst><p:par><p:cTn nodeType=\"tmRoot\"><p:childTnLst><p:seq><p:cTn id=\"2\" nodeType=\"mainSeq\"><p:childTnLst>\
+             <p:par><p:cTn><p:stCondLst><p:cond delay=\"indefinite\"/>{begins}</p:stCondLst><p:childTnLst>\
+             <p:par><p:cTn><p:stCondLst><p:cond delay=\"0\"/></p:stCondLst><p:childTnLst>\
+             <p:par><p:cTn presetID=\"42\" presetClass=\"path\" fill=\"hold\" nodeType=\"{when}Effect\"><p:stCondLst><p:cond delay=\"0\"/></p:stCondLst><p:childTnLst>\
+             <p:animMotion origin=\"layout\" path=\"M 0 0 L 0.3578 0\"><p:cBhvr><p:cTn dur=\"{long}\" fill=\"hold\"/><p:tgtEl><p:spTgt spid=\"2\"/></p:tgtEl></p:cBhvr></p:animMotion>\
+             </p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par>\
+             </p:childTnLst></p:cTn></p:seq></p:childTnLst></p:cTn></p:par></p:tnLst></p:timing></p:sld>"
+        )
+    };
+    let with_slide = "<p:cond evt=\"onBegin\" delay=\"0\"><p:tn val=\"2\"/></p:cond>";
+    let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide";
+    let parts = [
+        (
+            "ppt/presentation.xml",
+            format!(
+                "<p:presentation {NAMESPACES}><p:sldIdLst><p:sldId id=\"256\" r:id=\"rId1\"/><p:sldId id=\"257\" r:id=\"rId2\"/></p:sldIdLst>\
+                 <p:sldSz cx=\"9144000\" cy=\"5143500\"/></p:presentation>"
+            ),
+        ),
+        (
+            "ppt/_rels/presentation.xml.rels",
+            format!(
+                "<Relationships><Relationship Id=\"rId1\" Target=\"slides/slide1.xml\" Type=\"{rel}\"/>\
+                 <Relationship Id=\"rId2\" Target=\"slides/slide2.xml\" Type=\"{rel}\"/></Relationships>"
+            ),
+        ),
+        ("ppt/slides/slide1.xml", slide("FF0000", "", "click", 3_000)),
+        ("ppt/slides/slide2.xml", slide("00C000", with_slide, "with", 500)),
+    ];
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(path).expect("the presentation file"));
+    for (name, text) in parts {
+        zip.start_file(name, zip::write::SimpleFileOptions::default()).expect("a part");
+        zip.write_all(text.as_bytes()).expect("its text");
+    }
+    zip.finish().expect("the zip");
+}
+
+/// A box that moves in a PowerPoint file moves on the screens at its click and stays; Back has it in its
+/// place again, and a Clear in the middle of its way takes it off for good. The picture a phone page fetches
+/// of the slide on screen has it where it stands there, also where it moves with its slide.
+#[test]
+fn a_box_that_moves_at_a_click_moves_on_the_screens_and_on_the_phones_picture() {
+    const PASSWORD: &str = "a password for this test";
+    /// How long this computer may take over one thing waited for, drawing with its processor.
+    const WITHIN: Duration = Duration::from_secs(90);
+    let Some(run) = Run::new("a_box_that_moves_at_a_click_moves_on_the_screens_and_on_the_phones_picture") else {
+        return;
+    };
+    let copy = run.start_with(&["--screens-only"], &[]);
+    let file = run.file("Moves.pptx");
+    write_presentation_of_moves(&file);
+    copy.sp(&["song", "import", &file.to_string_lossy()]);
+    wait_until(&run, "the presentation's slides", WITHIN, || copy.sp(&["song", "text", "Moves"]).ok);
+    copy.ok(&["settings", "set", "transition=cut"]);
+    assert!(run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
+    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    copy.ok(&["remote", "port", &port.to_string()]);
+    copy.ok(&["remote", "on"]);
+    let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
+    let page = remote::Page::new(port, certificate);
+    let body = serde_json::json!({ "password": PASSWORD }).to_string();
+    let headers = [("Origin", page.origin()), ("Content-Type", "application/json".to_owned())];
+    let headers: Vec<(&str, &str)> = headers.iter().map(|(name, value)| (*name, value.as_str())).collect();
+    let signed = page.http("POST", "/api/login", &headers, &body);
+    assert_eq!(signed.status, 200, "{}", signed.body);
+    let cookie = signed.header("set-cookie").expect("a cookie").to_owned();
+    let token = cookie
+        .strip_prefix(&format!("{}=", remote::COOKIE))
+        .and_then(|rest| rest.split(';').next())
+        .expect("the device's token")
+        .to_owned();
+    let mut socket = page.socket(&token);
+    page.send(&mut socket, serde_json::json!({"type": "hello", "preview": true}));
+    // What a picture has at the box's own place and in the middle, where it goes to.
+    let seen = |jpeg: &[u8]| {
+        let picture = image::load_from_memory(jpeg).expect("a picture").to_rgb8();
+        let (w, h) = picture.dimensions();
+        [w / 7, w / 2].map(|x| match picture.get_pixel(x, h / 2).0 {
+            [r, g, b] if r > 150 && g < 90 && b < 90 => "red",
+            [r, g, b] if r < 90 && g > 120 && b < 90 => "green",
+            [r, g, b] if r > 200 && g > 200 && b > 200 => "white",
+            [r, g, b] if r < 40 && g < 40 && b < 40 => "black",
+            _ => "other",
+        })
+    };
+    let screens = |socket: &mut remote::Socket, wanted: [&str; 2]| {
+        let (began, mut all) = (Instant::now(), Vec::new());
+        while all.last() != Some(&wanted) {
+            assert!(began.elapsed() < WITHIN, "the screens had {all:?}, never {wanted:?}{}", run.context());
+            all.extend(page.receive_preview(socket, Duration::from_secs(2)).map(|jpeg| seen(&jpeg)));
+        }
+    };
+    let with_cookie = format!("{}={token}", remote::COOKIE);
+    let phones = || {
+        let mut watcher = page.socket(&token);
+        page.send(&mut watcher, serde_json::json!({"type": "hello"}));
+        let snapshot = page.receive_type(&mut watcher, "snapshot");
+        let thumb = snapshot["parts"]["live"]["thumb"].as_str().unwrap_or_else(|| panic!("a thumb: {snapshot}"));
+        let began = Instant::now();
+        loop {
+            let answer = page.http("GET", thumb, &[("Cookie", &with_cookie)], "");
+            if answer.status == 200 {
+                return seen(&answer.bytes);
+            }
+            assert!(answer.status == 503 && began.elapsed() < WITHIN, "{thumb}: {}{}", answer.status, run.context());
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    };
+    let (home, there) = (["red", "white"], ["white", "red"]);
+
+    // Cleared on its way: nothing comes back when it would have arrived.
+    copy.ok(&["go", "Moves", "1"]);
+    screens(&mut socket, home);
+    copy.ok(&["next"]);
+    std::thread::sleep(Duration::from_millis(700));
+    copy.ok(&["clear", "slide"]);
+    screens(&mut socket, ["black", "black"]);
+    let cleared = Instant::now();
+    while cleared.elapsed() < Duration::from_secs(4) {
+        if let Some(jpeg) = page.receive_preview(&mut socket, Duration::from_secs(1)) {
+            assert_eq!(seen(&jpeg), ["black", "black"], "after the Clear{}", run.context());
+        }
+    }
+
+    copy.ok(&["go", "Moves", "1"]);
+    screens(&mut socket, home);
+    assert_eq!(phones(), home);
+    copy.ok(&["next"]);
+    screens(&mut socket, there);
+    assert_eq!(phones(), there);
+    copy.assert_live("Moves", 1);
+    copy.ok(&["previous"]);
+    screens(&mut socket, home);
+    assert_eq!(phones(), home);
+    copy.assert_live("Moves", 1);
+    copy.ok(&["next"]);
+    screens(&mut socket, there);
+    // One that moves with its slide.
+    copy.ok(&["next"]);
+    copy.assert_live("Moves", 2);
+    screens(&mut socket, ["white", "green"]);
+    assert_eq!(phones(), ["white", "green"]);
+    copy.quit().assert_clean(&run);
+}
+
 /// A settings file whose save fails (another program holds it for a moment; here a folder stands
 /// where its save is written, which fails on every system) is said once and tried again, made
 /// from what the app has then, until it is written, and that is said too; one still failing at
@@ -21507,6 +21663,8 @@ mod remote {
         pub status: u16,
         pub headers: Vec<(String, String)>,
         pub body: String,
+        /// The body as it came, for a picture.
+        pub bytes: Vec<u8>,
     }
 
     impl Answer {
@@ -21571,7 +21729,8 @@ mod remote {
                     .filter_map(|line| line.split_once(':'))
                     .map(|(name, value)| (name.trim().to_ascii_lowercase(), value.trim().to_owned()))
                     .collect();
-                Answer { status: status.unwrap_or(0), headers, body: body.to_owned() }
+                let start = bytes.windows(4).position(|four| four == b"\r\n\r\n").map_or(bytes.len(), |at| at + 4);
+                Answer { status: status.unwrap_or(0), headers, body: body.to_owned(), bytes: bytes[start..].to_vec() }
             })
         }
 
@@ -21603,7 +21762,8 @@ mod remote {
                     .filter_map(|line| line.split_once(':'))
                     .map(|(name, value)| (name.trim().to_ascii_lowercase(), value.trim().to_owned()))
                     .collect();
-                Answer { status: status.unwrap_or(0), headers, body: body.to_owned() }
+                let start = bytes.windows(4).position(|four| four == b"\r\n\r\n").map_or(bytes.len(), |at| at + 4);
+                Answer { status: status.unwrap_or(0), headers, body: body.to_owned(), bytes: bytes[start..].to_vec() }
             })
         }
 

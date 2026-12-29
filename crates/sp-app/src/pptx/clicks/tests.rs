@@ -715,6 +715,18 @@ fn many_shapes_that_a_line_names_take_no_time() {
     assert!(began.elapsed().as_secs() < 20, "{:?}", began.elapsed());
 }
 
+/// Whether a box has words is found out once, not for each of its moves.
+#[test]
+fn many_moves_of_a_long_text_take_no_time() {
+    let shapes = words_in(4, 300_000, "", &paragraph(&format!("{}One", " ".repeat(10_000_000))));
+    let all: Vec<_> = (0..1_900).map(|_| moves("with", 0, 4, "M 0 0 L 0.01 0")).collect();
+    let deck = deck_so_high(6_858_000, &shapes, &sequence("mainSeq", &[press(&all)]));
+    let began = std::time::Instant::now();
+    let read = super::super::read(&deck, "D.pptx", 300, &mut numbered_saver(), &on).unwrap();
+    assert_eq!(read.slides.len(), 1);
+    assert!(began.elapsed().as_secs() < 12, "{:?}", began.elapsed());
+}
+
 #[test]
 fn one_that_turns_all_the_way_round_ends_as_it_began() {
     let shapes = words_in(4, 300_000, "", &paragraph("One"));
