@@ -12051,6 +12051,10 @@ impl App {
     /// there.
     fn take_media_read(&mut self) {
         use bin_pictures::Arrived;
+        // A picture cut short as the app went (`sp_video::end_stills`) says nothing of its file.
+        if self.left {
+            return;
+        }
         let arrived = self.bin_pictures.take_arrived();
         if arrived.is_empty() {
             return;
@@ -20811,6 +20815,7 @@ impl App {
         self.remote.stop_announcing();
         reports::wait_saved();
         wait_for_videos_let_go();
+        sp_video::end_stills();
         self.delete_sent_files_left();
         // No turn of the event loop is left: WebView2's browsers get their moment here.
         #[cfg(windows)]
@@ -21077,6 +21082,8 @@ impl App {
         if !self.safety_copy_before_quit() {
             return;
         }
+        // Last, as no turn of the event loop comes after this one: until then the bin goes on reading.
+        sp_video::end_stills();
         self.delete_sent_files_left();
         self.install_update_at_quit();
         // All done: nothing is left for `exiting` to do.

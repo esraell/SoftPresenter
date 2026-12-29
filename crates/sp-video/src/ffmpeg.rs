@@ -16,8 +16,8 @@
 use std::collections::VecDeque;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::thread::JoinHandle;
@@ -405,20 +405,27 @@ impl std::fmt::Display for NotRead {
 }
 
 /// Runs FFmpeg or ffprobe about a file, and gives how it ended with all it wrote.
-fn run_about(command: &mut Command, path: &Path) -> Result<std::process::Output, NotRead> {
+fn run_about(command: &mut Command, path: &Path) -> Result<Output, NotRead> {
+    run_by(command, path, Command::output)
+}
+
+/// The same, run by `run`.
+fn run_by(
+    command: &mut Command,
+    path: &Path,
+    run: impl FnOnce(&mut Command) -> std::io::Result<Output>,
+) -> Result<Output, NotRead> {
     #[cfg(unix)]
     if killed_for_a_test(path) {
         *command = Command::new("/bin/sh");
         command.args(["-c", "kill -9 $$"]);
     }
-    command
-        .output()
-        .map_err(|e| NotRead::unanswered(format!("{}: FFmpeg could not be started ({e}).", shown_name(path))))
+    run(command).map_err(|e| NotRead::unanswered(format!("{}: FFmpeg could not be started ({e}).", shown_name(path))))
 }
 
 /// Why there is nothing to use in what FFmpeg or ffprobe wrote of a file: `no`, if it says so of the file
 /// itself, or that it gave no answer.
-fn refusal(out: &std::process::Output, path: &Path, no: String) -> NotRead {
+fn refusal(out: &Output, path: &Path, no: String) -> NotRead {
     if measuring::says_no(out.status.success(), out.status.code(), &out.stderr, path) {
         return no.into();
     }
@@ -2123,7 +2130,7 @@ fn still_with(path: &Path, max_side: u32, at: f64, hardware: Option<&'static str
         command
             .args(["-frames:v", "1", "-an", "-sn", "-vf", &format!("scale={w}:{h},setsar=1")])
             .args(["-pix_fmt", "rgba", "-f", "rawvideo", "pipe:1"]);
-        run_about(&mut command, path)
+        run_by(&mut command, path, |command| STILLS.read(command))
     };
     let wanted = (w as usize) * (h as usize) * 4;
     let mut out = made(hardware);
@@ -2136,6 +2143,80 @@ fn still_with(path: &Path, max_side: u32, at: f64, hardware: Option<&'static str
         return Err(refusal(&out, path, no));
     }
     Ok(Frame { width: w, height: h, rgba: out.stdout })
+}
+
+/// The FFmpegs reading a still now, so that they can be ended as the app quits.
+static STILLS: Stills = Stills::new();
+
+/// Ends the FFmpegs reading a still, and starts no more: as the app quits, so that none outlives
+/// it. Waits for none of them.
+pub fn end_stills() {
+    STILLS.end();
+}
+
+/// See [`STILLS`].
+struct Stills {
+    /// `None` once the app quits.
+    reading: Mutex<Option<Vec<(u64, Child)>>>,
+    started: AtomicU64,
+}
+
+impl Stills {
+    const fn new() -> Stills {
+        Stills { reading: Mutex::new(Some(Vec::new())), started: AtomicU64::new(0) }
+    }
+
+    /// Runs FFmpeg and gives all it writes, as [`Command::output`]; an error if it is ended meanwhile, or
+    /// the app quits.
+    fn read(&self, command: &mut Command) -> std::io::Result<Output> {
+        let running = || self.reading.lock().unwrap_or_else(PoisonError::into_inner);
+        let quitting = || std::io::Error::other("the app is quitting");
+        if running().is_none() {
+            return Err(quitting());
+        }
+        // (Not started under the lock: that can take seconds, and quitting waits for the lock.)
+        let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+        let (out, err) = (child.stdout.take(), child.stderr.take());
+        let id = self.started.fetch_add(1, Ordering::Relaxed);
+        match &mut *running() {
+            Some(reading) => reading.push((id, child)),
+            None => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(quitting());
+            }
+        }
+        // (Both at once: FFmpeg stands still while either is full.)
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        let read = std::thread::scope(|scope| {
+            // (No thread for it, as when memory is short, is an error and no panic. What it had to read is
+            // closed then, and so is `out`.)
+            let said = &mut stderr;
+            let err = err.map(|mut err| {
+                std::thread::Builder::new().spawn_scoped(scope, move || err.read_to_end(said).map(drop))
+            });
+            err.transpose()?;
+            out.map_or(Ok(0), |mut out| out.read_to_end(&mut stdout))
+        });
+        // (Waited for only once it is out of the list: what is in it can always be ended.)
+        let ended = running().as_mut().and_then(|reading| {
+            let at = reading.iter().position(|(of, _)| *of == id)?;
+            Some(reading.swap_remove(at).1)
+        });
+        let mut child = ended.ok_or_else(quitting)?;
+        if read.is_err() {
+            let _ = child.kill();
+        }
+        let status = child.wait()?;
+        read.map(|_| Output { status, stdout, stderr })
+    }
+
+    fn end(&self) {
+        let reading = self.reading.lock().unwrap_or_else(PoisonError::into_inner).take();
+        for (_, mut child) in reading.into_iter().flatten() {
+            let _ = child.kill();
+        }
+    }
 }
 
 /// The time a run of the video has played for: started by the first sound played, which waits
@@ -8569,6 +8650,51 @@ pub(crate) mod tests {
         assert!(pictures > 45, "it played from its start: {pictures} pictures: {said}");
         let kind = DecoderKind { decoder: CHIP, codec: Codec::H264, size: 0 };
         assert!(!decoder_failed_before(&DECODER_FAILED, kind), "{said}");
+    }
+
+    /// As the app quits, an FFmpeg reading a still is ended, whoever waits for it goes on, and no
+    /// other is started.
+    #[test]
+    fn an_ffmpeg_reading_a_still_is_ended_as_the_app_quits() {
+        let Some(ffmpeg) = tool("ffmpeg") else {
+            println!("no FFmpeg here: not checked");
+            return;
+        };
+        let stills = Stills::new();
+        // One that goes on for half a minute if it isn't ended.
+        let long = || {
+            let mut command = quiet(&ffmpeg);
+            command.args(["-nostdin", "-loglevel", "error", "-re", "-f", "lavfi", "-i", "testsrc2=s=64x36:r=25:d=30"]);
+            command.args(["-pix_fmt", "rgba", "-f", "rawvideo", "pipe:1"]);
+            command
+        };
+        let reading = || stills.reading.lock().unwrap().as_ref().map(Vec::len);
+        std::thread::scope(|scope| {
+            let reader = scope.spawn(|| stills.read(&mut long()));
+            let began = Instant::now();
+            while reading() != Some(1) {
+                assert!(began.elapsed() < Duration::from_secs(20), "it was never started");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(!reader.is_finished());
+            let ended = Instant::now();
+            stills.end();
+            assert!(ended.elapsed() < Duration::from_secs(1), "quitting waits for none: {:?}", ended.elapsed());
+            while !reader.is_finished() {
+                assert!(ended.elapsed() < Duration::from_secs(10), "FFmpeg goes on after the app");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(reader.join().expect("no panic").is_err(), "cut short, it is no answer");
+        });
+        assert!(stills.read(&mut long()).is_err());
+        assert_eq!((reading(), stills.started.load(Ordering::Relaxed)), (None, 1), "no other is started");
+        // One that ends is taken off the list, with all it wrote.
+        let stills = Stills::new();
+        let mut one = quiet(&ffmpeg);
+        one.args(["-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=64x36:r=25", "-frames:v", "1"]);
+        one.args(["-pix_fmt", "rgba", "-f", "rawvideo", "pipe:1"]);
+        assert_eq!(stills.read(&mut one).expect("FFmpeg runs").stdout.len(), 64 * 36 * 4);
+        assert_eq!(stills.reading.lock().unwrap().as_ref().map(Vec::len), Some(0));
     }
 
     /// A still retries on the processor without recording a playback failure.

@@ -47,7 +47,7 @@ mod ffmpeg;
 #[cfg(windows)]
 pub use ffmpeg::set_ffmpeg_sha256_reader;
 pub use ffmpeg::{
-    DrawingGpu, NotRead, SoundInfo, SoundProblem, SoundReader, decode_sound, set_drawing_gpu, sound_info,
+    DrawingGpu, NotRead, SoundInfo, SoundProblem, SoundReader, decode_sound, end_stills, set_drawing_gpu, sound_info,
     wait_for_players_let_go,
 };
 

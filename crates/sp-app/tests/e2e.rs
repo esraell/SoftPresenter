@@ -8224,13 +8224,12 @@ fn a_4k_video_being_checked_holds_up_neither_next_nor_quitting() {
     println!("{name}: it quit in {:?}", asked.elapsed());
     #[cfg(unix)]
     {
-        // One reading a tile's picture isn't ended with the app: it ends by itself, with that picture.
-        // Every other is told to end as the app quits, and has a second for it.
+        // Each is told to end as the app quits, and has a second for it.
         let quitted = Instant::now();
         let first = ffmpegs_on(&video);
-        let of_the_app = || ffmpegs_on(&video).iter().any(|command| !command.contains(" -frames:v 1 "));
-        wait_until(&run, "the app's FFmpegs on the file to end", Duration::from_secs(1), || !of_the_app());
-        wait_until(&run, "the tile's FFmpeg to end", Duration::from_secs(10), || ffmpegs_on(&video).is_empty());
+        wait_until(&run, "the app's FFmpegs on the file to end", Duration::from_secs(1), || {
+            ffmpegs_on(&video).is_empty()
+        });
         println!("{name}: the last FFmpeg ended {:?} after the app; there were {first:?}", quitted.elapsed());
     }
 }
