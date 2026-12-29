@@ -1643,6 +1643,13 @@ struct Parts<'x, 'p> {
     master: Option<&'x Base<'p>>,
 }
 
+/// How a colour shows with white behind it.
+fn on_white(colour: Rgba) -> Rgba {
+    let mixed =
+        |own: u8| ((u32::from(own) * u32::from(colour.a) + 255 * (255 - u32::from(colour.a)) + 127) / 255) as u8;
+    Rgba::rgb(mixed(colour.r), mixed(colour.g), mixed(colour.b))
+}
+
 fn base_object(name: &str, frame: SlideRect) -> Object {
     Object { name: name.to_owned(), frame: Some(frame), fill: None, ..Object::shape(Shape::Rectangle) }
 }
@@ -2305,6 +2312,12 @@ impl<'a, 'p> SlideCx<'a, 'p> {
     /// Fills the whole slide with a background fill.
     fn background(&mut self, fill: Fill, rels: &Rels) {
         let whole = sp_model::WHOLE_SLIDE;
+        // (Said once, for the slide and for the shapes on it that are filled as it is.)
+        let fill = match fill {
+            Fill::None => Fill::Solid(Rgba::WHITE),
+            Fill::Solid(colour) => Fill::Solid(on_white(colour)),
+            other => other,
+        };
         self.behind = Some(fill.clone());
         match fill {
             Fill::None => {}
@@ -2314,10 +2327,12 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                 self.put(object);
             }
             Fill::Gradient(from, gradient) => {
+                let mut colours = gradient.stops.iter().map(|stop| stop.color).chain([from, gradient.to]);
+                let solid = colours.all(|colour| colour.a == 255);
                 let mut object = base_object("Background", whole);
                 object.fill = Some(from);
                 object.gradient = Some(gradient);
-                self.put(object);
+                self.put_background(object, solid);
             }
             Fill::Picture(id, shown) => {
                 let path = rels.get(&id).map(|(_, p)| p.clone());
@@ -2326,19 +2341,22 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                     && !picture_colours::clears(&shown.colours)
                     && path.as_deref().and_then(|p| self.reader.media(p)).is_some_and(|(b, _)| has_no_clear_dots(&b));
                 match path.and_then(|p| self.picture_object("Background", whole, &p, shown)) {
-                    Some(object) => {
-                        // Beside one that doesn't fill the slide, and through a faded or clear one, it is white.
-                        if !solid {
-                            let mut white = base_object("Background", whole);
-                            white.fill = Some(Rgba::WHITE);
-                            self.put(white);
-                        }
-                        self.put(object);
-                    }
+                    Some(object) => self.put_background(object, solid),
                     None => self.flag(t("notices.pptx.background_unread", "a background picture couldn't be read")),
                 }
             }
         }
+    }
+
+    /// Puts a background on the slide. Where one isn't `solid` it is white: beside a picture that doesn't
+    /// fill the slide, and through a faded or clear one or colours that let light through.
+    fn put_background(&mut self, object: Object, solid: bool) {
+        if !solid {
+            let mut white = base_object("Background", sp_model::WHOLE_SLIDE);
+            white.fill = Some(Rgba::WHITE);
+            self.put(white);
+        }
+        self.put(object);
     }
 
     /// The slide's background: its own, else its layout's, else its master's, else white.
@@ -2349,8 +2367,8 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             if let Some(pattern) = pattern
                 && let Some(object) = self.pattern_object("Background", sp_model::WHOLE_SLIDE, pattern)
             {
-                self.behind = Some(Fill::Solid(pattern.1));
-                self.put(object);
+                self.behind = Some(Fill::Solid(on_white(pattern.1)));
+                self.put_background(object, pattern.1.a == 255 && pattern.2.a == 255);
                 return;
             }
             let fill = if let Some(properties) = child(bg, "bgPr") {
@@ -5232,6 +5250,35 @@ pub(crate) mod tests {
             let objects = &read.slides[0].objects;
             assert_eq!(objects.len(), behind + 1, "{fading}: {objects:?}");
             assert!(behind == 0 || objects[0].fill == Some(Rgba::WHITE), "{objects:?}");
+        }
+        // So do colours that let light through, and none at all.
+        let colour = |alpha: &str| format!("<a:srgbClr val=\"102030\">{alpha}</a:srgbClr>");
+        let (clear, full) = (colour("<a:alpha val=\"40000\"/>"), colour(""));
+        let gradient = |last: &str| {
+            format!(
+                "<a:gradFill><a:gsLst><a:gs pos=\"0\">{full}</a:gs><a:gs pos=\"100000\">{last}</a:gs></a:gsLst><a:lin ang=\"0\"/></a:gradFill>"
+            )
+        };
+        let pattern = |back: &str| {
+            format!("<a:pattFill prst=\"pct50\"><a:fgClr>{full}</a:fgClr><a:bgClr>{back}</a:bgClr></a:pattFill>")
+        };
+        let (white, own) = (Some(Rgba::WHITE), Some(Rgba::rgb(16, 32, 48)));
+        for (fill, first, all) in [
+            (format!("<a:solidFill>{clear}</a:solidFill>"), Some(Rgba::rgb(159, 166, 172)), 1),
+            (format!("<a:solidFill>{full}</a:solidFill>"), own, 1),
+            (gradient(&clear), white, 2),
+            (gradient(&full), own, 1),
+            (pattern(&clear), white, 2),
+            (pattern(&full), None, 1),
+            ("<a:noFill/>".to_owned(), white, 1),
+        ] {
+            let bg = format!("<p:bg><p:bgPr>{fill}</p:bgPr></p:bg>");
+            let deck = frame(&[(String::new(), slide("", &bg, ""), Vec::new())], Vec::new());
+            let mut save = |_: &[u8], _: &str, _: Option<[f32; 4]>| Ok(("1.png".to_owned(), 1));
+            let read = super::read(&deck, "Clear.pptx", 300, &mut save, &on).unwrap();
+            let objects = &read.slides[0].objects;
+            assert_eq!(objects.len(), all, "{fill}: {objects:?}");
+            assert_eq!(objects[0].fill, first, "{fill}: {objects:?}");
         }
     }
 

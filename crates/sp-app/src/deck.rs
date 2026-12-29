@@ -849,11 +849,24 @@ fn laid_in_room(picture: &image::RgbaImage, part: [u32; 4], room: &WithRoom) -> 
         from + edge(at)..from + edge(at + 1).max(edge(at) + 1)
     };
     let mut all = image::RgbaImage::new(room.all[0], room.all[1]);
+    let mut above = None;
     for down in 0..room.size[1] {
         let rows = stands_for(down, part[1], part[3], room.size[1]);
+        // (One that stands for the same as the one before it is that one again, so none is summed twice.)
+        if above.replace(rows.clone()) == Some(rows.clone()) {
+            for x in room.at[0]..room.at[0] + room.size[0] {
+                let dot = *all.get_pixel(x, room.at[1] + down - 1);
+                all.put_pixel(x, room.at[1] + down, dot);
+            }
+            continue;
+        }
+        let mut beside = None;
         for across in 0..room.size[0] {
             let columns = stands_for(across, part[0], part[2], room.size[0]);
-            let dot = if rows.len() == 1 && columns.len() == 1 {
+            let again = beside.replace(columns.clone()) == Some(columns.clone());
+            let dot = if again {
+                *all.get_pixel(room.at[0] + across - 1, room.at[1] + down)
+            } else if rows.len() == 1 && columns.len() == 1 {
                 *picture.get_pixel(columns.start, rows.start)
             } else {
                 let (mut colour, mut solid) = ([0_u64; 3], 0_u64);
@@ -1608,6 +1621,12 @@ mod tests {
         let room = with_room(8_192, 1, [-1.0, 0.0, 0.0, 0.0]).unwrap();
         let laid = laid_in_room(&stripes, part_of(8_192, 1, [-1.0, 0.0, 0.0, 0.0]), &room);
         assert_eq!((laid.dimensions(), room.at, room.size), ((4_096, 64), [2_048, 0], [2_048, 64]));
+        let tall = laid_in_room(
+            &image::imageops::rotate90(&stripes),
+            [0, 0, 1, 8_192],
+            &WithRoom { all: [64, 4_096], at: [0, 2_048], size: [64, 2_048] },
+        );
+        assert_eq!((tall.get_pixel(63, 2_047).0, tall.get_pixel(63, 4_095).0), ([0; 4], [200, 100, 0, 127]));
         assert_eq!((laid.get_pixel(2_047, 0).0, laid.get_pixel(4_095, 63).0), ([0; 4], [200, 100, 0, 127]));
     }
 
