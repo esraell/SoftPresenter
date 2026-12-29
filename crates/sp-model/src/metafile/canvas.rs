@@ -9,6 +9,8 @@ use super::{Across, COPY, Down, Fill, Go, High, Line, MOST_DOTS, MOST_SAVED, Ste
 const MOST_TOOLS: usize = 4096;
 pub(super) const MOST_POINTS: usize = 1_000_000;
 const MOST_LETTERS: usize = 20_000;
+/// How many frames wide a line may be: its round corners and ends take more room the wider it is.
+const WIDEST: f64 = 10.0;
 /// The boxes a cut may be made of.
 const MOST_BOXES: usize = 4096;
 
@@ -284,6 +286,9 @@ impl<P: Clone> Canvas<P> {
             return Err(Why::Mixing(self.set.mixing));
         }
         if !path.iter().flat_map(Go::points).flatten().all(|at| at.is_finite() && at.abs() <= 1e6) {
+            return Err(Why::Damaged);
+        }
+        if line.as_ref().is_some_and(|line| line.width.is_nan() || line.width > WIDEST) {
             return Err(Why::Damaged);
         }
         self.steps.push(Step::Form { path, fill, line, cut: self.set.cut.clone() });
