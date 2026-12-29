@@ -477,11 +477,8 @@ impl Slide {
     /// The same at a point in its builds: one that comes is away until it starts to, and one that leaves
     /// only once it is gone.
     pub fn away_in(&self, clock: BuildClock) -> Vec<usize> {
-        let away = |moments: &Vec<Moment>| {
-            let Showing { amount, by } = track(moments, MomentPart::Whole, clock).0;
-            amount <= 0.0 && by.is_none_or(|by| by.leaves)
-        };
-        self.moments().0.iter().enumerate().filter(|(_, moments)| away(moments)).map(|(at, _)| at).collect()
+        let moments = self.moments().0;
+        moments.iter().enumerate().filter(|(_, moments)| is_away(moments, clock)).map(|(at, _)| at).collect()
     }
 
     /// Whether something of the last click, or that comes with the slide by itself, still waits for its
@@ -499,25 +496,24 @@ impl Slide {
         if !self.objects.iter().any(Object::has_builds) {
             return Cow::Borrowed(self);
         }
-        Cow::Owned(self.with_lines(&self.lines_there(clock)))
+        Cow::Owned(self.with_lines(&self.lines_there(&self.moments().0, clock)))
     }
 
     /// Of each object, which lines of its words are there at this point; `None` for one that is away. (One
     /// without words has a single line.)
-    fn lines_there(&self, clock: BuildClock) -> Vec<Option<Vec<bool>>> {
+    fn lines_there(&self, moments: &[Vec<Moment>], clock: BuildClock) -> Vec<Option<Vec<bool>>> {
         // (What starts now has started: at that very moment nothing of it would show. And what comes with
         // the slide comes with it: its words are told while the slide is still on its way on.)
         const STARTED: f32 = 0.002;
         let since_on = Some(clock.since_on.unwrap_or(0.0) + STARTED);
         let clock = BuildClock { since_on, since_step: clock.since_step + STARTED, ..clock };
-        let away = self.away_in(clock);
-        let of_one = |(at, (object, moments)): (usize, (&Object, Vec<Moment>))| {
-            if away.contains(&at) {
+        let of_one = |(object, moments): (&Object, &Vec<Moment>)| {
+            if is_away(moments, clock) {
                 return None;
             }
             let lines = object.as_text().unwrap_or_default().split('\n').count();
             let Some(count) = paragraphs(object) else { return Some(vec![true; lines]) };
-            let (mut shown, on_their_way, _) = paragraphs_shown(&moments, count, clock);
+            let (mut shown, on_their_way, _) = paragraphs_shown(moments, count, clock);
             for on_its_way in on_their_way {
                 shown[on_its_way.paragraph] = on_its_way.amount;
             }
@@ -526,7 +522,7 @@ impl Slide {
             };
             Some((0..lines).map(there).collect())
         };
-        self.objects.iter().zip(self.moments().0).enumerate().map(of_one).collect()
+        self.objects.iter().zip(moments).map(of_one).collect()
     }
 
     /// The slide with only these lines of its objects' words, and without the objects that have none here.
@@ -548,8 +544,8 @@ impl Slide {
     /// Whether all that `was` has on the screens after so many of its clicks (`clicks_of_was`) is on them too
     /// with this one, after `clicks` of its own.
     pub fn has_all_of(&self, clicks: usize, was: &Slide, clicks_of_was: usize) -> bool {
-        let now = self.lines_there(BuildClock::settled(clicks));
-        let then = was.lines_there(BuildClock::settled(clicks_of_was));
+        let now = self.lines_there(&self.moments().0, BuildClock::settled(clicks));
+        let then = was.lines_there(&was.moments().0, BuildClock::settled(clicks_of_was));
         then.iter().zip(&now).all(|(then, now)| {
             let Some(then) = then else { return true };
             now.as_ref().is_some_and(|now| then.iter().zip(now).all(|(then, now)| *now || !then))
@@ -570,17 +566,31 @@ impl Slide {
     /// brings none, those of the first press after it that does. (What still waits after the last click comes
     /// with the next press.) `None` when no more words come on this slide.
     pub fn words_next(&self, clock: BuildClock) -> Option<Slide> {
-        let mut there = self.lines_there(clock);
-        (clock.step..=self.click_steps().len()).find_map(|step| {
-            let then = self.lines_there(BuildClock::settled(step));
-            let come = |(then, now): (&Option<Vec<bool>>, &Option<Vec<bool>>)| {
-                let was = |line: usize| now.as_ref().is_some_and(|now| now[line]);
-                let new: Vec<bool> = then.as_ref()?.iter().enumerate().map(|(at, then)| *then && !was(at)).collect();
+        if !self.objects.iter().any(Object::has_builds) {
+            return None;
+        }
+        let (moments, count) = self.moments();
+        let texts: Vec<Vec<&str>> =
+            self.objects.iter().map(|object| object.as_text().unwrap_or_default().split('\n').collect()).collect();
+        let mut there = self.lines_there(&moments, clock);
+        (clock.step..=count).find_map(|step| {
+            let then = self.lines_there(&moments, BuildClock::settled(step));
+            let mut words = false;
+            let come = |(at, then): (usize, &Option<Vec<bool>>)| {
+                let was = |line: usize| there[at].as_ref().is_some_and(|there| there[line]);
+                let mut new: Vec<bool> =
+                    then.as_ref()?.iter().enumerate().map(|(line, then)| *then && !was(line)).collect();
+                let said = |line: &usize| new[*line] && !texts[at][*line].trim().is_empty();
+                // (Without the empty lines before and after its words.)
+                if let Some((first, last)) = (0..new.len()).find(said).zip((0..new.len()).rfind(said)) {
+                    words = true;
+                    new.iter_mut().enumerate().for_each(|(line, new)| *new &= (first..=last).contains(&line));
+                }
                 new.contains(&true).then_some(new)
             };
-            let new = self.with_lines(&then.iter().zip(&there).map(come).collect::<Vec<_>>());
+            let new: Vec<_> = then.iter().enumerate().map(come).collect();
             there = then;
-            new.has_words().then_some(new)
+            words.then(|| self.with_lines(&new))
         })
     }
 
@@ -650,6 +660,12 @@ fn since(moment: &Moment, clock: BuildClock) -> Option<f32> {
         click if click == clock.step => Some(clock.since_step),
         _ => None,
     }
+}
+
+/// Whether an object is away: one that comes is until it starts to, one that leaves once it is gone.
+fn is_away(moments: &[Moment], clock: BuildClock) -> bool {
+    let Showing { amount, by } = track(moments, MomentPart::Whole, clock).0;
+    amount <= 0.0 && by.is_none_or(|by| by.leaves)
 }
 
 /// How much of an object, or of its ground, shows, and whether that is still moving or waits to.
@@ -1119,6 +1135,10 @@ mod tests {
         let next = |step| slide.words_next(BuildClock::settled(step)).map(|slide| said(&slide));
         let is = |words: &str| Some(vec![words.to_owned()]);
         assert_eq!([0, 1, 2, 3, 4, 5].map(next), [is("a"), is("b"), is("b"), is("b"), is("a"), None]);
+        assert!(plain.words_next(BuildClock::settled(0)).is_none());
+        let slide = Slide::new(vec![words("one\n\ntwo\n", &[comes(1, Paragraphs(0, 0)), comes(2, Paragraphs(1, 3))])]);
+        let next = slide.words_next(BuildClock::settled(1)).map(|slide| said(&slide));
+        assert_eq!(next, is("two"), "not the empty lines around them");
     }
 
     #[test]
