@@ -12272,7 +12272,14 @@ function phBSend(m) {
 A.phBLook = ([n]) => { const past = n ? phBR().recent[+n] : null, ref = past ? past.ref : phBTyped(); if (!ref) return; if (!past && state.mode === 'bible') brLook(ref); else phBAsk(ref); };
 // The first verse of the passage looked up is brought into sight in its chapter; at the chapter's start the page stays at its top
 // What scrolls is the list under the field held upright, and the whole page of the Bible held sideways (styles.css, ph-b-list).
-const phBTop = () => { for (const e of [$('phBible'), $('phBList')]) if (e) e.scrollTop = 0; };
+const phBTop = () => { phBR().at = 0; for (const e of [$('phBible'), $('phBList')]) if (e) e.scrollTop = 0; };
+const phBScrolls = () => { const e = $('phBList'); return e && getComputedStyle(e).display !== 'contents' ? e : $('phBible'); };
+// Turning the phone changes which of the two scrolls: the first verse in sight (m.at, by its number in the list) comes to the top again.
+document.addEventListener('scroll', e => { const m = phBR(), box = e.target; if (!$('phBMid') || box !== phBScrolls() || (m.scrolls || box.id) !== box.id) return; m.scrolls = box.id;
+  const rows = document.querySelectorAll('#phBMid .ph-b-v'), top = box.getBoundingClientRect().top + 1; let a = 0, z = rows.length; while (a < z) { const n = (a + z) >> 1; if (rows[n].getBoundingClientRect().bottom > top) z = n; else a = n + 1; }
+  m.at = Math.min(a, Math.max(0, rows.length - 1)); }, { capture: true, passive: true });
+window.addEventListener('resize', () => { const m = phBR(), box = $('phBMid') && phBScrolls(); if (!box || !box.clientHeight || !m.scrolls || m.scrolls === box.id) return; m.scrolls = box.id;
+  const n = m.at || 0, row = n && document.querySelectorAll('#phBMid .ph-b-v')[n]; m.shifted = Date.now(); if (row) row.scrollIntoView({ block: 'start' }); else phBTop(); });
 function phBSight(m, d) { const n = phBRows(m.found).findIndex(row => row.group === d.slides[0].group), el = n > 0 && document.querySelectorAll('#phBMid .ph-b-v')[n]; if (el) { el.scrollIntoView({ block: 'center' }); m.shifted = Date.now(); } }
 // What sends --show: a verse tapped (phBTap) or the key Show on a phone, and a verse clicked or put up by a key on the wide page (brShow). As with a slide tapped (go, in remote.js), a Next
 // pressed before the app answers already means the passage: it waits for the answer and goes on from there, and is dropped if the

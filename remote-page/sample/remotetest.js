@@ -1309,7 +1309,11 @@
     ok(`at the list’s end the field and Look Up are where they were (${Math.round(first)}, ${Math.round(box(find).top)})`, Math.abs(box(find).top - first) < 1 && over(field) && over(q('#phBible [data-a="phBLook"]')));
     ok('and the last verse is in sight under them', box(p.key(20)).bottom <= box(list).bottom + 1 && over(p.key(20)));
     const hidden = []; for (let v = 20; v > 0; v--) { p.key(v).scrollIntoView({ block: 'nearest' }); if (box(p.key(v)).top < box(find).bottom - 1) hidden.push(v); } ok(`each verse brought into sight lies under the field, not behind it (${hidden.join()})`, !hidden.length);
-    list.scrollTop = list.scrollHeight; await wait(60); await p.look('John 3'); ok('another look-up from down there starts at the top of what it found', list.scrollTop === 0); }));
+    list.scrollTop = list.scrollHeight; await wait(60); await p.look('John 3'); ok('another look-up from down there starts at the top of what it found', list.scrollTop === 0);
+    /* turned: the other of the two scrolls, as styles.css has it sideways */
+    const turn = async on => { $('phBList').style.display = on ? 'contents' : ''; $('phBible').style.overflowY = on ? 'auto' : ''; window.dispatchEvent(new Event('resize')); await wait(60); }, stands = () => 1 + all('#phBible .ph-b-v').findIndex(e => box(e).bottom > box(p.list()).top + 1);
+    p.key(9).scrollIntoView({ block: 'start' }); await wait(60); const was = stands(); await turn(true); ok(`turned sideways the list stands at the same verse (${was}, ${stands()})`, was > 5 && p.list() === $('phBible') && stands() === was); await turn(false); ok(`and turned back (${stands()})`, p.list() === list && stands() === was);
+    await turn(true); await p.look('John 3'); await turn(false); ok('a passage looked up while it was turned starts at its top', list.scrollTop === 0); }));
   await run('The phone’s Bible: with Show a slide with set to A Double-Click', () => phoneBible(async p => {
     p.answer = p.chapter; p.shown = () => ({ ok: true, text: '' }); await p.clicks('double'); await p.look('John 3'); await p.live(null); const fresh = () => wait(560);
     ok('the page says that it takes two taps', /Tap a verse, then tap it again to show it\./.test(q('#phBNext').textContent));
@@ -1524,7 +1528,7 @@
     const open = async () => { click(phHome); await wait(); const i = REMOTE.sent.length; click('#phRemote .phr-item'); await wait(80); return sentSince(i).filter(x => !/^slides /.test(x)).join('|'); };
     const says = () => q('#phRemote .phr-item > span').textContent.trim(); ok('with a song on the screens the key says All slides', says() === 'All slides'); await p.up(); click(phHome); await wait(); ok('and with a passage from outside the service All verses', says() === 'All verses');
     for (const l of ['de', 'es', 'ru', 'uk']) { await UI.set(l); await wait(60); ok(`in the page’s language too (${l})`, says().length > 4 && !/verses/.test(says())); } await UI.set('en'); await wait(60);
-    { p.answer = p.chapter; await p.up({}, 18); await open(); await wait(60); const on = q('#phBible .ph-b-v.live'), r = on && box(on), foot = box('#phBFoot'); ok('it opens at the verse on the screens', !!on && r.top >= box('#phBible').top - 1 && r.bottom <= foot.top + 1); p.answer = args => B_FOUND(args[2]); await p.up(); }
+    { p.answer = p.chapter; await p.up({}, 18); await open(); await wait(60); const on = q('#phBible .ph-b-v.live'), r = on && box(on), foot = box('#phBFoot'); ok('it opens at the verse on the screens', !!on && r.top >= box(p.list()).top - 1 && r.bottom <= foot.top + 1); p.answer = args => B_FOUND(args[2]); await p.up(); }
     ok('a passage that isn’t in the service opens on the Bible page, at its chapter, and nothing is shown', await open() === 'bible text John 3' && document.body.dataset.ph === 'bible' && all('#phBible .ph-b-v').length === 2);
     await p.up({}); await p.live({ ...REMOTE.parts.live.live, song: 'Johannes 3,36-4,2' });
     ok('one over two chapters opens the first, named as it is on the screens', await open() === 'bible text Johannes 3' && document.body.dataset.ph === 'bible');
