@@ -39,8 +39,8 @@ use crate::pptx_outline::forms;
 use roxmltree::{Document, Node, NodeId};
 use sp_model::bounded_zip::{ZipLimits, ZipRefusal};
 use sp_model::{
-    Align, Caps, Gradient, GradientKind, ImageFit, ImageMask, MOST_PARAGRAPHS, Object, ObjectKind, ParagraphStyle,
-    Rgba, Scaling, Shadow, Shape, Slide, SlideRect, StrokeLook, TextStyle, VAlign,
+    Align, Caps, Gradient, GradientKind, ImageFit, ImageMask, MOST_PARAGRAPHS, Object, ObjectKind, OutlineStep,
+    ParagraphStyle, Rgba, Scaling, Shadow, Shape, Slide, SlideRect, StrokeLook, TextStyle, VAlign,
 };
 
 mod depth;
@@ -850,6 +850,37 @@ struct Words {
     unbroken: bool,
     /// Which paragraph of the file each line is of.
     line_of: Vec<usize>,
+}
+
+/// Whether an object in this place shows beyond the edge, with its line, its shadow and what its outline has
+/// outside its box.
+fn reaches_over(object: &Object, placed: SlideRect, edge: SlideRect) -> bool {
+    let (mut first, mut last) = ([0.0_f32; 2], [1.0_f32; 2]);
+    for step in object.outline.iter().flat_map(|outline| outline.paths()).flat_map(|path| &path.steps) {
+        let points = match *step {
+            OutlineStep::Move(at) | OutlineStep::Line(at) => [at; 3],
+            OutlineStep::Curve(by, then, at) => [by, then, at],
+            OutlineStep::Close => continue,
+        };
+        for (at, side) in points.into_iter().flat_map(|at| [(at[0], 0), (at[1], 1)]) {
+            (first[side], last[side]) = (first[side].min(at), last[side].max(at));
+        }
+    }
+    let (down, across) = object.rotation.to_radians().sin_cos();
+    let more = object.stroke.map_or(0.0, |line| line.width / 2.0);
+    let shade = object.shadow.map_or(0.0, |shadow| shadow.offset.abs() + shadow.blur.max(0.0) * 1.5);
+    // (Less than half of one of our dots over it is none.)
+    let room = more.max(shade) - 0.5;
+    [first, [last[0], first[1]], last, [first[0], last[1]]].into_iter().any(|[x, y]| {
+        // (Mirrored about its middle, before it is turned.)
+        let x = (x - 0.5) * placed.w * if object.flip_h { -1.0 } else { 1.0 };
+        let y = (y - 0.5) * placed.h * if object.flip_v { -1.0 } else { 1.0 };
+        let at = [
+            placed.x + placed.w / 2.0 + x * across - y * down - edge.x,
+            placed.y + placed.h / 2.0 + x * down + y * across - edge.y,
+        ];
+        at[0] < room || at[1] < room || at[0] > edge.w - room || at[1] > edge.h - room
+    })
 }
 
 /// Makes a box wide enough for the lines the file doesn't break, from the side its words stand at
@@ -2052,6 +2083,33 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                 Fill::Solid(colour) => (Some(colour), None),
                 _ => continue,
             };
+        }
+    }
+
+    /// Cuts what hangs over the edge of a slide that isn't as wide or as high as ours, from this object on:
+    /// it would show in the room beside the slide. One that flies there, as it comes or leaves, too.
+    /// Words never lose letters to it, as they may run wider in our typeface than in theirs; and what fills
+    /// all of our screen does so as a background does.
+    fn cut_at_the_edge(&mut self, from: usize) {
+        let edge = self.geometry.slide();
+        if edge.x < 0.5 && edge.y < 0.5 {
+            return;
+        }
+        for object in self.objects.iter_mut().skip(from) {
+            let Some(placed) = object.frame else { continue };
+            let words = matches!(&object.kind, ObjectKind::Text { text, .. } if !text.trim().is_empty());
+            let fills = object.rotation == 0.0
+                && placed.x < 0.5
+                && placed.y < 0.5
+                && placed.x + placed.w > sp_model::SLIDE_WIDTH - 0.5
+                && placed.y + placed.h > sp_model::SLIDE_HEIGHT - 0.5;
+            if words || fills {
+                continue;
+            }
+            let flies = object.moments.iter().any(|moment| moment.effect == sp_model::BuildEffect::Fly);
+            if flies || reaches_over(object, placed, edge) {
+                object.cut = Some(sp_model::Cut { edge, placed });
+            }
         }
     }
 
@@ -3723,6 +3781,7 @@ fn read_slides(reader: &Reader, most: usize, save: &mut Save<'_>) -> Option<Read
             backgrounds.push((base.node(base.background), &base.rels));
         }
         cx.add_background(&backgrounds);
+        let backgrounds = cx.objects.len();
 
         let master_styles = master.and_then(|m| m.node(m.styles));
         let slide_shows = shows_master(&slide_doc);
@@ -3773,6 +3832,7 @@ fn read_slides(reader: &Reader, most: usize, save: &mut Save<'_>) -> Option<Read
         if clicks::goes_on_by_time(&slide_doc) {
             cx.flag(t("notices.pptx.goes_on", "goes on by itself after a time in the file; here it waits for Next"));
         }
+        cx.cut_at_the_edge(backgrounds);
         let flags = std::mem::take(&mut cx.flags);
         let mut slide = Slide::new(std::mem::take(&mut cx.objects));
         slide.enabled = flag(slide_doc.root_element(), "show") != Some(false);
@@ -3869,7 +3929,7 @@ pub(crate) mod tests {
         frame_so_high(5_143_500, slides, extra)
     }
 
-    fn frame_so_high(cy: usize, slides: &[TestSlide], extra: Vec<(String, Vec<u8>)>) -> Vec<u8> {
+    pub(super) fn frame_so_high(cy: usize, slides: &[TestSlide], extra: Vec<(String, Vec<u8>)>) -> Vec<u8> {
         let ids: String =
             (0..slides.len()).map(|n| format!("<p:sldId id=\"{}\" r:id=\"rId{}\"/>", 256 + n, n + 2)).collect();
         let mut parts = vec![

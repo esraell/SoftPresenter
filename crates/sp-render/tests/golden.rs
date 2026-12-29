@@ -1543,6 +1543,20 @@ fn a_paragraph_flies_and_fades_by_itself() {
     let (first, last) = lit_rows(&with(Some((BuildEffect::Fly, 0.5))), w, h).expect("drawn");
     assert_eq!(first, top, "the first stays where it is");
     assert!(last > bottom + 60 && last < h - 20, "{last}, from {bottom}");
+    // In a box cut at an edge half way down it comes from there, and is seen all the way.
+    let mut s = slide("One\nTwo", None);
+    let placed = SlideRect { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 };
+    s.objects[0].frame = Some(placed);
+    s.objects[0].cut = Some(sp_model::Cut { edge: SlideRect { h: 540.0, ..placed }, placed });
+    if let ObjectKind::Text { style: own, .. } = &mut s.objects[0].kind {
+        *own = TextStyle { valign: Some(VAlign::Top), size: Some(120.0), ..TextStyle::default() };
+    }
+    s.objects[0].shown_paragraphs = Some(vec![1.0, 0.0]);
+    let (effect, direction) = (BuildEffect::Fly, Direction::FromBottom);
+    s.objects[0].moving_paragraphs = vec![MovingParagraph { paragraph: 1, effect, direction, amount: 0.5 }];
+    let (first, last) = lit_rows(&render(Some(&s), w, h), w, h).expect("drawn");
+    assert_eq!(first, top);
+    assert!(last > bottom + 15 && last < h / 2 - 2, "{last}, from {bottom}");
     // Faded: in its place, at half its light. The first one as it was.
     let faded = with(Some((BuildEffect::Dissolve, 0.5)));
     let light = |pixels: &[u8], rows: std::ops::Range<u32>| {

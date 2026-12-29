@@ -1143,7 +1143,9 @@ fn all_filled() -> Vec<(&'static str, Value)> {
         {"id": id(12), "name": "Film", "kind": "image", "file": "film.mp4", "plays_once": true},
         {"id": id(13), "name": "Arch", "kind": "text", "text": "Welcome",
             "words_along": {"paths": [{"path": "M0 0.5C0 0 1 0 1 0.5", "fill": "none"}]},
-            "moments": [{"click": 1, "part": {"paragraphs": [0, 0]}, "effect": "dissolve"}]},
+            "moments": [{"click": 1, "part": {"paragraphs": [0, 0]}, "effect": "dissolve"}],
+            "cut": {"edge": {"x": 240.0, "y": 0.0, "w": 1440.0, "h": 1080.0},
+                "placed": {"x": 1600.0, "y": 100.0, "w": 200.0, "h": 100.0}}},
     ]))
     .unwrap();
     let mut slide = sp_model::Slide::new(objects.clone());

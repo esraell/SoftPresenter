@@ -1159,7 +1159,7 @@ enum Holder {
 /// `mirror.json`): an older version drops it only as AirPlay's settings are changed there, and off
 /// is then somebody's choice, which stays; that file never goes back. And a video's `fit_by_shape`,
 /// which 1.0.2 added and 1.0.1 drops: `media-scaling.json` keeps what it says (`media.rs`).
-static ADDED: [Added; 37] = [
+static ADDED: [Added; 38] = [
     Added { version: "1.1.0-0", of: Holder::Object, field: "value_links" },
     Added { version: "1.1.0-0", of: Holder::ObjectOf("image"), field: "mask" },
     Added { version: "1.1.0-0", of: Holder::ObjectOf("image"), field: "corner" },
@@ -1196,6 +1196,7 @@ static ADDED: [Added; 37] = [
     Added { version: "1.2.0-0", of: Holder::Words, field: "highlight" },
     Added { version: "1.2.0-0", of: Holder::Object, field: "words_along" },
     Added { version: "1.2.0-0", of: Holder::Object, field: "moments" },
+    Added { version: "1.2.0-0", of: Holder::Object, field: "cut" },
     Added { version: "1.2.0-0", of: Holder::Slide, field: "all_at_once" },
 ];
 

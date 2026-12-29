@@ -745,6 +745,14 @@ fn is_full(value: &f32) -> bool {
     *value == 1.0
 }
 
+/// The edge an object is cut at. Only while it is where it was then: once somebody moves or sizes it, all of
+/// it shows, wherever that is.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Cut {
+    pub edge: SlideRect,
+    pub placed: SlideRect,
+}
+
 /// One thing on a slide. A slide's objects are drawn in order, the first at the bottom.
 ///
 /// The theme decides where an object goes and how it looks unless the object says otherwise:
@@ -821,6 +829,10 @@ pub struct Object {
     /// not by its builds.
     #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "crate::build::lenient")]
     pub moments: Vec<crate::Moment>,
+    /// What of the slide it shows within, for an object that reaches over the edge of the narrower or lower
+    /// slide it came from. (Import only.)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut: Option<Cut>,
     /// For a text object: what it shows instead of its words, if it is linked to something.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<crate::TextLink>,
@@ -910,6 +922,19 @@ impl Object {
         self.link.is_some() && matches!(self.kind, ObjectKind::Text { .. })
     }
 
+    /// The part of the slide it shows within, if that isn't all of it.
+    pub fn shown_within(&self) -> Option<SlideRect> {
+        self.cut.filter(|cut| self.frame == Some(cut.placed)).map(|cut| cut.edge)
+    }
+
+    /// Puts it somewhere else with what it is cut to: for a move that is only shown, as an effect makes.
+    pub(crate) fn carry_to(&mut self, frame: SlideRect) {
+        if let Some(cut) = self.cut.as_mut().filter(|cut| self.frame == Some(cut.placed)) {
+            cut.placed = frame;
+        }
+        self.frame = Some(frame);
+    }
+
     /// A text object that follows the theme for its role.
     pub fn text(role: Role, text: impl Into<String>) -> Object {
         let name = role.label();
@@ -933,6 +958,7 @@ impl Object {
             build_in: None,
             build_out: None,
             moments: Vec::new(),
+            cut: None,
             link: None,
             value_links: None,
             shows: StageShows::default(),
@@ -970,6 +996,7 @@ impl Object {
             build_in: None,
             build_out: None,
             moments: Vec::new(),
+            cut: None,
             link: None,
             value_links: None,
             shows: StageShows::default(),

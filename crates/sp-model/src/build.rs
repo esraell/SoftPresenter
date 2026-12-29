@@ -11,7 +11,7 @@ use std::borrow::Cow;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Direction, Object, Presentation, SLIDE_HEIGHT, SLIDE_WIDTH, Slide, SlideRect, Theme};
+use crate::{Direction, Object, Presentation, Slide, SlideRect, Theme};
 
 /// How an object comes on or goes off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -165,16 +165,23 @@ pub struct MovingParagraph {
 }
 
 /// Where something whose place is `rect` is when so much of it is there, from 0 to 1, and how much of its
-/// colours shows.
-pub fn on_its_way(effect: BuildEffect, direction: Direction, amount: f32, rect: SlideRect) -> (SlideRect, f32) {
+/// colours shows. `edge` is what it is seen within: the slide, or less for what is cut. It flies in from
+/// there, so that it is seen as soon as it sets off.
+pub fn on_its_way(
+    effect: BuildEffect,
+    direction: Direction,
+    amount: f32,
+    rect: SlideRect,
+    edge: SlideRect,
+) -> (SlideRect, f32) {
     match effect {
         BuildEffect::Fly => {
             let away = 1.0 - amount;
             let moved = match direction {
-                Direction::FromLeft => SlideRect { x: rect.x - (rect.x + rect.w) * away, ..rect },
-                Direction::FromRight => SlideRect { x: rect.x + (SLIDE_WIDTH - rect.x) * away, ..rect },
-                Direction::FromTop => SlideRect { y: rect.y - (rect.y + rect.h) * away, ..rect },
-                Direction::FromBottom => SlideRect { y: rect.y + (SLIDE_HEIGHT - rect.y) * away, ..rect },
+                Direction::FromLeft => SlideRect { x: rect.x - (rect.x + rect.w - edge.x) * away, ..rect },
+                Direction::FromRight => SlideRect { x: rect.x + (edge.x + edge.w - rect.x) * away, ..rect },
+                Direction::FromTop => SlideRect { y: rect.y - (rect.y + rect.h - edge.y) * away, ..rect },
+                Direction::FromBottom => SlideRect { y: rect.y + (edge.y + edge.h - rect.y) * away, ..rect },
             };
             (moved, 1.0)
         }
@@ -746,9 +753,10 @@ fn apply(object: &mut Object, build: Moment, amount: f32, rect: Option<SlideRect
         object.opacity *= amount;
         return;
     };
-    let (moved, shows) = on_its_way(build.effect, build.direction, amount, place);
+    let edge = object.shown_within().unwrap_or(crate::WHOLE_SLIDE);
+    let (moved, shows) = on_its_way(build.effect, build.direction, amount, place, edge);
     if moved != place {
-        object.frame = Some(moved);
+        object.carry_to(moved);
     }
     object.opacity *= shows;
 }
@@ -865,6 +873,30 @@ mod tests {
         assert!(moving);
         let frame = flying.objects[0].frame.unwrap();
         assert!(frame.x < 100.0 && frame.x > -200.0, "{frame:?}");
+    }
+
+    #[test]
+    fn what_is_cut_at_an_edge_flies_in_from_there_and_moved_by_hand_it_is_whole() {
+        let mut shape = Object::shape(Shape::Rectangle);
+        let placed = SlideRect { x: 400.0, y: 100.0, w: 200.0, h: 100.0 };
+        let edge = SlideRect { x: 240.0, y: 0.0, w: 1440.0, h: 1080.0 };
+        shape.frame = Some(placed);
+        shape.cut = Some(crate::Cut { edge, placed });
+        let at = |direction: Direction, amount: f32| {
+            let mut shape = shape.clone();
+            let build = Build { direction, ..Build::of(BuildEffect::Fly) };
+            apply(&mut shape, Moment::of(build, 1, false), amount, Some(placed));
+            assert_eq!(shape.shown_within(), Some(edge), "on its way");
+            shape.frame.unwrap()
+        };
+        let near = |a: f32, b: f32| (a - b).abs() < 0.1;
+        assert!(near(at(Direction::FromLeft, 0.000_01).x, 40.0), "right beside the edge");
+        assert!(near(at(Direction::FromRight, 0.000_01).x, 1680.0));
+        assert!(near(at(Direction::FromLeft, 0.5).x, 220.0));
+        let saved: Object = serde_json::from_value(serde_json::to_value(&shape).unwrap()).unwrap();
+        assert_eq!(saved.shown_within(), Some(edge));
+        shape.frame = Some(SlideRect { x: 401.0, ..placed });
+        assert_eq!(shape.shown_within(), None);
     }
     fn comes(click: u16, part: MomentPart) -> Moment {
         Moment { part, ..Moment::of(Build { seconds: 0.0, ..Build::of(BuildEffect::Dissolve) }, click, false) }

@@ -1,4 +1,4 @@
-use super::super::tests::{frame, numbered_saver, on, text_shape, xfrm};
+use super::super::tests::{frame, frame_so_high, numbered_saver, on, text_shape, xfrm};
 use super::*;
 
 /// An effect as the program writes it: its class, its number and form, when it goes ("click", "with",
@@ -263,9 +263,14 @@ const BLUE: &str = "<a:solidFill><a:srgbClr val=\"203864\"/></a:solidFill>";
 
 /// A deck of one slide with these shapes, which goes through these steps.
 fn deck_of(shapes: &str, sequences: &str) -> Vec<u8> {
+    deck_so_high(5_143_500, shapes, sequences)
+}
+
+fn deck_so_high(high: usize, shapes: &str, sequences: &str) -> Vec<u8> {
     let timing = timed(sequences);
     let timing = &timing[timing.find("<p:timing>").unwrap()..];
-    frame(&[(String::new(), super::super::tests::slide("", "", shapes).replace("</p:sld>", timing), vec![])], vec![])
+    let slide = super::super::tests::slide("", "", shapes).replace("</p:sld>", timing);
+    frame_so_high(high, &[(String::new(), slide, vec![])], vec![])
 }
 
 fn come_in(deck: &[u8]) -> (Vec<Object>, Vec<String>) {
@@ -436,6 +441,56 @@ fn what_leaves_and_what_waits_does_so_on_every_object_of_its_shape() {
     assert_eq!(moments(instead), ["1+1.8 comes Whole Fly 0.5"]);
     assert_eq!(instead.moments[0].direction, Direction::FromTop);
     assert_eq!(moments(with_words(&objects, "Always")), Vec::<String>::new());
+}
+
+/// Beside a slide of 4:3 there is room on ours, where PowerPoint shows nothing.
+#[test]
+fn what_hangs_over_the_edge_of_a_narrower_slide_is_cut_there() {
+    let shape = |id: u32, x: i64, wide: i64, turn: &str, look: &str| {
+        text_shape(
+            "Box",
+            "",
+            &(xfrm(x, 600_000, wide, 1_000_000).replace("<a:xfrm", &format!("<a:xfrm{turn}")) + look),
+            "",
+        )
+        .replace("id=\"2\"", &format!("id=\"{id}\""))
+        .replace("name=\"Box\"", &format!("name=\"{id}\""))
+    };
+    let line = "<a:ln w=\"254000\"><a:solidFill><a:srgbClr val=\"203864\"/></a:solidFill></a:ln>";
+    let shapes = [
+        shape(3, 0, 9_144_000, "", BLUE),
+        shape(4, 8_144_000, 2_000_000, "", BLUE),
+        shape(5, 9_500_000, 500_000, "", BLUE),
+        shape(6, 0, 9_144_000, "", &format!("{BLUE}{line}")),
+        shape(7, 7_600_000, 1_500_000, "", BLUE),
+        shape(8, 7_600_000, 1_500_000, " rot=\"2700000\"", BLUE),
+        shape(9, 1_000_000, 1_000_000, "", BLUE),
+        shape(10, 1_000_000, 1_000_000, "", BLUE),
+        // Words that hang over keep their letters, and what fills our whole screen goes on doing so.
+        words_in(11, 8_144_000, "", &paragraph("Success")),
+        text_shape("Box", "", &(xfrm(-2_000_000, 0, 13_144_000, 6_858_000) + BLUE), "")
+            .replace("id=\"2\"", "id=\"12\"")
+            .replace("name=\"Box\"", "name=\"12\""),
+    ];
+    let flies = effect("entr", [2, 2], "click", 0, &shows(9, "", 500), "");
+    let steps = [press(&[flies]), press(&[comes("click", 0, 10, "")])];
+    let cut = |high: usize| {
+        let (objects, check) = come_in(&deck_so_high(high, &shapes.concat(), &sequence("mainSeq", &steps)));
+        assert_eq!(check, Vec::<String>::new());
+        let ground = objects.iter().find(|object| object.frame == Some(sp_model::WHOLE_SLIDE)).expect("a background");
+        assert_eq!(ground.cut, None, "it fills all of ours");
+        let edges = objects.iter().filter_map(|object| {
+            assert!(object.cut.is_none_or(|cut| Some(cut.placed) == object.frame));
+            Some((object.name.clone(), object.shown_within()?))
+        });
+        edges.collect::<Vec<_>>()
+    };
+    let four_by_three = cut(6_858_000);
+    let names: Vec<_> = four_by_three.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["4", "5", "6", "8", "9"]);
+    let edge = SlideRect { x: 240.0, y: 0.0, w: 1440.0, h: 1080.0 };
+    assert!(four_by_three.iter().all(|(_, at)| *at == edge), "{four_by_three:?}");
+    assert_eq!(cut(5_143_500), [], "one as wide as ours has no room beside it");
 }
 
 #[test]

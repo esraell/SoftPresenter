@@ -1174,6 +1174,7 @@ impl EditDraft {
             build_in: None,
             build_out: None,
             moments: Vec::new(),
+            cut: None,
             link: None,
             value_links: None,
             shows: sp_model::StageShows::default(),
