@@ -1842,17 +1842,10 @@ fn draw_slides(
                         FontId::proportional(14.0),
                         TEXT_FAINT,
                     );
-                } else {
-                    match thumb(of) {
-                        Some((texture, overflow)) => {
-                            egui::Image::from_texture((texture, picture.size()))
-                                .corner_radius(ROUND)
-                                .paint_at(ui, picture);
-                            if overflow {
-                                mark_does_not_fit(ui, picture, deck.bible || deck.passage.is_some());
-                            }
-                        }
-                        None => ui.ctx().request_repaint(),
+                } else if let Some((texture, overflow)) = thumb(of) {
+                    egui::Image::from_texture((texture, picture.size())).corner_radius(ROUND).paint_at(ui, picture);
+                    if overflow {
+                        mark_does_not_fit(ui, picture, deck.bible || deck.passage.is_some());
                     }
                 }
                 // A slide switched off stays in the song but is stepped over: it is dimmed.
@@ -1975,14 +1968,8 @@ fn draw_slides(
                 ui.painter().text(pos2(columns.number, middle), Align2::LEFT_CENTER, &number, fixed(13.0), ink);
                 let strength = if first || is_live { 1.0 } else { 0.45 };
                 // Its picture, though not shown here, tells whether its words fit; drawn once.
-                let overflow = !state.pages_waiting.contains_key(&slide.id)
-                    && match thumb(of) {
-                        Some((_, overflow)) => overflow,
-                        None => {
-                            ui.ctx().request_repaint();
-                            false
-                        }
-                    };
+                let overflow =
+                    !state.pages_waiting.contains_key(&slide.id) && thumb(of).is_some_and(|(_, overflow)| overflow);
                 if overflow {
                     care_mark(ui, pos2(columns.dot, middle), deck.bible || deck.passage.is_some());
                 } else {
@@ -2443,13 +2430,10 @@ fn item_tile(
     ui.painter().rect_filled(picture, ROUND, Color32::BLACK);
     let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
     match pictures {
-        [] => {}
-        [one] => match one {
-            Some(texture) => {
-                egui::Image::from_texture((*texture, picture.size())).corner_radius(ROUND).paint_at(ui, picture);
-            }
-            None => ui.ctx().request_repaint(),
-        },
+        [] | [None] => {}
+        [Some(texture)] => {
+            egui::Image::from_texture((*texture, picture.size())).corner_radius(ROUND).paint_at(ui, picture);
+        }
         several => {
             // One behind another, the first in front at the lower left.
             let step = vec2(picture.width(), picture.height()) * 0.07;
@@ -2461,11 +2445,8 @@ fn item_tile(
                     picture.max - vec2(behind * step.x, n * step.y),
                 );
                 ui.painter().rect_filled(card, 4.0, Color32::from_gray(24));
-                match texture {
-                    Some(texture) => {
-                        ui.painter().image(*texture, card, whole, Color32::WHITE);
-                    }
-                    None => ui.ctx().request_repaint(),
+                if let Some(texture) = texture {
+                    ui.painter().image(*texture, card, whole, Color32::WHITE);
                 }
                 ui.painter().rect_stroke(
                     card,
@@ -3538,15 +3519,12 @@ pub fn found_grid(
             }
             let picture = Rect::from_min_size(rect.min, grid.picture);
             ui.painter().rect_filled(picture, ROUND, Color32::BLACK);
-            if let Some(slide) = state.bible.found_slide(&found.kept) {
-                match thumb(ThumbOf::BibleSlide(slide)) {
-                    Some((texture, overflow)) => {
-                        egui::Image::from_texture((texture, picture.size())).corner_radius(ROUND).paint_at(ui, picture);
-                        if overflow {
-                            mark_does_not_fit(ui, picture, true);
-                        }
-                    }
-                    None => ui.ctx().request_repaint(),
+            if let Some(slide) = state.bible.found_slide(&found.kept)
+                && let Some((texture, overflow)) = thumb(ThumbOf::BibleSlide(slide))
+            {
+                egui::Image::from_texture((texture, picture.size())).corner_radius(ROUND).paint_at(ui, picture);
+                if overflow {
+                    mark_does_not_fit(ui, picture, true);
                 }
             }
             // The strip: the ink dot of slides the app makes, and the verse's name, cut short

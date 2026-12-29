@@ -2568,7 +2568,8 @@ pub fn signature(parts: &[&str]) -> u64 {
 }
 
 /// A small picture of a slide drawn with a theme of its own, in `rect` with round corners: a
-/// prop's, or a stage layout's. `key` keeps it apart from other pictures of the same slide;
+/// prop's, or a stage layout's. `key` keeps it apart from other pictures of the same slide, `of` is what
+/// the editor's picture of it goes by ([`crate::thumbs::canvas_is_of`]);
 /// it is drawn again only when `said` (a [`signature`] of what it shows) is not what it was
 /// when it was last drawn, and is black until it is ready.
 #[allow(clippy::too_many_arguments)]
@@ -2577,7 +2578,7 @@ pub fn own_picture(
     thumb: &mut Thumb,
     rect: Rect,
     corner: f32,
-    key: sp_model::Uuid,
+    (key, of): (sp_model::Uuid, sp_model::Uuid),
     slide: &sp_model::Slide,
     theme: &sp_model::Theme,
     said: u64,
@@ -2586,16 +2587,11 @@ pub fn own_picture(
     let again = ui.data(|data| data.get_temp::<u64>(drawn)) != Some(said);
     let kept = sp_model::Slide { id: key, ..slide.clone() };
     ui.painter().rect_filled(rect, corner, Color32::BLACK);
-    match thumb(ThumbOf::Own(&kept, theme, again)) {
-        Some((texture, _)) => {
-            ui.data_mut(|data| data.insert_temp(drawn, said));
-            egui::Image::from_texture((texture, rect.size())).corner_radius(corner).paint_at(ui, rect);
-        }
-        None => {
-            // Forgotten already: the next frame draws it from fresh.
-            ui.data_mut(|data| data.insert_temp(drawn, said));
-            ui.ctx().request_repaint();
-        }
+    let shown = thumb(ThumbOf::Own(&kept, of, theme, again));
+    // (With none yet it is forgotten already: it is drawn from fresh.)
+    ui.data_mut(|data| data.insert_temp(drawn, said));
+    if let Some((texture, _)) = shown {
+        egui::Image::from_texture((texture, rect.size())).corner_radius(corner).paint_at(ui, rect);
     }
 }
 
@@ -9893,7 +9889,6 @@ pub fn media_strip(
                                         .corner_radius(RADIUS)
                                         .paint_at(ui, image);
                                 }
-                                (None, None) if item.ndi.is_none() => ui.ctx().request_repaint(),
                                 (None, None) => {}
                             }
                             // With no picture it is dimmed, and its badge says why.

@@ -692,27 +692,11 @@ impl Quitted {
         self.assert_clean_with(run, &rest);
     }
 
-    /// The same of a copy that was given a slide with too much on it to draw. Where the processor draws,
-    /// the renderer finds that out by a panic it catches, and the app's panic hook writes that one down as
-    /// a crash (`drawings_refused`); the slide must then have been refused in words too.
-    fn assert_clean_but_for_a_drawing_refused(&self, run: &Run) {
-        let ((log, caught), (stderr, _)) = (drawings_refused(&self.log), drawings_refused(&self.stderr));
-        if caught > 0 {
-            assert!(log.contains("there is too much on it to draw"), "not refused in words{}", run.context());
-            say_skipped(run.name, &format!("{caught} drawings refused by a caught panic aren't judged as crashes"));
-        }
-        self.assert_clean_of(run, &log, &stderr);
-    }
-
     fn assert_clean_with(&self, run: &Run, log: &str) {
-        self.assert_clean_of(run, log, &self.stderr);
-    }
-
-    fn assert_clean_of(&self, run: &Run, log: &str, stderr: &str) {
         assert!(self.status.success(), "the copy exited with {}{}", self.status, run.context());
         for bad in ["[crash]", "panicked", "Graphics error"] {
             assert!(!log.contains(bad), "the copy's log says {bad:?}{}", run.context());
-            assert!(!stderr.contains(bad), "the copy's standard error says {bad:?}{}", run.context());
+            assert!(!self.stderr.contains(bad), "the copy's standard error says {bad:?}{}", run.context());
         }
         // Every reply to sp was written before it went (`control::finish_replies`).
         assert!(!self.log.contains("still unwritten"), "the copy went with replies unwritten{}", run.context());
@@ -767,41 +751,6 @@ fn only_the_windows_own_drawing_may_end_with_the_lost_device() {
     }
     let crash = log(RENDERER, INDEX).replace("[gpu] A drawing ended with the lost graphics device:", "[crash]");
     assert_eq!(drawings_the_loss_ended(&crash).1, 0, "one nobody caught is a crash");
-}
-
-/// A log, or a standard error, without the panics of the renderer's stages on the processor that ran out of
-/// room for a scene, and how many those were. The renderer catches each and refuses the scene
-/// (`third_party/vello/PROVENANCE.md`, "stages on the processor"). Only an index past the end, in the file
-/// of one of those stages: any other panic stays.
-fn drawings_refused(said: &str) -> (String, usize) {
-    let (mut rest, mut caught) = (String::new(), 0);
-    let mut lines = said.lines().peekable();
-    while let Some(line) = lines.next() {
-        let at = line.split_once("panicked at ").map(|(_, at)| at.replace('\\', "/")).unwrap_or_default();
-        let stage = at.contains("/vello_shaders-") && at.contains("/src/cpu/");
-        if stage && lines.next_if(|why| why.starts_with("index out of bounds: the len is ")).is_some() {
-            caught += 1;
-        } else {
-            rest.push_str(line);
-            rest.push('\n');
-        }
-    }
-    (rest, caught)
-}
-
-#[test]
-fn only_a_stage_out_of_room_is_a_drawing_refused() {
-    let log = |at: &str, why: &str| format!("[start] on\n1 [crash] panicked at {at}:90:5:\n{why}\n[quit] the end\n");
-    const STAGE: &str = "/r/vello_shaders-0.12.1/src/cpu/flatten.rs";
-    const ROOM: &str = "index out of bounds: the len is 2097152 but the index is 2097152";
-    let without = "[start] on\n[quit] the end\n".to_owned();
-    assert_eq!(drawings_refused(&log(STAGE, ROOM)), (without.clone(), 1));
-    assert_eq!(drawings_refused(&log(r"C:\r\vello_shaders-0.12.1\src\cpu\flatten.rs", ROOM)), (without, 1));
-    let stderr = format!("thread 'main' (8848) panicked at {STAGE}:90:5:\n{ROOM}\n");
-    assert_eq!(drawings_refused(&stderr), (String::new(), 1));
-    for other in [log("crates/sp-app/src/main.rs", ROOM), log(STAGE, "attempt to divide by zero")] {
-        assert_eq!(drawings_refused(&other), (other.clone(), 0));
-    }
 }
 
 /// A reply from `sp … --json`.
@@ -2414,7 +2363,7 @@ fn a_song_too_large_to_open_again_is_refused_and_its_last_good_file_is_kept() {
     let before = refusals();
     copy.ok(&["slide", "text", "Evening Lights", "2", &long_words("at dawn")]);
     soon("the change refused", &|| refusals() > before);
-    copy.quit().assert_clean_but_for_a_drawing_refused(&run);
+    copy.quit().assert_clean(&run);
     assert_eq!(on_disk(), good, "the last good file is kept");
     let kept = songs_on_disk(&run.data.join("Not saved"));
     assert_eq!(kept.len(), 1, "kept once{}", run.context());
@@ -2434,10 +2383,10 @@ fn a_song_too_large_to_open_again_is_refused_and_its_last_good_file_is_kept() {
     soon("its file gone", &|| !song.exists());
     std::thread::sleep(Duration::from_millis(500));
     assert!(!list().contains("too large to save now"), "{}", run.context());
-    copy.quit().assert_clean_but_for_a_drawing_refused(&run);
+    copy.quit().assert_clean(&run);
     let copy = run.start(&aid);
     assert!(!copy.ok(&["notices"]).data.to_string().contains("too large to save"), "said once{}", run.context());
-    copy.quit().assert_clean_but_for_a_drawing_refused(&run);
+    copy.quit().assert_clean(&run);
 }
 
 /// A presentation file of one slide with so many boxes of words.
@@ -3562,6 +3511,260 @@ fn a_crash_that_ends_the_app_is_sent_though_it_is_not_opened_again() {
         assert!(it.start().quit().status.success(), "{}", it.run.context());
     }
     assert_eq!((crashes(&it).len(), it.ends()), (1, vec!["ended_panic".to_owned()]), "{}", it.run.context());
+}
+
+/// The graphics stand still with the window's own small pictures, as Windows' software graphics do for
+/// seconds: `sp` is answered, slides go on and are changed, and nothing on the window's thread waits for
+/// the graphics; the pictures come once there is room. (Testing aids: SOFTPRESENTER_EARLY_ON_PROCESSOR and
+/// SOFTPRESENTER_HOLD_WINDOW_PICTURES_UNTIL. No times are judged: a drawing waited for in vain is said
+/// in the log.)
+#[test]
+fn a_window_whose_small_pictures_are_late_goes_on() {
+    let Some(run) = Run::new("a_window_whose_small_pictures_are_late_goes_on") else { return };
+    let go_on = run.file("go-on");
+    let held = go_on.to_string_lossy().into_owned();
+    let copy = run.start(&[
+        ("SOFTPRESENTER_EARLY_ON_PROCESSOR", "1"),
+        ("SOFTPRESENTER_HOLD_WINDOW_PICTURES_UNTIL", held.as_str()),
+    ]);
+    let file = run.file("Harbour Lights.txt");
+    std::fs::write(&file, song_text(&[("Verse 1", "Lanterns on the water"), ("Chorus", "Bring the boats home")]))
+        .expect("the song's file");
+    copy.ok(&["song", "import", &file.to_string_lossy()]);
+    for round in 0..3 {
+        copy.ok(&["go", "Harbour Lights", "1"]);
+        copy.ok(&["slide", "text", "Harbour Lights", "2", &format!("Bring the boats home {round}")]);
+        copy.ok(&["next"]);
+        assert!(copy.status().to_string().contains(&format!("Bring the boats home {round}")), "{}", run.context());
+    }
+    const LATE: &str = "One of the window's small pictures comes ";
+    std::thread::sleep(Duration::from_millis(1100));
+    let log = run.log();
+    assert!(!log.contains(LATE), "still held{}", run.context());
+    // (Of the window's own only: the screens' thread may say it of its, on slow graphics.)
+    let in_vain =
+        |line: &str| line.contains("[window] Could not draw") && line.contains("took too long to work out the picture");
+    assert!(!log.lines().any(in_vain), "waited for in vain{}", run.context());
+    std::fs::write(&go_on, "").expect("the file");
+    wait_for_log(&run, 0, LATE, Duration::from_secs(60));
+    copy.quit().assert_clean(&run);
+}
+
+/// A song is shown in a theme's version, which goes from its theme and stays in another's, and then nobody
+/// does anything: the window isn't drawn again and again. (Testing aid: SOFTPRESENTER_LOG_REPAINTS says what it is drawn for.)
+#[test]
+fn an_idle_window_is_left_alone_after_a_themes_version_has_gone() {
+    let Some(run) = Run::new("an_idle_window_is_left_alone_after_a_themes_version_has_gone") else { return };
+    let copy = run.start(&[("SOFTPRESENTER_LOG_REPAINTS", "4"), ("SOFTPRESENTER_HOME_ON_TOP", "1")]);
+    let file = run.file("Harbour Lights.txt");
+    std::fs::write(&file, song_text(&[("Verse 1", "Lanterns on the water"), ("Chorus", "Bring the boats home")]))
+        .expect("the song's file");
+    copy.ok(&["song", "import", &file.to_string_lossy()]);
+    copy.ok(&["theme", "duplicate", "Built-in", "as", "Evening"]);
+    for theme in ["Built-in", "Evening"] {
+        copy.ok(&["version", "add", "Offering", "to", theme, "from", "One language"]);
+    }
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["playlist", "add", "Harbour Lights", "to", "Sunday"]);
+    copy.ok(&["playlist", "item", "1", "show-with", "Offering", "in", "Sunday"]);
+    copy.ok(&["playlist", "open", "Sunday"]);
+    copy.ok(&["playlist", "go", "1"]);
+    std::thread::sleep(Duration::from_secs(3));
+    let last = copy.ok(&["theme", "template", "delete", "Built-in", "1", "in", "Offering"]);
+    assert!(last.text.contains("the version is gone"), "{}", last.text);
+    // The reports of what came after: the first has what the change itself drew.
+    let reports = || -> Vec<String> {
+        let log = run.log();
+        let said = log.lines().filter_map(|line| line.split_once("[repaints] ").map(|(_, words)| words));
+        said.filter(|words| words.contains(" drawings of the operator's window in ")).map(str::to_owned).collect()
+    };
+    let before = reports().len();
+    wait_until(&run, "two reports more", Duration::from_secs(60), || reports().len() >= before + 3);
+    let idle = reports()[before + 1..before + 3].to_vec();
+    say(&format!("idle: {idle:?}"));
+    for report in idle {
+        assert!(!report.contains("thumbnails of the size before"), "{report}{}", run.context());
+        let drawings: u32 = report.split(' ').next().and_then(|n| n.parse().ok()).expect("a number");
+        assert!(drawings <= 12, "{report}{}", run.context());
+    }
+    copy.quit().assert_clean(&run);
+}
+
+/// The graphics fail at every one of the window's small pictures, a dozen in sight: the window is hardly drawn
+/// while they are left alone, and the pictures come once they work. (Testing aids:
+/// SOFTPRESENTER_FAIL_WINDOW_PICTURES_UNTIL, and SOFTPRESENTER_LOG_REPAINTS says what the window is drawn for.)
+#[test]
+fn a_window_whose_small_pictures_all_fail_is_left_alone() {
+    let Some(run) = Run::new("a_window_whose_small_pictures_all_fail_is_left_alone") else { return };
+    let go_on = run.file("go-on");
+    let until = go_on.to_string_lossy().into_owned();
+    let copy = run.start(&[
+        ("SOFTPRESENTER_FAIL_WINDOW_PICTURES_UNTIL", until.as_str()),
+        ("SOFTPRESENTER_LOG_REPAINTS", "4"),
+        ("SOFTPRESENTER_HOME_ON_TOP", "1"),
+    ]);
+    let file = run.file("Harbour Lights.txt");
+    let verses: Vec<(String, String)> =
+        (1..=12).map(|n| (format!("Verse {n}"), format!("Lantern {n} on the water"))).collect();
+    let verses: Vec<(&str, &str)> = verses.iter().map(|(name, words)| (name.as_str(), words.as_str())).collect();
+    std::fs::write(&file, song_text(&verses)).expect("the song's file");
+    copy.ok(&["song", "import", &file.to_string_lossy()]);
+    copy.ok(&["go", "Harbour Lights", "1"]);
+    wait_for_log(&run, 0, "[window] Could not draw a thumbnail", Duration::from_secs(60));
+    std::thread::sleep(Duration::from_secs(10));
+    let reports = || -> Vec<String> {
+        let log = run.log();
+        let said = log.lines().filter_map(|line| line.split_once("[repaints] ").map(|(_, words)| words));
+        said.filter(|words| words.contains(" drawings of the operator's window in ")).map(str::to_owned).collect()
+    };
+    let before = reports().len();
+    wait_until(&run, "two reports more", Duration::from_secs(60), || reports().len() >= before + 3);
+    let resting = reports()[before + 1..before + 3].to_vec();
+    say(&format!("resting: {resting:?}"));
+    for report in resting {
+        let drawings: u32 = report.split(' ').next().and_then(|n| n.parse().ok()).expect("a number");
+        assert!(drawings <= 16, "{report}{}", run.context());
+    }
+    // What the log says last of the editor.
+    let editor_says = |words: &str| {
+        run.log()
+            .lines()
+            .rev()
+            .find_map(|line| line.split_once("the editor "))
+            .is_some_and(|(_, said)| said.split(';').next().is_some_and(|editor| editor.ends_with(words)))
+    };
+    copy.ok(&["view", "edit"]);
+    wait_until(&run, "the editor", Duration::from_secs(30), || editor_says(": nothing yet"));
+    std::fs::write(&go_on, "").expect("the file");
+    wait_until(&run, "the slide in the editor", Duration::from_secs(30), || editor_says(": shown"));
+    copy.quit().assert_clean(&run);
+}
+
+/// A slide is open in the editor when the graphics come late, a theme's is opened there, and then the slide
+/// again: another's is never shown for either, and none stays blank until it is edited.
+/// (Testing aids: as above.)
+#[test]
+fn the_editor_shows_the_slide_open_in_it_or_nothing_when_the_graphics_are_late() {
+    let Some(run) = Run::new("the_editor_shows_the_slide_open_in_it_or_nothing_when_the_graphics_are_late") else {
+        return;
+    };
+    let go_on = run.file("go-on");
+    std::fs::write(&go_on, "").expect("the file");
+    let held = go_on.to_string_lossy().into_owned();
+    let copy = run.start(&[
+        ("SOFTPRESENTER_EARLY_ON_PROCESSOR", "1"),
+        ("SOFTPRESENTER_HOLD_WINDOW_PICTURES_UNTIL", held.as_str()),
+    ]);
+    for title in ["Harbour Lights", "Morning Tide"] {
+        let file = run.file(&format!("{title}.txt"));
+        std::fs::write(&file, song_text(&[("Verse 1", title)])).expect("the song's file");
+        copy.ok(&["song", "import", &file.to_string_lossy()]);
+    }
+    // What the log says last of the editor, once it says something else than `before`.
+    let editor = |before: &str| {
+        let mut said = String::new();
+        wait_until(&run, "the editor's picture", Duration::from_secs(60), || {
+            let log = run.log();
+            let last = log.lines().rev().find_map(|line| line.split_once("the editor ")?.1.split_once(';'));
+            said = last.map(|(editor, _)| editor.to_owned()).unwrap_or_default();
+            !said.is_empty() && said != before && said != "closed"
+        });
+        said
+    };
+    copy.ok(&["select", "Harbour Lights"]);
+    copy.ok(&["view", "edit"]);
+    wait_until(&run, "the first slide", Duration::from_secs(60), || editor("").ends_with(": shown"));
+    let first = editor("");
+    std::fs::remove_file(&go_on).expect("the file");
+    copy.ok(&["view", "themes"]);
+    let other = editor(&first);
+    assert!(other.ends_with(": nothing yet"), "{other}{}", run.context());
+    copy.ok(&["view", "edit"]);
+    let back = editor(&other);
+    assert_eq!(back, first, "it is there: {other}{}", run.context());
+    std::fs::write(&go_on, "").expect("the file");
+    copy.ok(&["view", "themes"]);
+    wait_until(&run, "the other slide", Duration::from_secs(60), || {
+        editor(&first) == other.replace("nothing yet", "shown")
+    });
+    copy.quit().assert_clean(&run);
+}
+
+/// A page asks for a picture while the graphics are at one of the window's for 12 s: it has it as soon as
+/// it is there, where it was told after 10 s that the app is too busy.
+#[test]
+fn a_page_has_its_picture_however_late_the_graphics_are() {
+    let Some(run) = Run::new("a_page_has_its_picture_however_late_the_graphics_are") else { return };
+    let go_on = run.file("go-on");
+    let held = go_on.to_string_lossy().into_owned();
+    let copy = run.start(&[
+        ("SOFTPRESENTER_EARLY_ON_PROCESSOR", "1"),
+        ("SOFTPRESENTER_HOLD_WINDOW_PICTURES_UNTIL", held.as_str()),
+    ]);
+    let green = run.file("Green.png");
+    write_png(&green, [40, 160, 60]);
+    copy.ok(&["media", "add", &green.to_string_lossy()]);
+    assert!(run.sp_with_input(&["remote", "password"], Some("a password for this test")).ok);
+    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    copy.ok(&["remote", "port", &port.to_string()]);
+    copy.ok(&["remote", "on"]);
+    let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
+    let page = remote::Page::new(port, certificate);
+    let headers = [("Origin", page.origin()), ("Content-Type", "application/json".to_owned())];
+    let headers: Vec<(&str, &str)> = headers.iter().map(|(name, value)| (*name, value.as_str())).collect();
+    let signed = page.http("POST", "/api/login", &headers, r#"{"password":"a password for this test"}"#);
+    let cookie = signed.header("set-cookie").and_then(|cookie| cookie.split(';').next()).expect("a cookie").to_owned();
+    let mut socket = page.socket(cookie.split_once('=').expect("its value").1);
+    page.send(&mut socket, serde_json::json!({"type": "hello"}));
+    let snapshot = page.receive_type(&mut socket, "snapshot");
+    let poster = snapshot["parts"]["bin"]["items"][0]["poster"].as_str().expect("its picture's address").to_owned();
+    let answer = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_secs(12));
+            std::fs::write(&go_on, "").expect("the file");
+        });
+        // It asks again when it is told to, as the page does.
+        let until = Instant::now() + Duration::from_secs(120);
+        loop {
+            let answer = page.http("GET", &poster, &[("Cookie", &cookie)], "");
+            let again = answer.header("retry-after").and_then(|wait| wait.parse().ok()).map(Duration::from_secs);
+            match again.filter(|_| answer.status == 503 && Instant::now() < until) {
+                Some(again) => std::thread::sleep(again),
+                None => return answer,
+            }
+        }
+    });
+    assert_eq!(answer.status, 200, "{}{}", answer.body, run.context());
+    copy.quit().assert_clean(&run);
+}
+
+/// A slide with too much on it, where the renderer finds that out by a panic of its own that it catches
+/// (the processor works the pictures out): the slide is refused in words, and the log, the reports and the
+/// next start know of no crash. (Testing aid: SOFTPRESENTER_EARLY_ON_PROCESSOR. That any other panic is a
+/// crash still: `a_crash_that_ends_the_app_is_sent_though_it_is_not_opened_again`.)
+#[test]
+fn a_slide_with_too_much_on_it_is_refused_and_is_no_crash() {
+    let Some(it) = Reporting::new("a_slide_with_too_much_on_it_is_refused_and_is_no_crash", true) else { return };
+    let set = [("SOFTPRESENTER_REPORTS_TEST_URL", it.address.as_str()), ("SOFTPRESENTER_EARLY_ON_PROCESSOR", "1")];
+    let copy = it.run.start(&set);
+    let file = it.run.file("Harbour Lights.txt");
+    std::fs::write(&file, song_text(&[("Verse 1", "Lanterns on the water")])).expect("the song's file");
+    copy.ok(&["song", "import", &file.to_string_lossy()]);
+    copy.ok(&["slide", "text", "Harbour Lights", "1", &"tonight ".repeat(3_250)]);
+    copy.ok(&["go", "Harbour Lights", "1"]);
+    wait_until(&it.run, "the slide refused", Duration::from_secs(60), || {
+        it.run.log().contains("there is too much on it to draw")
+    });
+    copy.ok(&["clear", "all"]);
+    // What the next start would read, had this one been ended now (a copy that quits takes its note away).
+    let note = std::fs::read_to_string(it.run.data.join("running")).expect("its running note");
+    let first = copy.quit();
+    let second = it.run.start(&set).quit();
+    let known = (note.contains("crashed"), crashes(&it).len(), it.ends());
+    assert_eq!(known, (false, 0, Vec::new()), "{}", it.run.context());
+    first.assert_clean(&it.run);
+    second.assert_clean(&it.run);
+    assert!(first.log.contains("[gpu] A picture had too much on it for the renderer"), "{}", it.run.context());
 }
 
 /// A crash no panic notes: the watcher sends what the system wrote of it, with no name or folder of

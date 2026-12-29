@@ -128,6 +128,12 @@ impl Scenes {
         }
     }
 
+    /// Whether [`Scenes::get`] would give the scene for the thumbnail under `key` now (or leaves it to the
+    /// caller).
+    pub fn ready(&self, key: Uuid, size: (u32, u32)) -> bool {
+        self.asked.is_none() || self.jobs.get(&key).is_some_and(|job| job.size == size && job.made.is_some())
+    }
+
     /// The scene for the thumbnail kept under `key`, taken if it is finished and `take` says it
     /// can be painted now; asked for if it isn't being worked out yet.
     pub fn get(
@@ -253,6 +259,11 @@ pub(crate) mod tests {
             made
         });
         (scenes, go)
+    }
+
+    /// Scenes whose thread has gone: the window works them out itself, at once.
+    pub(crate) fn by_the_window() -> Scenes {
+        Scenes { asked: None, ..slow(&[]).0 }
     }
 
     fn ask(scenes: &mut Scenes, key: Uuid) -> Answer {

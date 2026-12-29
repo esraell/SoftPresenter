@@ -42,6 +42,41 @@
     ok('the playlist in front, with its items', playlist().name === 'Sunday Morning' && playlist().items.length === 6 && playlist().items[0].kind === 'header');
     ok('what is on screen comes from the app', state.on && state.on.title === 'Harbour Lights' && state.on.n === 1 && state.message === DOC.messages[0].id && DOC.messages[0].name === 'Parking');
     ok('the song’s slides come when it is in view, as the app’s pictures', await until(() => all(`[data-a^="go:${HK()},"] .sl-img`).length === 2) && q(`[data-a^="go:${HK()},"] .sl-img`).getAttribute('src').startsWith('/thumb/'));
+    const t = DOC.timers[0]; ok('a running timer is worked out from when it started, on the app’s clock', t && t.run && t.left > 280 && t.left <= 300);
+    // The app too busy to draw a picture (503, twice): asked for again until it is there, with no change on the slide
+    { const late = document.createElement('img'); late.className = 'sl-img'; document.body.append(late); late.src = `/thumb/${crypto.randomUUID()}/usual/bu5y.jpg`;
+      ok('a picture the app is too busy for is not shown broken', await until(() => late.hidden));
+      ok('and comes when the app has it', await until(() => !late.hidden && late.naturalWidth > 0, 9000));
+      const anew = document.createElement('img'), src = late.getAttribute('src').split('?')[0]; anew.className = 'sl-img'; late.replaceWith(anew); anew.src = src;
+      ok('and is there at once when the page draws it anew', await until(() => !anew.hidden && anew.naturalWidth > 0, 1500));
+      // The one that came can fail too, on a poor network: it is asked for again as any other
+      anew.dispatchEvent(new Event('error')); await until(() => anew.getAttribute('src').includes('?again=') && !anew.hidden, 1500);
+      const came = anew.getAttribute('src'); anew.dispatchEvent(new Event('error'));
+      ok('one that came and then failed is asked for again', came.includes('?again=') && anew.hidden && await until(() => !anew.hidden && anew.getAttribute('src') !== came && anew.naturalWidth > 0, 4000)); anew.remove(); }
+    // Too much on it to draw (422): not asked for again, and its words are there, or its number
+    { const id = crypto.randomUUID(), heavy = `/thumb/${id}/usual/70b16.jpg`, place = document.createElement('div'), asked = async () => +await (await fetch(`/thumb/${id}/usual/asked.jpg`)).text(); place.className = 'thumb'; document.body.append(place);
+      const song = { slides: [{ id: 'a', img: '/none', objects: [] }, { id: 'b', img: heavy, objects: [] }] }, draw = slide => { put(place, slideHTML(slide, { song })); };
+      draw(song.slides[1]); const no = () => getComputedStyle(place.querySelector('.sl-words'), '::before').content;
+      ok('no number while the picture may come', !no().includes('2'));
+      ok('a slide that can’t be drawn shows its number', await until(() => no() === '"2"', 6000) && (!place.querySelector('.sl-img') || place.querySelector('.sl-img').hidden));
+      const n = await asked(); draw(song.slides[1]); await wait(2300); ok('and isn’t asked for again, drawn anew too', n === 2 && await asked() === n && !place.querySelector('.sl-img') && no() === '"2"');
+      draw({ ...song.slides[1], objects: [{ kind: 'text', role: 'main', text: 'Lanterns' }] }); ok('or its words, when the page has them', place.querySelector('.sl-words').textContent === 'Lanterns' && no() === 'none'); place.remove(); }
+    // The slide was changed, to one with too much on it, as its picture was asked for (307, then 422): that one can't be drawn, and the one asked for still can, as after an undo
+    { const of = `/thumb/${crypto.randomUUID()}/usual/`, late = document.createElement('img'); late.className = 'sl-img'; document.body.append(late); late.src = of + '0ld.jpg';
+      ok('the picture the app sent the page on to is the one that can’t be drawn', await until(() => pictureCant.has(of + '70b16.jpg'), 6000) && !pictureCant.has(of + '0ld.jpg')); late.remove(); }
+    // The slide was changed as its picture was asked for (307, then 200): the new one is shown in its place, but isn't what is there under the old address once the change is undone. (A browser that keeps a picture as refused says so again: Safari.)
+    { const of = `/thumb/${crypto.randomUUID()}/usual/`, place = () => { const img = document.createElement('img'); img.className = 'sl-img'; document.body.append(img); img.src = of + 'm0ved.jpg'; return img; };
+      const one = place(); ok('a slide changed meanwhile shows its new picture', await until(() => !one.hidden && one.naturalWidth === 96, 6000)); one.remove(); await fetch(of + 'und0.jpg');
+      const two = place(); two.dispatchEvent(new Event('error')); await wait(100);
+      ok('and its own again once that is undone', await until(() => !two.hidden && two.complete && two.naturalWidth > 0 && two.getAttribute('src').includes('?again='), 6000) && two.naturalWidth !== 96); two.remove(); }
+    // One that has been asked for with longer and longer pauses is asked for soon when its place is there anew
+    { const name = `/thumb/${crypto.randomUUID()}/usual/57a11.jpg`, place = () => { const img = document.createElement('img'); img.className = 'sl-img'; document.body.append(img); img.src = name; return img; };
+      const one = place(); await until(() => pictures.has(name), 6000); pictures.get(name).wait = PICTURE_AGAIN_MOST; one.remove();
+      ok('a picture’s pause goes with its place', await until(() => !pictures.has(name), 1500)); const two = place(); ok('and starts anew with it', await until(() => pictures.has(name), 6000) && pictures.get(name).wait === PICTURE_AGAIN); two.remove(); }
+    // A picture whose place has gone from the page is no longer asked for
+    { const had = window.fetch; let signal = null; window.fetch = (a, o) => { if (String(a).includes('57a11')) signal = o.signal; return had(a, o); };
+      const gone = document.createElement('img'); gone.className = 'sl-img'; document.body.append(gone); gone.src = `/thumb/${crypto.randomUUID()}/usual/57a11.jpg`;
+      ok('it is asked for', await until(() => signal, 9000) && !signal.aborted); gone.remove(); ok('and no longer once its place has gone', await until(() => signal.aborted, 1000)); window.fetch = had; }
     // Asked for only where the page shows it: a playing video's pictures nobody sees held up a phone's taps on a slow line (26 December)
     const shown = () => !!q('#monLayers img.rm-preview') && q('#monLayers img.rm-preview').src.startsWith('blob:') && q('#monLayers').children.length === 1, mon = q('.monitor');
     if (!mon.getClientRects().length) { await wait(300); ok('a page that hides the live preview doesn’t ask for it', REMOTE.socket.watches === false && !REMOTE.preview && !q('#monLayers img.rm-preview')); }
@@ -49,7 +84,6 @@
       mon.style.display = 'none'; ok('hidden, it is no longer asked for, and the old picture goes', await until(() => REMOTE.socket.watches === false && !REMOTE.preview) && !q('#monLayers img.rm-preview'));
       mon.style.display = ''; ok('shown again, it is asked for and comes', await until(() => REMOTE.socket.watches === true && shown())); }
     ok('opening the page sent the app nothing but questions', REMOTE.sent.every(a => ['slides', 'songs', 'groups'].includes(String(a[0])) || (a[0] === 'playlist' && a.length <= 2 && a[1] !== 'open')) && !REMOTE.sent.some(a => ['go', 'next', 'previous', 'clear', 'media'].includes(String(a[0]))));
-    const t = DOC.timers[0]; ok('a running timer is worked out from when it started, on the app’s clock', t && t.run && t.left > 280 && t.left <= 300);
     { const had = DOC.timers, bar = on => { DOC.timers = [{ id: 'w', name: 'Doors', kind: 'to', left: 60, run: true, app: { by_itself: true, on_screen: on } }]; paintClock(); return !q('#runTimer').hidden; };
       ok('a countdown counting because it is its day is in the top bar only while a screen shows it', !bar(false) && bar(true)); DOC.timers = had; paintClock(); }
     // A countdown to a time of day: the target, the time on the app's clock and what is left (below zero: how long ago it came). The app's own test (timers.rs) has these rows and more

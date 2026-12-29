@@ -14,6 +14,7 @@
 //!   for a deck is kept by its painter thread, so a prop going on and off draws nothing again.
 //!   A face is drawn by the app's own painter, as a thumbnail is; reading it back from the GPU,
 //!   making the JPEG and writing it to the deck are done on the deck's painter thread.
+//!   What a deck has of each face, and when one that didn't come is drawn again, is [`faces`]'s to say.
 //! - **The commands** (`deck list|page|set|clear|brightness|on|off`) are
 //!   [`crate::App::deck_command`], from `sp`, a page (as its role allows) and Settings ›
 //!   Integrations › Stream Deck; a key of a deck may only turn its own deck's page.
@@ -31,10 +32,11 @@
 //! gives a test copy a made-up XL whose key pictures are files in a folder.
 
 mod face;
+mod faces;
 pub(crate) mod layout;
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -42,12 +44,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::host::{Host, LoopWaker};
-use sp_render::wgpu;
 
 use crate::commands::codes::Code;
 use crate::control::Reply;
 use crate::i18n::tf;
 use crate::remote::policy;
+use crate::thumbs::small::Try;
+use crate::thumbs::{Alone, Who};
 use crate::{App, AppEvent, By, applog, testing_aids};
 use face::Face;
 use layout::{Facts, Feedback, Key, Layout, Page};
@@ -56,14 +59,13 @@ use layout::{Facts, Feedback, Key, Layout, Page};
 const LOOK_EVERY: Duration = Duration::from_secs(2);
 /// The keys are brought up to date at most this often.
 const REFRESH: Duration = Duration::from_millis(16);
+/// How long a face's picture is waited for once it is drawn: graphics that work in software take seconds
+/// for one. (Only the deck's own thread waits.)
+const DRAWN_WITHIN: Duration = Duration::from_secs(10);
 /// The most faces drawn in one go, so the window never waits long for a deck just plugged in.
 const DRAW_AT_ONCE: usize = 8;
 /// How soon the rest are drawn.
 const AGAIN: Duration = Duration::from_millis(16);
-/// How soon a face waiting for its picture's file to be read is tried again, and how many times
-/// before it is drawn without the picture (a file that isn't there is never read).
-const PICTURE_AGAIN: Duration = Duration::from_millis(200);
-const PICTURE_TRIES: u32 = 25;
 /// Who the log and the history say did it.
 const FROM: &str = "Stream Deck";
 
@@ -82,10 +84,19 @@ pub(crate) enum Event {
     Plugged(Vec<sp_streamdeck::Found>, Held),
     /// A key went down or came up; `read` is when its report was read.
     Key { deck: u32, key: usize, down: bool, read: Instant },
-    /// The picture of a face couldn't be made, so the key still has the one from before.
-    NotShown { deck: u32, key: usize, face: u64 },
+    /// What a deck's painter thread says ([`Said`]).
+    Made { deck: u32, said: Said },
     /// A deck stopped answering (unplugged).
     Gone { deck: u32 },
+}
+
+/// What a painter thread says of a face it was to show on a key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Said {
+    /// Its picture was made of this drawing, or couldn't be.
+    Drawing { key: usize, face: u64, drawing: u64, made: bool },
+    /// It has no picture of the face: the key still has the one from before.
+    NotThere { key: usize, face: u64 },
 }
 
 /// Where a deck's pictures go: the deck, or for a made-up one a folder.
@@ -112,9 +123,10 @@ impl Link {
 
 /// A face just drawn, still on the GPU.
 struct Drawn {
-    texture: wgpu::Texture,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
+    /// Which drawing it is ([`faces::Faces::in_hand`]).
+    drawing: u64,
+    /// Reads it back as the key's JPEG, waiting for the graphics.
+    read: Box<dyn FnOnce() -> Option<Vec<u8>> + Send>,
 }
 
 /// What a deck's painter thread is asked.
@@ -139,8 +151,8 @@ struct Plugged {
     page: usize,
     /// The face each key was last sent.
     shown: Vec<Option<u64>>,
-    /// The faces its painter thread has the picture of.
-    sent: HashSet<u64>,
+    /// The faces it was to show so far.
+    faces: faces::Faces,
     brightness: Option<u8>,
     to_painter: Sender<Paint>,
     /// Set as the deck is let go, so the thread waiting for its keys ends.
@@ -189,9 +201,6 @@ pub(crate) struct StreamDecks {
     /// or not: a deck that stopped answering may be there still, or again.
     look_again: Arc<AtomicBool>,
     brought_up_to_date: Option<Instant>,
-    /// The faces whose picture's file wasn't read yet when they were to be drawn, and how many
-    /// times that has been so.
-    waiting: HashMap<u64, u32>,
     /// The last key pressed (from 1), how long after its report was read the main thread took it
     /// up, and how long its commands then took.
     last_press: Option<(usize, Duration, Duration)>,
@@ -302,51 +311,27 @@ fn read_pretend(folder: PathBuf, id: u32, proxy: LoopWaker, let_go: Arc<AtomicBo
     }
 }
 
-/// How many times in a row a face's picture is tried.
-const MOST_TRIES: u8 = 20;
-
 /// Sends a deck what it is asked to show until the deck is gone or the app lets it go. A face
-/// comes drawn once; its JPEG is kept, so showing it again is only the writing. A key whose
-/// picture couldn't be made (the graphics card busy, or reset) is told to `not_shown`, to be drawn
-/// again: it does the new face's action already. After [`MOST_TRIES`] in a row the face is given
-/// up.
-fn paint(
-    mut link: Link,
-    model: &'static sp_streamdeck::Model,
-    asked: Receiver<Paint>,
-    not_shown: impl Fn(usize, u64),
-    gone: impl Fn(),
-) {
+/// comes drawn once; its JPEG is kept until another is made, so showing it again is only the writing.
+/// `said` hears of each drawing whether its picture was made (the graphics card may be busy, or reset), and
+/// of each key left as it was: it does the new face's action already, so the face is to be drawn again.
+fn paint(mut link: Link, asked: Receiver<Paint>, said: impl Fn(Said), gone: impl Fn()) {
     let mut pictures: HashMap<u64, Vec<u8>> = HashMap::new();
-    let mut failed: HashMap<u64, u8> = HashMap::new();
     for paint in asked {
         // (A picture is read back from the graphics card: `main_pool`.)
         let written = crate::main_pool::pass(|| match paint {
             Paint::Brightness(percent) => link.set_brightness(percent),
             Paint::Key { key, face, drawn } => {
-                if let Some(Drawn { texture, device, queue }) = drawn {
-                    let jpeg =
-                        sp_render::read_pixels_gently(&device, &queue, &texture, Duration::from_secs(2)).ok().and_then(
-                            |rgba| face::key_jpeg(rgba, texture.width(), texture.height(), model.key_size, model.flip),
-                        );
-                    match jpeg {
-                        Some(jpeg) => {
-                            failed.remove(&face);
-                            pictures.insert(face, jpeg);
-                        }
-                        None => {
-                            let tries = failed.entry(face).or_default();
-                            *tries = tries.saturating_add(1);
-                            applog::problem("streamdeck", &format!("key {}: its picture couldn't be made", key + 1))
-                        }
-                    }
+                if let Some(Drawn { drawing, read }) = drawn {
+                    let jpeg = read();
+                    said(Said::Drawing { key, face, drawing, made: jpeg.is_some() });
+                    // (One it has from before is better than another face: it says what the key does.)
+                    pictures.extend(jpeg.map(|jpeg| (face, jpeg)));
                 }
                 match pictures.get(&face) {
                     Some(jpeg) => link.set_key(key, jpeg),
                     None => {
-                        if failed.get(&face).is_none_or(|tries| *tries < MOST_TRIES) {
-                            not_shown(key, face);
-                        }
+                        said(Said::NotThere { key, face });
                         Ok(())
                     }
                 }
@@ -375,26 +360,59 @@ impl Plugged {
             model,
             page: 0,
             shown: vec![None; model.keys],
-            sent: HashSet::new(),
+            faces: faces::Faces::default(),
             brightness: None,
             to_painter,
             let_go,
         }
     }
 
-    /// Takes a key for not shown yet, and its face for one the painter hasn't, so that the next
-    /// look draws it again. Not if the key was sent another face since.
-    fn not_shown(&mut self, key: usize, face: u64) {
-        self.sent.remove(&face);
-        if let Some(shown) = self.shown.get_mut(key)
-            && *shown == Some(face)
-        {
-            *shown = None;
+    /// What the painter says of a face. A key without its picture is taken for not shown yet, so that it is
+    /// given the face once that is there; not if it was sent another since.
+    fn painter_says(&mut self, said: Said, now: Instant) {
+        match said {
+            Said::Drawing { key, face, drawing, made } => {
+                let went = self.faces.made(face, drawing, made, now);
+                if went.news {
+                    applog::problem("streamdeck", &format!("key {}: its picture couldn't be made yet", key + 1));
+                }
+                if went.anew {
+                    self.show_anew(&[face]);
+                }
+            }
+            Said::NotThere { key, face } => {
+                if let Some(shown) = self.shown.get_mut(key) {
+                    shown.take_if(|shown| *shown == face);
+                }
+            }
+        }
+    }
+
+    /// A file has been read: the keys showing a face without it are to show it anew.
+    fn file_read(&mut self, file: &str, now: Instant) {
+        let faces = self.faces.file_read(file, now);
+        self.show_anew(&faces);
+    }
+
+    /// The keys that show one of these faces are to be given it anew.
+    fn show_anew(&mut self, faces: &[u64]) {
+        for shown in &mut self.shown {
+            if shown.is_some_and(|face| faces.contains(&face)) {
+                *shown = None;
+            }
         }
     }
 }
 
 impl StreamDecks {
+    /// The graphics have been set up anew: what couldn't be drawn may be now.
+    pub(crate) fn graphics_anew(&mut self) {
+        for deck in &mut self.decks {
+            let words_alone = deck.faces.graphics_anew(Instant::now());
+            deck.show_anew(&words_alone);
+        }
+    }
+
     /// The pages a deck with this many keys shows: the church's own, or those built from the show.
     fn pages(&self, facts: &Facts, columns: usize, rows: usize) -> Cow<'_, [Page]> {
         if self.layout.automatic {
@@ -899,12 +917,12 @@ impl App {
         let let_go = Arc::new(AtomicBool::new(false));
         let (keys, stop) = (folder.clone(), Arc::clone(&let_go));
         let again = proxy.clone();
-        let not_shown = move |key, face| {
-            let _ = again.send_event(AppEvent::StreamDeck(Event::NotShown { deck: id, key, face }));
+        let said = move |said| {
+            let _ = again.send_event(AppEvent::StreamDeck(Event::Made { deck: id, said }));
         };
         std::thread::Builder::new()
             .name("streamdeck-paint".to_owned())
-            .spawn(move || paint(Link::Folder(folder), model, asked, not_shown, || {}))?;
+            .spawn(move || paint(Link::Folder(folder), asked, said, || {}))?;
         std::thread::Builder::new()
             .name("streamdeck-keys".to_owned())
             .spawn(move || read_pretend(keys, id, proxy, stop))?;
@@ -925,9 +943,9 @@ impl App {
                     self.streamdeck.look_again.store(true, Ordering::Release);
                 }
             }
-            Event::NotShown { deck, key, face } => {
+            Event::Made { deck, said } => {
                 if let Some(plugged) = self.streamdeck.decks.iter_mut().find(|plugged| plugged.id == deck) {
-                    plugged.not_shown(key, face);
+                    plugged.painter_says(said, Instant::now());
                 }
             }
             Event::Key { deck, key, down: true, read } => self.streamdeck_press(el, deck, key, read),
@@ -980,13 +998,13 @@ impl App {
                     let model = deck.model;
                     let (to_painter, asked) = channel();
                     let (keys, gone, again) = (proxy.clone(), proxy.clone(), proxy.clone());
-                    let not_shown = move |key, face| {
-                        let _ = again.send_event(AppEvent::StreamDeck(Event::NotShown { deck: id, key, face }));
+                    let said = move |said| {
+                        let _ = again.send_event(AppEvent::StreamDeck(Event::Made { deck: id, said }));
                     };
                     let let_go = Arc::new(AtomicBool::new(false));
                     let stop = Arc::clone(&let_go);
                     std::thread::Builder::new().name("streamdeck-paint".to_owned()).spawn(move || {
-                        paint(Link::Usb(deck), model, asked, not_shown, move || {
+                        paint(Link::Usb(deck), asked, said, move || {
                             let _ = gone.send_event(AppEvent::StreamDeck(Event::Gone { deck: id }));
                         })
                     })?;
@@ -1094,22 +1112,20 @@ impl App {
         self.streamdeck.brought_up_to_date = None;
     }
 
-    /// Draws a face with the app's painter, as a thumbnail is drawn. `None` when it can't be
-    /// drawn yet (the window isn't up, or the face's picture is still being read); a face that
-    /// has waited [`PICTURE_TRIES`] times for its picture is drawn without it.
-    fn draw_streamdeck_face(&mut self, face: &Face) -> Option<Drawn> {
-        let number = face.number();
-        let gave_up = self.streamdeck.waiting.get(&number).is_some_and(|tries| *tries >= PICTURE_TRIES);
-        let without;
-        let face = if gave_up && face.picture.is_some() {
-            without = Face { picture: None, ..face.clone() };
-            &without
-        } else {
-            face
-        };
+    /// A file a slide or a key shows has been read (`AppEvent::SlidePictureRead`).
+    pub(crate) fn streamdeck_file_read(&mut self, file: &str) {
+        self.streamdeck.decks.iter_mut().for_each(|deck| deck.file_read(file, Instant::now()));
+        self.streamdeck.brought_up_to_date = None;
+    }
+
+    /// Draws a face with the app's painter, as a thumbnail is drawn; without its picture, its words alone.
+    fn draw_streamdeck_face(&mut self, face: &Face, number: u64, at: Try, picture: bool) -> Alone {
+        let face = &Face { picture: face.picture.clone().filter(|_| picture), ..face.clone() };
         static THEME: std::sync::OnceLock<sp_model::Theme> = std::sync::OnceLock::new();
         let theme = THEME.get_or_init(sp_model::Theme::builtin);
-        let running = self.running.as_mut()?;
+        let Some(running) = self.running.as_mut() else {
+            return Alone::Tried(Err(sp_render::PaintError::NotNow("the window isn't there yet".to_owned())));
+        };
         let slide = face::slide(face);
         let layers = sp_render::Layers {
             media_fit: sp_model::ImageFit::Fill,
@@ -1125,15 +1141,17 @@ impl App {
             waiting: None,
             placement: sp_render::Placement::default(),
         };
-        let texture = match running.thumbs.draw_alone(&running.gpu, &layers, theme) {
-            Ok(texture) => texture?,
-            Err(_still_reading) => {
-                *self.streamdeck.waiting.entry(number).or_default() += 1;
-                return None;
-            }
-        };
-        self.streamdeck.waiting.remove(&number);
-        Some(Drawn { texture, device: running.gpu.device.clone(), queue: running.gpu.queue.clone() })
+        running.thumbs.draw_alone(
+            &running.gpu,
+            (Who::Deck, sp_model::Uuid::from_u128(number.into()), at),
+            &layers,
+            theme,
+        )
+    }
+
+    /// Whether a face may be drawn now (`Thumbs::room_for`).
+    fn turn_for_a_face(&mut self, at: Try) -> bool {
+        self.running.as_mut().is_none_or(|running| running.thumbs.may_be_drawn(Who::Deck, at))
     }
 
     /// Brings the decks' keys up to date with the show: each key whose face changed is sent its
@@ -1154,8 +1172,8 @@ impl App {
         self.streamdeck.brought_up_to_date = Some(now);
         let facts = self.streamdeck_facts();
         let mut decks = std::mem::take(&mut self.streamdeck.decks);
-        let (mut more, mut for_pictures) = (false, false);
-        let mut drew = 0;
+        let (mut more, mut again) = (false, None::<Instant>);
+        let (mut drew, mut refused) = (0, false);
         for deck in &mut decks {
             let brightness = self.streamdeck.layout.brightness;
             if deck.brightness != Some(brightness) && deck.to_painter.send(Paint::Brightness(brightness)).is_ok() {
@@ -1164,39 +1182,71 @@ impl App {
             let pages = self.streamdeck.pages(&facts, deck.model.columns, deck.model.rows).into_owned();
             deck.page = deck.page.min(pages.len().saturating_sub(1));
             let page = pages.get(deck.page);
-            for key in 0..deck.model.keys {
+            let (whole, then) = deck.faces.tried_whole(now);
+            deck.show_anew(&whole);
+            again = again.into_iter().chain(then).min();
+            let face = |key: usize| {
                 let face = match page.and_then(|page| page.key(key)) {
                     Some(key) => Face::of(key, facts.on(&key.feedback)),
                     None => Face::empty(),
                 };
-                let number = face.number();
-                if deck.shown[key] == Some(number) {
-                    continue;
-                }
-                let drawn = if deck.sent.contains(&number) {
-                    None
-                } else if drew >= DRAW_AT_ONCE {
-                    more = true;
-                    continue;
-                } else if let Some(drawn) = self.draw_streamdeck_face(&face) {
-                    drew += 1;
-                    Some(drawn)
-                } else {
-                    for_pictures = true;
-                    continue;
+                (key, face.number(), face)
+            };
+            let mut changed: Vec<(usize, u64, Face)> =
+                (0..deck.model.keys).map(face).filter(|(key, number, _)| deck.shown[*key] != Some(*number)).collect();
+            // (Those that failed after those not tried yet.)
+            changed.sort_by_key(|(_, number, _)| deck.faces.next_try(*number) != Try::First);
+            for (key, number, face) in changed {
+                let at = deck.faces.next_try(number);
+                let drawn = match deck.faces.next(&face, number, now) {
+                    faces::Do::Show => None,
+                    faces::Do::Wait(then) => {
+                        again = again.into_iter().chain(then).min();
+                        continue;
+                    }
+                    faces::Do::Draw { picture } => {
+                        // (Refused, the first has the decks' place in the line, not those after it.)
+                        refused = refused || drew >= DRAW_AT_ONCE || !self.turn_for_a_face(at);
+                        if refused {
+                            more = true;
+                            continue;
+                        }
+                        drew += 1;
+                        match self.draw_streamdeck_face(&face, number, at, picture) {
+                            Alone::Tried(Ok(texture)) => self.running.as_ref().map(|running| {
+                                let (device, queue) = (running.gpu.device.clone(), running.gpu.queue.clone());
+                                let (model, drawing) = (deck.model, deck.faces.in_hand(number));
+                                let read = move || {
+                                    let rgba =
+                                        sp_render::read_pixels_gently(&device, &queue, &texture, DRAWN_WITHIN).ok()?;
+                                    face::key_jpeg(rgba, texture.width(), texture.height(), model.key_size, model.flip)
+                                };
+                                Drawn { drawing, read: Box::new(read) }
+                            }),
+                            not_drawn => {
+                                match not_drawn {
+                                    Alone::Reading(files) => deck.faces.reading(number, files, now),
+                                    Alone::Tried(Err(why)) => deck.faces.not_come(number, &why, Instant::now()),
+                                    _ => {}
+                                }
+                                more = true;
+                                continue;
+                            }
+                        }
+                    }
                 };
                 if deck.to_painter.send(Paint::Key { key, face: number, drawn }).is_ok() {
-                    deck.sent.insert(number);
                     deck.shown[key] = Some(number);
                 }
             }
         }
         self.streamdeck.decks = decks;
-        match (more, for_pictures) {
-            (true, _) => Some(now + AGAIN),
-            (false, true) => Some(now + PICTURE_AGAIN),
-            (false, false) => None,
+        if let Some(running) = self.running.as_mut().filter(|_| !more) {
+            running.thumbs.leave(Who::Deck);
         }
+        // (One in the line for its turn needn't ask before anybody may have one.)
+        let behind = self.running.as_ref().map(|running| &running.thumbs).filter(|thumbs| thumbs.behind());
+        if more { Some(behind.map_or(now + AGAIN, |thumbs| thumbs.look_again(now))) } else { again }
     }
 }
 
@@ -1544,18 +1594,28 @@ mod tests {
         assert_eq!(decks.layout.brightness, 40);
     }
 
-    /// A key whose picture couldn't be made is taken for not shown, and its face for one still to
-    /// be drawn; not a key that was given another face since.
+    /// Every key with a face that couldn't be made is taken for not shown, and the face for one still to be
+    /// drawn; not a key that was given another face since.
     #[test]
     fn a_key_whose_picture_failed_is_drawn_again() {
         let (mut decks, _asked) = with_an_xl();
         let deck = &mut decks.decks[0];
-        deck.sent.extend([7, 8]);
+        let (face, now) = (Face::default(), Instant::now());
+        let drawings = [7, 8].map(|number| {
+            assert_eq!(deck.faces.next(&face, number, now), faces::Do::Draw { picture: false });
+            deck.faces.in_hand(number)
+        });
         (deck.shown[0], deck.shown[1], deck.shown[2]) = (Some(7), Some(8), Some(7));
-        deck.not_shown(0, 7);
-        assert_eq!((deck.shown[0], deck.shown[1], deck.shown[2]), (None, Some(8), Some(7)));
-        assert!(!deck.sent.contains(&7) && deck.sent.contains(&8));
-        deck.not_shown(1, 7);
+        deck.painter_says(Said::NotThere { key: 2, face: 7 }, now);
+        assert_eq!((deck.shown[0], deck.shown[2]), (Some(7), None), "that key alone");
+        assert_eq!(deck.faces.next(&face, 7, now), faces::Do::Show, "its drawing is still in hand");
+        deck.shown[2] = Some(7);
+        deck.painter_says(Said::Drawing { key: 1, face: 8, drawing: drawings[1], made: true }, now);
+        deck.painter_says(Said::Drawing { key: 0, face: 7, drawing: drawings[0], made: false }, now);
+        assert_eq!((deck.shown[0], deck.shown[1], deck.shown[2]), (None, Some(8), None), "every key with it");
+        assert!(matches!(deck.faces.next(&face, 7, now), faces::Do::Wait(Some(_))));
+        assert_eq!(deck.faces.next(&face, 8, now), faces::Do::Show);
+        deck.painter_says(Said::NotThere { key: 1, face: 7 }, now);
         assert_eq!(deck.shown[1], Some(8), "it has another face by now");
     }
 
@@ -1564,7 +1624,6 @@ mod tests {
         let folder = crate::test_folder::folder().join(format!("sp-streamdeck-paint-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).expect("a folder");
-        let model = sp_streamdeck::model(0x008f).expect("the XL");
         let mut link = Link::Folder(folder.clone());
         link.set_key(3, b"picture").expect("written");
         link.set_brightness(55).expect("written");
@@ -1581,11 +1640,37 @@ mod tests {
         to_painter.send(Paint::Brightness(20)).expect("asked");
         let gone = std::sync::atomic::AtomicBool::new(false);
         let again = std::cell::RefCell::new(Vec::new());
-        let not_shown = |key, face| again.borrow_mut().push((key, face));
-        paint(link, model, asked, not_shown, || gone.store(true, std::sync::atomic::Ordering::Release));
-        assert_eq!(*again.borrow(), (0..32).map(|key| (key, 1)).collect::<Vec<_>>(), "every key with that face");
+        let said = |said| again.borrow_mut().push(said);
+        paint(link, asked, said, || gone.store(true, std::sync::atomic::Ordering::Release));
+        assert_eq!(*again.borrow(), (0..32).map(|key| Said::NotThere { key, face: 1 }).collect::<Vec<_>>());
         assert!(gone.load(std::sync::atomic::Ordering::Acquire));
         assert!(!folder.exists());
+    }
+
+    /// A later drawing of a face that can't be read back leaves the picture the painter has of it: a key given
+    /// the face then shows it.
+    #[test]
+    fn a_drawing_that_fails_leaves_the_faces_picture() {
+        let folder = crate::test_folder::folder().join(format!("sp-streamdeck-keeps-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let (to_painter, asked) = channel();
+        let drawn = |drawing, jpeg: Option<&[u8]>| {
+            let jpeg = jpeg.map(<[u8]>::to_vec);
+            Some(Drawn { drawing, read: Box::new(move || jpeg) })
+        };
+        for (key, drawn) in [(0, drawn(1, Some(b"good"))), (1, drawn(2, None)), (2, None)] {
+            to_painter.send(Paint::Key { key, face: 1, drawn }).expect("asked");
+        }
+        drop(to_painter);
+        let heard = std::cell::RefCell::new(Vec::new());
+        paint(Link::Folder(folder.clone()), asked, |said| heard.borrow_mut().push(said), || {});
+        let answer = |key, drawing, made| Said::Drawing { key, face: 1, drawing, made };
+        assert_eq!(*heard.borrow(), [answer(0, 1, true), answer(1, 2, false)]);
+        for key in 0..3 {
+            assert_eq!(std::fs::read(folder.join(format!("key-{key:02}.jpg"))).expect("the key's file"), b"good");
+        }
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]

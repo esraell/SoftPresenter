@@ -32,7 +32,9 @@ pub use gpu::{
     forget_frame_textures, moving_textures_made, read_pixels, read_pixels_gently, shows_nothing, target_texture,
     target_texture_for,
 };
-pub use lost::{device_lost, drawing, lost_from_now_on, panic_is_the_loss, set_device_lost, unless_lost};
+pub use lost::{
+    device_lost, drawing, lost_from_now_on, panic_is_the_loss, panic_is_too_heavy_a_scene, set_device_lost, unless_lost,
+};
 pub use media_pass::{LoneMedia, MediaPass};
 pub use old_pictures::draw_old_picture;
 pub use picture::{Picture, PixelOrder};

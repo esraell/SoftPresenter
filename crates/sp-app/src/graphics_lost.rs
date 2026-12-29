@@ -415,7 +415,7 @@ impl App {
         }
         self.take_up(Made { context, device_id, surface }, true)?;
         self.remote_preview_source();
-        self.refresh_preview(false);
+        self.refresh_preview(crate::PreviewChange::AtOnce);
         crate::tell_of_gpu(&info);
         self.media_check.graphics.clone_from(&info.name);
         if let Some(running) = self.running.as_mut() {
@@ -458,10 +458,9 @@ impl App {
             }
             let mut thumbs = crate::thumbs::Thumbs::new(&gpu.device, &gpu.queue)?;
             thumbs.set_scale(running.picture_scale);
-            let preview = match running.home_parts {
-                Some(_) => thumbs.preview(&gpu, &mut renderer, &crate::Layers::default(), &theme, None).0,
-                None => None,
-            };
+            if running.home_parts.is_some() {
+                thumbs.first_preview(&gpu, &mut renderer, &theme);
+            }
             let live = crate::live_preview_targets(&gpu, &mut renderer, running.picture_scale);
             // The toolkit sends the letters it has drawn once; the others it is asked for again.
             let letters = running.egui_ctx.fonts(|fonts| fonts.image());
@@ -476,14 +475,14 @@ impl App {
                 });
                 (next, set_up)
             });
-            Ok((renderer, thumbs, preview, live, window))
+            Ok((renderer, thumbs, live, window))
         };
         // The stand-in is made while the device is lost.
         let made = if for_real { sp_render::unless_lost(make) } else { Some(make()) };
         let Some(made) = made.filter(|_| !for_real || !sp_render::device_lost()) else {
             return Err("the new device was lost too".to_owned());
         };
-        let (renderer, thumbs, preview, (textures, ids), window) = made?;
+        let (renderer, thumbs, (textures, ids), window) = made?;
         crate::logos::forget(&running.egui_ctx);
         let state = &mut running.home_state;
         state.backdrop_texture = None;
@@ -497,14 +496,16 @@ impl App {
         }
         running.egui_renderer = renderer;
         running.thumbs = thumbs;
-        running.preview = preview;
-        (running.preview_before, running.live_preview_before, running.canvas) = (None, None, None);
-        (running.canvas_for, running.canvas_look) = (None, None);
+        running.live_preview_before = None;
         running.live_textures = textures.clone();
         running.live_preview_ids = ids;
         running.gpu = gpu;
         running.device_id = device_id;
         running.context = context;
+        if let Some(shared) = self.remote.shared() {
+            shared.pictures.graphics_anew(Instant::now());
+        }
+        self.streamdeck.graphics_anew();
         if for_real && let Some(output) = running.output.as_mut() {
             output.send(OutputMsg::PreviewTargets(textures));
             output.window_painters_made();

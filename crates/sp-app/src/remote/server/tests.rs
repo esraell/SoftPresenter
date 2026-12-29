@@ -15,7 +15,7 @@ use super::*;
 
 const PASSWORD: &str = "right password";
 
-/// The app's part, played: commands are answered at once, every slide is a small grey picture.
+/// The app's part, played: commands are answered at once, every slide is a small grey picture (unless `how` says otherwise).
 #[derive(Default)]
 struct Fake {
     commands: Mutex<Vec<Vec<String>>>,
@@ -30,6 +30,13 @@ struct Fake {
     held_refresh: Mutex<Vec<oneshot::Sender<()>>>,
     drawn: AtomicUsize,
     versions_asked: Mutex<Vec<Option<Uuid>>>,
+    shared: std::sync::OnceLock<std::sync::Weak<Shared>>,
+    /// What comes of drawing a slide.
+    how: Mutex<HashMap<Uuid, How>>,
+    /// The graphics finish nothing.
+    graphics_stuck: AtomicBool,
+    asked_for_pictures: AtomicUsize,
+    window_thread: Mutex<()>,
     /// Something is on the audience screens.
     screens_in_use: AtomicBool,
     /// Whether the screens are asked about with no answer yet: the answers, held.
@@ -45,6 +52,14 @@ struct Fake {
     uploaded: Mutex<Vec<(PathBuf, bool)>>,
     /// The answers to files whose names begin with "Slow", kept: the app still reads them.
     reading: Mutex<Vec<oneshot::Sender<Reply>>>,
+}
+
+#[derive(Clone, Default)]
+enum How {
+    #[default]
+    Drawn,
+    NotCome(sp_render::PaintError),
+    Reading,
 }
 
 struct FakeBackend(Arc<Fake>);
@@ -86,25 +101,38 @@ impl Backend for FakeBackend {
         answer
     }
 
-    fn thumb(&self, slide: Uuid, version: Option<Uuid>, look: String) -> oneshot::Receiver<Thumbed> {
-        if let Ok(mut asked) = self.0.versions_asked.lock() {
-            asked.push(version);
-        }
-        let (reply, answer) = oneshot::channel();
-        // The app's look for every slide here; any other look draws nothing.
+    /// The app's part, as `App::tick_page_pictures` plays it.
+    fn pictures_asked(&self) {
+        let _one_thread = self.0.window_thread.lock().unwrap();
+        // The app's look for every slide here.
         const NOW: &str = "00ff00ff00ff00ff";
-        let answer_is = if slide.is_nil() {
-            Thumbed::Missing
-        } else if look != NOW {
-            Thumbed::Moved(NOW.to_owned())
-        } else {
-            self.0.drawn.fetch_add(1, Ordering::AcqRel);
-            Thumbed::Drawn(Drawn {
-                read: Box::new(|| Some(Rgba { width: 16, height: 9, pixels: vec![128; 16 * 9 * 4] })),
-            })
-        };
-        let _ = reply.send(answer_is);
-        answer
+        let Some(shared) = self.0.shared.get().and_then(std::sync::Weak::upgrade) else { return };
+        let pictures = &shared.pictures;
+        while let Some(key) = pictures.unchecked(Instant::now()) {
+            self.0.versions_asked.lock().unwrap().push(key.1);
+            // Each has two clicks.
+            let click = key.2.map(|click| format!("{:04x}", click.min(2))).unwrap_or_default();
+            pictures.look_is(key, (!key.0.is_nil()).then(|| format!("{NOW}{click}")), Instant::now());
+        }
+        while let Some((key, look)) = pictures.next(Instant::now()) {
+            let how = self.0.how.lock().unwrap().get(&key.0).cloned().unwrap_or_default();
+            match how {
+                How::NotCome(why) => pictures.not_come(key, &why, Instant::now()),
+                How::Reading => pictures.reading(key, std::collections::HashSet::from(["never.png".to_owned()])),
+                How::Drawn => {
+                    self.0.drawn.fetch_add(1, Ordering::AcqRel);
+                    let fake = self.0.clone();
+                    let read = move || {
+                        while fake.graphics_stuck.load(Ordering::Acquire) {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Some(Rgba { width: 16, height: 9, pixels: vec![128; 16 * 9 * 4] })
+                    };
+                    shared.read_back(key, look, Box::new(read));
+                }
+            }
+        }
+        self.0.asked_for_pictures.fetch_add(1, Ordering::AcqRel);
     }
 
     fn refresh(&self) -> oneshot::Receiver<()> {
@@ -192,6 +220,7 @@ fn start_test_with(name: &str, password: bool) -> Test {
     let fake = Arc::new(Fake::default());
     let engine = crate::showstate::Engine::new();
     let shared = Shared::new(Arc::new(Mutex::new(store)), Box::new(FakeBackend(fake.clone())), engine);
+    let _ = fake.shared.set(Arc::downgrade(&shared));
     let config = Config { bind: IpAddr::from([127, 0, 0, 1]), port: 0, cert: cert.clone() };
     let running = start(config, shared.clone()).expect("listening");
     let port = running.local.port();
@@ -1036,6 +1065,91 @@ fn a_slide_picture_is_drawn_once_and_kept_with_its_look() {
     assert_eq!(test.fake.drawn.load(Ordering::Acquire), 1, "nothing drawn for a look that isn't current");
     // No such slide.
     assert_eq!(test.get("/thumb/00000000-0000-0000-0000-000000000000/usual/00ff.jpg", Some(&token)).status, 404);
+}
+
+/// A slide at a click is a picture of its own, apart from the whole slide's; a click it doesn't have is sent on.
+#[test]
+fn a_page_gets_the_picture_at_the_click_it_asks_for() {
+    let test = start_test("clicks");
+    let token = test.token();
+    let at = |click: &str| picture_of(1).replace(".jpg", &format!("{click}.jpg"));
+    for (drawn, click) in (1..).zip(["0002", "0001", ""]) {
+        let answer = test.get(&at(click), Some(&token));
+        assert_eq!((answer.status, test.fake.drawn.load(Ordering::Acquire)), (200, drawn), "{click}");
+        assert_eq!(answer.header("etag"), Some(format!("\"00ff00ff00ff00ff{click}\"").as_str()));
+    }
+    let made_up = test.get(&at("ffff"), Some(&token));
+    assert_eq!((made_up.status, made_up.header("location")), (307, Some(at("0002").as_str())));
+    assert_eq!(test.fake.drawn.load(Ordering::Acquire), 3, "nothing drawn for it");
+}
+
+fn picture_of(slide: u128) -> String {
+    format!("/thumb/{}/usual/00ff00ff00ff00ff.jpg", Uuid::from_u128(slide))
+}
+
+/// Five phones that open the same song ask for the same picture: it is drawn once for all, however long the
+/// graphics take, and nobody who signs in meanwhile waits for them.
+#[test]
+fn pages_that_ask_for_the_same_picture_are_answered_by_one_drawing() {
+    let test = start_test("one-drawing");
+    let cookie = format!("{COOKIE}={}", test.token());
+    test.fake.graphics_stuck.store(true, Ordering::Release);
+    let (path, headers) = (picture_of(1), [("Cookie", cookie.as_str())]);
+    let asked = futures_util::future::join_all((0..5).map(|_| test.http("GET", &path, &headers, b"")));
+    let signs_in = async {
+        while test.fake.asked_for_pictures.load(Ordering::Acquire) < 5 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let headers = [("Origin", test.origin()), ("Content-Type", "application/json".to_owned())];
+        let headers = headers.each_ref().map(|(name, value)| (*name, value.as_str()));
+        let body = format!(r#"{{"password":"{PASSWORD}"}}"#);
+        let signed = test.http("POST", "/api/login", &headers, body.as_bytes()).await;
+        test.fake.graphics_stuck.store(false, Ordering::Release);
+        signed.status
+    };
+    let (answers, signed) = test.runtime.block_on(async { tokio::join!(asked, signs_in) });
+    assert_eq!(signed, 200);
+    assert!(answers.iter().all(|answer| answer.status == 200 && answer.body.starts_with(&[0xFF, 0xD8])));
+    assert_eq!(test.fake.drawn.load(Ordering::Acquire), 1);
+}
+
+/// What there was no time for comes when asked for again, what failed is asked for in a minute, and one with
+/// too much on it no more. Files that never come hold up nobody else's picture.
+#[test]
+fn a_page_is_told_whether_and_when_to_ask_for_a_picture_again() {
+    let test = start_test("ask-again");
+    let token = test.token();
+    let how = |slide, how| test.fake.how.lock().unwrap().insert(Uuid::from_u128(slide), how);
+    let told = |slide| {
+        let answer = test.get(&picture_of(slide), Some(&token));
+        (answer.status, answer.header("retry-after").map(str::to_owned))
+    };
+    how(1, How::NotCome(sp_render::PaintError::TooHeavy));
+    how(2, How::NotCome(sp_render::PaintError::Failed("a buffer".to_owned())));
+    how(3, How::NotCome(sp_render::PaintError::NotNow("slow".to_owned())));
+    for _ in 0..2 {
+        assert_eq!(told(1), (422, None));
+        assert_eq!(told(2), (503, Some("60".to_owned())));
+    }
+    (4..=5).for_each(|slide| drop(how(slide, How::Reading)));
+    let cookie = format!("{COOKIE}={token}");
+    let headers = [("Cookie", cookie.as_str())];
+    let began = Instant::now();
+    let paths = [3, 4, 5].map(picture_of);
+    let (late, another) = test.runtime.block_on(async {
+        let late = futures_util::future::join_all(paths.iter().map(|path| test.http("GET", path, &headers, b"")));
+        let another = async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let answer = test.http("GET", &picture_of(6), &headers, b"").await;
+            (answer.status, began.elapsed())
+        };
+        tokio::join!(late, another)
+    });
+    assert!(another.0 == 200 && another.1 < pictures::ANSWER_WITHIN, "{another:?}");
+    assert!(late.iter().all(|answer| answer.status == 503 && answer.header("retry-after") == Some("2")));
+    assert!(began.elapsed() >= pictures::ANSWER_WITHIN && began.elapsed() < pictures::PICTURE_WITHIN);
+    how(3, How::Drawn);
+    assert_eq!(told(3), (200, None), "it comes when asked for again");
 }
 
 #[test]

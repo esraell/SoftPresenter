@@ -580,7 +580,12 @@ fn frames_in(scene: &Scene) -> Vec<(u64, u64)> {
 ///
 /// Every other graphics device runs all the stages itself, as before; so does an Intel Mac's
 /// program run on Apple silicon, whose GPU is Apple's.
+///
+/// Testing aid: SOFTPRESENTER_EARLY_ON_PROCESSOR=1 has a test copy draw this way on any computer.
 pub fn early_stages_on_processor(graphics: &wgpu::AdapterInfo) -> bool {
+    if crate::testing_aid("SOFTPRESENTER_EARLY_ON_PROCESSOR").is_some() {
+        return true;
+    }
     match graphics.backend {
         wgpu::Backend::Dx12 => graphics.device_type == wgpu::DeviceType::Cpu,
         wgpu::Backend::Metal => !graphics.name.starts_with("Apple"),

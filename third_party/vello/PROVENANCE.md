@@ -190,7 +190,10 @@ Everything is marked `SoftPresenter:` in the source. Removed from the published 
   (`Scratch::refuse`, so it is not run, and does not panic, each time it is asked for; once
   more at most, for a scene with pictures, whose place in the atlas has changed), the pictures are
   forgotten, as after a frame the GPU dropped, and what the engine still held for the stopped
-  recording is let go (`WgpuEngine::forget_stopped_recording`). `Render` now takes the scene's
+  recording is let go (`WgpuEngine::forget_stopped_recording`). While such a stage runs,
+  `stage_on_processor_runs` says so on its thread, so SoftPresenter's panic hook logs a panic
+  past a buffer's end as a drawing refused and not as a crash (any other in there is a crash to it;
+  `as_stage_on_processor` lets a test try both). `Render` now takes the scene's
   fingerprint for every frame, not only for one given scratch sizes. Nothing in such a frame
   waits for the GPU, so one is begun only when the GPU has finished all but two of those
   before it (`FRAMES_AHEAD`; the device is asked, never waited in), and given up with
@@ -201,7 +204,8 @@ Everything is marked `SoftPresenter:` in the source. Removed from the published 
   A frame can be drawn aside (`Renderer::set_aside`): it never waits for the GPU and is counted
   apart, so the frames that must not be late never wait for it either, and a new one is drawn
   only once those before it are finished (`Renderer::room_aside`). SoftPresenter draws the
-  operator's preview so. `Renderer::pretend_unfinished` is for tests.
+  operator's preview so, and the operator's window its own small pictures.
+  `Renderer::pretend_unfinished` is for tests.
 - **`src/wgpu_engine.rs`, buffers filled on the processor:** when a stage on the GPU needs a
   buffer the processor's stages filled, upstream makes a GPU buffer of the buffer's whole
   constant size and sends it all (about 80 MB a frame for the three the last stage reads,

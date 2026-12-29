@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 use std::borrow::Cow;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -66,6 +66,41 @@ pub(crate) enum CpuShaderType {
 
 struct CpuShader {
     shader: fn(u32, &[CpuBinding<'_>]),
+}
+
+thread_local! {
+    /// SoftPresenter: whether this thread is in a stage run on the processor
+    /// (see [`stage_on_processor_runs`]).
+    static STAGE_RUNS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// SoftPresenter: whether a stage of a frame runs on the processor on this thread now. A panic
+/// that finds it so is caught by `Renderer::render_on_processor`, the only one that runs them, which
+/// refuses the scene: mostly one with more on it than the stages have room for. For the program's
+/// panic hook.
+pub fn stage_on_processor_runs() -> bool {
+    STAGE_RUNS.with(Cell::get)
+}
+
+/// SoftPresenter: runs `stage` as a stage on the processor (see [`stage_on_processor_runs`]). Public for
+/// tests of what a panic in one is taken for.
+pub fn as_stage_on_processor<R>(stage: impl FnOnce() -> R) -> R {
+    // Over also when the stage panics (the hook is asked before that).
+    struct Over;
+    impl Drop for Over {
+        fn drop(&mut self) {
+            STAGE_RUNS.with(|runs| runs.set(false));
+        }
+    }
+    let _over = Over;
+    STAGE_RUNS.with(|runs| runs.set(true));
+    stage()
+}
+
+impl CpuShader {
+    fn run(&self, workgroups: u32, resources: &[CpuBinding<'_>]) {
+        as_stage_on_processor(|| (self.shader)(workgroups, resources));
+    }
 }
 
 enum ShaderKind<'a> {
@@ -666,7 +701,7 @@ impl WgpuEngine {
                             // mapping operations on the buffers completes).
                             let resources =
                                 transient_map.create_cpu_resources(&mut self.bind_map, bindings);
-                            (cpu_shader.shader)(x, &resources);
+                            cpu_shader.run(x, &resources);
                         }
                         ShaderKind::Wgpu(wgpu_shader) => {
                             // Workaround for https://github.com/linebender/vello/issues/637
@@ -721,7 +756,7 @@ impl WgpuEngine {
                             }
                             let resources =
                                 transient_map.create_cpu_resources(&mut self.bind_map, bindings);
-                            (cpu_shader.shader)(n_wg, &resources);
+                            cpu_shader.run(n_wg, &resources);
                         }
                         ShaderKind::Wgpu(wgpu_shader) => {
                             let bind_group = transient_map.create_bind_group(

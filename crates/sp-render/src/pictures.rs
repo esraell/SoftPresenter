@@ -1823,6 +1823,12 @@ fn ndi_visible(last: Instant, back: Option<(Instant, f32)>, now: Instant) -> f32
     out.min(back_in)
 }
 
+/// The fade back in ([`NdiTiming::back`]) once a picture has come `now`: one of its own after a gap
+/// that began the fade out, else the one going on, so the pictures after the first don't end it.
+fn ndi_comes_back(last: Instant, back: Option<(Instant, f32)>, now: Instant) -> Option<(Instant, f32)> {
+    if now.saturating_duration_since(last) > NDI_HOLD { Some((now, ndi_visible(last, back, now))) } else { back }
+}
+
 /// An NDI source's newest picture, as its receiver's thread hands it over: every box showing the
 /// source shows it from now on. Says the source is sending, and that the screens must draw again.
 pub fn show_ndi(source: &str, picture: Picture) {
@@ -1842,10 +1848,7 @@ pub fn note_input_picture(source: &str, taken: Option<Instant>) {
     let now = Instant::now();
     if let Ok(mut all) = NDI.lock() {
         let all = all.get_or_insert_with(HashMap::new);
-        let back = all.get(source).and_then(|was| {
-            let visible = ndi_visible(was.last, was.back, now);
-            (now.saturating_duration_since(was.last) > NDI_HOLD).then_some((now, visible))
-        });
+        let back = all.get(source).and_then(|was| ndi_comes_back(was.last, was.back, now));
         let receiving = all.get(source).is_none_or(|was| was.receiving);
         let revision = next_ndi_revision();
         all.insert(
@@ -2192,6 +2195,43 @@ mod ndi_tests {
         // Back during the fade-out, at 0.4: it rises from there.
         let partway = Some((began, 0.4));
         assert!((ndi_visible(began, partway, began) - 0.4).abs() < 0.01);
+    }
+
+    /// A camera that comes back sends one picture after another: the second and those after it go on
+    /// with the fade the first began, and never end it.
+    #[test]
+    fn the_pictures_after_the_one_that_came_back_go_on_with_its_fade() {
+        let began = Instant::now();
+        let at = |ms: u64| began + Duration::from_millis(ms);
+        // Its last picture came at 0, and those after the gap each 100 ms from ten seconds on.
+        let (mut last, mut back) = (began, None);
+        let mut comes = |ms: u64| {
+            back = ndi_comes_back(last, back, at(ms));
+            last = at(ms);
+            ndi_visible(last, back, last)
+        };
+        let seen: Vec<f32> = (0..7).map(|picture| comes(10_000 + picture * 100)).collect();
+        for (seen, fade) in seen.iter().zip([0.0, 0.2, 0.4, 0.6, 0.8, 1.0, 1.0]) {
+            assert!((seen - fade).abs() < 0.01, "{seen} for {fade}");
+        }
+        // Gone again and back again: a fade of its own.
+        assert_eq!(comes(20_000), 0.0);
+        assert!((comes(20_250) - 0.5).abs() < 0.01);
+        // A source is told of its pictures by the same rule.
+        let source = "TEST-PC (comes back)";
+        forget_ndi(source);
+        note_input_picture(source, None);
+        if let Ok(mut all) = NDI.lock() {
+            let timing = all.as_mut().unwrap().get_mut(source).unwrap();
+            timing.last = Instant::now().checked_sub(Duration::from_secs(10)).unwrap();
+        }
+        let fade = || NDI.lock().unwrap().as_ref().unwrap()[source].back;
+        note_input_picture(source, None);
+        let first = fade();
+        assert!(first.is_some());
+        note_input_picture(source, None);
+        assert_eq!(fade(), first, "the next picture goes on with it");
+        forget_ndi(source);
     }
 
     /// A texture handed over with how visible it was is no more visible than that, though its source
