@@ -493,15 +493,24 @@ impl Slide {
         if !self.objects.iter().any(Object::has_builds) {
             return Cow::Borrowed(self);
         }
+        Cow::Owned(self.with_lines(&self.lines_there(clock)))
+    }
+
+    /// Of each object, which lines of its words are there at this point; `None` for one that is away. (One
+    /// without words has a single line.)
+    fn lines_there(&self, clock: BuildClock) -> Vec<Option<Vec<bool>>> {
         // (What starts now has started: at that very moment nothing of it would show. And what comes with
         // the slide comes with it: its words are told while the slide is still on its way on.)
         const STARTED: f32 = 0.002;
         let since_on = Some(clock.since_on.unwrap_or(0.0) + STARTED);
         let clock = BuildClock { since_on, since_step: clock.since_step + STARTED, ..clock };
         let away = self.away_in(clock);
-        let mut slide = self.clone();
-        for (object, moments) in slide.objects.iter_mut().zip(self.moments().0) {
-            let Some(count) = paragraphs(object) else { continue };
+        let of_one = |(at, (object, moments)): (usize, (&Object, Vec<Moment>))| {
+            if away.contains(&at) {
+                return None;
+            }
+            let lines = object.as_text().unwrap_or_default().split('\n').count();
+            let Some(count) = paragraphs(object) else { return Some(vec![true; lines]) };
             let (mut shown, on_their_way, _) = paragraphs_shown(&moments, count, clock);
             for on_its_way in on_their_way {
                 shown[on_its_way.paragraph] = on_its_way.amount;
@@ -509,31 +518,49 @@ impl Slide {
             let there = |line| {
                 crate::paragraphs::is_shown(Some(&shown), crate::paragraphs::paragraph_of(object.paragraphs(), line))
             };
+            Some((0..lines).map(there).collect())
+        };
+        self.objects.iter().zip(self.moments().0).enumerate().map(of_one).collect()
+    }
+
+    /// The slide with only these lines of its objects' words, and without the objects that have none here.
+    fn with_lines(&self, lines: &[Option<Vec<bool>>]) -> Slide {
+        let mut slide = self.clone();
+        for (object, lines) in slide.objects.iter_mut().zip(lines) {
+            let Some(lines) = lines.as_ref().filter(|lines| lines.contains(&false)) else { continue };
             let text = object.as_text().unwrap_or_default();
             let left: Vec<&str> =
-                text.split('\n').enumerate().filter(|(line, _)| there(*line)).map(|(_, text)| text).collect();
+                text.split('\n').zip(lines).filter(|(_, there)| **there).map(|(text, _)| text).collect();
             let left = left.join("\n");
-            if left != text {
-                object.set_text(&left);
-            }
+            object.set_text(&left);
         }
-        let mut at = 0..;
-        slide.objects.retain(|_| at.next().is_none_or(|at: usize| !away.contains(&at)));
-        Cow::Owned(slide)
+        let mut lines = lines.iter();
+        slide.objects.retain(|_| lines.next().is_none_or(Option::is_some));
+        slide
     }
 
     /// The slide with the first words it gets: as it starts, or after the first click that brings some.
     pub fn first_words(&self) -> Cow<'_, Slide> {
-        let has_words = |slide: &Slide| slide.texts().iter().any(|(_, text)| !text.trim().is_empty());
         let mut steps = (0..=self.click_steps().len()).map(|step| self.words_in(BuildClock::settled(step)));
-        steps.find(|slide| has_words(slide)).unwrap_or(Cow::Borrowed(self))
+        steps.find(|slide| slide.has_words()).unwrap_or(Cow::Borrowed(self))
     }
 
-    /// The slide with the words the next press brings on it: those of the last click where some still
-    /// wait, else those of one click more. `None` when the press goes on to another slide.
-    pub fn words_next(&self, clock: BuildClock) -> Option<Cow<'_, Slide>> {
-        let step = if self.waiting(clock) { clock.step } else { clock.step + 1 };
-        (step <= self.click_steps().len()).then(|| self.words_in(BuildClock::settled(step)))
+    /// The slide with only the words the next press brings, and not those that are there already; where it
+    /// brings none, those of the first press after it that does. (What still waits after the last click comes
+    /// with the next press.) `None` when no more words come on this slide.
+    pub fn words_next(&self, clock: BuildClock) -> Option<Slide> {
+        let mut there = self.lines_there(clock);
+        (clock.step..=self.click_steps().len()).find_map(|step| {
+            let then = self.lines_there(BuildClock::settled(step));
+            let come = |(then, now): (&Option<Vec<bool>>, &Option<Vec<bool>>)| {
+                let was = |line: usize| now.as_ref().is_some_and(|now| now[line]);
+                let new: Vec<bool> = then.as_ref()?.iter().enumerate().map(|(at, then)| *then && !was(at)).collect();
+                new.contains(&true).then_some(new)
+            };
+            let new = self.with_lines(&then.iter().zip(&there).map(come).collect::<Vec<_>>());
+            there = then;
+            new.has_words().then_some(new)
+        })
     }
 
     /// The slide as it looks at this point in its builds: objects not yet built in are hidden,
@@ -1046,9 +1073,9 @@ mod tests {
         let at = |step, since_step| BuildClock { step, since_on: Some(f32::MAX), since_step };
         let now = |clock| said(&slide.words_in(clock));
         let next = |clock| slide.words_next(clock).map(|slide| said(&slide));
-        assert_eq!((now(at(1, 5.0)), next(at(1, 5.0))), (vec!["one".to_owned()], Some(vec!["one\ntwo".to_owned()])));
+        assert_eq!((now(at(1, 5.0)), next(at(1, 5.0))), (vec!["one".to_owned()], Some(vec!["two".to_owned()])));
         assert_eq!([now(at(1, 10.0)), now(at(1, 10.2))], [["one\ntwo"]; 2], "on its way");
-        assert_eq!(next(at(1, 11.0)), Some(vec!["one\ntwo\nthree".to_owned()]));
+        assert_eq!(next(at(1, 11.0)), Some(vec!["three".to_owned()]));
         assert_eq!(next(at(2, 0.0)), None);
         assert_eq!(said(&slide.first_words()), ["one\ntwo"]);
         // What comes with the slide is told while the slide is on its way on, what waits then isn't; and
@@ -1059,10 +1086,17 @@ mod tests {
         let on = |since_on| BuildClock { step: 0, since_on, since_step: 0.0 };
         for since_on in [None, Some(1.0)] {
             assert_eq!(said(&slide.words_in(on(since_on))), ["one"]);
-            assert_eq!(slide.words_next(on(since_on)).map(|slide| said(&slide)), Some(vec!["one\ntwo".to_owned()]));
+            assert_eq!(slide.words_next(on(since_on)).map(|slide| said(&slide)), Some(vec!["two".to_owned()]));
         }
         let next = slide.words_next(on(Some(4.0))).map(|slide| said(&slide));
-        assert_eq!(next, Some(vec!["one\ntwo\nthree".to_owned()]));
+        assert_eq!(next, Some(vec!["three".to_owned()]));
+        // A press that brings no words, or only takes some away, says those of the first after it that does;
+        // words that come again are new again.
+        let again = [comes(1, Whole), Moment { leaves: true, ..comes(3, Whole) }, comes(5, Whole)];
+        let slide = Slide::new(vec![words("a", &again), words("", &[comes(2, Whole)]), words("b", &[comes(4, Whole)])]);
+        let next = |step| slide.words_next(BuildClock::settled(step)).map(|slide| said(&slide));
+        let is = |words: &str| Some(vec![words.to_owned()]);
+        assert_eq!([0, 1, 2, 3, 4, 5].map(next), [is("a"), is("b"), is("b"), is("b"), is("a"), None]);
     }
 
     #[test]
