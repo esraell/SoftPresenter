@@ -40,6 +40,7 @@ use aws_lc_rs::iv::FixedLength;
 use serde_json::json;
 
 use crate::clock::Sync;
+use crate::coming;
 use crate::decode::{self, Kind, Pictures};
 use crate::events::{log, say};
 
@@ -662,7 +663,7 @@ fn receive(start: Start, stop: &AtomicBool, flush: &AtomicBool) {
                 order.put(packet);
             }
         };
-        match data.recv_from(&mut bytes) {
+        match coming::packet(&data, &mut bytes) {
             Ok((len, from)) if from.ip() == peer => {
                 if let Ok(mut heard) = heard.lock() {
                     *heard = Instant::now();
@@ -670,7 +671,7 @@ fn receive(start: Start, stop: &AtomicBool, flush: &AtomicBool) {
                 take(&bytes[..len]);
             }
             Ok(_) => {}
-            Err(error) if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
+            Err(error) if coming::nothing_came(&error) => {}
             // Windows says so here when a packet sent earlier found nobody: no reason to spin.
             Err(_) => std::thread::sleep(Duration::from_millis(5)),
         }

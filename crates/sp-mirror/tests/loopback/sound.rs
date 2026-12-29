@@ -308,6 +308,38 @@ fn lost_packets_are_asked_for_again_or_are_silence_of_their_own_length() {
     helper.finish();
 }
 
+/// What reaches this computer is read, also a packet that comes just as the wait for it is up: at a
+/// phone's pace that is often. (On Windows dozens of these six thousand were lost.)
+#[test]
+fn no_packet_of_the_sound_is_lost_on_this_computer() {
+    const HELPERS: usize = 4;
+    // Each is sent three times, but for the first two, which the first packets can't bring.
+    const SENT: usize = HELPERS * (3 * 500 - 3);
+    // A busy system may itself drop one now and then.
+    const MAY_BE_DROPPED: usize = 10;
+    let ffmpeg = need_ffmpeg!();
+    let one = || {
+        let helper = Helper::start(false, Some(ffmpeg.clone()));
+        let (mut sender, key, _) = connected(&helper);
+        let mut sound = SoundOut::setup(&mut sender, &key, (8, 480), ELD);
+        sound.play(500, |_| false);
+        heard(&helper);
+        assert_eq!(sender.request("TEARDOWN", "rtsp://127.0.0.1/1", None, &[]).0, 200);
+        let came = std::iter::from_fn(|| helper.events.recv_timeout(WAIT).ok()).find_map(|event| {
+            let said = event["text"].as_str()?.strip_prefix("the sound ended: ")?;
+            said.split_once(" packets came")?.0.parse::<usize>().ok()
+        });
+        helper.finish();
+        came.expect("how many packets came")
+    };
+    let came: Vec<usize> = std::thread::scope(|scope| {
+        let all: Vec<_> = (0..HELPERS).map(|_| scope.spawn(one)).collect();
+        all.into_iter().map(|one| one.join().expect("a helper's count")).collect()
+    });
+    let lost = SENT - came.iter().sum::<usize>();
+    assert!(lost <= MAY_BE_DROPPED, "{lost} of {SENT} were lost: {came:?} came");
+}
+
 /// The network loses a fifth of a second of sound, then a second, then ten, in each of the three
 /// formats: the device stays, every message is one SoftPresenter takes (what reads them looks), and
 /// the sound after each loss has its own time. The first is filled with silence, the others are
