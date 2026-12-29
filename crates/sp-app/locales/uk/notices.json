@@ -265,6 +265,7 @@
   "notices.pptx.words_missing": "деякі слова не вдалося вставити",
   "notices.pptx.animated": "те, що зʼявляється і зникає з анімацією, видно все одразу",
   "notices.pptx.animated_change": "рух або зміна з анімацією не ввійшли",
+  "notices.pptx.goes_on": "у файлі змінюється сам через деякий час; тут чекає на «Далі»",
   "notices.pptx.equation_plain": "формулу вставлено звичайними літерами",
   "notices.pptx.kind.equation": "формула",
   "notices.pptx.background_unread": "не вдалося прочитати фонове зображення",

@@ -465,6 +465,21 @@ fn what_is_not_followed_is_said_and_there_from_the_start() {
     assert_eq!(come(&second(&round)), ([1, 1], changed));
 }
 
+#[test]
+fn a_slide_that_goes_on_by_time_is_said_to_wait() {
+    let said = |transition: &str| {
+        let slide = super::super::tests::slide("", "", &words_in(4, 300_000, "", &paragraph("One")));
+        come_in(&frame(&[(String::new(), slide.replace("</p:sld>", &format!("{transition}</p:sld>")), vec![])], vec![]))
+            .1
+    };
+    let waits = ["goes on by itself after a time in the file; here it waits for Next"];
+    assert_eq!(said("<p:transition spd=\"slow\"><p:fade/></p:transition>"), [""; 0]);
+    assert_eq!(said("<p:transition advClick=\"0\" advTm=\"5000\"/>"), waits);
+    let newer = "<mc:AlternateContent><mc:Choice Requires=\"p14\"><p:transition advTm=\"0\"/></mc:Choice>\
+        <mc:Fallback><p:transition advTm=\"0\"/></mc:Fallback></mc:AlternateContent>";
+    assert_eq!(said(newer), waits, "once, though the file has it twice");
+}
+
 /// Testing aid: `SP_WRITE_CLICKS_PPTX=<file>` writes a deck of the two made-up slides.
 #[test]
 #[ignore = "writes the deck to try programs with; needs SP_WRITE_CLICKS_PPTX"]

@@ -3759,6 +3759,9 @@ fn read_slides(reader: &Reader, most: usize, save: &mut Save<'_>) -> Option<Read
             cx.flag(t("notices.pptx.words_missing", "some words couldn't come in"));
         }
         cx.follow_clicks();
+        if clicks::goes_on_by_time(&slide_doc) {
+            cx.flag(t("notices.pptx.goes_on", "goes on by itself after a time in the file; here it waits for Next"));
+        }
         let flags = std::mem::take(&mut cx.flags);
         let mut slide = Slide::new(std::mem::take(&mut cx.objects));
         slide.enabled = flag(slide_doc.root_element(), "show") != Some(false);
