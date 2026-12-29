@@ -3657,7 +3657,7 @@ mod tests {
         trial.on_here();
         here(&trial, "switched off and on");
         // Each other way it starts again: a new port, a new certificate, one made again.
-        let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+        let port = crate::test_ports::free();
         trial.remote.set_port(port, unreachable_bridge).expect("a new port");
         assert_eq!(trial.local().port(), port);
         here(&trial, "a new port");
@@ -3688,10 +3688,6 @@ mod tests {
         blocker
     }
 
-    fn free_port() -> u16 {
-        std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port()
-    }
-
     #[test]
     fn where_to_listen_that_cant_be_kept_changes_nothing() {
         let mut trial = Trial::new("listen-unsaved");
@@ -3720,7 +3716,7 @@ mod tests {
         let (kept, listening) = (trial.store().saved.port, trial.local().port());
         let before = trial.remote.shared().cloned().expect("on");
         let blocker = block_saving(&trial);
-        let port = free_port();
+        let port = crate::test_ports::free();
         let refused = with_language(Language::English, || trial.remote.set_port(port, unreachable_bridge))
             .expect_err("it can't be kept");
         assert!(refused.starts_with("Could not write "), "{refused}");
@@ -4269,7 +4265,7 @@ mod tests {
         assert_eq!(announced.fingerprint_hex, hex(&trial));
 
         // A new port: announced on it.
-        let port = free_port();
+        let port = crate::test_ports::free();
         trial.remote.set_port(port, unreachable_bridge).expect("a new port");
         assert_eq!(wanted(&mut trial).expect("announced").map(|a| a.port), Some(port));
         // A new certificate: with its new key.
@@ -4392,7 +4388,7 @@ mod tests {
         trial.on();
         // A new port: registered over the old record, on the one responder, never taken back
         // (lists keep the computer).
-        let port = free_port();
+        let port = crate::test_ports::free();
         trial.remote.set_port(port, unreachable_bridge).expect("a new port");
         let said = self::asked(&asked);
         assert_eq!((said.started, said.withdrawn, said.stopped_soon, said.stopped_now), (1, 0, 0, 0));
@@ -4427,7 +4423,7 @@ mod tests {
         };
         assert_eq!(counts(&asked), (1, 1, 0));
         // A restart that goes on announcing: one record registered over the old, no take-back.
-        trial.remote.set_port(free_port(), unreachable_bridge).expect("a new port");
+        trial.remote.set_port(crate::test_ports::free(), unreachable_bridge).expect("a new port");
         assert_eq!(counts(&asked), (1, 2, 0), "a restart took the record back");
         // On this computer only, announcing stops: one take-back.
         trial.listen(&["this-computer"]).expect("here");

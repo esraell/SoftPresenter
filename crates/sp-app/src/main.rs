@@ -189,6 +189,8 @@ mod system_language;
 mod test_folder;
 #[cfg(test)]
 mod test_gpu;
+#[cfg(test)]
+mod test_ports;
 mod testing_aids;
 mod theme_cli;
 mod theme_preview;

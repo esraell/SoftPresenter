@@ -571,6 +571,45 @@ mod tests {
         );
     }
 
+    /// A test that names a port itself takes it from `test_ports::free()`: one the system chose and the
+    /// test let go again was given to a test beside it in between. (Seen where both are done at once: a
+    /// listener with a name of its own, dropped later, isn't.)
+    #[test]
+    fn no_test_lets_go_a_port_the_system_chose_and_uses_it() {
+        let mut wrong = Vec::new();
+        for (path, text) in every_source_file() {
+            for said in text.split(';') {
+                let chosen = said.split_once(concat!("::", "bind(")).map(|(_, after)| after);
+                let chosen = chosen.filter(|after| after.split(')').next().is_some_and(|to| to.ends_with(['0', '"'])));
+                if chosen.is_some_and(|after| after.contains("local_addr") && after.contains("port()")) {
+                    wrong.push(format!("{}: {}", path.display(), said.trim()));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "a port let go and used, not one of test_ports::free(): {wrong:#?}");
+    }
+
+    /// Two processes' ports, played by two holders that begin at the same row: none is given twice, each
+    /// is free, one that somebody listens on is passed over, and all are where neither a system nor a
+    /// service we know of has its own.
+    #[test]
+    fn the_ports_tests_name_are_each_given_once_and_never_by_the_system() {
+        use crate::test_ports::Ports;
+        let listen = |port: u16| std::net::TcpListener::bind(("127.0.0.1", port));
+        let (mut one, mut other) = (Ports::new(), Ports::new());
+        let mut given = BTreeSet::new();
+        for _ in 0..40 {
+            for port in [one.free(), other.free()] {
+                assert!((28_500..32_000).contains(&port), "{port}");
+                assert!(given.insert(port), "{port} twice");
+                drop(listen(port).expect("it is free"));
+            }
+        }
+        let next = one.free() + 1;
+        let taken = listen(next);
+        assert_ne!(one.free(), next, "{taken:?}");
+    }
+
     #[test]
     fn a_copy_without_a_data_folder_of_its_own_is_not_a_test_copy() {
         let with = |set: &'static [(&'static str, &'static str)]| {

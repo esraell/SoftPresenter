@@ -36,6 +36,8 @@ static APP: LazyLock<String> = LazyLock::new(|| {
 /// The app's own limits on a quit.
 #[path = "../src/quit_watch/limits.rs"]
 mod quit_limits;
+#[path = "../src/test_ports.rs"]
+mod test_ports;
 mod waiting;
 
 /// One copy at a time (AGENTS.md: run one instance at a time), and honest timings.
@@ -2576,7 +2578,7 @@ fn a_box_that_moves_at_a_click_moves_on_the_screens_and_on_the_phones_picture() 
     wait_until(&run, "the presentation's slides", WITHIN, || copy.sp(&["song", "text", "Moves"]).ok);
     copy.ok(&["settings", "set", "transition=cut"]);
     assert!(run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
-    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    let port = crate::test_ports::free();
     copy.ok(&["remote", "port", &port.to_string()]);
     copy.ok(&["remote", "on"]);
     let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
@@ -3955,7 +3957,7 @@ fn a_page_has_its_picture_however_late_the_graphics_are() {
     write_png(&green, [40, 160, 60]);
     copy.ok(&["media", "add", &green.to_string_lossy()]);
     assert!(run.sp_with_input(&["remote", "password"], Some("a password for this test")).ok);
-    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    let port = crate::test_ports::free();
     copy.ok(&["remote", "port", &port.to_string()]);
     copy.ok(&["remote", "on"]);
     let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
@@ -6280,7 +6282,7 @@ fn bin_on_a_page(copy: &Copy<'_>) -> Value {
     let run = copy.run;
     if copy.ok(&["remote"]).data["on"] != true {
         assert!(run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
-        let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+        let port = crate::test_ports::free();
         copy.ok(&["remote", "port", &port.to_string()]);
         copy.ok(&["remote", "on"]);
     }
@@ -22078,7 +22080,7 @@ fn a_program_paired_to_read_follows_the_show_over_http() {
     copy.ok(&["song", "new", "Hill Road", "--words", &words]);
     let set = run.sp_with_input(&["remote", "password"], Some(PASSWORD));
     assert!(set.ok, "{}", set.text);
-    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    let port = crate::test_ports::free();
     copy.ok(&["remote", "port", &port.to_string()]);
     copy.ok(&["remote", "on"]);
     let pairing = copy.ok(&["remote", "pair", "--read"]);
@@ -22149,7 +22151,7 @@ fn page_for_confirmation_test(copy: &Copy<'_>) -> (remote::Page, remote::Socket,
     let run = copy.run;
     let password = run.sp_with_input(&["remote", "password"], Some(PASSWORD));
     assert!(password.ok, "{}", password.text);
-    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    let port = crate::test_ports::free();
     copy.ok(&["remote", "port", &port.to_string()]);
     copy.ok(&["remote", "on"]);
     let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
@@ -23381,7 +23383,7 @@ fn remote_pictures_sent_from_a_page_are_added_and_deleted_with_their_files() {
     copy.ok(&["media", "add", &mine.to_string_lossy()]);
     let set = run.sp_with_input(&["remote", "password"], Some(PASSWORD));
     assert!(set.ok, "{}", set.text);
-    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    let port = crate::test_ports::free();
     copy.ok(&["remote", "port", &port.to_string()]);
     copy.ok(&["remote", "on"]);
     let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
@@ -23544,7 +23546,7 @@ fn page_signed_in(run: &Run, copy: &Copy) -> (remote::Page, String) {
     const PASSWORD: &str = "a password for this test";
     let set = run.sp_with_input(&["remote", "password"], Some(PASSWORD));
     assert!(set.ok, "{}", set.text);
-    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    let port = crate::test_ports::free();
     copy.ok(&["remote", "port", &port.to_string()]);
     copy.ok(&["remote", "on"]);
     let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
@@ -23659,7 +23661,7 @@ fn a_video_sent_from_a_page_that_plays_keeps_its_file_when_its_still_cant_be_rea
     let copy = run.start(&[("SOFTPRESENTER_SLOW_PICTURES", "12000:Sent")]);
     let set = run.sp_with_input(&["remote", "password"], Some(PASSWORD));
     assert!(set.ok, "{}", set.text);
-    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    let port = crate::test_ports::free();
     copy.ok(&["remote", "port", &port.to_string()]);
     copy.ok(&["remote", "on"]);
     let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
@@ -25093,7 +25095,7 @@ fn remote_control_signs_in_takes_a_snapshot_runs_a_command_and_signs_out() {
     let set = run.sp_with_input(&["remote", "password"], Some(PASSWORD));
     assert!(set.ok, "{}", set.text);
     // A free port of this computer's, never the usual 4316 (the owner's copy may use it).
-    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    let port = crate::test_ports::free();
     copy.ok(&["remote", "port", &port.to_string()]);
     let on = copy.ok(&["remote", "on"]);
     assert_eq!(on.data["on"], true, "{on:?}");
@@ -25404,7 +25406,7 @@ fn a_page_command_expecting_an_old_playlist_is_refused() {
 
     const PASSWORD: &str = "a password for this test";
     assert!(run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
-    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    let port = crate::test_ports::free();
     copy.ok(&["remote", "port", &port.to_string()]);
     copy.ok(&["remote", "on"]);
     let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
@@ -25497,7 +25499,7 @@ fn remote_control_sends_a_change_at_once_and_one_that_happens_by_itself_with_it(
     // How many drawings of the window have been held back so far.
     let drawn = || run.log().matches("a drawing of the window held back").count();
     assert!(run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
-    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    let port = crate::test_ports::free();
     copy.ok(&["remote", "port", &port.to_string()]);
     copy.ok(&["remote", "on"]);
     let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
@@ -25650,7 +25652,7 @@ fn remote_pair_opens_a_code_a_program_pairs_with_until_it_is_closed() {
     assert!(run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
     // Off, nothing could pair.
     copy.refused(&["remote", "pair"], "Switch Remote Control on first: sp remote on.");
-    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    let port = crate::test_ports::free();
     copy.ok(&["remote", "port", &port.to_string()]);
     let on = copy.ok(&["remote", "on"]);
     let fingerprint = on.data["fingerprint"].as_str().expect("the key fingerprint").to_owned();
@@ -25757,7 +25759,7 @@ fn remote_pair_opens_a_code_a_program_pairs_with_until_it_is_closed() {
 fn two_programs_paired(run: &Run, copy: &Copy<'_>) -> (remote::Page, remote::Socket, remote::Socket) {
     const PASSWORD: &str = "a password for this test";
     assert!(run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
-    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    let port = crate::test_ports::free();
     copy.ok(&["remote", "port", &port.to_string()]);
     copy.ok(&["remote", "on"]);
     let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
@@ -26085,7 +26087,7 @@ fn a_phone_joins_the_room_only_while_the_copys_audience_screens_are_clear() {
     let Some(run) = Run::new("a_phone_joins_the_room_only_while_the_copys_audience_screens_are_clear") else { return };
     let copy = run.start(&[]);
     assert!(run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
-    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    let port = crate::test_ports::free();
     copy.ok(&["remote", "port", &port.to_string()]);
     copy.ok(&["remote", "on"]);
     let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
@@ -26372,7 +26374,7 @@ fn in_a_screens_only_copy_a_phone_joins_the_room_only_while_the_screens_are_clea
     };
     let copy = run.start_with(&["--screens-only"], &[]);
     assert!(run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
-    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    let port = crate::test_ports::free();
     copy.ok(&["remote", "port", &port.to_string()]);
     copy.ok(&["remote", "on"]);
     let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
@@ -26513,7 +26515,7 @@ fn a_device_forgotten_that_couldnt_be_saved_isnt_let_in_after_a_start() {
     let Some(run) = Run::new("a_device_forgotten_that_couldnt_be_saved_isnt_let_in_after_a_start") else { return };
     let mut copy = run.start(&[]);
     assert!(run.sp_with_input(&["remote", "password"], Some("a password for this test")).ok);
-    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    let port = crate::test_ports::free();
     copy.ok(&["remote", "port", &port.to_string()]);
     copy.ok(&["remote", "on"]);
     let folder = run.data.join("remote");
@@ -26555,7 +26557,7 @@ fn remote_control_switched_off_that_couldnt_be_saved_stays_off_after_a_start() {
     };
     let mut copy = run.start(&[]);
     assert!(run.sp_with_input(&["remote", "password"], Some("a password for this test")).ok);
-    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    let port = crate::test_ports::free();
     copy.ok(&["remote", "port", &port.to_string()]);
     copy.ok(&["remote", "on"]);
     let folder = run.data.join("remote");
@@ -26627,7 +26629,7 @@ fn a_screens_only_copys_live_preview_is_the_audience_windows_picture() {
     copy.ok(&["media", "add", &red.to_string_lossy(), &blue.to_string_lossy()]);
     copy.ok(&["media", "show", "Red"]);
     assert!(run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
-    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    let port = crate::test_ports::free();
     copy.ok(&["remote", "port", &port.to_string()]);
     copy.ok(&["remote", "on"]);
     let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
@@ -26740,7 +26742,7 @@ fn a_screens_only_copys_live_preview_never_has_the_rooms_code() {
         ],
     );
     assert!(run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
-    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    let port = crate::test_ports::free();
     copy.ok(&["remote", "port", &port.to_string()]);
     copy.ok(&["remote", "on"]);
     let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
@@ -26893,7 +26895,7 @@ fn a_page_cannot_undo_while_a_song_is_edited_at_the_computer() {
     let copy = run.start(&[]);
     copy.ok(&["song", "new", "River", "--words", "The river flows"]);
     assert!(run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
-    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    let port = crate::test_ports::free();
     copy.ok(&["remote", "port", &port.to_string()]);
     copy.ok(&["remote", "on"]);
     let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
@@ -28191,7 +28193,7 @@ fn remote_listen_this_computer_is_kept_and_disconnects_the_pages() {
     let kept_off = copy.ok(&["remote", "listen", "network"]);
     let first_two: Vec<&str> = kept_off.text.lines().take(2).collect();
     assert_eq!(first_two, [NETWORK, "Remote Control is off."], "{}", kept_off.text);
-    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    let port = crate::test_ports::free();
     copy.ok(&["remote", "port", &port.to_string()]);
     copy.ok(&["remote", "on"]);
     let on = copy.ok(&["remote", "status"]);
@@ -28836,7 +28838,7 @@ fn phone_preview_attempt(run: &Run) -> Result<(), String> {
     copy.ok(&["media", "show", "Phone Red"]);
     // A page signs in and watches the live preview.
     assert!(run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
-    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    let port = crate::test_ports::free();
     copy.ok(&["remote", "port", &port.to_string()]);
     copy.ok(&["remote", "on"]);
     let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
@@ -32653,7 +32655,7 @@ fn a_main_computer_drives_a_room_box_and_both_come_back_after_a_restart() {
     let room_run = run.beside();
     let boxed = room_run.start_with(&["--screens-only"], &[]);
     assert!(room_run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
-    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    let port = crate::test_ports::free();
     boxed.ok(&["remote", "port", &port.to_string()]);
     boxed.ok(&["remote", "on"]);
     // The box opens the attach: a code and the key check.
@@ -34403,7 +34405,7 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
     let room_stage = |boxed: &Copy<'_>| doing(boxed, "Room Stage");
     const SWITCHED_OFF: &str = "Switched off";
     assert!(room_run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
-    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    let port = crate::test_ports::free();
     boxed.ok(&["remote", "port", &port.to_string()]);
     boxed.ok(&["remote", "on"]);
     let certificate = std::fs::read(room_run.data.join("remote").join("cert.der")).expect("the certificate it made");
@@ -35134,7 +35136,7 @@ fn a_phones_command_as_the_main_comes_back_is_carried_out_as_let_in() {
     boxed.ok(&["macro", "add", "Lights out", "audience", "off"]);
     boxed.ok(&["slide", "macro", "Sample song", "2", "Lights out"]);
     assert!(room_run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
-    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    let port = crate::test_ports::free();
     boxed.ok(&["remote", "port", &port.to_string()]);
     boxed.ok(&["remote", "on"]);
     let certificate = std::fs::read(room_run.data.join("remote").join("cert.der")).expect("the certificate it made");
@@ -35551,7 +35553,7 @@ fn a_rename_or_a_move_at_a_room_box_leaves_the_mains_picture() {
     boxed.ok(&["prop", "new", "Own Logo"]);
     boxed.ok(&["media", "input", "add", "Lectern"]);
     assert!(room_run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
-    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    let port = crate::test_ports::free();
     boxed.ok(&["remote", "port", &port.to_string()]);
     boxed.ok(&["remote", "on"]);
     let certificate = std::fs::read(room_run.data.join("remote").join("cert.der")).expect("the certificate it made");
@@ -35720,7 +35722,7 @@ fn a_new_phone_may_take_the_room_once_the_main_lets_go_or_quits() {
     std::fs::write(room_run.data.join("screens.json"), screens).expect("the box's screens");
     let boxed = room_run.start_with(&["--screens-only"], &[]);
     assert!(room_run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
-    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    let port = crate::test_ports::free();
     boxed.ok(&["remote", "port", &port.to_string()]);
     boxed.ok(&["remote", "on"]);
     // The box's own show has a slide up behind the main's picture: it is no reason to refuse.
@@ -36120,7 +36122,7 @@ fn signed_in_page(page: &remote::Page) -> remote::Socket {
 #[cfg(unix)]
 fn joined_room_phone(run: &Run, copy: &Copy<'_>) -> (remote::Page, remote::Socket) {
     assert!(run.sp_with_input(&["remote", "password"], Some("a password for this test")).ok);
-    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    let port = crate::test_ports::free();
     copy.ok(&["remote", "port", &port.to_string()]);
     copy.ok(&["remote", "on"]);
     let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");

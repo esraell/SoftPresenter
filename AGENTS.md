@@ -551,6 +551,9 @@ process, and nextest gives each test a process of its own). One test alone:
   own and goes when the test ends, also when it fails. A run that was killed leaves
   `sp-tests/<process>` in the temporary folder; after any other, `sp-tests` there is empty. A test in
   `testing_aids.rs` goes red where that folder is named itself, but for the few places it lists.
+- **A test that names a port takes it from `test_ports::free()`** (`crates/sp-app/src/test_ports.rs`; the
+  end-to-end tests have it too), whether something is to listen there or nothing. A port the system chose
+  (port 0) and the test let go is given to a test beside it.
 
 ## Commits
 

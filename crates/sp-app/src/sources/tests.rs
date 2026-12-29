@@ -288,7 +288,7 @@ fn an_unchanged_file_says_that_its_values_still_hold() {
 
 #[test]
 fn a_source_that_cant_be_reached_backs_off_from_one_second_to_a_minute() {
-    let port = TcpListener::bind("127.0.0.1:0").and_then(|listener| listener.local_addr()).expect("a port").port();
+    let port = crate::test_ports::free();
     let config = SourceConfig::new("gone", Kind::Fetch, &format!("http://127.0.0.1:{port}/"));
     let clock = TestClock::stopping_after(8);
     let seen = run_here(config, clock.clone(), Limits::USUAL);
@@ -960,7 +960,7 @@ fn a_test_in_the_background_answers_on_its_own_thread() {
     let (sink, _seen) = recorder();
     let sources = super::Sources::start(folder.clone(), sink);
     let (to, from) = mpsc::channel();
-    let port = TcpListener::bind("127.0.0.1:0").and_then(|listener| listener.local_addr()).expect("a port").port();
+    let port = crate::test_ports::free();
     let address = format!("http://127.0.0.1:{port}/");
     super::test_in_background(&sources, &["x".to_owned(), "fetch".to_owned(), address], move |reply| {
         let _ = to.send(reply);
