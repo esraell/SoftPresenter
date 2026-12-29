@@ -1498,7 +1498,11 @@ thread_local! {
 /// The letters of what is laid out are at least this large, in points, but for those somebody gave a
 /// smaller size: the boxes show them larger. (A tree may have letters down to the smallest: in boxes
 /// nobody sees who is under whom.)
-const LARGE_ENOUGH: f64 = 12.0;
+const LARGE_ENOUGH: f64 = 10.0;
+/// And at least this large in one that isn't marked.
+const EASY_ENOUGH: f64 = 12.0;
+/// How the name of a shape with words of its own begins in what is written, its number behind it.
+pub(in crate::pptx) const WORDED: &str = "worded ";
 
 /// The size words are measured at first.
 const MEASURED_AT: f64 = 20.0;
@@ -1535,12 +1539,11 @@ impl SlideCx<'_, '_> {
         let name = definition.attribute("uniqueId").and_then(|id| id.rsplit('/').next()).unwrap_or("");
         let proven = PROVEN.contains(&name.split('#').next().unwrap_or(""));
         let points = Points::read(of.data, steps, most, self.reader.counts)?;
-        let backwards = |n: Node| {
-            (is(n, "dir") && n.attribute("val") == Some("rev")) || (is(n, "pPr") && flag(n, "rtl") == Some(true))
-        };
-        if of.data.descendants().any(backwards) {
+        // (Which way it goes the layout asks itself. Lines that begin on the right we don't place.)
+        if of.data.descendants().any(|n| is(n, "pPr") && flag(n, "rtl") == Some(true)) {
             return None;
         }
+        let backwards = of.data.descendants().any(|n| is(n, "dir") && n.attribute("val") == Some("rev"));
         let inner: HashSet<usize> = points.inside.values().flatten().copied().collect();
         let mut tops = (0..points.all.len()).filter(|at| points.all[*at].kind == Kind::Shape && !inner.contains(at));
         let (top, None) = (tops.next()?, tops.next()) else {
@@ -1657,7 +1660,7 @@ impl SlideCx<'_, '_> {
             return None;
         }
         // (Points under points under a point: we don't draw each further in.)
-        let proven = proven && !layout.has_deep_lists() && smallest >= LARGE_ENOUGH;
+        let proven = proven && !backwards && !layout.has_deep_lists() && smallest >= EASY_ENOUGH;
         Some((self.drawing_of(&layout, of)?, proven))
     }
 
@@ -1789,8 +1792,9 @@ impl SlideCx<'_, '_> {
             let tilt = tilt_of(shape.form);
             let on_side = (tilt - 90.0).abs() < 0.1 || (tilt - 270.0).abs() < 0.1;
             let stands = if on_side { [place[0] + (w - h) / 2.0, place[1] + (h - w) / 2.0, h, w] } else { place };
+            let name = if drawn && body.is_some() { format!("{WORDED}{at}") } else { String::new() };
             out += &format!(
-                "<sp><nvSpPr><cNvPr id=\"0\" name=\"\"/><cNvSpPr/></nvSpPr><spPr><xfrm{}</xfrm>",
+                "<sp><nvSpPr><cNvPr id=\"0\" name=\"{name}\"/><cNvSpPr/></nvSpPr><spPr><xfrm{}</xfrm>",
                 xfrm(stands, shape.turn + tilt)
             );
             if !drawn {

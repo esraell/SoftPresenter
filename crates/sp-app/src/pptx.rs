@@ -2805,6 +2805,18 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         came
     }
 
+    /// Whether all shapes with words of a laid out diagram are among the objects from here on, each with
+    /// what its words stand on.
+    fn words_stand_on(&self, tree: Node, from: usize) -> bool {
+        let there = |name: &str, words: bool| {
+            let its = |object: &&Object| object.name == name;
+            let mut its = self.objects.iter().skip(from).filter(its);
+            its.any(|object| matches!(object.kind, ObjectKind::Text { .. }) == words)
+        };
+        let mut names = children(tree, "sp").map(name_of).filter(|name| name.starts_with(diagrams::WORDED));
+        names.all(|name| there(&name, true) && there(&name, false))
+    }
+
     fn diagram_standing(&mut self, frame: Node, boxed: [f64; 4], parts: &Parts, place: Place, depth: usize) -> bool {
         let reader = self.reader;
         let part = |id: &str, kind: &str| parts.rels.get(id).filter(|(k, _)| k == kind).map(|(_, path)| path.as_str());
@@ -2901,8 +2913,12 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             self.in_diagram = true;
             self.shapes(tree, &own, Place { sx: 1.0, sy: 1.0, tx: whole[0], ty: whole[1] }, false, depth);
             self.in_diagram = false;
-            let sound = std::mem::replace(&mut self.flags, marks).is_empty();
+            let found = std::mem::replace(&mut self.flags, marks);
+            let undrawn = t("notices.pptx.shape_not_drawn", "a shape couldn't be drawn");
+            // (An arrow between them that we can't draw is said. Words need the shape they stand on.)
+            let sound = found.is_empty() || found.iter().all(|why| *why == undrawn) && self.words_stand_on(tree, from);
             if sound {
+                found.iter().for_each(|why| self.flag(why));
                 for object in self.objects.iter_mut().skip(from) {
                     object.name.clone_from(&name);
                 }
