@@ -13363,6 +13363,15 @@ mod tests {
         let empty = middle_of(&mut output, &device, &scene);
         let textures = output.painter.moving_pictures();
         airplay_picture_comes(235);
+        // (As the app does while the device sends: a still screen sends nothing new.)
+        let mut sends = Some(Beat::of(sp_render::keep_mirror));
+        // (A first picture that comes long after the box fades in, and so it does where the drawing
+        // before it was slow.)
+        let coming = Instant::now();
+        while sp_render::ndi_visibility([&source])[0] < 1.0 {
+            assert!(coming.elapsed() < COMES_WITHIN, "it is wholly there");
+            std::thread::sleep(Duration::from_millis(10));
+        }
         output.take_video_picture();
         for screen in [hall, foyer] {
             let scene = output.show_for(screen, &frame, 64, 36);
@@ -13387,10 +13396,12 @@ mod tests {
             looks += 1;
             assert!(output.capture_pictures.contains_key(&source), "let go while {visible} visible");
             assert!(visible < 0.1 || seen[0] > empty[0] + 10, "{seen:?} while {visible} visible");
-            assert!(began.elapsed() < Duration::from_secs(20), "it fades out");
+            assert!(began.elapsed() < COMES_WITHIN, "it fades out");
+            // (Its time runs from the first look, however long that took.)
+            sends = None;
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert!(looks > 0, "it was looked at before it had faded out");
+        assert!(looks > 0 && sends.is_none(), "it was looked at before it had faded out");
         // Faded out: the screens' next look for pictures lets it go, and the painter its texture.
         output.take_video_picture();
         assert!(!output.capture_pictures.contains_key(&source), "kept after it faded out");
@@ -13861,6 +13872,46 @@ mod tests {
         assert!(!draw.takes_screen(Uuid::new_v4(), true, true));
     }
 
+    /// How long a painting may take in the tests that aren't about one given up, and how long they wait
+    /// for a state that is sure to come: only so that a fault ends them. With several of them drawing at
+    /// once in software, one picture has taken over ten seconds.
+    const PAINTED_WITHIN: Duration = Duration::from_secs(60);
+    const COMES_WITHIN: Duration = Duration::from_secs(180);
+
+    /// What is done ten times a second on a thread of its own, until this is dropped.
+    struct Beat(Option<(Sender<()>, std::thread::JoinHandle<()>)>);
+
+    impl Beat {
+        fn of(done: impl Fn() + Send + 'static) -> Beat {
+            let (stop, stopped) = channel::<()>();
+            let beats = std::thread::spawn(move || {
+                while stopped.recv_timeout(Duration::from_millis(100)) == Err(RecvTimeoutError::Timeout) {
+                    done();
+                }
+            });
+            Beat(Some((stop, beats)))
+        }
+    }
+
+    impl Drop for Beat {
+        fn drop(&mut self) {
+            if let Some((stop, beats)) = self.0.take() {
+                drop(stop);
+                let _ = beats.join();
+            }
+        }
+    }
+
+    /// Waits until the graphics have finished the operator's preview of the drawing before: until then its
+    /// next is left out, and owed (`preview_has_room`).
+    fn preview_gets_room(output: &Output) {
+        let began = Instant::now();
+        while !output.preview_has_room() {
+            assert!(began.elapsed() < COMES_WITHIN, "the graphics finish the preview's picture");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
     /// The screens' thread's drawing with no screen yet; `None`, said, with no GPU here.
     fn with_no_screens(test: &str) -> Option<(Output, wgpu::Device)> {
         let Some((device, queue)) = crate::test_gpu::gpu() else {
@@ -13962,13 +14013,16 @@ mod tests {
             ..sp_model::ValueLinks::default()
         }));
         output.overlay.props = vec![Slide::new(vec![photo])];
-        let side = 1920;
+        // (The largest read for ordinary screens. Of smaller ones the texture at rest has room for the few
+        // the renderer still holds by itself.)
+        let side = 2560;
         for at in 0..20_u8 {
             let pixels = [at * 12, 90, 200, 255].repeat((side * side) as usize);
             let picture = sp_render::Picture::from_rgba(side, side, pixels).expect("a picture");
             let address = format!("https://example.org/{at}.png");
             output.next_live_values = Some(crate::live_values::tests::showing_picture("photo", &address, picture));
             output.live_values_after = None;
+            preview_gets_room(&output);
             let paints = output.painter.paints();
             assert!(output.draw_live_value_changes(), "picture {at} is drawn");
             assert!(output.painter.paints() > paints, "picture {at} is painted");
@@ -14946,7 +15000,7 @@ mod tests {
         let began = Instant::now();
         while output.fading.is_some() {
             output.step_fade();
-            assert!(began.elapsed() < Duration::from_secs(20), "the fade ends");
+            assert!(began.elapsed() < COMES_WITHIN, "the fade ends");
         }
     }
 
@@ -15039,16 +15093,22 @@ mod tests {
         const MANY: usize = 100_000;
         output.targets = vec![screen_that_refuses(&device, "Refuses", vec![Why::Refused; MANY])];
         output.targets[0].shown = Some(vello::Scene::new());
-        output.look = sp_model::Transition { seconds: 1.0, ..sp_model::Transition::default() };
+        output.look = slow_dissolve();
         output.draw(true);
         assert!(output.targets[0].fade.as_ref().is_some_and(|fade| fade.cache.is_none()), "painted from here on");
+        // (More steps than it has tries, whatever a step takes here.)
+        for _ in 0..=debt::DRAW_AGAIN_TRIES {
+            put_fade_at(&mut output, 5.0);
+            output.step_fade();
+        }
+        put_fade_at(&mut output, 10.0);
         fade_to_its_end(&mut output);
         assert!(MANY - refusals_left(&output, 0) > usize::from(debt::DRAW_AGAIN_TRIES), "steps enough");
         let owed = output.targets[0].debt;
         assert_eq!(owed.told(), None);
         assert!(owed.again_at().is_some_and(|at| at <= Instant::now() + debt::DRAW_AGAIN_AFTER));
         output.targets[0].onto = Onto::Aid([Handed::Not(Why::Busy)].into());
-        assert_eq!(pay(&mut output, Duration::from_secs(5)), 2);
+        assert_eq!(pay(&mut output, COMES_WITHIN), 2);
     }
 
     /// A video leaves in a dissolve and its display won't take a step of it: the fade goes on with
@@ -15105,13 +15165,18 @@ mod tests {
     #[test]
     fn the_preview_keeps_its_pace_in_a_dissolve_over_a_video_and_ends_with_it() {
         let test = "the_preview_keeps_its_pace_in_a_dissolve_over_a_video_and_ends_with_it";
-        let Some(mut output) = dissolving_over_a_video(test, 0.5) else { return };
+        // (Ten seconds is the longest a dissolve may take.)
+        let Some(mut output) = dissolving_over_a_video(test, 10.0) else { return };
+        // Its last half second, however long its beginning took to draw.
+        put_fade_at(&mut output, 9.5);
         let (before, began, mut steps) = (previews_drawn(&output), Instant::now(), 0_u64);
         while output.fading.is_some() {
+            // (So the graphics have room for a picture of the preview at every step.)
+            preview_gets_room(&output);
             output.step_fade();
             steps += 1;
             std::thread::sleep(Duration::from_millis(5));
-            assert!(began.elapsed() < Duration::from_secs(20), "the fade ends");
+            assert!(began.elapsed() < COMES_WITHIN, "the fade ends");
         }
         // One for each time its pace allows, one that was due as it began, and the last.
         let most = 2 + began.elapsed().as_millis() as u64 / LIVE_PREVIEW_EVERY.as_millis() as u64;
@@ -15125,7 +15190,10 @@ mod tests {
     #[test]
     fn the_preview_ends_with_a_dissolve_the_windows_end_early() {
         let test = "the_preview_ends_with_a_dissolve_the_windows_end_early";
-        let Some(mut output) = dissolving_over_a_video(test, 30.0) else { return };
+        let Some(mut output) = dissolving_over_a_video(test, 10.0) else { return };
+        preview_gets_room(&output);
+        // (However long its beginning took to draw, the clock has it half way.)
+        put_fade_at(&mut output, 5.0);
         let before = previews_drawn(&output);
         output.targets[0].fade = None;
         output.step_fade();
@@ -15297,10 +15365,9 @@ mod tests {
             return None;
         }
         // On a busy computer that draws in software a drawing can take seconds, and rightly no slide
-        // is kept then: its painting is given up after the usual wait, and an input that gave its
-        // last picture over two seconds ago has stopped. So here the painter waits longer, and the
-        // input gives a picture as a new one between the two drawings.
-        output.painter.wait_at_most(Some(Duration::from_secs(60)));
+        // is kept when its painting is given up after the usual wait. So here the painter waits
+        // longer. (The input goes on giving meanwhile: `input_gives`.)
+        output.painter.wait_at_most(Some(PAINTED_WITHIN));
         output.targets = vec![screen_that_refuses(&device, "Hall", [])];
         output.look = sp_model::Transition::of(sp_model::TransitionKind::Cut);
         output.frame.enabled = true;
@@ -15308,16 +15375,44 @@ mod tests {
         output.frame.slide = Some(slide_saying("Morning light"));
         input_gives(source, 10);
         output.draw(true);
-        sp_render::forget_ndi(source);
         input_gives(source, 10);
         output.draw_with(false, Which::Moving);
         assert_eq!(output.steady.len(), 1, "the slide is kept");
         Some((output, device))
     }
 
+    /// The live inputs that go on giving pictures ([`input_gives`]), each with what keeps it going.
+    static GIVING: Mutex<std::collections::BTreeMap<String, Beat>> = Mutex::new(std::collections::BTreeMap::new());
+
+    /// The input's next picture, all of one colour. From then on it gives that same picture again ten
+    /// times a second, as a camera at rest does, until its next one or [`input_goes_quiet`]: an input
+    /// that has given nothing for `NDI_HOLD` has stopped, and on a busy computer that draws in
+    /// software one drawing takes longer than that.
     fn input_gives(source: &str, shade: u8) {
+        input_gives_once(source, shade);
+        let mut giving = GIVING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        giving.entry(source.to_owned()).or_insert_with(|| {
+            let source = source.to_owned();
+            Beat::of(move || sp_render::note_input_picture(&source, None))
+        });
+    }
+
+    /// One picture, and nothing after it.
+    fn input_gives_once(source: &str, shade: u8) {
         let rgba = [shade, 90, 255 - shade, 255].repeat(64 * 36);
         sp_render::show_ndi(source, sp_render::Picture::from_rgba(64, 36, rgba).expect("a picture"));
+    }
+
+    /// The input gives nothing more, its last picture having come just now at the latest.
+    fn input_goes_quiet(source: &str) {
+        let beat = GIVING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(source);
+        drop(beat);
+    }
+
+    /// The input is gone, and its picture with it.
+    fn input_is_lost(source: &str) {
+        input_goes_quiet(source);
+        sp_render::forget_ndi(source);
     }
 
     fn give_size(target: &mut Target, device: &wgpu::Device, (w, h): (u32, u32)) {
@@ -15421,7 +15516,7 @@ mod tests {
             input_gives(source, 90);
             laid_as_painted(&mut output, what);
         }
-        sp_render::forget_ndi(source);
+        input_is_lost(source);
     }
 
     /// An input whose first picture comes during the fade that shows it: from then on the fade
@@ -15432,7 +15527,7 @@ mod tests {
         let Some((mut output, _)) = with_a_live_input(source) else { return };
         output.frame.ndi_media = None;
         output.draw(true);
-        sp_render::forget_ndi(source);
+        input_is_lost(source);
         output.look = slow_dissolve();
         output.frame.ndi_media = Some(source.to_owned());
         output.draw(true);
@@ -15450,7 +15545,7 @@ mod tests {
         sp_render::show_ndi(source, square);
         output.step_fade();
         assert!(!over(&output), "a picture that is cut");
-        sp_render::forget_ndi(source);
+        input_is_lost(source);
     }
 
     /// A Dissolve to the next slide over a live input of its own, `seconds` in, with the input's
@@ -15500,7 +15595,7 @@ mod tests {
         let far = ended.iter().zip(&picture_in(&output, 0)).map(|(a, b)| a.abs_diff(*b)).max();
         assert!(far.is_some_and(|far| far <= 3), "as drawn with no input at all, but {far:?}");
         assert!(!corner_is(&ended, [200, 90, 55], 20), "the input is gone");
-        sp_render::forget_ndi(source);
+        input_is_lost(source);
     }
 
     /// Next again in mid-fade over a live input: the fade starts from the slide the first was
@@ -15518,7 +15613,7 @@ mod tests {
         input_gives(source, 240);
         put_fade_at(&mut output, 4.0);
         step_as_painted(&mut output, "the second fade");
-        sp_render::forget_ndi(source);
+        input_is_lost(source);
     }
 
     /// A live input lost in mid-fade: the fade goes on painted from its slides, and the one before
@@ -15528,7 +15623,7 @@ mod tests {
         let source = "a_live_input_lost_in_mid_fade_leaves_its_last_picture_to_the_slide_before";
         let Some((mut output, _)) = in_a_dissolve_over(source, 3.0, 200) else { return };
         let last = fade_over(&output).expect("over the input").to.video.clone();
-        sp_render::forget_ndi(source);
+        input_is_lost(source);
         let paints = output.painter.paints();
         output.step_fade();
         assert!(fade_over(&output).is_none() && output.painter.paints() > paints, "painted from the slides");
@@ -15544,7 +15639,7 @@ mod tests {
         let test = "no_step_of_a_fade_shows_an_airplay_device_once_another_is_let_in";
         let _turn = capture_frames::AIRPLAY_TEST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some((mut output, _)) = with_a_live_input(test) else { return };
-        sp_render::forget_ndi(test);
+        input_is_lost(test);
         capture_frames::next_device();
         sp_render::forget_mirror();
         output.frame.ndi_media = Some(sp_model::AIRPLAY_SOURCE.to_owned());
@@ -15578,7 +15673,7 @@ mod tests {
     fn a_dissolve_over_a_camera_moves_under_both_slides() {
         let test = "a_dissolve_over_a_camera_moves_under_both_slides";
         let Some((mut output, device)) = with_a_live_input(test) else { return };
-        sp_render::forget_ndi(test);
+        input_is_lost(test);
         let source = sp_model::capture_source("usb", "Camera", test);
         let moving = output.painter.moving_picture(&device, 64, 36, sp_render::PixelOrder::Rgba).expect("a picture");
         let gives = |output: &mut Output, shade: u8| {
@@ -15591,6 +15686,8 @@ mod tests {
         let drawn = CaptureDrawn { picture: Some(moving.picture()), ..CaptureDrawn::default() };
         output.capture_pictures.insert(source.clone(), drawn);
         gives(&mut output, 20);
+        let goes_on = source.clone();
+        let camera = Beat::of(move || sp_render::note_input_picture(&goes_on, None));
         output.draw(true);
         output.draw_with(false, Which::Moving);
         assert_eq!(output.steady.len(), 1, "the slide is kept over the camera");
@@ -15609,6 +15706,7 @@ mod tests {
         output.frame.slide = Some(slide_saying("And the last"));
         output.draw(true);
         assert!(fade_over(&output).is_none(), "the slide before was not kept");
+        drop(camera);
         sp_render::forget_ndi(&source);
     }
 
@@ -15639,7 +15737,7 @@ mod tests {
             assert!(corner_is(&pixels, want, 8), "{seconds} s in");
         }
         assert_eq!(output.painter.paints(), paints, "nothing is painted");
-        sp_render::forget_ndi(source);
+        input_is_lost(source);
         assert!(output.take_video_picture(), "it is lost");
         put_fade_at(&mut output, 5.0);
         output.paint_ndi_fade(0, &frame, &target).expect("a step");
@@ -15655,7 +15753,7 @@ mod tests {
         output.frame.slide = Some(slide_saying("The next words"));
         output.draw(true);
         assert!(output.targets[0].fade.as_ref().is_some_and(|fade| fade.over.is_none()));
-        sp_render::forget_ndi(source);
+        input_is_lost(source);
     }
 
     /// A live input that stops stays whole for `NDI_HOLD`, fades out and is gone, painted by the
@@ -15672,8 +15770,9 @@ mod tests {
             output.painter.paints() > paints
         };
         input_gives(source, 200);
-        let last = Instant::now();
         let whole = laid_as_painted(&mut output, "its last picture").remove(0);
+        input_goes_quiet(source);
+        let last = Instant::now();
         sleep_until(last + hold / 2);
         let painted = draw(&mut output);
         // (On a computer that was held up here for as long as that, it may be fading by now.)
@@ -15693,7 +15792,7 @@ mod tests {
         output.frame.ndi_media = Some(source.to_owned());
         output.draw(false);
         // Back: it fades in by the renderer, and is then laid.
-        input_gives(source, 60);
+        input_gives_once(source, 60);
         let back = Instant::now();
         let painted = draw(&mut output);
         if back.elapsed() < fade {
@@ -15703,7 +15802,7 @@ mod tests {
         input_gives(source, 120);
         output.draw_with(false, Which::Moving);
         laid_as_painted(&mut output, "back");
-        sp_render::forget_ndi(source);
+        input_is_lost(source);
     }
 
     /// The media cleared while a live input gives pictures: its picture is off at once and not
@@ -15736,7 +15835,7 @@ mod tests {
             output.frame.ndi_media = None;
             output.draw(true);
         }
-        sp_render::forget_ndi(source);
+        input_is_lost(source);
     }
 
     /// A message with the time in it over a live input: the drawing for a new second is one of
@@ -15751,8 +15850,6 @@ mod tests {
         if into >= 45 {
             std::thread::sleep(Duration::from_secs(61 - into));
         }
-        // (Twice: the first after that long fades in.)
-        input_gives(source, 200);
         input_gives(source, 200);
         output.frame.slide = None;
         output.overlay.message = Some(("{Clock}".to_owned(), crate::messages::Look::Centre));
@@ -15772,7 +15869,7 @@ mod tests {
         output.draw(false);
         output.draw_with(false, Which::Moving);
         assert_ne!(laid_as_painted(&mut output, "the message is gone").remove(0), seen[1]);
-        sp_render::forget_ndi(source);
+        input_is_lost(source);
     }
 
     /// A prop put on over a live input, and a live value in it that changes: each is in the
@@ -15801,7 +15898,7 @@ mod tests {
         output.draw_with(false, Which::Moving);
         let after = laid_as_painted(&mut output, "another value").remove(0);
         assert_ne!(before, after, "the new value is shown");
-        sp_render::forget_ndi(source);
+        input_is_lost(source);
     }
 
     /// A window made another size while a live input is laid in it: the slide is kept anew at that
@@ -15821,7 +15918,7 @@ mod tests {
         let paints = output.painter.paints();
         output.draw_with(false, Which::Moving);
         assert!(output.painter.paints() > paints);
-        sp_render::forget_ndi(source);
+        input_is_lost(source);
     }
 
     /// Two windows of different sizes show one live input: each of its pictures is sent to the
@@ -15843,7 +15940,7 @@ mod tests {
             laid_as_painted(&mut output, &format!("shade {shade}"));
             assert_eq!(uploads(&output), before + 1, "one upload for both windows");
         }
-        sp_render::forget_ndi(source);
+        input_is_lost(source);
     }
 
     /// Where the graphics refuse the blend, the renderer paints a live input's pictures with their
@@ -15869,7 +15966,7 @@ mod tests {
         fade_to_its_end(&mut output);
         assert!(output.targets[0].up_to_date(), "each step was painted");
         assert_ne!(picture_in(&output, 0), laid, "the new words");
-        sp_render::forget_ndi(source);
+        input_is_lost(source);
     }
 
     /// Scrolls the words of the main slide's boxes in every template.
@@ -15898,7 +15995,7 @@ mod tests {
         }
         output.overlay.test_pattern = Some(crate::props::TestPattern::Grid);
         assert!(!output.scrolling(), "a test picture is all there is");
-        sp_render::forget_ndi(source);
+        input_is_lost(source);
     }
 
     #[test]
@@ -17242,6 +17339,7 @@ mod tests {
             println!("SKIPPED: {test}: no slide is kept over a video here");
             return None;
         }
+        output.painter.wait_at_most(Some(PAINTED_WITHIN));
         output.targets = vec![screen_that_refuses(&device, "Main", [])];
         output.look = sp_model::Transition::of(sp_model::TransitionKind::Cut);
         output.frame = frame_with(&slide_saying("Morning light"));
@@ -17479,7 +17577,7 @@ mod tests {
                 output.finish_ndi();
                 output.draw_again_if_due();
             }
-            assert!(began.elapsed() < Duration::from_secs(20), "the fade ends");
+            assert!(began.elapsed() < COMES_WITHIN, "the fade ends");
         }
         assert!(alike(&last, &drawn_whole(&mut output, id)));
     }
