@@ -656,22 +656,34 @@ impl Slide {
     /// changes until the next click. `None` when that isn't so, or nothing moves.
     pub fn one_on_its_way(&self, theme: &Theme, clock: BuildClock) -> Option<OneOnItsWay> {
         clock.since_on?;
-        let going = |moment: &&Moment| since(moment, clock).is_some_and(|elapsed| moment.under_way(elapsed));
-        let mut all = self.moments().0.into_iter().enumerate().filter(|(_, moments)| moments.iter().any(|m| going(&m)));
+        let template = theme.template_for(self);
+        // (What moves is what [`Slide::built`] says moves.)
+        let moves = |at: usize, moments: &[Moment]| {
+            let mut object = self.objects[at].clone();
+            !moments.is_empty() && build(&mut object, moments, clock, template)
+        };
+        let mut all = self.moments().0.into_iter().enumerate().filter(|(at, moments)| moves(*at, moments));
         let (at, moments) = all.next().filter(|_| all.next().is_none())?;
+        // (What it is cut to stays where it is while the object goes.)
+        let object = self.objects.get(at).filter(|object| !object.hidden && object.shown_within().is_none())?;
+        let going = |moment: &&Moment| since(moment, clock).is_some_and(|elapsed| moment.under_way(elapsed));
         let as_a_picture = |moment: &Moment| match moment.part {
             MomentPart::Whole => moment.effect != BuildEffect::Zoom,
             MomentPart::Moves { .. } | MomentPart::Nothing => true,
             MomentPart::Ground | MomentPart::Paragraphs(..) => false,
         };
-        // (What it is cut to stays where it is while the object goes.)
-        let object = self.objects.get(at).filter(|object| !object.hidden && object.shown_within().is_none())?;
         if !moments.iter().filter(going).all(as_a_picture) {
             return None;
         }
-        let place = place_of(object, theme.template_for(self))?;
+        let in_place = |moment: &Moment| match moment.part {
+            MomentPart::Whole => moment.effect == BuildEffect::Dissolve,
+            part => part == MomentPart::Nothing,
+        };
+        let only_fades = moments.iter().filter(going).all(in_place);
+        let place = place_of(object, template)?;
+        let own = object.opacity;
         let object = Object { frame: Some(place), opacity: 1.0, ..object.clone() };
-        Some(OneOnItsWay { at, place, object, moments })
+        Some(OneOnItsWay { at, only_fades, own, place, object, moments })
     }
 }
 
@@ -680,6 +692,10 @@ impl Slide {
 pub struct OneOnItsWay {
     /// Which of the slide's objects.
     pub at: usize,
+    /// It stays in its place: only how solid it is changes.
+    pub only_fades: bool,
+    /// Its own strength.
+    own: f32,
     place: SlideRect,
     object: Object,
     moments: Vec<Moment>,
@@ -693,6 +709,19 @@ impl OneOnItsWay {
         build(&mut object, &self.moments, clock, None);
         let shows = if object.hidden { 0.0 } else { object.opacity };
         (object.frame.unwrap_or(self.place), shows)
+    }
+
+    /// Whether it is still on its way at this point, or waits to go. Good until the next click.
+    pub fn is_going(&self, clock: BuildClock) -> bool {
+        build(&mut self.object.clone(), &self.moments, clock, None)
+    }
+
+    /// Has it all there on its slide, or not at all: the two pictures it fades between.
+    /// `built` is the slide as [`Slide::built`] draws it while it is on its way.
+    pub fn all_or_nothing(&self, built: &mut Slide, there: bool) {
+        if let Some(object) = built.objects.get_mut(self.at) {
+            (object.hidden, object.opacity) = (!there, self.own);
+        }
     }
 }
 
@@ -984,7 +1013,6 @@ mod tests {
         assert_eq!((slide.clicks().len(), place(&slide, 0, 0.0)), (0, (0.0, 0.0, false)));
     }
 
-    /// One saved with a move opens where moves aren't known: that moment goes, the click stays.
     #[test]
     fn one_on_its_way_stands_where_the_slide_draws_it() {
         let theme = Theme::builtin();
@@ -1054,6 +1082,55 @@ mod tests {
         assert!(slide.one_on_its_way(&theme, BuildClock { since_on: None, ..clock }).is_none());
     }
 
+    /// What the file did at a click and isn't shown here moves nothing: alone it is nothing on its way,
+    /// and beside an object that is, it is no second one.
+    #[test]
+    fn what_shows_nothing_is_not_on_its_way() {
+        let theme = Theme::builtin();
+        let clock = BuildClock { step: 1, since_on: Some(9.0), since_step: 0.1 };
+        let with = |part| Object { moments: vec![Moment { seconds: 1.0, ..comes(1, part) }], ..shape_with(None, None) };
+        let one = |objects| {
+            let slide = Slide::new(objects);
+            let one = slide.one_on_its_way(&theme, clock).map(|one| one.at);
+            assert!(one.is_none() || slide.built(&theme, clock).1, "only what is drawn moving");
+            one
+        };
+        assert_eq!(one(vec![with(MomentPart::Nothing)]), None);
+        assert_eq!(one(vec![with(MomentPart::Nothing), with(MomentPart::Whole)]), Some(1));
+    }
+
+    #[test]
+    fn one_that_only_fades_is_told_from_one_that_moves_too() {
+        let theme = Theme::builtin();
+        let clock = |since_step| BuildClock { step: 1, since_on: Some(9.0), since_step };
+        let goes = |effect, part, after| Moment { seconds: 1.0, effect, after, ..comes(1, part) };
+        let fade = goes(BuildEffect::Dissolve, MomentPart::Whole, 0.0);
+        let part = MomentPart::Moves { from: (0.0, 0.0), to: (50.0, 0.0) };
+        let slide = |moments: &[Moment]| {
+            Slide::new(vec![Object { moments: moments.to_vec(), opacity: 0.8, ..shape_with(None, None) }])
+        };
+        let fades = |moments: &[Moment], since| {
+            slide(moments).one_on_its_way(&theme, clock(since)).expect("one is on its way").only_fades
+        };
+        assert!(fades(&[fade], 0.0));
+        assert!(!fades(&[goes(BuildEffect::Fly, MomentPart::Whole, 0.0)], 0.0));
+        // A move that still waits counts, and one that is over doesn't: it stands where that took it.
+        assert!(!fades(&[fade, goes(BuildEffect::Dissolve, part, 0.5)], 0.1));
+        let moved = [Moment { seconds: 0.2, ..goes(BuildEffect::Dissolve, part, 0.0) }, fade];
+        assert!(!fades(&moved, 0.1) && fades(&moved, 0.3));
+        // The two pictures it fades between, in the place it was taken to, at its own strength.
+        let slide = slide(&moved);
+        let (built, _) = slide.built(&theme, clock(0.5));
+        let one = slide.one_on_its_way(&theme, clock(0.5)).expect("one is on its way");
+        let (mut without, mut with) = (built.clone(), built);
+        one.all_or_nothing(&mut without, false);
+        one.all_or_nothing(&mut with, true);
+        assert!(without.objects[0].hidden);
+        assert_eq!(with, slide.built(&theme, BuildClock::settled(1)).0);
+        assert!(one.is_going(clock(0.9)) && !one.is_going(clock(1.0)));
+    }
+
+    /// One saved with a move opens where moves aren't known: that moment goes, the click stays.
     #[test]
     fn a_kind_of_moment_that_isnt_known_leaves_its_click() {
         let mut object = shape_with(None, None);
