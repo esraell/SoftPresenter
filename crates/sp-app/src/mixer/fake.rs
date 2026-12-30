@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
@@ -69,7 +69,7 @@ pub enum Heard {
 type Waiting = (Instant, (u8, u8), (u8, u8));
 
 /// A value a scene or a soft key sets: which one, by its number, and what to.
-type Brings = ((u8, u8), (u8, u8));
+pub type Brings = ((u8, u8), (u8, u8));
 
 /// What the desk holds, and what it was sent.
 pub struct Desk {
@@ -90,6 +90,10 @@ pub struct Desk {
     pub push: Vec<u8>,
     /// Drop the connection now.
     pub kick: bool,
+    /// A value changed on the desk by hand just as the app asks for it, and the line lost at once:
+    /// at the get of that number (1: the next) for it, the change is said, unasked, and the
+    /// connection ends before the get is answered.
+    pub hand_as_asked: Option<(u32, Brings)>,
     /// Values it never answers a get for, as a real desk doesn't for the second channel of a
     /// stereo-linked pair (ch8, ch10 and out2 on the studio's desk, 18 Dec).
     pub never_answers: Vec<(u8, u8)>,
@@ -116,6 +120,23 @@ pub struct Desk {
 }
 
 impl Desk {
+    /// Whether this get is the one a hand comes before ([`Desk::hand_as_asked`]); the value is
+    /// changed then.
+    fn hand_now(&mut self, asked: (u8, u8)) -> bool {
+        match &mut self.hand_as_asked {
+            Some((gets, (param, value))) if *param == asked => {
+                *gets -= 1;
+                if *gets > 0 {
+                    return false;
+                }
+                self.values.insert(asked, *value);
+                self.hand_as_asked = None;
+                true
+            }
+            _ => false,
+        }
+    }
+
     fn bring(&mut self, values: Vec<Brings>) {
         match self.slow_scenes {
             true => self.coming.extend(values),
@@ -147,6 +168,7 @@ impl Fake {
             connections: 0,
             push: Vec::new(),
             kick: false,
+            hand_as_asked: None,
             never_answers: Vec::new(),
             takes: Duration::from_millis(40),
             scenes: HashMap::new(),
@@ -302,6 +324,7 @@ fn talk(mut stream: TcpStream, mode: Mode, desk: &Mutex<Desk>, stop: &AtomicBool
         }
         let mut reply = Vec::new();
         let compact = lock().compact;
+        let mut lost = false;
         while let Some((heard, used)) = parse(&pending) {
             pending.drain(..used);
             let mut desk = lock();
@@ -321,6 +344,11 @@ fn talk(mut stream: TcpStream, mode: Mode, desk: &Mutex<Desk>, stop: &AtomicBool
                     if desk.echo {
                         reply.extend(said.nrpn(msb, lsb, coarse, fine, compact));
                     }
+                }
+                Heard::Get { msb, lsb } if desk.hand_now((msb, lsb)) => {
+                    let (coarse, fine) = desk.values[&(msb, lsb)];
+                    reply.extend(said.nrpn(msb, lsb, coarse, fine, compact));
+                    lost = true;
                 }
                 Heard::Get { msb, lsb } if mode == Mode::Answer && !desk.never_answers.contains(&(msb, lsb)) => {
                     let (coarse, fine) = desk.values.get(&(msb, lsb)).copied().unwrap_or((0, 0));
@@ -346,9 +374,30 @@ fn talk(mut stream: TcpStream, mode: Mode, desk: &Mutex<Desk>, stop: &AtomicBool
                 _ => {}
             }
             desk.heard.push(heard);
+            if lost {
+                break;
+            }
         }
         if !reply.is_empty() && !send(&mut stream, &reply, stop) {
             return;
+        }
+        if lost {
+            return end(stream, stop);
+        }
+    }
+}
+
+/// Ends the connection so that what was said on it still arrives: what the app goes on sending is
+/// read until it closes its side too (closing with bytes unread may throw away what was sent).
+fn end(mut stream: TcpStream, stop: &AtomicBool) {
+    let _ = stream.shutdown(Shutdown::Write);
+    let mut buffer = [0u8; 1024];
+    while !stop.load(Ordering::SeqCst) {
+        match stream.read(&mut buffer) {
+            Ok(0) => return,
+            Ok(_) => {}
+            Err(error) if error.kind() == ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(2)),
+            Err(_) => return,
         }
     }
 }

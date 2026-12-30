@@ -638,4 +638,43 @@ mod tests {
             assert_eq!(changed(&desk), None, "our own step, landed {landed}");
         }
     }
+
+    /// Something new said as an answer, and the line lost: it may have been a hand on the desk just as
+    /// the value was asked for, whose answer never came. The engineer is to win. Not once SoftPresenter
+    /// has set the value since, and not the first the desk ever says of it.
+    #[test]
+    fn something_new_in_an_answer_before_the_line_went_may_be_a_hand() {
+        let changed = |desk: &Beliefs| desk.changed(Param::Mute(CH1));
+        let state = |on| State { mutes: [(CH1, on)].into(), ..State::default() };
+        let (then, later) = (Instant::now(), Instant::now() + std::time::Duration::from_secs(3));
+        let answer = |desk: &mut Beliefs, on| {
+            desk.heard(Param::Mute(CH1), u16::from(on), Value::Mute(on), By::Answer, then);
+        };
+        for back in [state(false), State::default()] {
+            let mut desk = read();
+            answer(&mut desk, false);
+            assert_eq!(changed(&desk), None, "while the line holds, a hand would be said again");
+            desk.lost();
+            desk.read(&back, later);
+            assert_eq!((changed(&desk), desk.perhaps_no_hand(Param::Mute(CH1))), (Some(then), false));
+        }
+
+        let mut desk = read();
+        answer(&mut desk, true);
+        desk.lost();
+        assert_eq!(changed(&desk), None, "nothing new");
+
+        let mut desk = read();
+        answer(&mut desk, false);
+        let step = desk.next_step();
+        desk.sent(Param::Mute(CH1), 1, Value::Mute(true), step);
+        desk.done(step);
+        desk.lost();
+        assert_eq!(changed(&desk), None, "set from here since");
+
+        let mut desk = Beliefs::default();
+        answer(&mut desk, false);
+        desk.lost();
+        assert_eq!(changed(&desk), None, "only never read before");
+    }
 }
