@@ -88,7 +88,8 @@ pub struct Desk {
     pub connections: usize,
     /// Bytes to send to the connection, as if changed on the desk.
     pub push: Vec<u8>,
-    /// Drop the connection now.
+    /// Drop the connection now: nothing more is answered on it, so a value set together with this (under
+    /// one lock) is first heard on the next connection.
     pub kick: bool,
     /// A value changed on the desk by hand just as the app asks for it, and the line lost at once:
     /// at the get of that number (1: the next) for it, the change is said, unasked, and the
@@ -294,7 +295,7 @@ fn talk(mut stream: TcpStream, mode: Mode, desk: &Mutex<Desk>, stop: &AtomicBool
             (std::mem::take(&mut desk.push), std::mem::take(&mut desk.kick))
         };
         if kick {
-            return;
+            return end(stream, stop);
         }
         if !push.is_empty() {
             said.full(&push);
@@ -328,6 +329,10 @@ fn talk(mut stream: TcpStream, mode: Mode, desk: &Mutex<Desk>, stop: &AtomicBool
         while let Some((heard, used)) = parse(&pending) {
             pending.drain(..used);
             let mut desk = lock();
+            if desk.kick {
+                drop(desk);
+                return end(stream, stop);
+            }
             match heard {
                 Heard::Set { msb, lsb, coarse, fine } => {
                     if !desk.deaf {
@@ -388,7 +393,8 @@ fn talk(mut stream: TcpStream, mode: Mode, desk: &Mutex<Desk>, stop: &AtomicBool
 }
 
 /// Ends the connection so that what was said on it still arrives: what the app goes on sending is
-/// read until it closes its side too (closing with bytes unread may throw away what was sent).
+/// read until it closes its side too. (Closing with bytes unread may throw away what was sent, and on a Mac
+/// the app's end may never hear of it: only its heartbeat, which the tests leave out, finds that.)
 fn end(mut stream: TcpStream, stop: &AtomicBool) {
     let _ = stream.shutdown(Shutdown::Write);
     let mut buffer = [0u8; 1024];
