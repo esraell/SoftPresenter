@@ -21,7 +21,9 @@
 //!
 //! **What was changed at the desk by hand** is known across a lost connection, so that a rule leaves
 //! it alone as long as it would have: when it was changed is kept, and a value found to be neither
-//! what the desk last said nor what was last sent to it was changed there meanwhile.
+//! what the desk last said nor what was last sent to it was changed there meanwhile. A hand on a value
+//! just being asked for looks like the answer, and is known for a hand by the answer that comes after
+//! it. When the line goes before that, nothing tells it from a scene's, and the engineer is to win.
 
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -67,6 +69,9 @@ struct Belief {
     /// That may not have been a hand on it: the desk had never said the value before, so it may have
     /// been its first answer.
     perhaps: bool,
+    /// When an answer last said something new of it, with nothing sent to it since. If the connection
+    /// ends, that counts as a hand ([`Beliefs::lost`]).
+    new_in_answer: Option<Instant>,
     /// The last step that may have changed it.
     step: u64,
 }
@@ -81,12 +86,14 @@ impl Belief {
         answered: false,
         changed: None,
         perhaps: false,
+        new_in_answer: None,
         step: 0,
     };
 
     /// Whether a value read as a connection opens was changed on the desk by hand, which rules
     /// leave alone for a while: when it is neither what the desk last said nor what was last sent
-    /// to it. One it never said before was only never read.
+    /// to it. One it never said before was only never read. (Of an answer on a connection that then
+    /// ends, whether it may have been.)
     fn by_hand(&self, value: Value) -> bool {
         self.from_desk.is_some_and(|said| said != value) && self.value != Some(value)
     }
@@ -129,6 +136,7 @@ impl Beliefs {
                 answered: true,
                 changed: if by_hand { Some(now) } else { was.changed },
                 perhaps: was.perhaps && !by_hand,
+                new_in_answer: None,
                 step: 0,
             };
             self.held.insert(param, belief);
@@ -159,6 +167,7 @@ impl Beliefs {
         }
         let belief = self.held.entry(param).or_insert(Belief::NONE);
         (belief.value, belief.raw, belief.step) = (Some(value), raw, step);
+        belief.new_in_answer = None;
         // After a scene it may be the scene that has the last word.
         if belief.source != Source::Doubtful(Doubt::Scene) {
             belief.source = Source::Sent;
@@ -177,7 +186,8 @@ impl Beliefs {
             // Nothing tells a hand from a late answer or a scene, and the engineer is to win.
             By::LateOrDesk => new,
             // What is new in an answer is a scene's. A hand taken for the answer to a get still open
-            // is said again by the answer itself, unasked, so it is the desk's then.
+            // is said again by the answer itself, unasked, so it is the desk's then; or the line goes
+            // before that ([`Beliefs::lost`]).
             By::Answer | By::Us => false,
         };
         if by_hand {
@@ -188,6 +198,9 @@ impl Beliefs {
         }
         if !kept(param) {
             return since;
+        }
+        if by == By::Answer && belief.by_hand(value) {
+            belief.new_in_answer = Some(now);
         }
         // A level first heard on a connection may be from before a scene too: every connection counts
         // as one, and the worker says when the level is settled, whenever that is.
@@ -223,9 +236,15 @@ impl Beliefs {
         }
     }
 
-    /// The connection ended: none of them is sure.
+    /// The connection ended: none of them is sure. What an answer said that was new may have been a
+    /// hand, whose own answer can't come any more: it counts as one, from when it was heard.
     pub(super) fn lost(&mut self) {
         self.doubt_all(Doubt::Unsaid);
+        for belief in self.held.values_mut() {
+            if let Some(at) = belief.new_in_answer.take() {
+                (belief.changed, belief.perhaps) = (belief.changed.max(Some(at)), false);
+            }
+        }
     }
 
     fn doubt_all(&mut self, doubt: Doubt) {
