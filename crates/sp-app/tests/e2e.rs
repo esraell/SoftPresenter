@@ -5716,7 +5716,8 @@ fn in_software_the_operators_window_hands_over_one_picture_at_a_time_and_the_las
         say_skipped(name, "the copy's window was given no picture to draw into (covered, or the display is asleep)");
         return;
     }
-    let more = after.iter().find(|what| what.starts_with("handed over") && *what != "handed over, 1 unfinished");
+    // (Of the changes only: a drawing that takes on a new size, as at the start, passes its turn.)
+    let more = handed.iter().find(|what| **what != "handed over, 1 unfinished");
     assert_eq!(more, None, "one at a time{}", run.context());
     assert!(!left_out.is_empty(), "the window changed faster than its pictures were finished{}", run.context());
     let last = after.last().expect("a drawing");
