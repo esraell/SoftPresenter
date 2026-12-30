@@ -16507,7 +16507,8 @@ fn a_copy_paints_its_slides_where_the_suite_asks() {
     let Some(run) = Run::new("a_copy_paints_its_slides_where_the_suite_asks") else { return };
     let copy = run.start(&[]);
     let said = "Slides are painted on the processor, on a thread of their own";
-    wait_for_log(&run, 0, "The screens' painter was readied", Duration::from_secs(60));
+    // "was readied for a 1920 x 1080 video", or in software "was not readied for a video".
+    wait_for_log(&run, 0, "readied for a ", Duration::from_secs(60));
     let asked = std::env::var("E2E_SLIDE_PAINTER").ok();
     if asked.as_deref() == Some("processor") {
         wait_for_log(&run, 0, said, Duration::from_secs(60));
