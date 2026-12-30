@@ -1175,7 +1175,7 @@ fn ready_names_what_is_wrong_with_a_playlist_and_changes_nothing() {
 
     // With a slide on screen: said, and left there.
     copy.ok(&["go", "Sample song", "1"]);
-    let before = copy.status();
+    let before = copy.keep_awake_settled();
     assert!(faults(&["ready", "Evening"]).contains(&"still_on_screen".to_owned()));
     let after = copy.status();
     for part in ["live", "media", "message", "props", "audio", "playlist", "selected_song"] {
