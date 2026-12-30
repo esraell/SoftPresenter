@@ -220,6 +220,14 @@ pub fn pair_planes(pi4: bool, clock_khz: u32) -> usize {
     if pi4 && clock_khz > 74_250 { 1 } else { 3 }
 }
 
+/// Whether a slide may be shown on two planes over a video's ([`crate::Screen::shows_apart`]): three planes
+/// of the display's whole size, two of them see-through. Measured on a Raspberry Pi 4 at 1080p60 (29 Dec
+/// 2026, a pixel clock of 148.5 MHz) and not above, where the fade's steps are mixed, as before: planes it
+/// takes and can't deliver show only as missed refreshes ([`pair_planes`]), never as a refusal.
+pub fn slides_apart(pi4: bool, clock_khz: u32) -> bool {
+    !pi4 || clock_khz <= 148_500
+}
+
 /// A picture's mirror for a key: every pixel white at the picture's own alpha, colours
 /// multiplied by it as the picture's are, so all four bytes are the alpha. Shown on the same
 /// plane of the key's output, read the same way (with or without its pixels' alphas) at the
@@ -2328,6 +2336,15 @@ mod tests {
         // Not in step (4.4 ms apart): each refresh is waited past, and never beyond a refresh.
         assert_eq!(pair_wait_us(8000, 4400, period, blank), 0);
         assert!(pair_wait_us(period - 1000, 4400, period, blank) <= period);
+    }
+
+    /// Two whole pictures over a video's on a Raspberry Pi 4 only as far as it was measured.
+    #[test]
+    fn a_raspberry_pi_4_shows_a_slide_apart_up_to_1080p60() {
+        // 1080p60 and 59.94, 1080p30, 4K at 30 and at 60.
+        let clocks = [148_500, 148_352, 74_250, 297_000, 594_000];
+        assert_eq!(clocks.map(|clock| slides_apart(true, clock)), [true, true, true, false, false]);
+        assert!(clocks.into_iter().all(|clock| slides_apart(false, clock)));
     }
 
     #[test]

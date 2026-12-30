@@ -1973,6 +1973,7 @@ impl Screen {
         });
         drop(taken);
         let Side { crtc, bottom, top, middle, middle_slide, .. } = fill;
+        let middle_slide = middle_slide && plan::slides_apart(is_pi4(), display.clock);
         let (has_top, has_middle, bottom_alpha) = (top.is_some(), middle.is_some(), bottom.alpha.is_some());
         let (encodings, ranges) = (bottom.encoding.map(|(_, values)| values), bottom.range.map(|(_, values)| values));
         let fbs = fbs_of(&buffers);
@@ -2244,7 +2245,8 @@ impl Screen {
             }
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                return Err(other("no display buffer is free".to_owned()));
+                // (None has come free: the display is still taking what it was given, as in `post`.)
+                return Err(io::Error::from_raw_os_error(16));
             }
             state = self.stage.changed.wait_timeout(state, left.min(wait)).unwrap_or_else(PoisonError::into_inner).0;
         }
