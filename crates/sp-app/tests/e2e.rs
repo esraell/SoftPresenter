@@ -33620,7 +33620,7 @@ fn a_copy_of_words_left_for_a_timelychurch_song_is_not_the_churchs() {
 #[test]
 fn a_song_read_again_keeps_a_change_not_saved_yet() {
     let Some(run) = Run::new("a_song_read_again_keeps_a_change_not_saved_yet") else { return };
-    let copy = run.start(&[LOOK_OFF]);
+    let copy = run.start(&[LOOK_OFF, ("SOFTPRESENTER_STATUS_WINDOW", "1")]);
     import_own_song(&run, &copy);
     copy.ok(&["select", "Own Song"]);
     let objects = || copy.ok(&["slide", "Own Song", "1"]).data["objects"].as_array().map_or(0, Vec::len);
@@ -33644,7 +33644,11 @@ fn a_song_read_again_keeps_a_change_not_saved_yet() {
     // Not while a box the file doesn't have is picked in the editor.
     copy.refused(&["song", "reload", "Own Song", "--now"], "is being edited at the computer, so nothing was changed");
     assert!(objects() > changed && !song_says(&copy, "Own Song", "Written outside"), "{}", run.context());
+    // (The reply comes before the window goes there: until then the box is still picked.)
     copy.ok(&["view", "service"]);
+    wait_for(&run, "the Edit view is left", &|| {
+        copy.status()["window"]["view"].as_str().is_some_and(|view| view.starts_with("(false, None"))
+    });
     let said = copy.ok(&["song", "reload", "Own Song", "--now"]).text;
     assert!(song_says(&copy, "Own Song", "Written outside"), "{}", run.context());
     // The app's version is kept, and the reply says where.
