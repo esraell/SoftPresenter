@@ -23660,13 +23660,18 @@ fn remote_pictures_sent_from_a_page_are_added_and_deleted_with_their_files() {
         copy.ok(&["redo"]);
     }
     // A right beginning with a broken body: the page is told that it couldn't be added, by its name
-    // and with why, and neither a tile nor its file stays.
+    // and with why, and neither a tile nor its file stays. (On a Mac without
+    // FFmpeg nothing says so of a video: `a_video_sent_from_a_page_stays_where_there_is_no_ffmpeg_to_ask`.)
     let uploads = run.data.join("Media").join("Uploads");
     let mut broken_video = b"\0\0\0\x18ftypisom\0\0\x02\0isommp42".to_vec();
     broken_video.extend([7u8; 4096]);
     let mut broken_picture = b"\x89PNG\r\n\x1a\n".to_vec();
     broken_picture.extend([7u8; 4096]);
     for (name, bytes) in [("Broken.mp4", broken_video), ("Broken.png", broken_picture)] {
+        if cfg!(target_os = "macos") && name == "Broken.mp4" && sp_video::ffmpeg_program().is_none() {
+            say_skipped("remote_pictures_sent_from_a_page_are_added_and_deleted_with_their_files", "no FFmpeg here");
+            continue;
+        }
         let mut headers = headers;
         headers[3] = ("X-SP-Name", name);
         let refused = page.post_bytes("/api/media/upload", &headers, &bytes);
@@ -23814,6 +23819,26 @@ fn a_video_sent_from_a_page_stays_when_ffmpeg_is_ended_before_it_answers() {
     assert!(!kept.with_file_name("Broken.mkv").exists(), "a file that is no video was kept{}", run.context());
     stays(&copy, "beside a broken one");
     copy.quit().assert_clean(&run);
+}
+
+/// An MP4 sent from a page to a Mac without FFmpeg stays, file and tile, even one that is no video: the
+/// system plays those itself, nothing there has said a word against it, and the file sent may be the only
+/// one. (Elsewhere no video plays without FFmpeg, and it is refused.)
+#[cfg(target_os = "macos")]
+#[test]
+fn a_video_sent_from_a_page_stays_where_there_is_no_ffmpeg_to_ask() {
+    let Some(run) = Run::new("a_video_sent_from_a_page_stays_where_there_is_no_ffmpeg_to_ask") else { return };
+    let copy = run.start(&[("SOFTPRESENTER_HIDE_FFMPEG", "1")]);
+    let (page, cookie) = page_signed_in(&run, &copy);
+    let mut bytes = b"\0\0\0\x18ftypisom\0\0\x02\0isommp42".to_vec();
+    bytes.extend([7u8; 4096]);
+    let answer = sent_from(&page, &cookie, "Broken.mp4", &bytes);
+    assert!(answer.contains("Added Broken.mp4"), "{answer}{}", run.context());
+    let kept = run.data.join("Media").join("Uploads").join("Broken.mp4");
+    assert_eq!(std::fs::read(&kept).expect("its file"), bytes);
+    assert_eq!(copy.ok(&["media"]).data, serde_json::json!(["Broken.mp4"]), "{}", run.context());
+    copy.quit().assert_clean(&run);
+    assert!(kept.exists(), "its file was deleted as the app quit{}", run.context());
 }
 
 /// A picture sent from a page that there is no memory for just then stays, file and tile, and is read once
