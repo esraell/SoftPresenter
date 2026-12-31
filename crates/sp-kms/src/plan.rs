@@ -220,12 +220,25 @@ pub fn pair_planes(pi4: bool, clock_khz: u32) -> usize {
     if pi4 && clock_khz > 74_250 { 1 } else { 3 }
 }
 
-/// Whether a slide may be shown on two planes over a video's ([`crate::Screen::shows_apart`]): three planes
-/// of the display's whole size, two of them see-through. Measured on a Raspberry Pi 4 at 1080p60 (29 Dec
-/// 2026, a pixel clock of 148.5 MHz) and not above, where the fade's steps are mixed, as before: planes it
-/// takes and can't deliver show only as missed refreshes ([`pair_planes`]), never as a refusal.
+/// Whether a slide may be shown on two planes over a video's ([`crate::Screen::shows_apart`]), or an object
+/// that moves on one of its own ([`shows_moved`]): up to three planes of the display's whole size, two of
+/// them see-through. Measured on a Raspberry Pi 4 at 1080p60 (29 Dec 2026, a pixel clock of 148.5 MHz) and
+/// not above, where the steps are mixed or painted, as before: planes it takes and can't deliver show only
+/// as missed refreshes ([`pair_planes`]), never as a refusal.
 pub fn slides_apart(pi4: bool, clock_khz: u32) -> bool {
     !pi4 || clock_khz <= 148_500
+}
+
+/// Whether an object that moves can be shown on a plane of its own ([`crate::Screen::shows_moved`]), with a
+/// picture `above` it or over a video: `measured` is [`slides_apart`], and `between` whether a plane between
+/// two others takes a slide. (No display is asked for both.)
+pub fn shows_moved(above: bool, over_video: bool, measured: bool, between: bool) -> bool {
+    measured
+        && match (above, over_video) {
+            (true, true) => false,
+            (false, false) => true,
+            _ => between,
+        }
 }
 
 /// A picture's mirror for a key: every pixel white at the picture's own alpha, colours
@@ -919,7 +932,8 @@ pub fn lay_moved(under: &mut [u8], over: &[u8], display: (u32, u32), by: (i32, i
 /// How the first step of an object with a plane of its own goes to a display ([`first_step`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FirstStep {
-    /// Each of its pictures into a buffer of its own.
+    /// Each of its pictures into a buffer of its own. (A display that has none for them refuses at once
+    /// ([`comes_free`]), and the step is painted.)
     Planes,
     /// All of it as one picture: the display then lets go of the buffers it shows now.
     OnePicture,
@@ -930,11 +944,14 @@ pub enum FirstStep {
 /// How the first of its steps goes to a display with so many of its buffers `free` now, and so many `then`,
 /// once what was asked for last is on it, when its pictures need so many. Never by waiting: what the display
 /// shows may leave too few for as long as it is shown. (One picture after another at each refresh would too:
-/// one of them is on the display and the next on its way.)
-pub fn first_step(free: usize, then: usize, needs: usize) -> FirstStep {
+/// one of them is on the display and the next on its way.) Over a video no `one` picture can stand for them:
+/// where the display won't let go of enough, the planes are asked all the same, and refuse.
+pub fn first_step(free: usize, then: usize, needs: usize, one: bool) -> FirstStep {
     match free {
         _ if free >= needs => FirstStep::Planes,
-        _ if free == 0 || then >= needs => FirstStep::Later,
+        _ if then >= needs => FirstStep::Later,
+        _ if !one => FirstStep::Planes,
+        0 => FirstStep::Later,
         _ => FirstStep::OnePicture,
     }
 }
@@ -2125,7 +2142,7 @@ mod tests {
                 loop {
                     let mut free: Vec<usize> =
                         (0..ALL).filter(|at| !on_glass.contains(at) && !last.contains(at)).collect();
-                    let step = first_step(free.len(), ALL - last.len(), needs);
+                    let step = first_step(free.len(), ALL - last.len(), needs, true);
                     let takes = match step {
                         FirstStep::Planes => needs,
                         FirstStep::OnePicture => 1,
@@ -2146,6 +2163,13 @@ mod tests {
                 }
             }
         }
+        // Over a video no one picture lets go of three buffers that stay: the planes are asked, and refuse at
+        // once. ("Later" would be the answer at every refresh, and the object never seen to move.)
+        assert_eq!(first_step(1, 1, 2, false), FirstStep::Planes);
+        assert_eq!(first_step(0, 1, 2, false), FirstStep::Planes);
+        assert!(!comes_free(ALL, |at| at < 3, &[3]));
+        // What is about to go is waited for there too.
+        assert_eq!([(0, 2), (1, 3)].map(|(free, then)| first_step(free, then, 2, false)), [FirstStep::Later; 2]);
         // Beside a fade's two pictures, or another object's that moves, a third never comes free.
         assert!(comes_free(ALL, |at| at < 2, &[2]) && !comes_free(ALL, |at| at < 2, &[2, 3]));
         assert!(comes_free(ALL, |at| at < 1, &[2, 3]) && !comes_free(ALL, |at| at < 3, &[3]));
@@ -2503,6 +2527,18 @@ mod tests {
         let clocks = [148_500, 148_352, 74_250, 297_000, 594_000];
         assert_eq!(clocks.map(|clock| slides_apart(true, clock)), [true, true, true, false, false]);
         assert!(clocks.into_iter().all(|clock| slides_apart(false, clock)));
+    }
+
+    /// An object that moves has a plane of its own as far as that was measured, a plain one too.
+    #[test]
+    fn an_object_moves_on_planes_only_as_far_as_measured() {
+        let ways = [(false, false), (true, false), (false, true), (true, true)];
+        let shown = |measured, between| ways.map(|(above, video)| shows_moved(above, video, measured, between));
+        assert_eq!(shown(slides_apart(true, 148_500), true), [true, true, true, false]);
+        assert_eq!(shown(slides_apart(true, 297_000), true), [false; 4]);
+        assert_eq!(shown(slides_apart(false, 594_000), true), [true, true, true, false]);
+        // Without a plane between two others, only a plain one.
+        assert_eq!(shown(true, false), [true, false, false, false]);
     }
 
     #[test]

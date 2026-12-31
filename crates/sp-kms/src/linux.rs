@@ -1781,6 +1781,8 @@ pub struct Screen {
     has_middle: bool,
     /// Whether the plane between the two takes a slide ([`Screen::show_apart`]).
     middle_slide: bool,
+    /// Whether a slide on more planes than one was measured at this display's clock ([`plan::slides_apart`]).
+    measured: bool,
     bottom_alpha: bool,
     encodings: Option<[Option<u64>; 3]>,
     ranges: Option<[Option<u64>; 2]>,
@@ -2005,7 +2007,8 @@ impl Screen {
         });
         drop(taken);
         let Side { crtc, bottom, top, middle, middle_slide, .. } = fill;
-        let middle_slide = middle_slide && plan::slides_apart(is_pi4(), display.clock);
+        let measured = plan::slides_apart(is_pi4(), display.clock);
+        let middle_slide = middle_slide && measured;
         let (has_top, has_middle, bottom_alpha) = (top.is_some(), middle.is_some(), bottom.alpha.is_some());
         let (encodings, ranges) = (bottom.encoding.map(|(_, values)| values), bottom.range.map(|(_, values)| values));
         let fbs = fbs_of(&buffers);
@@ -2068,6 +2071,7 @@ impl Screen {
             has_top,
             has_middle,
             middle_slide,
+            measured,
             bottom_alpha,
             encodings,
             ranges,
@@ -2408,23 +2412,19 @@ impl Screen {
         self.has_top
             && self.key_ids.is_empty()
             && self.buffers.iter().all(|buffer| buffer.see_through.is_some())
-            && match (above, over_video) {
-                (true, true) => false,
-                (false, false) => true,
-                _ => self.shows_apart(),
-            }
+            && plan::shows_moved(above, over_video, self.measured, self.shows_apart())
     }
 
     /// How the first step of an object that moves goes to the display now ([`plan::first_step`]), when it
-    /// needs so many pictures.
-    pub fn first_step(&self, needs: usize) -> plan::FirstStep {
+    /// needs so many pictures, and `one` can stand for them.
+    pub fn first_step(&self, needs: usize, one: bool) -> plan::FirstStep {
         let mut state = self.stage.lock();
         state.give_up_if_late(&self.card);
         let free = |looks: &[Option<&Look>]| {
             (0..self.buffers.len()).filter(|&at| !looks.iter().flatten().any(|look| look.has(at))).count()
         };
         let newest = state.newest();
-        plan::first_step(free(&[state.on_glass.as_ref(), state.shown.as_ref(), newest]), free(&[newest]), needs)
+        plan::first_step(free(&[state.on_glass.as_ref(), state.shown.as_ref(), newest]), free(&[newest]), needs, one)
     }
 
     /// Shows an object on a plane of its own, over the slide without it ([`Moved`]) and, with

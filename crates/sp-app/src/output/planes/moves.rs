@@ -215,8 +215,8 @@ impl Output {
 
     /// While the display has no buffers yet for the pictures of an object that moves: what it shows (a
     /// fade's two, or another object's) leaves too few, or is about to go. The step is then shown as one
-    /// picture, which lets go of the others. Whether it was; `None` once the planes can have it. Over a
-    /// video it only waits for the next refresh: nothing shown there takes more than two.
+    /// picture, which lets go of the others. Whether it was; `None` once the planes can have it, or when
+    /// they are asked though they will refuse: it is painted then.
     pub(super) fn before_its_planes(
         &mut self,
         index: usize,
@@ -225,14 +225,14 @@ impl Output {
         shows: f32,
     ) -> Option<bool> {
         let Onto::Planes(planes) = &self.targets[index].onto else { return None };
-        match planes.screen.first_step(2 + usize::from(moves.above.is_some())) {
+        match planes.screen.first_step(2 + usize::from(moves.above.is_some()), moves.over.is_none()) {
             FirstStep::Planes => None,
             // (Refused, it is tried by the planes, and painted if they refuse it too.)
-            FirstStep::OnePicture if moves.over.is_none() => {
+            FirstStep::OnePicture => {
                 let mixed = moves.mixed(by, shows)?;
                 self.show_as_one(index, &mixed).then_some(true)
             }
-            FirstStep::OnePicture | FirstStep::Later => Some(false),
+            FirstStep::Later => Some(false),
         }
     }
 
