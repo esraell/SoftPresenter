@@ -56,16 +56,14 @@ impl Faces {
                 }
             }
             for (name, faces) in old {
-                // (Some makers give each italic an old family of its own.)
-                let faces = if let [face] = faces.as_slice() { with_its_italics(face, family) } else { faces };
-                found.add(name, &faces);
+                found.add(name, &with_its_family(&faces, family));
             }
         }
         for family in families() {
             for face in family {
                 for name in face.full_names.iter().filter(|name| !listed(name)) {
                     if found.names.get(name).is_none() {
-                        found.add(name, &with_its_italics(face, family));
+                        found.add(name, &with_its_family(&[face], family));
                     }
                 }
             }
@@ -82,16 +80,36 @@ impl Faces {
     }
 }
 
-/// An upright face with the slanted ones of its weight and width (where there is both an italic and an
-/// oblique, the one asked for is then taken, as in any family); a slanted one alone.
-fn with_its_italics<'a>(face: &'a Face, family: &'a [Face]) -> Vec<&'a Face> {
-    let mut faces = Vec::from([face]);
-    if face.font.style() == FontStyle::Normal {
-        faces.extend(family.iter().filter(|other| {
-            other.font.style() != FontStyle::Normal
-                && other.font.weight() == face.font.weight()
-                && other.font.width() == face.font.width()
-        }));
+/// The faces that have a name, and what their family has for bold and italic words in it, as nothing here
+/// draws a face heavier or slanted: "Calibri Light" has no bold of its own, and Calibri's is the one
+/// for it. All of the width of the first.
+fn with_its_family<'a>(named: &[&'a Face], family: &'a [Face]) -> Vec<&'a Face> {
+    let slanted = |face: &Face| face.font.style() != FontStyle::Normal;
+    let weight = |face: &Face| face.font.weight().value();
+    let mut faces = named.to_vec();
+    let Some(&first) = named.iter().find(|face| !slanted(face)).or(named.first()) else { return faces };
+    let own = || family.iter().filter(|face| face.font.width() == first.font.width());
+    // Named in one weight only: its family's heavier faces from semi-bold on, of which the query takes
+    // the one it takes in the family itself. (Regular words still get the face named.)
+    let like_first = |face: &Face| slanted(face) == slanted(first);
+    if named.iter().filter(|face| like_first(face)).all(|face| weight(face) == weight(first)) {
+        faces.extend(own().filter(|face| like_first(face) && weight(face) >= 600.0 && weight(face) > weight(first)));
+    }
+    if !slanted(first) {
+        let missing: Vec<f32> = faces
+            .iter()
+            .filter(|face| !slanted(face))
+            .map(|face| weight(face))
+            .filter(|heavy| !faces.iter().any(|face| slanted(face) && weight(face) == *heavy))
+            .collect();
+        // (Where there is both an italic and an oblique, the one asked for is then taken, as in any family.)
+        faces.extend(own().filter(|face| slanted(face) && missing.contains(&weight(face))));
+        // A face with no italic of its weight ("Arial Black"): the nearest its family has.
+        if !faces.iter().any(|face| slanted(face) && weight(face) == weight(first)) {
+            let far = |face: &&Face| (weight(face) - weight(first)).abs();
+            let nearest = own().filter(|face| slanted(face)).min_by(|a, b| far(a).total_cmp(&far(b)));
+            faces.extend(nearest.filter(|nearest| !faces.iter().any(|face| core::ptr::eq(*face, *nearest))));
+        }
     }
     faces
 }

@@ -106,7 +106,8 @@ Everything is marked `SoftPresenter:` in the source. Removed from the published 
   "Arial Black", which Office files use, and which DirectWrite and the scan on a Mac file under
   "Calibri" and "Arial", the families they belong to. The names of all faces are learnt once, when
   SoftPresenter has found the fonts and before any thread gets a copy of the collection, so that no
-  look-up opens a file. Such a face isn't listed among the family names, no name a family has leads
+  look-up opens a file. Bold and italic words in it are in its family's bold and italic, as SoftPresenter
+  draws no face heavier or slanted. Such a face isn't listed among the family names, no name a family has leads
   anywhere else than before, and variable fonts are passed over. No `unsafe` code. On Linux the
   system's fonts are left as they were: fontconfig lists the old family name itself, for the whole
   family.

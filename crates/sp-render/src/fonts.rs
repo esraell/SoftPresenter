@@ -119,22 +119,26 @@ fn is_stand_in(font: &FontInfo) -> bool {
 
 /// Those of the font families `used` that this computer hasn't got. `listed` is
 /// [`Fonts::family_names`]; a face of a family, such as Calibri Light, isn't in that list, and is
-/// known by its own name. None while the list is empty, the fonts not being found yet, nor while those
-/// names aren't all known (the first start on a slow disk): one missing might be one of them. Opens no
-/// file and waits for nothing, so the window may ask as it draws.
-pub fn missing_fonts(used: &[String], listed: &[String]) -> Vec<String> {
+/// known by its own name. `None` where that can't be said: while the list is empty, the fonts not being
+/// found yet, and where one isn't in it while those names aren't all known (the first start on a slow
+/// disk), as it might be one of them. Opens no file and waits for nothing, so the window may ask as it
+/// draws.
+pub fn missing_fonts(used: &[String], listed: &[String]) -> Option<Vec<String>> {
     missing_from(FOUND.get(), used, listed)
 }
 
-fn missing_from(found: Option<&Collection>, used: &[String], listed: &[String]) -> Vec<String> {
-    if listed.is_empty() || found.is_some_and(|here| !here.face_names_known()) {
-        return Vec::new();
+fn missing_from(found: Option<&Collection>, used: &[String], listed: &[String]) -> Option<Vec<String>> {
+    if listed.is_empty() {
+        return None;
     }
     let mut missing = sp_model::missing_fonts(used, listed);
     if let Some(here) = found {
+        if !missing.is_empty() && !here.face_names_known() {
+            return None;
+        }
         missing.retain(|name| !here.has_face_named(name));
     }
-    missing
+    Some(missing)
 }
 
 /// Font lookup and text-layout scratch space. Make one per thread that draws and keep it.
@@ -1242,8 +1246,8 @@ mod tests {
     }
 
     /// Windows and the Mac keep Calibri's light face among Calibri's: words in "Calibri Light" are in
-    /// that face, not in what stands in for it, nor in another of Calibri's; bold is that face too,
-    /// drawn heavier, as Windows does it.
+    /// that face, not in what stands in for it, nor in another of Calibri's. It has no bold: bold words
+    /// are in Calibri's own.
     #[test]
     fn a_calibri_light_filed_under_calibri_is_the_one_used() {
         let mut collection = bundled_only();
@@ -1267,7 +1271,7 @@ mod tests {
             |family, weight, italic| lines_of(&mut fonts, WORDS, &[], &in_family(family, weight, italic))[0][0].0;
         assert_eq!(file("Calibri Light", 400, false), files[2]);
         assert_eq!(file("CALIBRI LIGHT", 300, false), files[2]);
-        assert_eq!(file("Calibri Light", 700, false), files[2]);
+        assert_eq!(file("Calibri Light", 700, false), files[1]);
         assert_eq!(file("Calibri Light", 400, true), files[3]);
         assert_eq!((file("Calibri", 400, false), file("Calibri", 700, false)), (files[0], files[1]));
         assert_eq!(fonts.family_names(), [DEFAULT_FONT_FAMILY, "Calibri"], "a face is not a family");
@@ -1306,15 +1310,15 @@ mod tests {
             std::fs::remove_file(folder.join(file).with_extension("ttf")).expect("gone");
         }
         let all = vec![(300.0, false), (300.0, true), (400.0, false), (700.0, false), (700.0, true), (900.0, false)];
-        let light = vec![(300.0, false), (300.0, true)];
+        let light = vec![(300.0, false), (300.0, true), (700.0, false), (700.0, true), (900.0, false)];
         let look = |fonts: &mut Fonts| {
             assert_eq!(faces_of(fonts, "Heavy Face"), Some(all.clone()));
-            assert_eq!(faces_of(fonts, "black face heavy"), Some(vec![(900.0, false)]));
+            assert_eq!(faces_of(fonts, "black face heavy"), Some(vec![(700.0, true), (900.0, false)]));
             assert_eq!(faces_of(fonts, "Heavy Face Light"), Some(light.clone()), "with its italic");
             assert_eq!(faces_of(fonts, "\u{7b49}\u{7ebf} Light"), Some(light.clone()));
             assert_eq!(
                 faces_of(fonts, "Heavy Face Bold"),
-                Some(vec![(700.0, false), (700.0, true)]),
+                Some(vec![(700.0, false), (700.0, true), (900.0, false)]),
                 "with its italic"
             );
             assert_eq!(faces_of(fonts, "Heavy Face Bold Italic"), Some(vec![(700.0, true)]));
@@ -1357,10 +1361,11 @@ mod tests {
             let mut collection = bundled_only();
             let learnt = collection.learn_face_names_in(&folders, Some(&keep), &go_on);
             assert_eq!(collection.face_names_known(), learnt.all);
-            // While some names aren't known, nothing is called missing.
+            // While some names aren't known, it can't be said that one is missing.
             let (used, listed) = (["Heavy Face Light", "No Such Face"].map(str::to_owned), ["Heavy Face".to_owned()]);
-            let missing: &[&str] = if learnt.all { &["No Such Face"] } else { &[] };
+            let missing = learnt.all.then(|| vec!["No Such Face".to_owned()]);
             assert_eq!(missing_from(Some(&collection), &used, &listed), missing);
+            assert_eq!(missing_from(Some(&collection), &listed, &listed), Some(Vec::new()), "each is in the list");
             let lines = |fonts: &mut Fonts, italic| {
                 lines_of(fonts, WORDS, &[], &in_family("Heavy Face Light", 400, italic))
                     .into_iter()
@@ -1403,8 +1408,72 @@ mod tests {
         write("b.ttf", CARLITO[0], &face_names("Heavy Face Light", "Heavy Face Light too", "Heavy Face"), 310);
         let changed = learn(9);
         let after = learn(0);
-        assert_eq!((changed.0, changed.1), ((true, 2), Some(vec![(310.0, false)])));
-        assert_eq!((after.0, after.1), ((true, 0), Some(vec![(310.0, false)])));
+        assert_eq!((changed.0, changed.1), ((true, 2), Some(vec![(310.0, false), (900.0, false)])));
+        assert_eq!((after.0, after.1), ((true, 0), Some(vec![(310.0, false), (900.0, false)])));
+    }
+
+    /// Bold and italic words in a face named by itself are in its family's bold and italic: nothing here
+    /// draws a face heavier or slanted. Regular words stay in the face named. The same where the names
+    /// come from the file they are kept in.
+    #[test]
+    fn bold_and_italic_words_in_a_face_named_by_itself_are_in_its_familys() {
+        let base = crate::test_folder::folder();
+        let (folders, keep) = ([base.join("fonts")], base.join("font-names.cache"));
+        std::fs::create_dir_all(&folders[0]).expect("a folder");
+        // The file's name says what is in it: its family, weight and slant.
+        let write = |family: &str, old: &str, weight: u16, italic: bool| {
+            let slant = if italic { " Italic" } else { "" };
+            let full = format!("{family} no. {weight}{slant}");
+            let font = CARLITO[if italic { 2 } else { 0 }];
+            let file = folders[0].join(format!("{family} {weight}{slant}.ttf"));
+            std::fs::write(file, renamed(font, &face_names(old, &full, family), weight)).expect("written");
+        };
+        for (weight, old) in
+            [(300, "Grand Light"), (400, "Grand"), (600, "Grand Semibold"), (700, "Grand"), (900, "Grand Black")]
+        {
+            write("Grand", old, weight, false);
+            // (As Arial Black, the blackest has no italic.)
+            if weight != 900 {
+                write("Grand", old, weight, true);
+            }
+        }
+        // A family with no bold at all, and one with a light face and a bold but no light italic.
+        write("Plain", "Plain Light", 300, false);
+        write("Plain", "Plain", 400, false);
+        write("Small", "Small Light", 300, false);
+        for (weight, italic) in [(400, false), (400, true), (700, false), (700, true)] {
+            write("Small", "Small", weight, italic);
+        }
+        let files: Vec<(String, Vec<u8>)> = std::fs::read_dir(&folders[0])
+            .expect("the folder")
+            .flatten()
+            .map(|file| (file.path().file_stem().expect("a name").to_string_lossy().into_owned(), file.path()))
+            .map(|(name, path)| (name, std::fs::read(path).expect("read")))
+            .collect();
+        for opened in [files.len(), 0] {
+            let mut collection = bundled_only();
+            let learnt = collection.learn_face_names_in(&folders, Some(&keep), &|| true);
+            assert_eq!((learnt.all, learnt.opened), (true, opened));
+            let mut fonts = Fonts::with(collection, true);
+            // The file that regular, bold, italic and bold italic words are drawn with.
+            let mut drawn = |name: &str| {
+                [(400, false), (700, false), (400, true), (700, true)].map(|(weight, italic)| {
+                    let layout = lay_out(&mut fonts, WORDS, &[], &in_family(name, weight, italic), 60.0, 900.0);
+                    let run = layout.lines().flat_map(|line| line.runs().collect::<Vec<_>>()).next().expect("a run");
+                    let data = run.font().data.as_ref();
+                    let file = files.iter().find(|(_, whole)| whole == data).map(|(file, _)| file.as_str());
+                    file.unwrap_or("another").to_owned()
+                })
+            };
+            let grand = |faces: [&str; 4]| faces.map(|face| format!("Grand {face}"));
+            assert_eq!(drawn("Grand Light"), grand(["300", "700", "300 Italic", "700 Italic"]));
+            assert_eq!(drawn("Grand no. 300"), grand(["300", "700", "300 Italic", "700 Italic"]), "its full name");
+            assert_eq!(drawn("Grand Semibold"), grand(["600", "700", "600 Italic", "700 Italic"]));
+            assert_eq!(drawn("Grand Black"), grand(["900", "900", "700 Italic", "700 Italic"]));
+            assert_eq!(drawn("Grand no. 300 Italic"), grand(["300 Italic", "700 Italic", "300 Italic", "700 Italic"]));
+            assert_eq!(drawn("Plain Light"), ["Plain 300"; 4], "there is no other");
+            assert_eq!(drawn("Small Light"), ["Small 300", "Small 700", "Small 400 Italic", "Small 700 Italic"]);
+        }
     }
 
     /// Does something while nobody can open a file, as when another program holds it.
@@ -1468,10 +1537,12 @@ mod tests {
         let name = if cfg!(windows) { "Segoe UI Light" } else { "Helvetica Neue Light" };
         let mut fonts = Fonts::new();
         let faces = faces_of(&mut fonts, name).expect("the face");
-        assert!(faces.iter().all(|(weight, _)| *weight == 300.0), "{faces:?}");
+        // The light one, and its family's bold for bold words.
+        assert!(faces.contains(&(300.0, false)) && faces.contains(&(700.0, false)), "{faces:?}");
+        assert!(faces.iter().all(|(weight, _)| *weight == 300.0 || *weight >= 600.0), "{faces:?}");
         let (used, listed) = ([name, "No Such Face"].map(str::to_owned), fonts.family_names());
-        assert_eq!(missing_fonts(&used, &listed), ["No Such Face"]);
-        assert!(missing_fonts(&used, &[]).is_empty(), "nothing is called missing before the fonts are found");
+        assert_eq!(missing_fonts(&used, &listed), Some(vec!["No Such Face".to_owned()]));
+        assert_eq!(missing_fonts(&used, &[]), None, "nothing can be said before the fonts are found");
         assert!(!listed.iter().any(|family| family == name));
     }
 

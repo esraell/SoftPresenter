@@ -3301,8 +3301,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   before.
 - **A typeface named by one of its faces**, as PowerPoint files do (Calibri Light, Segoe UI Light, Arial
   Black), is that face on Windows and the Mac too, where the computer counts it among the weights of
-  Calibri, Segoe UI or Arial. It isn't in the font list by itself. The named weights of variable
-  fonts (Bahnschrift Light) are not found so.
+  Calibri, Segoe UI or Arial. Bold words in it are in the bold of that family, and italic ones in its
+  italic, where the face has none of its own. It isn't in the font list by itself. The named weights of
+  variable fonts (Bahnschrift Light) are not found so.
 - **The window's own typefaces** are built into the program too: Inter for ordinary words and
   JetBrains Mono for numbers, clocks and key labels (open licences,
   [docs/licences/interface-fonts.md](licences/interface-fonts.md)), with Latin and Cyrillic. The

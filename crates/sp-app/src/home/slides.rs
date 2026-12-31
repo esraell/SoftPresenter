@@ -2872,7 +2872,8 @@ fn item_bar(
             let missing = match kept {
                 Some(missing) => missing,
                 None => {
-                    let missing = sp_render::missing_fonts(&sp_model::fonts_used(song, theme), &state.fonts);
+                    let missing =
+                        sp_render::missing_fonts(&sp_model::fonts_used(song, theme), &state.fonts).unwrap_or_default();
                     state.lists.missing_fonts.keep((epoch, at, theme.clone(), state.fonts.clone()), missing)
                 }
             };

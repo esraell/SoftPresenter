@@ -585,6 +585,9 @@ impl PartialEq for Basis {
 /// How a file is; reading a picture ends once it is no longer wanted.
 type LookAtFile = Box<dyn Fn(&Path, FileKind, &Wanted) -> FileState + Send>;
 
+/// Asks for the fonts among the first that aren't among the second, the ones listed.
+type MissingFonts = Box<dyn Fn(&[String], &[String]) -> Option<Vec<String>> + Send>;
+
 /// What the thread asks of the computer: the real thing, or a test's.
 pub struct Tools {
     pub file: LookAtFile,
@@ -598,6 +601,8 @@ pub struct Tools {
     pub free: Box<dyn Fn() -> Option<u64> + Send>,
     pub save: Box<dyn Fn() -> Result<(), String> + Send>,
     pub fonts: Box<dyn Fn() -> sp_render::Fonts + Send>,
+    /// Which of these fonts aren't among those listed nor on the computer, or that it can't be said yet.
+    pub missing_fonts: MissingFonts,
     /// Whether the app may use the cameras: read, never asked of the person.
     pub camera: Box<dyn Fn() -> Access + Send>,
 }
@@ -612,6 +617,7 @@ impl Tools {
             free: Box::new(|| crate::pack::free_space(&crate::bible_store::data_dir()?)),
             save: Box::new(|| crate::room_in_not_saved(0).map_err(|error| crate::notices::write_problem(&error))),
             fonts: Box::new(sp_render::Fonts::new),
+            missing_fonts: Box::new(sp_render::missing_fonts),
             camera: Box::new(|| sp_capture::access(false, false)),
         }
     }
@@ -871,7 +877,8 @@ fn look_at_words(look: &mut Look, tools: &Tools, facts: &Facts) -> bool {
     let stages: Vec<(&String, &sp_model::ThemeTemplate, Theme)> =
         facts.stages.iter().map(|(screen, layout)| (screen, layout, crate::stage::theme_for(layout))).collect();
     let overlay = crate::output::Overlay::default();
-    if facts.fonts.is_empty() && !facts.decks.is_empty() {
+    let mut fonts_unsure = facts.fonts.is_empty() && !facts.decks.is_empty();
+    if fonts_unsure {
         look.unchecked(Unchecked::Fonts);
     }
     for deck in &facts.decks {
@@ -887,7 +894,12 @@ fn look_at_words(look: &mut Look, tools: &Tools, facts: &Facts) -> bool {
         }
         let Some(made) = slides_of(look, deck, fonts.get_or_insert_with(&tools.fonts), &mut passages) else { continue };
         if !facts.fonts.is_empty() {
-            for font in sp_render::missing_fonts(&sp_model::fonts_used(&made, theme), &facts.fonts) {
+            let missing = (tools.missing_fonts)(&sp_model::fonts_used(&made, theme), &facts.fonts);
+            if missing.is_none() && !fonts_unsure {
+                fonts_unsure = true;
+                look.unchecked(Unchecked::Fonts);
+            }
+            for font in missing.into_iter().flatten() {
                 if fonts_said.insert(font.to_lowercase()) {
                     look.found(Fault::FontMissing { name: name.clone(), font }, *goto);
                 }

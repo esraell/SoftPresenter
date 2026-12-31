@@ -12,6 +12,7 @@ fn well() -> Tools {
         free: Box::new(|| Some(200 << 30)),
         save: Box::new(|| Ok(())),
         fonts: Box::new(sp_render::Fonts::new),
+        missing_fonts: Box::new(sp_render::missing_fonts),
         camera: Box::new(|| Access::Allowed),
     }
 }
@@ -151,6 +152,12 @@ fn what_the_computer_does_not_say_is_never_good() {
         ("sound", seen(), Tools { sound: Box::new(|| Sound::Unknown("busy".to_owned())), ..well() }),
         ("disk_room", seen(), Tools { free: Box::new(|| None), ..well() }),
         ("fonts", Facts { fonts: Arc::default(), decks: vec![short()], ..seen() }, well()),
+        // Said once, and not for each song.
+        (
+            "fonts",
+            Facts { decks: vec![short(), short()], ..seen() },
+            Tools { missing_fonts: Box::new(|_, _| None), ..well() },
+        ),
         (
             "camera_access",
             Facts { camera: camera(), ..seen() },
