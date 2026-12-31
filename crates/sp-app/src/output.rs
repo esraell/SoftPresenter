@@ -57,6 +57,10 @@ fn look_again_for_video(most: Duration, due: Option<Instant>, empty: u8, now: In
 /// Whether the screens' thread has been told of a capture input's new picture and hasn't taken
 /// the message yet: no second one is sent meanwhile.
 static INPUT_PICTURE_SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// How many drawings of the screens software graphics may have unfinished when a video's next picture is
+/// taken: one they are at, and one to go on with. With no limit a film alone on one screen took 95 MB
+/// more every second, and its pictures came later and later (a PC with Windows' WARP, 30 December 2026).
+const DRAWINGS_AHEAD: usize = 2;
 /// How often a video that has given no new picture for a second (paused, or ended and left on
 /// screen) is looked at: a picture after it starts again is at most this late.
 const VIDEO_IDLE_POLL: Duration = Duration::from_millis(50);
@@ -4277,6 +4281,8 @@ struct Output {
     /// a PC with no graphics driver: only cuts then too (`only_cuts`), and whether the log says so.
     drawn_in_software: bool,
     software_said: bool,
+    /// One is held for each drawing of the screens that software graphics have in hand (`too_far_ahead`).
+    drawings_in_hand: Arc<()>,
     /// An NDI picture that could not be drawn: said in the log once while it lasts, not for
     /// every picture. (Each window has its own.)
     ndi_trouble: crate::applog::Lasting,
@@ -5953,6 +5959,7 @@ impl Output {
             cuts_only: false,
             drawn_in_software: draws_in_software(&device),
             software_said: false,
+            drawings_in_hand: Arc::default(),
             ndi_trouble: crate::applog::Lasting::default(),
             ndi_debt: Debt::default(),
             preview_debts: [Debt::default(); 2],
@@ -9380,6 +9387,7 @@ impl Output {
         let before = std::mem::replace(&mut self.drawing_picture_changes, picture_changes);
         let ahead_before = self.painter.worker_paints().0;
         self.draw_now(new_picture, which);
+        self.drawing_handed();
         self.drawing_picture_changes = before;
         if new_picture && trace_values() {
             self.say_new_picture(since, started, ahead_before);
@@ -10109,6 +10117,20 @@ impl Output {
         self.cuts_only || self.drawn_in_software
     }
 
+    /// Whether software graphics are still at the last [`DRAWINGS_AHEAD`] drawings of the screens: no
+    /// other is made for a video's next picture then.
+    fn too_far_ahead(&self) -> bool {
+        self.drawn_in_software && Arc::strong_count(&self.drawings_in_hand) > DRAWINGS_AHEAD
+    }
+
+    /// A drawing of the screens was just handed to the graphics.
+    fn drawing_handed(&self) {
+        if self.drawn_in_software {
+            let in_hand = self.drawings_in_hand.clone();
+            self.queue.on_submitted_work_done(move || drop(in_hand));
+        }
+    }
+
     fn draw_now(&mut self, new_picture: bool, which: Which<'_>) {
         if which == Which::All {
             // (Before anything is built of it: one that ends meanwhile is drawn once more.)
@@ -10753,7 +10775,7 @@ impl Output {
     fn video_wait(&self) -> Duration {
         // While a drawing waits for its pictures to be painted no picture is taken
         // (`take_video_picture`), so none that is due is worth hurrying for.
-        if self.owed.is_some() {
+        if self.owed.is_some() || self.too_far_ahead() {
             return self.video_poll();
         }
         look_again_for_video(self.video_poll(), self.next_video_due(), self.empty_looks, Instant::now())
@@ -10778,6 +10800,12 @@ impl Output {
         if self.owed.is_some() {
             #[cfg(target_os = "linux")]
             self.video_while_owed();
+            return false;
+        }
+        // Nor is one while software graphics are behind: it is passed over for a later one. Each is
+        // sent and drawn in a millisecond here and takes them far longer, and nothing else waits for
+        // them where a video is drawn by itself (`sp_render::MediaPass`).
+        if self.too_far_ahead() {
             return false;
         }
         let looking = Instant::now();
@@ -15709,6 +15737,43 @@ mod tests {
             looks += 1;
         }
         assert!(looks <= 400 / 8 + 2, "{looks} looks in 0.4 s");
+    }
+
+    /// While software graphics have two drawings of the screens unfinished no picture of a video is taken,
+    /// however many come: the newest is, once they have finished one. With a graphics card nothing is counted.
+    #[test]
+    fn in_software_a_videos_pictures_wait_until_the_graphics_have_finished_the_last_ones() {
+        let test = "in_software_a_videos_pictures_wait_until_the_graphics_have_finished_the_last_ones";
+        let _there = VIDEO_PICTURES.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some((mut output, device)) = with_no_screens(test) else { return };
+        let video = sp_video::LiveFrames::new();
+        output.frame = frame_with_box("paced.mkv", &video, sp_model::Transition::default());
+        let comes = |output: &mut Output| {
+            put_grey(&video, 90);
+            output.take_video_picture()
+        };
+        output.drawn_in_software = true;
+        let mut in_hand: Vec<Arc<()>> = Vec::new();
+        for _ in 0..DRAWINGS_AHEAD {
+            assert!(comes(&mut output), "there is room");
+            in_hand.push(output.drawings_in_hand.clone());
+        }
+        for _ in 0..5 {
+            assert!(!comes(&mut output), "they are behind");
+        }
+        assert_eq!(output.video_wait(), output.video_poll(), "none that is due is hurried for");
+        in_hand.pop();
+        assert!(output.take_video_picture(), "the newest, with no other coming");
+        // Each drawing counts until the graphics have finished it.
+        in_hand.clear();
+        output.draw_video();
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("finished");
+        assert_eq!(Arc::strong_count(&output.drawings_in_hand), 1, "finished");
+        output.drawn_in_software = false;
+        for _ in 0..5 {
+            assert!(comes(&mut output), "a graphics card is never waited for");
+            in_hand.push(output.drawings_in_hand.clone());
+        }
     }
 
     /// Words that scroll or build over a playing video are drawn whole at every refresh: no texture of
