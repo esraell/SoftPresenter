@@ -45,7 +45,7 @@ mod verse_database;
 mod word_looks;
 
 pub use action::{Announced, ClearWhat, ShowAction, TimerDo};
-pub use build::{Build, BuildClock, BuildEffect, Moment, MomentPart, MovingParagraph, on_its_way};
+pub use build::{Build, BuildClock, BuildEffect, Moment, MomentPart, MovingParagraph, OneOnItsWay, on_its_way};
 pub use chorus_after::{AS_SUNG, CHORUS_AFTER_EACH_VERSE, Part, part_of, sung_order};
 pub use columns::Columns;
 pub use format::{FORMAT_VERSION, from_json, from_library_json, library_json_fits, to_json, to_library_json};
@@ -127,10 +127,10 @@ pub use tidy::{
 };
 pub use transition::{Direction, Transition, TransitionKind};
 pub use types::{
-    AIRPLAY_SOURCE, Arrangement, CaptureInput, CatalogOrigin, Copyright, Group, ImageFit, ImageMask, InputKind, Keep,
-    MOST_TIMES, MediaItem, NdiMedia, NdiQuality, Object, ObjectKind, Pass, Placing, Presentation, Rgba, Role, Run,
-    Shape, Slide, StageShows, StageWords, StrokeLook, Sung, VideoEnd, VideoSettings, capture_input, capture_source,
-    input_kind, ndi_computer, ndi_short_name,
+    AIRPLAY_SOURCE, Arrangement, CaptureInput, CatalogOrigin, Copyright, Cut, Group, ImageFit, ImageMask, InputKind,
+    Keep, MOST_TIMES, MediaItem, NdiMedia, NdiQuality, Object, ObjectKind, Pass, Placing, Presentation, Rgba, Role,
+    Run, Shape, Slide, StageShows, StageWords, StrokeLook, Sung, VideoEnd, VideoSettings, capture_input,
+    capture_source, input_kind, ndi_computer, ndi_short_name,
 };
 pub use uuid::Uuid;
 #[cfg(any(test, feature = "test-documents"))]

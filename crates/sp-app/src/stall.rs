@@ -60,6 +60,7 @@ pub enum Doing {
     Unknown = 0,
     Starting,
     Drawing,
+    Painting,
     Command,
     Importing,
     Bible,
@@ -71,10 +72,11 @@ pub enum Doing {
 }
 
 impl Doing {
-    const ALL: [Doing; 10] = [
+    const ALL: [Doing; 11] = [
         Doing::Unknown,
         Doing::Starting,
         Doing::Drawing,
+        Doing::Painting,
         Doing::Command,
         Doing::Importing,
         Doing::Bible,
@@ -93,6 +95,7 @@ impl Doing {
             Doing::Unknown => "unknown",
             Doing::Starting => "starting up",
             Doing::Drawing => "drawing the window",
+            Doing::Painting => "painting the window's small pictures of slides",
             Doing::Command => "a command from sp, the phone remote or an assistant",
             Doing::Importing => "importing songs",
             Doing::Bible => "installing a Bible",
@@ -281,6 +284,11 @@ pub fn quitting() {
     for line in lines {
         applog::event("stall", &line);
     }
+}
+
+/// Whether the app has begun to quit.
+pub fn is_quitting() -> bool {
+    QUITTING.load(Relaxed)
 }
 
 /// How often, at most, the watcher puts its block on the window's thread's queue (see [`Ping`]).

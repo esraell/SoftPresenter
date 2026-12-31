@@ -180,6 +180,7 @@
   "inspector.build.step.fill": "{name}, Füllung",
   "inspector.build.step.paragraph": "{name}, Absatz {n}",
   "inspector.build.step.leaves": "{name} geht",
+  "inspector.build.step.moves": "{name} bewegt sich",
   "inspector.build.in": "Eingang",
   "inspector.build.out": "Ausgang",
   "inspector.build.none": "Keine",

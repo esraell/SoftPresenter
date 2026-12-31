@@ -1271,6 +1271,11 @@ fn draw_objects(
             * Affine::translate((-centre.0, -centre.1));
         let turned = Affine::rotate_about(f64::from(object.rotation).to_radians(), centre) * mirror;
         let placed = to_target * turned;
+        let within = object.shown_within();
+        if let Some(SlideRect { x, y, w, h }) = within {
+            let [x, y, w, h] = [x, y, w, h].map(f64::from);
+            scene.push_clip_layer(Fill::NonZero, to_target, &Rect::new(x, y, x + w, y + h));
+        }
         let faded = object.opacity < 1.0;
         if faded {
             let whole_slide = Rect::new(0.0, 0.0, f64::from(SLIDE_WIDTH), f64::from(SLIDE_HEIGHT));
@@ -1428,7 +1433,8 @@ fn draw_objects(
                 let lies = turned.transform_rect_bbox(lies);
                 let lies =
                     SlideRect { x: lies.x0 as f32, y: lies.y0 as f32, w: lies.width() as f32, h: lies.height() as f32 };
-                let (at, shows) = sp_model::on_its_way(moving.effect, moving.direction, moving.amount, lies);
+                let edge = within.unwrap_or(sp_model::WHOLE_SLIDE);
+                let (at, shows) = sp_model::on_its_way(moving.effect, moving.direction, moving.amount, lies, edge);
                 let scale = if lies.w > 0.0 { f64::from(at.w / lies.w) } else { 1.0 };
                 let moved = Affine::translate((f64::from(at.x), f64::from(at.y)))
                     * Affine::scale(scale)
@@ -1449,6 +1455,9 @@ fn draw_objects(
             }
         }
         if faded {
+            scene.pop_layer();
+        }
+        if within.is_some() {
             scene.pop_layer();
         }
     }
@@ -6065,6 +6074,24 @@ mod tests {
             (painted_outline(half(), |_| {}), painted_outline(half(), |object| object.flip_h = true));
         assert_eq!((as_is(120, 120), as_is(680, 480)), ([200, 100, 50], BLACK));
         assert_eq!((flipped(680, 120), flipped(120, 480)), ([200, 100, 50], BLACK));
+    }
+
+    #[test]
+    fn an_object_cut_at_an_edge_shows_only_within_it() {
+        let edge = SlideRect { x: 240.0, y: 0.0, w: 1440.0, h: 1080.0 };
+        let whole = || vec![square(0.0, 1.0, PathFill::Own, false)];
+        let cut = |object: &mut Object| {
+            object.opacity = 0.5;
+            object.cut = object.frame.map(|placed| sp_model::Cut { edge, placed });
+        };
+        let at = painted_outline(whole(), cut);
+        assert_eq!(at(236, 300), [0; 3], "beside the slide it came from");
+        assert_ne!((at(244, 300), at(690, 300)), ([0; 3], [0; 3]));
+        let moved = painted_outline(whole(), |object| {
+            cut(object);
+            object.frame = object.frame.map(|frame| SlideRect { x: 90.0, ..frame });
+        });
+        assert_ne!(moved(120, 300), [0; 3], "moved by somebody it shows whole");
     }
 
     #[test]

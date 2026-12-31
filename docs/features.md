@@ -611,7 +611,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   - **As Slides** maps each slide's text boxes (the font, size, bold, italic, underline, colour,
     alignment, line spacing and bullets most of a box's letters have; a small picture that stands
     before a line in place of its dot comes in too), pictures (cropped as the
-    slide crops them), solid, gradient and picture backgrounds, rectangles, rounded rectangles,
+    slide crops them, and with clear room beside one that fills only part of its box), solid, gradient and picture backgrounds, rectangles, rounded rectangles,
     ellipses and a few other simple shapes with their fill and outline, and lines, in their
     places, scaled from the deck's slide to SoftPresenter's (a 4:3 deck is centred, not
     stretched). What a placeholder leaves unsaid comes from its own style if it has one (its fill,
@@ -647,9 +647,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     and one of whose numbers or names something is missing or can't be read, comes in as the picture
     the file keeps for it if it keeps one (often beside the object), otherwise it is left out. An
     embedded object comes in as the picture the file keeps of it, which is what the presentation shows
-    too. That picture, like others in older files, is often a WMF or EMF: a WMF of lines, forms, bitmaps
-    and plain words is drawn as a PNG, and so is an EMF that is one bitmap; any other isn't read, the
-    object is left out then, and the slide named. Only a shape drawn on top of a chart that the import doesn't know is
+    too. That picture, like others in older files, is often a WMF or EMF: one of
+    lines, forms, bitmaps and words is drawn as a PNG. One with something in it that isn't read (a typeface of
+    pictures, a pattern, an EMF of the newer kind alone) isn't drawn: the object is left out then, and the slide
+    named. Only a shape drawn on top of a chart that the import doesn't know is
     missing from one that is drawn, and the slide is named for it. It is named too when something
     lies on the plot of a chart whose file leaves the plot's place to the program: what it points at
     may be a little beside it here. A slide is named as well, to be compared with the original, when its
@@ -671,8 +672,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     its picture, or as plain letters in a row), and one whose animation has something that isn't
     followed. What comes and leaves by animation does so here too, press by press as in the file: boxes that
     take turns, a box's paragraphs one by one, what goes with or after another, and as long as it takes there
-    (flying in, zooming in, and all else as a dissolve). What is left out, and named, is a move or a change
-    of colour or size, a chart or diagram that comes in parts, a press that stops a film, and what waits for
+    (flying in, zooming in, and all else as a dissolve). What moves goes in a straight line to where it
+    moves to, and stays there; a bent way, and a move of something a line is fastened to, is named. What is
+    left out, and named, is a change of colour or size, a chart or diagram that comes in parts, a press that stops a film, and what waits for
     a click on a thing. A slide that goes on by itself after a time in the file waits for Next here, and is
     named. A press that shows nothing here is one all the same. A picture repeated over the slide
     or a box is drawn repeated, as one picture: "“Sermon” came in as 24 slides. Check slides 3 and 7: a chart came in as its picture;
@@ -3290,6 +3292,17 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   with Latin, Cyrillic (Russian, Ukrainian) and Greek, so slides wrap the same on a Mac, Windows
   and Linux. New themes, the built-in theme and new stage layouts use it; a saved theme, slide or layout
   that names another font keeps it. It comes first in the Text tab's font list.
+- **Calibri and Calibri Light, where the computer hasn't got them:** their words are set in Carlito,
+  whose letters are as wide as Calibri's, so the lines of a PowerPoint file break where they did;
+  words in Calibri Light come out heavier (an open licence,
+  [docs/licences/carlito.md](licences/carlito.md)). It is built into the program and isn't in the
+  font list; the slide keeps the typeface's name, and the app still says that the font is missing. A
+  Calibri or Calibri Light that is on the computer is used, and other missing fonts are replaced as
+  before.
+- **A typeface named by one of its faces**, as PowerPoint files do (Calibri Light, Segoe UI Light, Arial
+  Black), is that face on Windows and the Mac too, where the computer counts it among the weights of
+  Calibri, Segoe UI or Arial. It isn't in the font list by itself. The named weights of variable
+  fonts (Bahnschrift Light) are not found so.
 - **The window's own typefaces** are built into the program too: Inter for ordinary words and
   JetBrains Mono for numbers, clocks and key labels (open licences,
   [docs/licences/interface-fonts.md](licences/interface-fonts.md)), with Latin and Cyrillic. The
@@ -4335,7 +4348,14 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   and one plugged in or out is noticed at once. Where the slides are painted on the processor,
   as on a Raspberry Pi, a slide goes to the display with one copy and nothing on the GPU, and a
   dissolve or a fade through black between two slides is the display mixing two pictures at
-  each refresh. A video behind a slide is read from FFmpeg straight into the display's own
+  each refresh. So is an object of a slide that fades in or out by itself (an imported
+  PowerPoint picture, a box with a build): the slide without it and the slide with it are painted
+  once each, and the display mixes the two. That holds while one object alone is on its way and
+  only fades, on one display with nothing else to draw for (no stage screen, NDI or DeckLink),
+  and with nothing else moving on it. Over a video, the slide without the object is on a plane
+  above the video's and what the object adds is on a third, whose alpha alone changes; where the
+  display has no third plane, or the two slides don't come apart so, they are mixed on the
+  processor at each step, as in a dissolve. Any other build is painted at each step. A video behind a slide is read from FFmpeg straight into the display's own
   memory (five buffers, made once and used for every video) and shown from there on a plane of
   its own, scaled and turned into colours by the display hardware, with the slide's words on
   the plane over it: a new picture of the video changes which buffer is shown and touches no

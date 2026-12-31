@@ -710,7 +710,7 @@ mod tests {
 
     #[test]
     fn a_test_message_reaches_a_listener_and_a_closed_port_is_told() {
-        let listener = UdpSocket::bind("127.0.0.1:0").expect("a socket");
+        let listener = UdpSocket::bind(("127.0.0.1", crate::test_ports::free())).expect("a socket");
         listener.set_read_timeout(Some(Duration::from_secs(5))).expect("a timeout");
         let port = listener.local_addr().expect("its address").port();
         let config = OutputConfig::new("osc-1".into(), Kind::Osc, format!("127.0.0.1:{port}"));

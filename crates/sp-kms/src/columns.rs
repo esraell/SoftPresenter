@@ -66,45 +66,51 @@ impl Columns {
         into.clear();
         into.resize(width * size.1 as usize * 3 / 2, 0);
         self.lines(bytes, size, |from, line, at, count| {
-            let to = &mut into[line * width + at..][..count];
-            if self.ten_bit {
-                for (three, word) in to.chunks_mut(3).zip(from.as_chunks::<4>().0) {
-                    let word = u32::from_le_bytes(*word);
-                    for (value, shift) in three.iter_mut().zip([2, 12, 22]) {
-                        *value = (word >> shift) as u8;
-                    }
-                }
-            } else {
-                to.copy_from_slice(&from[..count]);
-            }
+            self.eight_bits(from, &mut into[line * width + at..][..count]);
         });
         true
     }
 
-    /// One pixel of the picture of `size` in `bytes`: its brightness and its colour pair,
-    /// eight bits a value (of ten, the top eight). For whoever needs a few of a picture's
-    /// pixels (a small still), without the whole picture made plain. `None` outside the
-    /// picture, or when `bytes` does not hold it.
-    pub fn pixel(self, bytes: &[u8], size: (u32, u32), x: u32, y: u32) -> Option<[u8; 3]> {
-        if x >= size.0 || y >= size.1 || !self.holds(size, bytes.len()) {
-            return None;
+    /// One line of the picture of `size` in `bytes`, plain, eight bits a value (of ten, the top
+    /// eight): its brightness in `luma`, and in `pairs` the colour pairs that go with it, each as
+    /// long as the picture is wide. For whoever needs a few of a picture's lines (a small still),
+    /// without the whole picture made plain. False outside the picture, or when `bytes` does not
+    /// hold it.
+    ///
+    /// `bytes` is memory the processor reads slowly, and as slowly for one byte as for many: each
+    /// column's piece of the line is copied whole before it is looked at. (Read a value at a time,
+    /// a still for a phone's page kept a Raspberry Pi's screens waiting for 50 to 90 ms.)
+    pub fn line(self, bytes: &[u8], size: (u32, u32), y: u32, luma: &mut [u8], pairs: &mut [u8]) -> bool {
+        let width = size.0 as usize;
+        if y >= size.1 || luma.len() != width || pairs.len() != width || !self.holds(size, bytes.len()) {
+            return false;
         }
-        let values = self.values();
-        let read = |x: usize, line: usize| -> Option<u8> {
-            let from = (x / values) * ACROSS * self.height as usize + line * ACROSS;
-            let within = x % values;
-            if self.ten_bit {
-                let word = bytes.get(from + within / 3 * 4..)?.first_chunk::<4>()?;
-                Some((u32::from_le_bytes(*word) >> (10 * (within % 3) + 2)) as u8)
-            } else {
-                bytes.get(from + within).copied()
+        for (line, into) in [(y, luma), (self.chroma_line + y / 2, pairs)] {
+            for (column, to) in into.chunks_mut(self.values()).enumerate() {
+                let from = (column * self.height as usize + line as usize) * ACROSS;
+                let mut near = [0; ACROSS];
+                near.copy_from_slice(&bytes[from..][..ACROSS]);
+                self.eight_bits(&near, to);
             }
-        };
-        let (pair, line) = (x as usize / 2 * 2, (self.chroma_line + y / 2) as usize);
-        Some([read(x as usize, y as usize)?, read(pair, line)?, read(pair + 1, line)?])
+        }
+        true
     }
 
-    /// The same for a picture of ten bits a value, each value whole, in sixteen bits. False
+    /// The first values of a column's line, eight bits a value (of ten, the top eight).
+    fn eight_bits(self, from: &[u8], to: &mut [u8]) {
+        if self.ten_bit {
+            for (three, word) in to.chunks_mut(3).zip(from.as_chunks::<4>().0) {
+                let word = u32::from_le_bytes(*word);
+                for (value, shift) in three.iter_mut().zip([2, 12, 22]) {
+                    *value = (word >> shift) as u8;
+                }
+            }
+        } else {
+            to.copy_from_slice(&from[..to.len()]);
+        }
+    }
+
+    /// [`Columns::unpack`] for a picture of ten bits a value, each value whole, in sixteen bits. False
     /// for a picture of eight bits, or one `bytes` does not hold.
     pub fn unpack_wide(self, bytes: &[u8], size: (u32, u32), into: &mut Vec<u16>) -> bool {
         if !self.ten_bit || !self.holds(size, bytes.len()) {
@@ -220,6 +226,26 @@ mod tests {
             for x in 0..200 {
                 assert_eq!(wide[200 * 8 + y * 200 + x], (x + 5 * y) as u16, "colour at {x}, {y}");
             }
+        }
+    }
+
+    #[test]
+    fn a_line_of_a_picture_in_columns_is_the_line_of_the_plain_one() {
+        let eight = (Columns { height: 40, chroma_line: 24, ten_bit: false }, (300, 20));
+        let ten = (Columns { height: 16, chroma_line: 8, ten_bit: true }, (200, 8));
+        for (columns, size) in [eight, ten] {
+            let (bytes, mut plain, width) = (picture(columns, size), Vec::new(), size.0 as usize);
+            assert!(columns.unpack(&bytes, size, &mut plain));
+            let (brightness, colours) = plain.split_at(width * size.1 as usize);
+            let (mut luma, mut pairs) = (vec![0; width], vec![0; width]);
+            for y in 0..size.1 {
+                assert!(columns.line(&bytes, size, y, &mut luma, &mut pairs));
+                assert_eq!(luma, brightness[y as usize * width..][..width], "brightness of line {y}");
+                assert_eq!(pairs, colours[y as usize / 2 * width..][..width], "colours of line {y}");
+            }
+            assert!(!columns.line(&bytes, size, size.1, &mut luma, &mut pairs), "below the picture");
+            assert!(!columns.line(&bytes, size, 0, &mut luma[1..], &mut pairs), "too little room");
+            assert!(!columns.line(&bytes[1..], size, 0, &mut luma, &mut pairs), "cut short");
         }
     }
 

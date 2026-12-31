@@ -47,7 +47,7 @@ mod ffmpeg;
 #[cfg(windows)]
 pub use ffmpeg::set_ffmpeg_sha256_reader;
 pub use ffmpeg::{
-    DrawingGpu, SoundInfo, SoundProblem, SoundReader, decode_sound, set_drawing_gpu, sound_info,
+    DrawingGpu, NotRead, SoundInfo, SoundProblem, SoundReader, decode_sound, end_stills, set_drawing_gpu, sound_info,
     wait_for_players_let_go,
 };
 
@@ -288,7 +288,7 @@ pub fn video_summary(path: &Path) -> Option<(u32, u32, f64)> {
 ///
 /// Where the system says that it can't play the pictures, it isn't asked for one: it can give a
 /// broken one all the same (as it plays them: H.264 in 10 bits on an Intel Mac comes out green).
-pub fn still(path: &Path, max_side: u32) -> Result<Frame, String> {
+pub fn still(path: &Path, max_side: u32) -> Result<Frame, NotRead> {
     let _under_way = check::UnderWay::begins();
     #[cfg(target_os = "macos")]
     let system = |at| mac::still(path, max_side, at);
@@ -299,18 +299,21 @@ pub fn still(path: &Path, max_side: u32) -> Result<Frame, String> {
 
 /// [`still`], from the picture each of the two gives at a time. `plays` is what the system says of the
 /// video ([`system_plays`]), `first` whether its player is the one meant to play it.
-fn still_by(
+fn still_by<E: Into<NotRead>>(
     plays: Option<bool>,
     first: bool,
     system: impl Fn(f64) -> Result<Frame, String>,
-    ffmpeg: impl Fn(f64) -> Result<Frame, String>,
-) -> Result<Frame, String> {
+    ffmpeg: impl Fn(f64) -> Result<Frame, E>,
+) -> Result<Frame, NotRead> {
     let one = |at| {
         let system = if plays == Some(false) { Err(String::new()) } else { system(at) };
         system.or_else(|system_error| {
             ffmpeg(at).map_err(|ffmpeg_error| {
+                let ffmpeg_error = ffmpeg_error.into();
                 // A video the system read fine but FFmpeg can't is still the system's problem to report.
-                if first && !system_error.is_empty() { system_error } else { ffmpeg_error }
+                // (FFmpeg might have read it, where it gave no answer.)
+                let said = if first && !system_error.is_empty() { system_error } else { ffmpeg_error.said };
+                NotRead { said, ..ffmpeg_error }
             })
         })
     };
@@ -322,7 +325,7 @@ fn still_by(
             Err(problem) => return last.ok_or(problem),
         }
     }
-    last.ok_or_else(|| "The video has no picture.".to_owned())
+    last.ok_or_else(|| "The video has no picture.".to_owned().into())
 }
 
 /// How long a video is, in seconds: as the system's player reads it if it can, otherwise as
@@ -613,14 +616,18 @@ pub struct Packed<'a> {
     /// Which lent room the picture is in.
     pub room: usize,
     pub(crate) unpack: &'a dyn Fn(&mut Vec<u8>) -> bool,
-    pub(crate) pixel: &'a dyn Fn(u32, u32) -> Option<[u8; 3]>,
+    pub(crate) line: &'a ReadLine<'a>,
 }
 
+/// Reads a line of a [`Packed`] picture ([`Packed::line`]).
+type ReadLine<'a> = dyn Fn(u32, &mut [u8], &mut [u8]) -> bool + 'a;
+
 impl Packed<'_> {
-    /// One pixel of the picture, as its brightness, Cb and Cr: for whoever needs a few of
-    /// them (a small still), without the whole picture unpacked. `None` outside the picture.
-    pub fn pixel(&self, x: u32, y: u32) -> Option<[u8; 3]> {
-        (self.pixel)(x, y)
+    /// Line `y` of the picture, its brightness and the Cb and Cr pairs that go with it, each as
+    /// long as the picture is wide: for whoever needs a few of them (a small still), without the
+    /// whole picture unpacked. False outside the picture.
+    pub fn line(&self, y: u32, luma: &mut [u8], pairs: &mut [u8]) -> bool {
+        (self.line)(y, luma, pairs)
     }
 
     /// The picture as plain planes for whoever reads its pixels, unpacked into `scratch` (a
@@ -2223,18 +2230,25 @@ mod tests {
     fn a_still_of_a_video_the_system_cannot_play_comes_from_ffmpeg() {
         let frame = |green: u8| Frame { width: 1, height: 1, rgba: vec![200, green, 200, 255] };
         let (by_system, by_ffmpeg) = (1, 2);
-        let green = |frame: Result<Frame, String>| frame.map(|frame| frame.rgba[1]);
-        let from = |plays| green(still_by(plays, true, |_| Ok(frame(by_system)), |_| Ok(frame(by_ffmpeg))));
+        let green = |frame: Result<Frame, NotRead>| frame.map(|frame| frame.rgba[1]).map_err(|why| why.said);
+        let from =
+            |plays| green(still_by(plays, true, |_| Ok(frame(by_system)), |_| Ok::<_, String>(frame(by_ffmpeg))));
         assert_eq!(from(Some(false)), Ok(by_ffmpeg));
         assert_eq!(from(Some(true)), Ok(by_system));
         assert_eq!(from(None), Ok(by_system), "the system doesn't say");
         let no = |why: &str| Err::<Frame, String>(why.to_owned());
-        let failing = green(still_by(Some(true), true, |_| no("system"), |_| Ok(frame(by_ffmpeg))));
+        let failing = green(still_by(Some(true), true, |_| no("system"), |_| Ok::<_, String>(frame(by_ffmpeg))));
         assert_eq!(failing, Ok(by_ffmpeg));
         // Neither has one: the system's reason, where it was asked.
         let neither = |plays| green(still_by(plays, true, |_| no("system"), |_| no("ffmpeg")));
         assert_eq!(neither(Some(true)), Err("system".to_owned()));
         assert_eq!(neither(Some(false)), Err("ffmpeg".to_owned()));
+        // FFmpeg gave no answer: that is kept, whoever's words are told.
+        let none = || NotRead { said: "ffmpeg".to_owned(), unanswered: true, passing: true };
+        for (plays, said) in [(Some(true), "system"), (Some(false), "ffmpeg")] {
+            let why = still_by(plays, true, |_| no("system"), |_| Err(none())).expect_err("neither has one");
+            assert_eq!(why, NotRead { said: said.to_owned(), ..none() });
+        }
     }
 
     /// Stands in for the system's player on a Mac, without one: FFmpeg plays its pictures, and

@@ -556,7 +556,7 @@ impl App {
         if let Some(running) = self.running.as_mut() {
             running.thumbs.song_changed(landed.pictures);
             if landed.theme {
-                running.canvas_for = None;
+                running.thumbs.canvas_changed();
             }
             running.home_window.request_redraw();
         }

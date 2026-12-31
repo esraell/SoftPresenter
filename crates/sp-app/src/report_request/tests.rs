@@ -772,10 +772,7 @@ fn a_real_post_sends_one_gzip_json_body_and_reads_the_answer() {
     assert!(!lower.contains("cookie") && !lower.contains("x-sp-"), "{head}");
     assert_eq!(gunzip(&request[end + 4..]), json);
     // Nothing listens there: no network.
-    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let gone =
-        Target { url: format!("http://127.0.0.1:{}/v1/request", closed.local_addr().unwrap().port()), local: true };
-    drop(closed);
+    let gone = Target { url: format!("http://127.0.0.1:{}/v1/request", crate::test_ports::free()), local: true };
     assert_eq!(post(&gone, &gzip), Err(Why::Offline));
     // Anything but a test copy's local server is asked over HTTPS only.
     let listening = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

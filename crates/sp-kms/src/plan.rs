@@ -220,6 +220,14 @@ pub fn pair_planes(pi4: bool, clock_khz: u32) -> usize {
     if pi4 && clock_khz > 74_250 { 1 } else { 3 }
 }
 
+/// Whether a slide may be shown on two planes over a video's ([`crate::Screen::shows_apart`]): three planes
+/// of the display's whole size, two of them see-through. Measured on a Raspberry Pi 4 at 1080p60 (29 Dec
+/// 2026, a pixel clock of 148.5 MHz) and not above, where the fade's steps are mixed, as before: planes it
+/// takes and can't deliver show only as missed refreshes ([`pair_planes`]), never as a refusal.
+pub fn slides_apart(pi4: bool, clock_khz: u32) -> bool {
+    !pi4 || clock_khz <= 148_500
+}
+
 /// A picture's mirror for a key: every pixel white at the picture's own alpha, colours
 /// multiplied by it as the picture's are, so all four bytes are the alpha. Shown on the same
 /// plane of the key's output, read the same way (with or without its pixels' alphas) at the
@@ -864,6 +872,96 @@ pub fn mix_rows(from: &[u8], to: &[u8], into: &mut [u8], rows: Rows, mix: Mix) {
             mix_band(from, to, into, Rows { h: band, ..rows }, mix);
         }
     });
+}
+
+/// What laid over the slide `without` one of its objects gives the slide `with` it (both rows of four
+/// bytes a pixel, no padding, colours multiplied by the alpha after them), written `into` as such a
+/// picture too: on a plane of its own, at an alpha of `t`, it shows `1 - t` of the one and `t` of the
+/// other, over any video under both, whatever lies over the object on its slide. False, with `into`
+/// part-written, where the two slides differ by anything that nothing laid over the first can make.
+///
+/// With `A` and `B` a pixel's colour in the two, and `a` and `b` its alphas, what is laid there has
+/// the alpha `u = (b - a) / (1 - a)` and the colour `B - A + u * A`: the planes then show
+/// `t * (B - A + u * A) + (1 - t * u) * (A + (1 - a) * video)`, which is
+/// `(1 - t) * (A + (1 - a) * video) + t * (B + (1 - b) * video)`.
+pub fn laid_over(without: &[u8], with: &[u8], into: &mut [u8]) -> bool {
+    if without.len() != with.len() || into.len() != with.len() {
+        return false;
+    }
+    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get).min(MIX_BANDS);
+    let band = with.len().div_ceil(cores * 4).max(4096) * 4;
+    std::thread::scope(|scope| {
+        let parts = without.chunks(band).zip(with.chunks(band)).zip(into.chunks_mut(band));
+        let bands: Vec<_> =
+            parts.map(|((without, with), into)| scope.spawn(move || laid_band(without, with, into))).collect();
+        bands.into_iter().all(|band| band.join().unwrap_or(false))
+    })
+}
+
+fn laid_band(without: &[u8], with: &[u8], into: &mut [u8]) -> bool {
+    let pixels = without.as_chunks::<4>().0.iter().zip(with.as_chunks::<4>().0).zip(into.as_chunks_mut::<4>().0);
+    for ((without, with), into) in pixels {
+        match laid_pixel(*without, *with) {
+            Some(laid) => *into = laid,
+            None => return false,
+        }
+    }
+    true
+}
+
+/// How far from the slide with the object a pixel of [`laid_over`] may be at an alpha of 1, over black or
+/// over white, in 255ths of a level: one level. At any other alpha it is less by as much, and a step
+/// mixed instead is itself a level off at the most by its rounding: the two are never more than two of
+/// 255 apart.
+const LAID_LOOSE: i32 = 255;
+
+/// A pixel of [`laid_over`]; `None` where none is near enough ([`LAID_LOOSE`]).
+///
+/// The painter has rounded both slides, twice where words lie over the object, so that a colour can have
+/// gone down by one where nothing took any of it. Asked for exactly, that is something solid over a dim
+/// pixel. So it is worked out for the colours as they are and for colours a level nearer to each other,
+/// and the nearer of the two is taken.
+fn laid_pixel(without: [u8; 4], with: [u8; 4]) -> Option<[u8; 4]> {
+    if without == with {
+        return Some([0; 4]);
+    }
+    if with[3] == u8::MAX || without == [0; 4] {
+        return Some(with);
+    }
+    let exact = laid_near(without, with, 0);
+    let (laid, off) = if exact.1 <= LAID_LOOSE { exact } else { laid_near(without, with, 1) };
+    (off <= LAID_LOOSE).then_some(laid)
+}
+
+/// What laid over the one pixel gives the other, or nearly, with colours up to `slack` apart taken as
+/// the same; and how far off it is, as [`LAID_LOOSE`] counts.
+///
+/// Its alpha is raised to where each colour is one such a pixel can have, no more than its alpha and no
+/// less than nothing: where the slide is all but solid already next to nothing of a video shows, and the
+/// alpha worked out from that (a fraction of two small numbers) can be nearly anything.
+fn laid_near(without: [u8; 4], with: [u8; 4], slack: i32) -> ([u8; 4], i32) {
+    let ([.., a], [.., b]) = (without.map(i32::from), with.map(i32::from));
+    let clear = 255 - a;
+    let mut u = if clear > 0 { ((255 * (b - a) + clear / 2) / clear).clamp(0, 255) } else { 0 };
+    let colours = [0, 1, 2].map(|at: usize| (i32::from(without[at]), i32::from(with[at])));
+    for (from, to) in colours {
+        let (less, more) = (from - to - slack, to - from - slack);
+        if less > 0 {
+            u = u.max((255 * less + from - 1) / from);
+        } else if more > 0 {
+            u = u.max((255 * more + 254 - from) / (255 - from));
+        }
+    }
+    // How much more is off over white than over black: the colour is put between the two.
+    let gap = (255 - u) * clear - 255 * (255 - b);
+    let mut off = 0;
+    let [red, green, blue] = colours.map(|(from, to)| {
+        let laid = ((2 * (255 * (to - from) + u * from) - gap + 255).div_euclid(510)).clamp(0, u);
+        let black = 255 * (laid + from - to) - u * from;
+        off = off.max(black.abs()).max((black + gap).abs());
+        laid as u8
+    });
+    ([red, green, blue, u as u8], off)
 }
 
 /// The most cores a fade's step is mixed on ([`mix_rows`]), and the fewest rows given to one.
@@ -1635,6 +1733,95 @@ mod tests {
         }
     }
 
+    /// An object that comes on a slide over a video, with words over it: the slide without it on one
+    /// plane and what [`laid_over`] makes on the next, at an alpha, show what [`mix_rows`] mixes at
+    /// every step, on soft edges, shadows and all but solid slides too.
+    #[test]
+    fn an_object_on_a_plane_of_its_own_shows_what_the_mix_of_the_two_slides_does() {
+        let over = |upper: [u8; 4], lower: [u8; 4]| -> [u8; 4] {
+            let left = 255 - u32::from(upper[3]);
+            std::array::from_fn(|at| upper[at] + ((u32::from(lower[at]) * left + 127) / 255) as u8)
+        };
+        // (A layer's colours at each alpha, multiplied by it.)
+        let layer = |alpha: u8, light: u32| {
+            let colour = |light: u32| ((u32::from(alpha) * light + 127) / 255) as u8;
+            [colour(light), colour(255 - light), colour(90), alpha]
+        };
+        let alphas = [0u8, 1, 2, 5, 31, 64, 127, 128, 200, 250, 252, 253, 254, 255];
+        let (mut without, mut with) = (Vec::new(), Vec::new());
+        for slide in 0..=255u8 {
+            for light in [(0, 0, 255), (255, 0, 0), (0, 255, 0), (255, 255, 0), (90, 200, 30), (200, 90, 255)] {
+                for object in alphas {
+                    for words in alphas {
+                        let (slide, object, words) =
+                            (layer(slide, light.0), layer(object, light.1), layer(words, light.2));
+                        without.extend(over(words, slide));
+                        with.extend(over(words, over(object, slide)));
+                    }
+                }
+            }
+        }
+        // Next to no pixel is refused: a slide's soft edges fade on the planes.
+        let count = with.len() / 4;
+        let pixels = without.as_chunks::<4>().0.iter().zip(with.as_chunks::<4>().0);
+        let laid: Vec<_> = pixels.map(|(without, with)| laid_pixel(*without, *with)).collect();
+        let refused = laid.iter().filter(|laid| laid.is_none()).count();
+        assert!(refused * 2000 < count, "{refused} of {count} pixels refused");
+        let keep = |bytes: &[u8]| -> Vec<u8> {
+            let kept = bytes.as_chunks::<4>().0.iter().zip(&laid).filter(|(_, laid)| laid.is_some());
+            kept.flat_map(|(pixel, _)| *pixel).collect()
+        };
+        let (without, with) = (keep(&without), keep(&with));
+        let mut laid = vec![9; with.len()];
+        assert!(laid_over(&without, &with, &mut laid));
+        assert!(laid.as_chunks::<4>().0.iter().all(|laid| laid[..3].iter().all(|colour| *colour <= laid[3])));
+        let rows = Rows { w: with.len() / 4, h: 1, pitch: with.len(), swap: false };
+        let (mut mixed, mut most) = (vec![0; with.len()], (0.0f32, String::new()));
+        for shows in [0.0f32, 0.004, 0.1, 0.25, 0.5, 0.73, 0.9, 0.996, 1.0] {
+            let (mix, _) = over_video(1.0 - shows, shows, [0.0; 3]).expect("a dissolve");
+            mix_rows(&without, &with, &mut mixed, rows, mix);
+            let pixel = |bytes: &[u8], at: usize| [f32::from(bytes[at]), f32::from(bytes[at | 3]) / 255.0];
+            for at in (0..with.len()).filter(|at| at % 4 != 3) {
+                let ([slide, a], [laid, u]) = (pixel(&without, at), pixel(&laid, at));
+                let [mixed, m] = pixel(&mixed, at);
+                for video in [0.0, 255.0] {
+                    let on_planes = laid * shows + (1.0 - u * shows) * (slide + (1.0 - a) * video);
+                    let apart = (on_planes - (mixed + (1.0 - m) * video)).abs();
+                    if apart > most.0 {
+                        most = (
+                            apart,
+                            format!("{:?} to {:?} at {shows}", &without[at & !3..][..4], &with[at & !3..][..4]),
+                        );
+                    }
+                }
+            }
+        }
+        println!("the most the two are apart: {:.2} of 255, {}", most.0, most.1);
+        assert!(most.0 <= 2.0, "{:.2} apart: {}", most.0, most.1);
+    }
+
+    /// Two slides that differ by more than something laid over the first are not taken apart.
+    #[test]
+    fn a_slide_that_something_laid_over_another_cant_make_is_not_shown_on_two_planes() {
+        let fits = |without: [u8; 4], with: [u8; 4]| laid_over(&without, &with, &mut [0; 4]);
+        assert!(!fits([100, 100, 100, 200], [50, 50, 50, 100]), "thinner: more of the video shows");
+        assert!(!fits([128, 128, 128, 128], [0, 0, 0, 128]), "darker, and as thin");
+        assert!(!fits([9, 9, 9, 255], [0, 0, 0, 0]), "gone");
+        assert!(fits([128, 128, 128, 128], [64, 64, 64, 191]), "something black, half there, over it");
+        assert!(fits([0, 0, 0, 0], [3, 2, 1, 4]));
+        assert!(fits([1, 2, 3, 255], [200, 0, 9, 255]));
+        // Black half there over a dim pixel, whose one level of colour the painter rounded away.
+        assert!(fits([1, 1, 1, 2], [0, 0, 0, 128]));
+        assert!(!fits([22, 22, 22, 53], [4, 4, 4, 211]), "rounded too far for any one alpha");
+        // One pixel of a whole display's is enough, wherever it is.
+        let (without, mut with) = (vec![128; 1920 * 1080 * 4], vec![128; 1920 * 1080 * 4]);
+        let mut laid = vec![1; with.len()];
+        assert!(laid_over(&without, &with, &mut laid) && laid.iter().all(|value| *value == 0));
+        with[1920 * 1079 * 4 + 7] = 0;
+        assert!(!laid_over(&without, &with, &mut laid));
+        assert!(!laid_over(&without, &with[4..], &mut laid));
+    }
+
     #[test]
     fn a_video_kept_between_the_planes_dissolves_as_the_app_does_under_one_slide() {
         // (colour multiplied by alpha, alpha) of a pixel of each slide.
@@ -2149,6 +2336,15 @@ mod tests {
         // Not in step (4.4 ms apart): each refresh is waited past, and never beyond a refresh.
         assert_eq!(pair_wait_us(8000, 4400, period, blank), 0);
         assert!(pair_wait_us(period - 1000, 4400, period, blank) <= period);
+    }
+
+    /// Two whole pictures over a video's on a Raspberry Pi 4 only as far as it was measured.
+    #[test]
+    fn a_raspberry_pi_4_shows_a_slide_apart_up_to_1080p60() {
+        // 1080p60 and 59.94, 1080p30, 4K at 30 and at 60.
+        let clocks = [148_500, 148_352, 74_250, 297_000, 594_000];
+        assert_eq!(clocks.map(|clock| slides_apart(true, clock)), [true, true, true, false, false]);
+        assert!(clocks.into_iter().all(|clock| slides_apart(false, clock)));
     }
 
     #[test]

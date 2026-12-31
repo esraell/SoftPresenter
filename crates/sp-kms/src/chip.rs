@@ -338,10 +338,10 @@ impl ChipPicture {
         self.layout.columns.is_some_and(|columns| columns.unpack(self.bytes(), self.layout.size, into))
     }
 
-    /// For a picture laid out in columns: one of its pixels, as brightness and a colour pair
-    /// ([`Columns::pixel`]). `None` for a picture that is plain, or outside the picture.
-    pub fn pixel(&self, x: u32, y: u32) -> Option<[u8; 3]> {
-        self.layout.columns?.pixel(self.bytes(), self.layout.size, x, y)
+    /// For a picture laid out in columns: one of its lines, as brightness and colour pairs
+    /// ([`Columns::line`]). False for a picture that is plain, or outside the picture.
+    pub fn line(&self, y: u32, luma: &mut [u8], pairs: &mut [u8]) -> bool {
+        self.layout.columns.is_some_and(|columns| columns.line(self.bytes(), self.layout.size, y, luma, pairs))
     }
 }
 

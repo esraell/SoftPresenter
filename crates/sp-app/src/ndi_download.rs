@@ -1790,9 +1790,7 @@ mod tests {
     #[test]
     fn no_way_to_the_server_is_said_as_no_internet() {
         // Nothing listens there: the connection is refused.
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = format!("http://{}/sdk.tar.gz", listener.local_addr().unwrap());
-        drop(listener);
+        let address = format!("http://127.0.0.1:{}/sdk.tar.gz", crate::test_ports::free());
         let folder = empty_folder("offline").join("NDI");
         assert_eq!(fetch_and_read(&address, Way::Sdk, true, &folder, &Shared::default()).err(), Some(Problem::Offline));
         assert_eq!(check::head(&address, true).err(), Some(Problem::Offline));

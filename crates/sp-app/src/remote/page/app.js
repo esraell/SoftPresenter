@@ -932,10 +932,14 @@ function objHTML(o, ctx, ed) {
   const mark = o.kind === 'web' ? html`<span class="ob-tag">🌐 ${o.url || ''}</span>` : o.kind === 'video' ? html`<span class="ob-tag">▶ VIDEO</span>` : '';
   return html`<div class="${cls}" ${at} ${bd} style="${place}${look}${shadow}">${mark}${badge}${handles}</div>`;
 }
+// The pictures the app can't draw as they are (remote.js), by their addresses: a slide that changes has another.
+const pictureCant = new Set();
+const slideNumber = (slide, ctx) => { const all = ctx.song && ctx.song.slides, at = all ? all.findIndex(x => x === slide || (x.id && x.id === slide.id)) : -1; return at >= 0 ? at + 1 : state.on && state.on.slide === slide ? state.on.n : null; };
 // One slide as HTML: the theme's colour, the slide's own media, then its objects.
 function slideHTML(slide, ctx = {}, ed = false) {
   if (slide.pending && !ed) return html`<div class="bg" style="background:#111"></div><div class="sl-words">${slide.label || 'A page'}…</div>`;      // a PDF's page still being drawn
-  if (slide.img && !ed) return html`<div class="bg" style="background:#000"></div><div class="sl-words ${wordsFit(slideWords(slide))}">${slideWords(slide)}</div><img class="sl-img" src="${slide.img}" alt="" draggable="false">`;      // the words show if the picture can't be had      // the app's own picture of it (Remote Control)
+  if (slide.img && !ed) { const words = slideWords(slide), cant = pictureCant.has(slide.img);      // the app's own picture of it (Remote Control); the words show until it is there, and where it can't be drawn: a slide without any shows its number then
+    return html`<div class="bg" style="background:#000"></div><div class="sl-words ${wordsFit(words)} ${cant ? 'sl-cant' : ''}" ${{ 'data-n': words.trim() ? null : slideNumber(slide, ctx) }}>${words}</div>${cant ? '' : html`<img class="sl-img" src="${slide.img}" alt="" draggable="false">`}`; }
   const r = resolved(slide, ctx), m = slide.media && !ctx.noMedia ? mediaById(slide.media) : null;
   return html`${ctx.noBg ? '' : html`<div class="bg" style="background:${r.picture ? (mediaById(r.picture) || {}).bg || r.bg : r.bg}"></div>`}${m ? html`<div class="bg" style="background:${m.bg}"></div>` : ''}${r.objects.map(o => objHTML(o, { ...ctx, slide }, ed))}`;
 }
@@ -11625,8 +11629,37 @@ class FixtureSocket extends EventTarget {
     c.toBlob(b => this.emit(new Blob([new Uint8Array([1]), b])), 'image/jpeg'); }
   close(code = 1000) { if (this.readyState === 3) return; this.readyState = 3; clearInterval(this.beat); this.dispatchEvent(new CloseEvent('close', { code })); }
 }
-// A slide picture the app can't give (a passage only listed, or the app busy) leaves the slide's words showing.
-document.addEventListener('error', e => { if (e.target && e.target.matches && e.target.matches('img.sl-img')) e.target.hidden = true; }, true);
+// A slide picture the app can't give leaves the slide's words showing. One it has no time for now (503) is asked for again until
+// it comes, as long as the page shows its place: nothing else would bring it. One it can't draw as it is (422), or doesn't have,
+// isn't. One entry for each picture, whichever address it was asked for under: each time it is a new one, as Safari keeps one that
+// was refused as refused for as long as the page is open. It goes with the picture's last place, and its pause with it.
+const PICTURE_AGAIN = 2000, PICTURE_AGAIN_MOST = 15000, pictures = new Map(); let picturesAgain = 0, picturesWatch = 0;
+const pictureName = img => (img.getAttribute('src') || '').split('?')[0], picturePlaces = name => [...document.querySelectorAll('img.sl-img')].filter(img => pictureName(img) === name);
+function pictureGone(name, p) { pictures.delete(name); clearTimeout(p.asking); if (p.off) p.off.abort(); }
+function picturesWatched() { const here = new Set([...document.querySelectorAll('img.sl-img')].map(pictureName)); let any = false;
+  for (const [name, p] of pictures) if (p.asking) { if (here.has(name)) any = true; else pictureGone(name, p); }
+  if (!any) { clearInterval(picturesWatch); picturesWatch = 0; } }
+function pictureAsk(name, p, wait) { if (!picturesWatch) picturesWatch = setInterval(picturesWatched, 250);
+  if (!p.asking) p.asking = setTimeout(async () => {
+  const later = ms => { p.asking = 0; pictureAsk(name, p, ms); };
+  if (REMOTE.status !== 'on') return later(1000);      // the connection is away: it is asked for once it is back
+  const address = `${name}?again=${++picturesAgain}`; p.off = new AbortController(); let status = 0, told = 0, its = name;
+  try { const answer = await fetch(address, { signal: p.off.signal }); status = answer.status; told = 1000 * (answer.headers.get('Retry-After') || 0); its = new URL(answer.url).pathname; if (status === 200) await answer.blob(); } catch (_) { status = 0; /* away for a moment, or off */ }
+  if (pictures.get(name) !== p) return;
+  // (Where the app sent the page on, it is the picture of what the slide is now: shown, but not kept under the old address, which is the slide's again after an undo.)
+  if (status === 200) { p.asking = 0; p.came = its === name ? address : ''; for (const img of picturePlaces(name)) img.src = address; return; }
+  // (The slide may look different by now, and the app have sent the page on: what can't be drawn is what it was sent to.)
+  if (status === 422) { pictureCant.add(its); for (const img of picturePlaces(its)) { if (img.previousElementSibling && img.previousElementSibling.matches('.sl-words')) img.previousElementSibling.classList.add('sl-cant'); img.hidden = true; } }
+  if (status === 422 ? its === name : status && status !== 503) return pictureGone(name, p);
+  p.wait = Math.min(2 * p.wait, PICTURE_AGAIN_MOST); later(Math.max(p.wait, told)); }, wait); }
+document.addEventListener('error', e => { const img = e.target; if (!img || !img.matches || !img.matches('img.sl-img')) return;
+  img.hidden = true;
+  const name = pictureName(img), src = img.getAttribute('src'); if (!name.startsWith('/thumb/') || pictureCant.has(name)) return;
+  if (!pictures.has(name)) pictures.set(name, { wait: PICTURE_AGAIN, came: '', asking: 0 });
+  const p = pictures.get(name);
+  if (p.came && p.came !== src) { img.src = p.came; return; }      // drawn anew since: the one that came
+  p.came = ''; pictureAsk(name, p, p.wait); }, true);
+document.addEventListener('load', e => { const img = e.target; if (!img || !img.matches || !img.matches('img.sl-img')) return; img.hidden = false; const p = pictures.get(pictureName(img)); if (p) p.wait = PICTURE_AGAIN; }, true);
 
 /* ═════════ bible-remote.js ═════════ */
 'use strict';
@@ -12234,10 +12267,19 @@ function phBSend(m) {
       m.picked = true; m.found = { ref: w.ref, mark: d.mark, passage, bibles: d.bibles || [], slides: of.slides }; m.recent = [{ ref: w.ref, passage: own }, ...m.recent.filter(x => x.passage !== own && x.ref !== w.ref)].slice(0, 5);
       if (w.again) phBNew(m, w.again); }
     else phBSay(m, !r.ok && r.text ? r.text : `Nothing was found for “${w.ref}”. Type a book, a chapter and a verse.`);      // the passage open stays open
-    phBRedraw(); if (state.mode !== 'bible') { $('phBible').scrollTop = 0; if (found && d.whole) phBSight(m, d); } phBTell(asked, found); });
+    phBRedraw(); if (state.mode !== 'bible') { phBTop(); if (found && d.whole) phBSight(m, d); } phBTell(asked, found); });
 }
 A.phBLook = ([n]) => { const past = n ? phBR().recent[+n] : null, ref = past ? past.ref : phBTyped(); if (!ref) return; if (!past && state.mode === 'bible') brLook(ref); else phBAsk(ref); };
 // The first verse of the passage looked up is brought into sight in its chapter; at the chapter's start the page stays at its top
+// What scrolls is the list under the field held upright, and the whole page of the Bible held sideways (styles.css, ph-b-list).
+const phBTop = () => { phBR().at = 0; for (const e of [$('phBible'), $('phBList')]) if (e) e.scrollTop = 0; };
+const phBScrolls = () => { const e = $('phBList'); return e && getComputedStyle(e).display !== 'contents' ? e : $('phBible'); };
+// Turning the phone changes which of the two scrolls: the first verse in sight (m.at, by its number in the list) comes to the top again.
+document.addEventListener('scroll', e => { const m = phBR(), box = e.target; if (!$('phBMid') || box !== phBScrolls() || (m.scrolls || box.id) !== box.id) return; m.scrolls = box.id;
+  const rows = document.querySelectorAll('#phBMid .ph-b-v'), top = box.getBoundingClientRect().top + 1; let a = 0, z = rows.length; while (a < z) { const n = (a + z) >> 1; if (rows[n].getBoundingClientRect().bottom > top) z = n; else a = n + 1; }
+  m.at = Math.min(a, Math.max(0, rows.length - 1)); }, { capture: true, passive: true });
+window.addEventListener('resize', () => { const m = phBR(), box = $('phBMid') && phBScrolls(); if (!box || !box.clientHeight || !m.scrolls || m.scrolls === box.id) return; m.scrolls = box.id;
+  const n = m.at || 0, row = n && document.querySelectorAll('#phBMid .ph-b-v')[n]; m.shifted = Date.now(); if (row) row.scrollIntoView({ block: 'start' }); else phBTop(); });
 function phBSight(m, d) { const n = phBRows(m.found).findIndex(row => row.group === d.slides[0].group), el = n > 0 && document.querySelectorAll('#phBMid .ph-b-v')[n]; if (el) { el.scrollIntoView({ block: 'center' }); m.shifted = Date.now(); } }
 // What sends --show: a verse tapped (phBTap) or the key Show on a phone, and a verse clicked or put up by a key on the wide page (brShow). As with a slide tapped (go, in remote.js), a Next
 // pressed before the app answers already means the passage: it waits for the answer and goes on from there, and is dropped if the
@@ -12300,7 +12342,7 @@ function phBibleRemoteDraw() {
   const box = $('phBible'), m = phBR(), f = m.found;
   if (!$('phBMid')) { box.classList.add('ph-b-rm');
     put(box, html`<div class="ph-b-find"><input class="field" id="phBRef" placeholder="John 3:16" autocomplete="off" autocapitalize="words" enterkeyhint="search" aria-label="A book, chapter and verse"><button class="btn primary" data-a="phBLook"></button></div>
-      <div id="phBHead"></div><div id="phBMid"></div><div id="phBFoot"><div id="phBNext"></div><div id="phBShow"></div></div>`);
+      <div class="ph-b-list" id="phBList"><div id="phBHead"></div><div id="phBMid"></div><div id="phBFoot"><div id="phBNext"></div><div id="phBShow"></div></div></div>`);
     $('phBRef').value = m.typed || ''; $('phBRef').addEventListener('input', () => { phBSet($('phBRef').value); phBibleDraw(); }); }
   phBMind(m);
   const key = box.querySelector('[data-a="phBLook"]'), looks = phBLooks(), looking = !!looks, says = looking ? 'Looking…' : 'Look Up';
@@ -13710,9 +13752,9 @@ function phFilmTimes() {
 }
 
 // The Bible's books, for whoever would rather tap than type: a testament, a book, a chapter. Picking one only looks it up.
-A.pnBooks = ([shut]) => { phBR().books = shut ? null : { test: (phBR().books || {}).test || 'nt' }; phBibleDraw(); $('phBible').scrollTop = 0; };
+A.pnBooks = ([shut]) => { phBR().books = shut ? null : { test: (phBR().books || {}).test || 'nt' }; phBibleDraw(); phBTop(); };
 A.pnTest = ([test]) => { phBR().books = { test }; phBibleDraw(); };
-A.pnBook = ([n]) => { if (BOOKS[+n].chapters === 1) return A.pnChap([n, 1]); phBR().books = { ...phBR().books, n: +n }; phBibleDraw(); $('phBible').scrollTop = 0; };
+A.pnBook = ([n]) => { if (BOOKS[+n].chapters === 1) return A.pnChap([n, 1]); phBR().books = { ...phBR().books, n: +n }; phBibleDraw(); phBTop(); };
 A.pnChap = ([n, c]) => { phBR().books = null; phBAsk(`${brNames(UI.lang)[+n]} ${c}`); };
 const phBBooksHtml = ({ test, n }) => { const names = brNames(UI.lang), at = test === 'ot' ? 0 : 39;
   return n != null ? html`<div class="pn-h2 rm-content">${names[n]}</div><div class="ph-b-chaps">${Array.from({ length: BOOKS[n].chapters }, (_, i) => html`<button data-a="pnChap:${n},${i + 1}">${i + 1}</button>`)}</div>`

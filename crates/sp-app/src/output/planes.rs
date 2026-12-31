@@ -32,6 +32,7 @@
 //!   free), its colours are ones the plane does not know, or
 //!   something shows around or under it (it does not hide all it lies over);
 //! - a video starts, stops or changes during a fade, or something else moves on the screen;
+//! - a build moves or grows, or more than one object is on its way (`Output::begin_build_fade`);
 //! - the screen is see-through with its colours sent straight, or another screen shows its key
 //!   on a display of its own (see below).
 //!
@@ -63,7 +64,7 @@ use sp_model::Uuid;
 use sp_render::{Solid, SolidPass, target_texture, wgpu};
 
 use super::{
-    Draw, For, Frame, Held, KeptBelow, Onto, Output, OverVideo, Part, PreviewPixels, Steady, Target, Why,
+    Between, Draw, For, Frame, Held, KeptBelow, Onto, Output, OverVideo, Part, PreviewPixels, Steady, Target, Why,
     copies_preview, into_texture,
 };
 
@@ -88,6 +89,9 @@ pub(super) struct OnPlanes {
     /// The display would not take a picture of this video on a plane: that video's are
     /// painted from then on. The next video is tried on the plane again.
     video_refused: Refused,
+    /// The display would not take an object on a plane of its own over a video (`Between::Slide`):
+    /// the rest of that fade is mixed.
+    apart_refused: bool,
     /// A picture was shown with no texture since the GPU was last handed the thread's work
     /// (see `Output::hand_over_for_planes`).
     direct: bool,
@@ -285,6 +289,60 @@ impl WithSound {
     }
 }
 
+/// Which build of which slide: the clicks done, and when the slide was on and the last click came.
+pub(super) type BuildAt = (usize, Instant, Instant);
+
+/// The one object that fades in or out alone on its slide ([`sp_model::Slide::one_on_its_way`]), shown
+/// by a display's planes: a fade between the slide without it and the slide with it, each painted
+/// once.
+pub(super) struct BuildFade {
+    id: Uuid,
+    at: BuildAt,
+    one: sp_model::OneOnItsWay,
+    /// From the slide without it to the slide with it, whether it comes or leaves.
+    fade: super::Fade,
+    /// How much of it the screen shows.
+    shows: f32,
+    /// For the log: since when, and how many steps.
+    since: Instant,
+    steps: u32,
+}
+
+/// Such a fade is a dissolve, by as much as the object shows.
+const BUILD_LOOK: sp_model::Transition = sp_model::Transition {
+    kind: sp_model::TransitionKind::Dissolve,
+    direction: sp_model::Direction::FromLeft,
+    seconds: 0.0,
+};
+
+/// How such a fade was drawn over a video, for the log, where the object had a plane of its own
+/// (`super::fade_road_words` has the others).
+const BUILD_APART: &str = "by the alpha of a plane of its own, over the slide's and the video's";
+
+/// What decides whether an object that fades alone on its slide is shown by the display's planes
+/// (`Output::build_road`), beside what the screen shows with it.
+#[derive(Clone, Copy)]
+struct BuildRoad {
+    /// Nothing but this one display is drawn for: no second screen, NDI source, DeckLink output or
+    /// window with a preview.
+    alone: bool,
+    /// Slides are painted on the processor, and pictures are kept for fades.
+    kept_as_pixels: bool,
+    /// The screen's picture is solid, all of the display's, and the slide covers all of it. (An
+    /// object is cut to its slide while it fades, and not once it is there.)
+    whole: bool,
+    /// Nothing else changes by itself: no fade, scrolling words, clock, or video above the slide.
+    stands: bool,
+    /// A video is behind the slide, and whether the slide can be kept over it on its own plane.
+    video: Option<bool>,
+}
+
+/// Whether the planes show it, and whether over a video; `None`: painted at each step.
+fn build_road(road: BuildRoad) -> Option<bool> {
+    let fits = road.alone && road.kept_as_pixels && road.whole && road.stands && road.video != Some(false);
+    fits.then_some(road.video.is_some())
+}
+
 impl OnPlanes {
     /// Counts the video's pictures the display has said it showed on its plane since they were
     /// last counted: each once, whoever put it there (the video's player, or a drawing).
@@ -332,6 +390,7 @@ impl Output {
                 video_pictures: 0,
                 minute_pictures: 0,
                 video_refused: Refused::default(),
+                apart_refused: false,
                 counted: 0,
                 reached: Reached::default(),
                 with_sound: WithSound::default(),
@@ -590,6 +649,247 @@ impl Output {
         }
     }
 
+    /// Which build the screens are in.
+    pub(super) fn build_at(&self) -> BuildAt {
+        (self.frame.build_step, self.slide_on, self.step_at)
+    }
+
+    /// Whether the screen at `index` shows an object that fades alone by its planes now
+    /// ([`build_road`]), and whether over a video.
+    fn build_road(&self, index: usize, frame: &Frame) -> Option<bool> {
+        let target = self.targets.get(index)?;
+        let Onto::Planes(planes) = &target.onto else { return None };
+        let id = target.id;
+        let (w, h) = (target.wide(), target.high());
+        let (x, y, wide, high) = self.placement_of(id).slide_area(w, h);
+        let covered = x <= 0.0 && y <= 0.0 && x + wide >= f64::from(w) && y + high >= f64::from(h);
+        let plays = self.plays_video() || self.video_picture.is_some();
+        build_road(BuildRoad {
+            alone: self.targets.len() == 1 && self.ndi.is_empty() && self.decklink.is_empty() && copies_preview(),
+            kept_as_pixels: self.fade_cache && self.painter.paints_on_processor() && !self.round.slow,
+            whole: self.see_through(id).is_none()
+                && target.part.is_none()
+                && covered
+                && super::slide_shown(&self.look_of(id), frame)
+                && planes.screen.blends(sp_kms::plan::Alphas { from: 0, to: 0 }),
+            stands: self.fading.is_none()
+                && target.fade.is_none()
+                && self.slide_stands(id, frame)
+                && self.announced_video().is_none()
+                && !self.audience_ticks()
+                && !self.scrolling()
+                && !self.marks_move(),
+            video: plays.then(|| self.keeps_video_on_plane(index, frame)),
+        })
+    }
+
+    /// In a whole drawing that doesn't fade: shows the screen at `index` the first step of the one
+    /// object that fades in or out alone on its slide (or the next one, after anything else was
+    /// drawn meanwhile), by the display's planes. The slide without it and the slide with it are
+    /// painted once each, and the steps after it (`step_build`) paint nothing: `1 - a` of the one
+    /// and `a` of the other is the slide with the object at `a` of its strength, whatever lies
+    /// under it or on it. Over a video the slide without it is on a plane above the video's, and what
+    /// it adds on one above that (`laid_apart`); without such a plane the two are mixed into one, as
+    /// in any fade over a video.
+    ///
+    /// Painted whole at each step, a full-screen picture showed 25 steps a second on a Raspberry
+    /// Pi 4. False, with nothing shown, for any build that is still painted so.
+    pub(super) fn begin_build_fade(&mut self, index: usize, frame: &Frame) -> bool {
+        let at = self.build_at();
+        if self.build_painted.is_some_and(|(painted, _)| painted == at) {
+            return false;
+        }
+        let Some(over_video) = self.build_road(index, frame) else { return false };
+        let clock = self.build_clock();
+        let id = self.targets[index].id;
+        let theme = super::screen_theme(&self.themes, id, &frame.theme);
+        let one = frame.slide.as_deref().and_then(|slide| {
+            let in_version = frame.version.and_then(|version| theme.slide_in_version(slide, version));
+            in_version.as_ref().unwrap_or(slide).one_on_its_way(&theme, clock)
+        });
+        let Some(one) = one.filter(|one| one.only_fades) else { return false };
+        let sides = self.build_sides(index, frame, clock, over_video);
+        self.build_side = None;
+        let Some(fade) = sides else {
+            // (Asked again at each step, they would be painted again for nothing.)
+            self.build_painted = Some((at, Duration::ZERO));
+            return false;
+        };
+        let now = Instant::now();
+        self.build_fade = Some(BuildFade { id, at, one, fade, shows: f32::NAN, since: now, steps: 0 });
+        let shown = self.show_build_step(false);
+        if !shown {
+            self.build_fade = None;
+        }
+        shown
+    }
+
+    /// The two slides such a fade goes between, kept as pixels; `None` when the painter left one to
+    /// the GPU.
+    fn build_sides(
+        &mut self,
+        index: usize,
+        frame: &Frame,
+        clock: sp_model::BuildClock,
+        over_video: bool,
+    ) -> Option<super::Fade> {
+        let target = &self.targets[index];
+        let (id, w, h) = (target.id, target.wide(), target.high());
+        let whole = |output: &mut Output, there: bool| {
+            output.build_side = Some((clock, there));
+            let scene = output.scene_for(id, frame, w, h);
+            let side = output.cache_with(For::Window(id), |painter, device, queue| {
+                painter.cache_whole(device, queue, &scene, w, h)
+            })?;
+            output.painter.side_pixels(&side).is_some().then_some((scene, side))
+        };
+        let (from, to, cache, over) = if over_video {
+            self.build_side = Some((clock, false));
+            let from = self.split_side(For::Window(id), id, frame, w, h)?;
+            self.build_side = Some((clock, true));
+            let to = self.split_side(For::Window(id), id, frame, w, h)?;
+            let (without, with) = (self.painter.over_pixels(&from.side)?, self.painter.over_pixels(&to.side)?);
+            let laid = self.laid_apart(index, &without, &with);
+            let scenes = (from.side.scene().clone(), to.side.scene().clone());
+            (scenes.0, scenes.1, None, Some(OverVideo { from: from.side, to, kept_below: None, laid }))
+        } else {
+            let ((from, without), (to, with)) = (whole(self, false)?, whole(self, true)?);
+            (from, to, Some((without, with)), None)
+        };
+        Some(super::Fade { from, to, cache, over, leaves: None, waits_for_video: false })
+    }
+
+    /// What to lay over the slide `without` the object, on a plane of its own above it, so that the
+    /// display fades the object in or out over a video by that plane's alpha. `None` where it has no
+    /// plane for it, or the slide `with` the object can't be made so: the two are then mixed at each
+    /// step, which took 14 to 22 ms over a playing video on a Raspberry Pi 4 at 1080p.
+    fn laid_apart(
+        &mut self,
+        index: usize,
+        without: &sp_render::Pixels,
+        with: &sp_render::Pixels,
+    ) -> Option<sp_render::Pixels> {
+        let target = &mut self.targets[index];
+        let (w, h) = (u16::try_from(target.wide()).ok()?, u16::try_from(target.high()).ok()?);
+        let Onto::Planes(planes) = &mut target.onto else { return None };
+        planes.apart_refused = false;
+        if !planes.screen.shows_apart() {
+            return None;
+        }
+        let mut fits = false;
+        let laid = sp_render::Pixels::filled(w, h, |into| {
+            fits = sp_kms::plan::laid_over(without.bytes(), with.bytes(), into);
+        });
+        fits.then_some(laid)
+    }
+
+    /// Whether the display refused the object of the last such fade its own plane (`OnPlanes::apart_refused`).
+    fn apart_refused(&self, index: usize) -> bool {
+        matches!(&self.targets[index].onto, Onto::Planes(planes) if planes.apart_refused)
+    }
+
+    /// The next step of such a fade, for the refresh it will be shown at; false when there is none,
+    /// or it is over: everything is then drawn whole.
+    pub(super) fn step_build(&mut self) -> bool {
+        if self.build_fade.is_none() {
+            return false;
+        }
+        let new_picture = self.take_video_picture();
+        let frame = self.frame.clone();
+        let goes_on = self.build_fade.as_ref().is_some_and(|build| {
+            let same_video = build.fade.over.as_ref().is_none_or(|over| self.over_holds(over, &frame));
+            build.at == self.build_at()
+                && self.targets.first().is_some_and(|target| target.id == build.id)
+                && self.build_road(0, &frame) == Some(build.fade.over.is_some())
+                && same_video
+        });
+        self.round.begin();
+        let shown = goes_on && self.show_build_step(new_picture);
+        self.end_round();
+        shown
+    }
+
+    /// Shows the screen the fade as it is when the step lands. False when it is over by then, and
+    /// when the display would not take the step: it goes on painted, from the same moment.
+    fn show_build_step(&mut self, new_picture: bool) -> bool {
+        let Some(mut build) = self.build_fade.take() else { return false };
+        let Some(index) = self.targets.iter().position(|target| target.id == build.id) else { return false };
+        let ahead = self.step_lands_in(index);
+        let clock = self.build_clock_in(ahead);
+        if !build.one.is_going(clock) {
+            // (Nothing else on the slide was on its way: all of it is there, or gone, from now on,
+            // and the whole drawing finds it painted already.)
+            build.shows = f32::NAN;
+            self.builds_done = super::BuildsDone::all(true);
+            let seconds = build.since.elapsed().as_secs_f32().max(0.001);
+            crate::applog::event(
+                "output",
+                &format!(
+                    "An object's fade of {seconds:.2} s drew {} pictures ({:.0} a second), {}",
+                    build.steps,
+                    build.steps as f32 / seconds,
+                    match &build.fade.over {
+                        Some(OverVideo { laid: Some(_), .. }) if !self.apart_refused(index) => BUILD_APART,
+                        over => super::fade_road_words(true, over.is_some(), over.is_none()),
+                    }
+                ),
+            );
+            self.build_fade = Some(build);
+            return false;
+        }
+        let (_, shows) = build.one.stands(clock);
+        // (While it waits to start, the screen shows this very step.)
+        if shows == build.shows && !new_picture {
+            self.build_fade = Some(build);
+            return true;
+        }
+        let (w, h) = (self.targets[index].wide(), self.targets[index].high());
+        let Some(draw) = build.fade.plain(BUILD_LOOK, shows) else { return false };
+        let drawn = self.present_draw(index, draw, super::Pace::Step);
+        if super::step_never_drawn(drawn) {
+            self.build_painted = Some((build.at, ahead));
+            // (What the screen shows still is the step before.)
+            self.build_fade = Some(build);
+            return false;
+        }
+        if drawn.is_ok() {
+            // (A picture of the video alone is no step of the fade.)
+            build.steps += u32::from(shows != build.shows);
+            build.shows = shows;
+            // (What a fade to the next slide starts from, should it come now.)
+            self.targets[index].shown = Some(build.fade.mixed(BUILD_LOOK, shows, w, h));
+        }
+        self.build_fade = Some(build);
+        true
+    }
+
+    /// Something else is drawn: such a fade is let go, and begins again from where it is by then if
+    /// it still can. Over a video, the slide as the screen shows it now, the object as solid as it
+    /// is, is kept as the one over the video, for a fade to the next slide to start from.
+    pub(super) fn leave_build_fade(&mut self) {
+        let Some(BuildFade { fade, shows, .. }) = self.build_fade.take() else { return };
+        let Some(over) = fade.over.filter(|_| shows.is_finite()) else { return };
+        let OverVideo { from, to, .. } = over;
+        let weights = sp_render::blend_weights(BUILD_LOOK.kind, shows);
+        let mix = weights.and_then(|weights| sp_kms::plan::over_video(weights.from, weights.to, weights.plus));
+        let (Some((mix, _)), Some(without), Some(with), Some(under)) =
+            (mix, self.painter.over_pixels(&from), self.painter.over_pixels(&to.side), to.side.under().cloned())
+        else {
+            return;
+        };
+        let (Ok(w), Ok(h)) = (u16::try_from(to.size.0), u16::try_from(to.size.1)) else { return };
+        let rows = sp_kms::plan::Rows { w: w.into(), h: h.into(), pitch: usize::from(w) * 4, swap: false };
+        let mixed = sp_render::Pixels::filled(w, h, |into| {
+            sp_kms::plan::mix_rows(without.bytes(), with.bytes(), into, rows, mix);
+        });
+        let side = self.cache_with(For::Window(to.id), |painter, device, queue| {
+            painter.cache_split_pixels(device, queue, under, &mixed)
+        });
+        if let Some(side) = side {
+            self.keep_steady(Steady { side, ..to });
+        }
+    }
+
     /// How many of a video's pictures went onto a screen's video plane since this was last
     /// asked with `reset`, the most of any screen's; `None` with no screen on planes. For the
     /// minute's line in the log.
@@ -841,7 +1141,7 @@ impl Output {
                 })?
             }
         };
-        Some(OverVideo { from, to, kept_below })
+        Some(OverVideo { from, to, kept_below, laid: None })
     }
 
     /// As one video takes another's place on the Media layer (the frame about to be shown holds
@@ -1559,8 +1859,9 @@ impl Output {
         to: &sp_render::CachedSide,
         weights: sp_render::Weights,
         under: &sp_render::UnderOf,
-        kept_below: Option<KeptBelow>,
+        on_middle: Between<'_>,
     ) -> Result<std::io::Result<()>, &'static str> {
+        let kept_below = if let Between::Video(kept) = on_middle { Some(kept) } else { None };
         let target = &self.targets[index];
         let (id, size) = (target.id, (target.wide(), target.high()));
         let video = self.video_for_plane(index, under)?;
@@ -1602,7 +1903,28 @@ impl Output {
             // The slide it goes to, whole: kept in its buffer for every picture of the video
             // from now on.
             KeptStep::Ended => planes.screen.show_over_faded(video, to_plane, alpha),
-            KeptStep::Plain => planes.screen.mix_over(video, from_plane, to_plane, mix, video_alpha),
+            KeptStep::Plain => {
+                let apart = match (on_middle, kept_alpha) {
+                    (Between::Slide(laid), Some(of_from)) if !planes.apart_refused => {
+                        let laid_held = laid.held();
+                        let object = sp_kms::Pixels { bytes: laid.bytes(), held: &laid_held };
+                        let shows = sp_kms::plan::SOLID - of_from;
+                        Some(planes.screen.show_apart(video, from_plane, object, shows, video_alpha))
+                    }
+                    _ => None,
+                };
+                match apart {
+                    Some(Err(e)) if refused(&e) == Why::Refused => {
+                        planes.apart_refused = true;
+                        let words = "did not take an object on a plane of its own over a video";
+                        let event = format!("The display {words} ({e}): the rest of its fade is mixed");
+                        crate::applog::event("output", &event);
+                        planes.screen.mix_over(video, from_plane, to_plane, mix, video_alpha)
+                    }
+                    Some(shown) => shown,
+                    None => planes.screen.mix_over(video, from_plane, to_plane, mix, video_alpha),
+                }
+            }
             KeptStep::One(kept) => planes.screen.show_over_kept(video, to_plane, alpha, Some(kept)),
             KeptStep::First => planes.screen.show_over_kept(video, from_plane, alpha, Some(sp_kms::plan::SOLID)),
             KeptStep::Mixed(kept) => {
@@ -2071,9 +2393,8 @@ fn sample_small(planes: &sp_video::Planes<'_>, size: (u32, u32), into: &mut [u8]
     }
 }
 
-/// [`sample_small`] for a picture packed a decoder's own way, read a pixel at a time where it
-/// lies (made plain whole, a 2160p picture is 12 MB copied for a still of a few thousand
-/// pixels).
+/// [`sample_small`] for a picture packed a decoder's own way: only the lines the still has are
+/// made plain (whole, a 2160p picture is 12 MB copied).
 fn sample_small_packed(packed: &sp_video::Packed<'_>, size: (u32, u32), into: &mut [u8]) {
     let (w, h) = (packed.width as usize, packed.height as usize);
     let (small_w, small_h) = (size.0 as usize, size.1 as usize);
@@ -2081,12 +2402,15 @@ fn sample_small_packed(packed: &sp_video::Packed<'_>, size: (u32, u32), into: &m
         return;
     }
     let whole = super::yuv_colours(packed.colours).whole();
+    let (mut luma, mut pairs) = (vec![0; w], vec![0; w]);
     for (row, pixels) in into.chunks_exact_mut(small_w * 4).take(small_h).enumerate() {
         let y = (row * 2 + 1) * h / (small_h * 2);
+        if !packed.line(y as u32, &mut luma, &mut pairs) {
+            continue;
+        }
         for (column, pixel) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let x = (column * 2 + 1) * w / (small_w * 2);
-            let Some([luma, cb, cr]) = packed.pixel(x as u32, y as u32) else { continue };
-            let [red, green, blue] = whole.rgb(luma, whole.of_colour(cb, cr));
+            let [red, green, blue] = whole.rgb(luma[x], whole.of_colour(pairs[x / 2 * 2], pairs[x / 2 * 2 + 1]));
             *pixel = [red, green, blue, 255];
         }
     }
@@ -2662,6 +2986,25 @@ mod tests {
             let filled = sp_render::Placement { placing: Placing::Fill(keep), screen: Some((1920, 384)) };
             let placed = video_place((1920, 1080), ImageFit::Fill, filled, (1920, 384)).expect("placed");
             assert_eq!(placed.source, [0, fixed(first), fixed(1920), fixed(384)], "{keep:?}");
+        }
+    }
+
+    /// What would need anything painted between two steps of an object's fade, or isn't on this one
+    /// display alone, is painted as ever.
+    #[test]
+    fn an_object_fades_on_planes_only_where_nothing_else_is_drawn() {
+        let road = BuildRoad { alone: true, kept_as_pixels: true, whole: true, stands: true, video: None };
+        assert_eq!(build_road(road), Some(false));
+        assert_eq!(build_road(BuildRoad { video: Some(true), ..road }), Some(true));
+        assert_eq!(build_road(BuildRoad { video: Some(false), ..road }), None);
+        for one_less in [
+            BuildRoad { alone: false, ..road },
+            BuildRoad { kept_as_pixels: false, ..road },
+            BuildRoad { whole: false, ..road },
+            BuildRoad { stands: false, ..road },
+        ] {
+            assert_eq!(build_road(one_less), None);
+            assert_eq!(build_road(BuildRoad { video: Some(true), ..one_less }), None);
         }
     }
 

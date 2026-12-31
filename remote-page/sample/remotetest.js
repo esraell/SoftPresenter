@@ -42,6 +42,41 @@
     ok('the playlist in front, with its items', playlist().name === 'Sunday Morning' && playlist().items.length === 6 && playlist().items[0].kind === 'header');
     ok('what is on screen comes from the app', state.on && state.on.title === 'Harbour Lights' && state.on.n === 1 && state.message === DOC.messages[0].id && DOC.messages[0].name === 'Parking');
     ok('the song’s slides come when it is in view, as the app’s pictures', await until(() => all(`[data-a^="go:${HK()},"] .sl-img`).length === 2) && q(`[data-a^="go:${HK()},"] .sl-img`).getAttribute('src').startsWith('/thumb/'));
+    const t = DOC.timers[0]; ok('a running timer is worked out from when it started, on the app’s clock', t && t.run && t.left > 280 && t.left <= 300);
+    // The app too busy to draw a picture (503, twice): asked for again until it is there, with no change on the slide
+    { const late = document.createElement('img'); late.className = 'sl-img'; document.body.append(late); late.src = `/thumb/${crypto.randomUUID()}/usual/bu5y.jpg`;
+      ok('a picture the app is too busy for is not shown broken', await until(() => late.hidden));
+      ok('and comes when the app has it', await until(() => !late.hidden && late.naturalWidth > 0, 9000));
+      const anew = document.createElement('img'), src = late.getAttribute('src').split('?')[0]; anew.className = 'sl-img'; late.replaceWith(anew); anew.src = src;
+      ok('and is there at once when the page draws it anew', await until(() => !anew.hidden && anew.naturalWidth > 0, 1500));
+      // The one that came can fail too, on a poor network: it is asked for again as any other
+      anew.dispatchEvent(new Event('error')); await until(() => anew.getAttribute('src').includes('?again=') && !anew.hidden, 1500);
+      const came = anew.getAttribute('src'); anew.dispatchEvent(new Event('error'));
+      ok('one that came and then failed is asked for again', came.includes('?again=') && anew.hidden && await until(() => !anew.hidden && anew.getAttribute('src') !== came && anew.naturalWidth > 0, 4000)); anew.remove(); }
+    // Too much on it to draw (422): not asked for again, and its words are there, or its number
+    { const id = crypto.randomUUID(), heavy = `/thumb/${id}/usual/70b16.jpg`, place = document.createElement('div'), asked = async () => +await (await fetch(`/thumb/${id}/usual/asked.jpg`)).text(); place.className = 'thumb'; document.body.append(place);
+      const song = { slides: [{ id: 'a', img: '/none', objects: [] }, { id: 'b', img: heavy, objects: [] }] }, draw = slide => { put(place, slideHTML(slide, { song })); };
+      draw(song.slides[1]); const no = () => getComputedStyle(place.querySelector('.sl-words'), '::before').content;
+      ok('no number while the picture may come', !no().includes('2'));
+      ok('a slide that can’t be drawn shows its number', await until(() => no() === '"2"', 6000) && (!place.querySelector('.sl-img') || place.querySelector('.sl-img').hidden));
+      const n = await asked(); draw(song.slides[1]); await wait(2300); ok('and isn’t asked for again, drawn anew too', n === 2 && await asked() === n && !place.querySelector('.sl-img') && no() === '"2"');
+      draw({ ...song.slides[1], objects: [{ kind: 'text', role: 'main', text: 'Lanterns' }] }); ok('or its words, when the page has them', place.querySelector('.sl-words').textContent === 'Lanterns' && no() === 'none'); place.remove(); }
+    // The slide was changed, to one with too much on it, as its picture was asked for (307, then 422): that one can't be drawn, and the one asked for still can, as after an undo
+    { const of = `/thumb/${crypto.randomUUID()}/usual/`, late = document.createElement('img'); late.className = 'sl-img'; document.body.append(late); late.src = of + '0ld.jpg';
+      ok('the picture the app sent the page on to is the one that can’t be drawn', await until(() => pictureCant.has(of + '70b16.jpg'), 6000) && !pictureCant.has(of + '0ld.jpg')); late.remove(); }
+    // The slide was changed as its picture was asked for (307, then 200): the new one is shown in its place, but isn't what is there under the old address once the change is undone. (A browser that keeps a picture as refused says so again: Safari.)
+    { const of = `/thumb/${crypto.randomUUID()}/usual/`, place = () => { const img = document.createElement('img'); img.className = 'sl-img'; document.body.append(img); img.src = of + 'm0ved.jpg'; return img; };
+      const one = place(); ok('a slide changed meanwhile shows its new picture', await until(() => !one.hidden && one.naturalWidth === 96, 6000)); one.remove(); await fetch(of + 'und0.jpg');
+      const two = place(); two.dispatchEvent(new Event('error')); await wait(100);
+      ok('and its own again once that is undone', await until(() => !two.hidden && two.complete && two.naturalWidth > 0 && two.getAttribute('src').includes('?again='), 6000) && two.naturalWidth !== 96); two.remove(); }
+    // One that has been asked for with longer and longer pauses is asked for soon when its place is there anew
+    { const name = `/thumb/${crypto.randomUUID()}/usual/57a11.jpg`, place = () => { const img = document.createElement('img'); img.className = 'sl-img'; document.body.append(img); img.src = name; return img; };
+      const one = place(); await until(() => pictures.has(name), 6000); pictures.get(name).wait = PICTURE_AGAIN_MOST; one.remove();
+      ok('a picture’s pause goes with its place', await until(() => !pictures.has(name), 1500)); const two = place(); ok('and starts anew with it', await until(() => pictures.has(name), 6000) && pictures.get(name).wait === PICTURE_AGAIN); two.remove(); }
+    // A picture whose place has gone from the page is no longer asked for
+    { const had = window.fetch; let signal = null; window.fetch = (a, o) => { if (String(a).includes('57a11')) signal = o.signal; return had(a, o); };
+      const gone = document.createElement('img'); gone.className = 'sl-img'; document.body.append(gone); gone.src = `/thumb/${crypto.randomUUID()}/usual/57a11.jpg`;
+      ok('it is asked for', await until(() => signal, 9000) && !signal.aborted); gone.remove(); ok('and no longer once its place has gone', await until(() => signal.aborted, 1000)); window.fetch = had; }
     // Asked for only where the page shows it: a playing video's pictures nobody sees held up a phone's taps on a slow line (26 December)
     const shown = () => !!q('#monLayers img.rm-preview') && q('#monLayers img.rm-preview').src.startsWith('blob:') && q('#monLayers').children.length === 1, mon = q('.monitor');
     if (!mon.getClientRects().length) { await wait(300); ok('a page that hides the live preview doesn’t ask for it', REMOTE.socket.watches === false && !REMOTE.preview && !q('#monLayers img.rm-preview')); }
@@ -49,7 +84,6 @@
       mon.style.display = 'none'; ok('hidden, it is no longer asked for, and the old picture goes', await until(() => REMOTE.socket.watches === false && !REMOTE.preview) && !q('#monLayers img.rm-preview'));
       mon.style.display = ''; ok('shown again, it is asked for and comes', await until(() => REMOTE.socket.watches === true && shown())); }
     ok('opening the page sent the app nothing but questions', REMOTE.sent.every(a => ['slides', 'songs', 'groups'].includes(String(a[0])) || (a[0] === 'playlist' && a.length <= 2 && a[1] !== 'open')) && !REMOTE.sent.some(a => ['go', 'next', 'previous', 'clear', 'media'].includes(String(a[0]))));
-    const t = DOC.timers[0]; ok('a running timer is worked out from when it started, on the app’s clock', t && t.run && t.left > 280 && t.left <= 300);
     { const had = DOC.timers, bar = on => { DOC.timers = [{ id: 'w', name: 'Doors', kind: 'to', left: 60, run: true, app: { by_itself: true, on_screen: on } }]; paintClock(); return !q('#runTimer').hidden; };
       ok('a countdown counting because it is its day is in the top bar only while a screen shows it', !bar(false) && bar(true)); DOC.timers = had; paintClock(); }
     // A countdown to a time of day: the target, the time on the app's clock and what is left (below zero: how long ago it came). The app's own test (timers.rs) has these rows and more
@@ -1195,11 +1229,12 @@
     p.chapter = args => { const m = /^John 3:(\d+)$/.exec(args[2]); return m ? B_FOUND(args[2], [B_VERSE(+m[1])]) : B_FOUND('John 3:1-20', Array.from({ length: 20 }, (_, n) => B_VERSE(n + 1))); };
     p.key = v => q(`#phBible [data-a="phBTap:${v - 1}"]`);
     // A finger's tap on a verse: `moved` slides it (px), `scrolls` moves the list under it, `swipe` is a list still running on when the finger comes down, `held` holds it (ms), `bare` is a click no finger made
-    p.tap = async (v, o = {}) => { const el = p.key(v), at = { bubbles: true, cancelable: true, button: 0, pointerType: 'touch', clientX: 200, clientY: 300 + (o.y || 0) }, list = $('phBible'), rolls = () => list.dispatchEvent(new Event('scroll'));
+    p.tap = async (v, o = {}) => { const el = p.key(v), at = { bubbles: true, cancelable: true, button: 0, pointerType: 'touch', clientX: 200, clientY: 300 + (o.y || 0) }, list = p.list(), rolls = () => list.dispatchEvent(new Event('scroll'));
       if (o.swipe) { el.dispatchEvent(new Event('touchmove', { bubbles: true })); rolls(); await wait(o.swipe); }
       if (!o.bare) { el.dispatchEvent(new PointerEvent('pointerdown', at)); if (o.moved) el.dispatchEvent(new PointerEvent('pointermove', { ...at, clientY: 300 + o.moved })); if (o.scrolls) { await wait(20); el.dispatchEvent(new Event('touchmove', { bubbles: true })); rolls(); }
         if (o.held) await wait(o.held); if (o.under) await o.under(); (el.isConnected ? el : document.body).dispatchEvent(new PointerEvent('pointerup', at)); }
       const on = o.lands ? p.key(v) : el; if (on.isConnected) on.dispatchEvent(new MouseEvent('click', { ...at, detail: 1, clientY: 300 + (o.moved || 0) + (o.y || 0) })); await wait(o.after == null ? 80 : o.after); };      // lands: on the key that stands there as the finger lifts
+    p.list = () => { const e = $('phBList'); return e && getComputedStyle(e).display !== 'contents' ? e : $('phBible'); };      // what scrolls
     p.ring = () => all('#phBible .ph-b-v.cued').map(e => e.querySelector('i').textContent).join();
     p.onScreen = () => all('#phBible .ph-b-v.live').map(e => e.querySelector('i').textContent).join();
     const app = REMOTE.parts.app; state.openItem = HK(); remoteOpen('opened');      // the song on screen is the open item, so nothing is lined up
@@ -1209,7 +1244,7 @@
   const putUp = v => `bible text John 3:${v}|bible John 3:${v} --show --expect mark:John 3:${v}`, ups = i => sentSince(i).filter(x => /--show/.test(x));
   await run('The phone’s Bible: a tap on a verse shows it, and nothing less does', () => phoneBible(async p => {
     p.answer = p.chapter; p.shown = () => ({ ok: true, text: '' }); await p.clicks('one'); await p.look('John 3'); await p.live(null);
-    const list = $('phBible'), says = () => q('#phBNext').textContent, fresh = () => wait(560);
+    const list = p.list(), says = () => q('#phBNext').textContent, fresh = () => wait(560);
     ok('every verse is a key of 44 px or more, and the page says what a tap does', all('#phBible button.ph-b-v').length === 20 && all('#phBible .ph-b-v').every(e => box(e).height >= 44) && (phNew() ? !says() : /Tap a verse to show it\./.test(says())));      // the four-place view marks the next verse in the list and needs no words for one tap
     ok('with nothing of it on the screens Show is there for the whole of it', phNew() ? !p.show() : !!p.show() && /John 3:1-20/.test(p.show().textContent));
     list.scrollTop = 300; await wait(200); const top = list.scrollTop;
@@ -1244,7 +1279,7 @@
     for (const [how, o, wants] of [['drawn anew', {}, 1], ['still', { anew: false }, 1], ['drawn anew, the click late', { late: 300 }, 1], ['and the finger drawn sideways', { by: [40, 0] }, 0]]) { const i = REMOTE.sent.length, said = await iphone(p.key(3), o); await wait(120); ok(`the page ${how} (${said} · ${shows(i)})`, shows(i) === wants); await wait(1100); }
   }));
   await run('The four-place view: a verse looked up comes in its chapter', () => phoneBible(async p => {
-    if (!phNew()) return; p.answer = p.chapter; p.shown = () => ({ ok: true, text: '' }); await p.clicks('one'); await p.live(null); let i = REMOTE.sent.length; await p.look('John 3:16'); const list = $('phBible'), at = v => p.key(v).getBoundingClientRect(), box = list.getBoundingClientRect();
+    if (!phNew()) return; p.answer = p.chapter; p.shown = () => ({ ok: true, text: '' }); await p.clicks('one'); await p.live(null); let i = REMOTE.sent.length; await p.look('John 3:16'); const list = p.list(), at = v => p.key(v).getBoundingClientRect(), box = list.getBoundingClientRect();
     ok(`the chapter is read after it, and nothing goes on the screens (${sentSince(i).join('|')})`, sentSince(i).join('|') === 'bible text John 3:16|bible text John 3');
     ok('all its verses are listed, under the chapter’s name', all('#phBible .ph-b-v').length === 20 && p.ready('John 3:1-20') && q('#phBRef').value === 'John 3:1-20');
     ok('and the verse asked for is in sight', list.scrollTop > 0 && at(16).top >= box.top && at(16).bottom <= box.bottom);
@@ -1264,6 +1299,21 @@
       const f = q('#find, .find').getBoundingClientRect(), l = $('left').getBoundingClientRect(); ok(`the list ends short of the field (${Math.round(l.top - f.bottom)})`, l.top - f.bottom >= 6); });
     await UI.set('ru'); await wait(60); ok('Playing and its like are no capitals in Russian', UI.t ? UI.t('Playing') === 'Играет' : !/ИГРАЕТ/.test(document.body.textContent)); await UI.set('en'); await wait(60);
   });
+  await run('The phone’s Bible: held upright, the field stays above the verses', () => phoneBible(async p => { if (!phNew()) return;
+    const list = p.list(), find = q('#phBible .ph-b-find'), field = q('#phBRef'), side = matchMedia('(orientation: landscape) and (max-height: 500px)').matches, over = e => { const b = box(e), t = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); return !!t && e.contains(t); };
+    p.answer = p.chapter; await p.look('John 3'); const first = box(find).top; ok('the list is long enough to scroll', list.scrollHeight > list.clientHeight + 200);
+    ok(`at its start nothing lies under the field (${Math.round(box(q('#phBHead')).top - box(find).bottom)})`, box(q('#phBHead')).top >= box(find).bottom - 1 && box(find).top >= box($('phBible')).top - 1);
+    if (!side) ok('the field stands in nothing that scrolls: a phone’s keyboard would move the page away from it', (() => { for (let e = field.parentElement; e; e = e.parentElement) if (/auto|scroll/.test(getComputedStyle(e).overflowY) && e.scrollHeight > e.clientHeight + 1) return false; return true; })());
+    list.scrollTop = list.scrollHeight; await wait(60);
+    if (side) return ok('sideways it scrolls away with the list', box(find).bottom <= box(list).top) || (list.scrollTop = 0);
+    ok(`at the list’s end the field and Look Up are where they were (${Math.round(first)}, ${Math.round(box(find).top)})`, Math.abs(box(find).top - first) < 1 && over(field) && over(q('#phBible [data-a="phBLook"]')));
+    ok('and the last verse is in sight under them', box(p.key(20)).bottom <= box(list).bottom + 1 && over(p.key(20)));
+    const hidden = []; for (let v = 20; v > 0; v--) { p.key(v).scrollIntoView({ block: 'nearest' }); if (box(p.key(v)).top < box(find).bottom - 1) hidden.push(v); } ok(`each verse brought into sight lies under the field, not behind it (${hidden.join()})`, !hidden.length);
+    list.scrollTop = list.scrollHeight; await wait(60); await p.look('John 3'); ok('another look-up from down there starts at the top of what it found', list.scrollTop === 0);
+    /* turned: the other of the two scrolls, as styles.css has it sideways */
+    const turn = async on => { $('phBList').style.display = on ? 'contents' : ''; $('phBible').style.overflowY = on ? 'auto' : ''; window.dispatchEvent(new Event('resize')); await wait(60); }, stands = () => 1 + all('#phBible .ph-b-v').findIndex(e => box(e).bottom > box(p.list()).top + 1);
+    p.key(9).scrollIntoView({ block: 'start' }); await wait(60); const was = stands(); await turn(true); ok(`turned sideways the list stands at the same verse (${was}, ${stands()})`, was > 5 && p.list() === $('phBible') && stands() === was); await turn(false); ok(`and turned back (${stands()})`, p.list() === list && stands() === was);
+    await turn(true); await p.look('John 3'); await turn(false); ok('a passage looked up while it was turned starts at its top', list.scrollTop === 0); }));
   await run('The phone’s Bible: with Show a slide with set to A Double-Click', () => phoneBible(async p => {
     p.answer = p.chapter; p.shown = () => ({ ok: true, text: '' }); await p.clicks('double'); await p.look('John 3'); await p.live(null); const fresh = () => wait(560);
     ok('the page says that it takes two taps', /Tap a verse, then tap it again to show it\./.test(q('#phBNext').textContent));
@@ -1276,7 +1326,7 @@
     await p.clicks(null); i = REMOTE.sent.length; await p.tap(15); ok('not told which it is, one tap only lights the border', !sentSince(i).length && p.ring() === '15');
   }));
   await run('The phone’s Bible: a verse tapped goes up only as it was read', () => phoneBible(async p => {
-    p.answer = p.chapter; await p.clicks('one'); await p.look('John 3'); await p.live(null); const list = $('phBible'), fresh = () => wait(560);
+    p.answer = p.chapter; await p.clicks('one'); await p.look('John 3'); await p.live(null); const list = p.list(), fresh = () => wait(560);
     p.answer = args => args[2] === 'John 3' ? p.chapter(args) : B_FOUND(args[2], [{ ...B_VERSE(16), words: 'Other words / John 3:16' }]); let i = REMOTE.sent.length; list.scrollTop = 300; await wait(200); await p.tap(16);
     ok('one that reads otherwise by now is not shown: the passage is looked up again, with why', !ups(i).length && sentSince(i).join('|') === 'bible text John 3:16|bible text John 3' && /has changed/.test(q('#phBHead').textContent) && list.scrollTop === 0); await wait(560); i = REMOTE.sent.length; await p.tap(16); ok('and for a second, while it is still to be read, a tap shows nothing', !sentSince(i).length); await wait(900);
     p.answer = p.chapter; p.shown = () => ({ ok: false, code: 'changed', text: 'The Bible page at the computer has changed.' }); i = REMOTE.sent.length; await p.tap(16); await wait(60);
@@ -1311,7 +1361,7 @@
     click('#phBible [data-a="phBLook"]'); await wait(60);
     ok('Look Up sends bible text, and only that', sentSince(i).join('|') === 'bible text Johannes 3,16-17' + (phNew() ? '|bible text Johannes 3' : ''));      // the view of four places reads its chapter too
     ok('its verses are listed, in both translations', q('#phBible').querySelectorAll('.ph-b-v').length === 2 && /Also 16/.test(q('#phBible').textContent) && /For 16/.test(q('#phBible').textContent));
-    q('#phBible').scrollTop = 200; q('#phBible').dispatchEvent(new Event('scroll')); await wait();
+    p.list().scrollTop = 200; p.list().dispatchEvent(new Event('scroll')); await wait();
     ok('scrolling the verses sends no --show', shows(i).length === 0);
     const j = REMOTE.sent.length; if (!phNew()) click('#phBible [data-a="phBShow"]'); await wait();
     if (!phNew()) ok('Show sends the passage with --show and the mark it came with, once', sentSince(j).join('|') === 'bible Johannes 3,16-17 --show --expect mark:Johannes 3,16-17');
@@ -1478,7 +1528,7 @@
     const open = async () => { click(phHome); await wait(); const i = REMOTE.sent.length; click('#phRemote .phr-item'); await wait(80); return sentSince(i).filter(x => !/^slides /.test(x)).join('|'); };
     const says = () => q('#phRemote .phr-item > span').textContent.trim(); ok('with a song on the screens the key says All slides', says() === 'All slides'); await p.up(); click(phHome); await wait(); ok('and with a passage from outside the service All verses', says() === 'All verses');
     for (const l of ['de', 'es', 'ru', 'uk']) { await UI.set(l); await wait(60); ok(`in the page’s language too (${l})`, says().length > 4 && !/verses/.test(says())); } await UI.set('en'); await wait(60);
-    { p.answer = p.chapter; await p.up({}, 18); await open(); await wait(60); const on = q('#phBible .ph-b-v.live'), r = on && box(on), foot = box('#phBFoot'); ok('it opens at the verse on the screens', !!on && r.top >= box('#phBible').top - 1 && r.bottom <= foot.top + 1); p.answer = args => B_FOUND(args[2]); await p.up(); }
+    { p.answer = p.chapter; await p.up({}, 18); await open(); await wait(60); const on = q('#phBible .ph-b-v.live'), r = on && box(on), foot = box('#phBFoot'); ok('it opens at the verse on the screens', !!on && r.top >= box(p.list()).top - 1 && r.bottom <= foot.top + 1); p.answer = args => B_FOUND(args[2]); await p.up(); }
     ok('a passage that isn’t in the service opens on the Bible page, at its chapter, and nothing is shown', await open() === 'bible text John 3' && document.body.dataset.ph === 'bible' && all('#phBible .ph-b-v').length === 2);
     await p.up({}); await p.live({ ...REMOTE.parts.live.live, song: 'Johannes 3,36-4,2' });
     ok('one over two chapters opens the first, named as it is on the screens', await open() === 'bible text Johannes 3' && document.body.dataset.ph === 'bible');

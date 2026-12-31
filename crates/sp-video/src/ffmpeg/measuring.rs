@@ -330,6 +330,18 @@ fn no_picture_in(json: &serde_json::Value, came: Option<(&str, bool)>) -> Why {
     }
 }
 
+/// Whether FFmpeg, or ffprobe, that ended so and wrote these errors says of the file itself that it can't be
+/// read. One that was ended or crashed says nothing of it (`code` is none for one a signal ended), and neither
+/// do words of the drive or the computer.
+pub(super) fn says_no(success: bool, code: Option<i32>, errors: &[u8], path: &Path) -> bool {
+    // (255: FFmpeg was told to end. 0xC0000005 and the like: Windows ended it, as it crashed.)
+    if code.is_none_or(|code| code == 255 || (0xC000_0000..0xC100_0000).contains(&(code as u32))) {
+        return false;
+    }
+    let said = without_name(&String::from_utf8_lossy(errors), path);
+    !may_pass(&said) && (success || of_the_file(&said))
+}
+
 /// What FFmpeg said, in small letters, without the file's name, which may hold any words.
 fn without_name(said: &str, path: &Path) -> String {
     said.replace(&*path.to_string_lossy(), "").to_lowercase()
@@ -429,6 +441,24 @@ mod tests {
         // Nothing said of the file.
         assert_eq!(of(av1, ""), Why::Unfinished);
         assert_eq!(of(av1, "Error opening output files: Cannot allocate memory"), Why::Unfinished);
+    }
+
+    /// Nor is one that was ended, or that speaks of the drive, a word on the file.
+    #[test]
+    fn only_ffmpegs_own_word_on_the_file_is_a_no() {
+        let path = Path::new("/videos/Permission denied.mkv");
+        let no = |success, code, said: &str| says_no(success, code, said.as_bytes(), path);
+        assert!(no(true, Some(0), ""), "it read all of it, and there was no picture");
+        assert!(no(false, Some(1), "/videos/Permission denied.mkv: Invalid data found when processing input"));
+        assert!(no(false, Some(-1_094_995_529), "moov atom not found"), "its own code on Windows");
+        assert!(!no(false, None, "moov atom not found"), "a signal ended it");
+        assert!(!no(false, Some(255), "moov atom not found"), "it was told to end");
+        assert!(!no(false, Some(0xC000_0005_u32 as i32), "moov atom not found"), "it crashed on Windows");
+        assert!(!no(false, Some(1), ""), "ended from Windows' Task Manager");
+        for passing in ["Cannot allocate memory", "Resource temporarily unavailable", "Too many open files"] {
+            assert!(!no(false, Some(1), passing), "{passing}");
+        }
+        assert!(!no(true, Some(0), "Input/output error"), "the drive went away");
     }
 
     /// The file's name is no word of FFmpeg's.

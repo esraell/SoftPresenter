@@ -18,7 +18,7 @@
 //! `lib/raop_ntp.c` (copyright (C) 2011-2012 Juho Vähä-Herttua, (C) 2019 dsafa22, modified by
 //! Florian Draschbacher, (C) 2021-2026 F. Duncanh; LGPL-2.1-or-later).
 
-use std::io::{ErrorKind, Read, Write};
+use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -27,6 +27,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::json;
 
+use crate::coming::{Coming, nothing_came};
 use crate::decode::{self, Decoder, Kind, Pictures, Stopper, Wanted};
 use crate::events::{PerMinute, clean, log, say};
 use crate::fairplay::{self, FairPlay};
@@ -202,8 +203,8 @@ struct Reading<'a>(&'a Video);
 impl Read for Reading<'_> {
     fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
         loop {
-            match (&self.0.stream).read(into) {
-                Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+            match Coming(&self.0.stream).read(into) {
+                Err(error) if nothing_came(&error) => {
                     if self.0.life().over {
                         return Ok(0);
                     }
@@ -660,7 +661,7 @@ fn control_connection(shared: &Arc<Shared>, stream: TcpStream, peer: SocketAddr,
     let mut requests = 0;
     let why = loop {
         let quiet = if connection.session.is_some() { HEARTBEAT_LOOK } else { IDLE_TIME };
-        let request = match read_request(&mut &stream, &mut pending, quiet) {
+        let request = match read_request(&mut Coming(&stream), &mut pending, quiet) {
             Ok(request) => request,
             // Looked at every second, so the time is counted from the last thing that came,
             // here, on the video stream or as sound, and not from one to the other.

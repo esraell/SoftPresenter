@@ -3381,8 +3381,7 @@ mod tests {
 
     #[test]
     fn nothing_listening_is_no_network_and_other_errors_keep_their_kind() {
-        // A port nothing listens on (taken, then let go).
-        let port = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).expect("a port").port();
+        let port = crate::test_ports::free();
         let error = asked(&format!("http://127.0.0.1:{port}/releases"));
         assert_eq!(trouble_of(&error), Trouble::NoNetwork, "{error:?}");
         let io = |kind| ureq::Error::Io(std::io::Error::new(kind, "x"));

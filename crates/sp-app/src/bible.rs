@@ -2066,15 +2066,11 @@ fn slides_preview(ui: &mut egui::Ui, preview: &SlidesPreview) {
     let picture = |ui: &mut egui::Ui, texture: Option<(egui::TextureId, bool)>, width: f32| {
         let (rect, _) = ui.allocate_exact_size(vec2(width, (width * 9.0 / 16.0).round()), Sense::hover());
         ui.painter().rect_filled(rect, 4.0, Color32::BLACK);
-        match texture {
-            Some((texture, overflow)) => {
-                egui::Image::from_texture((texture, rect.size())).corner_radius(4).paint_at(ui, rect);
-                if overflow {
-                    crate::home::mark_does_not_fit(ui, rect, true);
-                }
+        if let Some((texture, overflow)) = texture {
+            egui::Image::from_texture((texture, rect.size())).corner_radius(4).paint_at(ui, rect);
+            if overflow {
+                crate::home::mark_does_not_fit(ui, rect, true);
             }
-            // Drawn in a moment.
-            None => ui.ctx().request_repaint(),
         }
         ui.painter().rect_stroke(rect, 4.0, Stroke::new(1.0, Color32::from_gray(70)), egui::StrokeKind::Outside);
     };

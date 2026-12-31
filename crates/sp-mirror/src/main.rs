@@ -36,6 +36,7 @@
 //! No key, and nothing secret, crosses any of these or is written to the log.
 
 mod clock;
+mod coming;
 mod decode;
 mod discovery;
 mod events;

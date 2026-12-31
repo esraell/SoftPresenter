@@ -107,6 +107,9 @@ cp assets/icons/SoftPresenter.icns "$app/Contents/Resources/SoftPresenter.icns"
 # SoftPresenter Sans, the slides' typeface, is built into the program; its licence goes with it.
 mkdir -p "$app/Contents/Resources/SoftPresenterSans"
 cp crates/sp-render/fonts/OFL.txt crates/sp-render/fonts/AUTHORS.txt "$app/Contents/Resources/SoftPresenterSans/"
+# So is Carlito, which stands in for a missing Calibri or Calibri Light.
+mkdir -p "$app/Contents/Resources/Carlito"
+cp crates/sp-render/fonts/Carlito-OFL.txt "$app/Contents/Resources/Carlito/OFL.txt"
 # Inter and JetBrains Mono, the window's own typefaces, are built into the program too.
 mkdir -p "$app/Contents/Resources/InterfaceFonts"
 cp crates/sp-app/fonts/Inter-LICENSE.txt crates/sp-app/fonts/JetBrainsMono-OFL.txt \

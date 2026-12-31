@@ -679,9 +679,18 @@ enum Below {
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Look {
     bottom: (Below, u16),
-    middle: Option<u16>,
+    middle: Option<Middle>,
     top: Option<(usize, u16)>,
     see_through: bool,
+}
+
+/// What a look has on the plane between the video's and the upper one: a video's last picture at
+/// an alpha ([`Kept`]), or the buffer that holds a slide without the object above it
+/// ([`Screen::show_apart`]), solid but for its pixels' own alphas.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Middle {
+    Video(u16),
+    Slide(usize),
 }
 
 /// A video's picture on the plane between the video's and the slide's ([`Look::middle`]): held
@@ -694,7 +703,9 @@ struct Kept {
 
 impl Look {
     fn has(&self, buffer: usize) -> bool {
-        self.bottom.0 == Below::Whole(buffer) || self.top.is_some_and(|(top, _)| top == buffer)
+        self.bottom.0 == Below::Whole(buffer)
+            || self.middle == Some(Middle::Slide(buffer))
+            || self.top.is_some_and(|(top, _)| top == buffer)
     }
 }
 
@@ -1191,7 +1202,7 @@ impl Flips {
         // The middle plane: the picture kept there already, or, as another video's first
         // picture takes the lower plane, the one that plane showed until now, laid as it was.
         let takes = plan::keeps_between(
-            look.middle.is_some(),
+            matches!(look.middle, Some(Middle::Video(_))),
             middle.is_some(),
             on_plane.as_ref().map(|on| on.feed),
             picture.as_ref().map(|picture| picture.feed),
@@ -1203,7 +1214,13 @@ impl Flips {
             }
             _ => None,
         };
-        let between = look.middle.filter(|_| middle.is_some()).and_then(|alpha| {
+        let between = look.middle.filter(|_| middle.is_some()).and_then(|on| {
+            let alpha = match on {
+                Middle::Video(alpha) => alpha,
+                Middle::Slide(buffer) => {
+                    return Some(Sent { fb: fbs[buffer].1?, place: whole, alpha: SOLID, colours: None });
+                }
+            };
             let (fb, place, colours) = match takes {
                 true => taken?,
                 false => kept.on().map(|kept| (kept.picture.fb, kept.place, kept.colours))?,
@@ -1366,7 +1383,7 @@ impl Flips {
         };
         // The picture that left the lower plane for the middle one is held there; one the
         // middle plane shows no longer is held until this commit has reached the display.
-        match (between.is_some(), taken) {
+        match (between.is_some_and(|between| between.colours.is_some()), taken) {
             (true, Some((_, place, colours))) => {
                 if let Some(picture) = off.take() {
                     self.kept.take(Kept { picture, place, colours });
@@ -1537,6 +1554,8 @@ struct Side {
     bottom: Layer,
     top: Option<Layer>,
     middle: Option<Layer>,
+    /// The plane between the two takes a slide too, each pixel with its own alpha.
+    middle_slide: bool,
     format: WholeFormat,
     /// The format of the same bytes with each pixel's alpha counted, where the upper plane
     /// takes it and the lower one takes a video's picture.
@@ -1564,11 +1583,9 @@ impl Side {
         for &(plane, fb, on) in &self.off {
             setup.extend([(plane, fb, 0), (plane, on, 0)]);
         }
-        // (Whoever had the upper plane last may have left it reading alphas another way.)
-        if let Some(top) = &self.top
-            && let Some((property, value)) = top.premultiplied
-        {
-            setup.push((top.id, property, value));
+        // (Whoever had the upper planes last may have left them reading alphas another way.)
+        for layer in self.middle.iter().chain(&self.top) {
+            setup.extend(layer.premultiplied.map(|(property, value)| (layer.id, property, value)));
         }
         Ok(setup)
     }
@@ -1632,7 +1649,7 @@ fn pick_side(
             // has an alpha and takes a video's picture as it was decoded.
             let layer = Layer::new(id, &named, 2)?;
             if layer.alpha.is_some() && layer.zpos.is_some() && info.formats().contains(&plan::NV12) {
-                between = Some(layer);
+                between = Some((layer, info.formats().to_vec()));
                 continue;
             }
         }
@@ -1666,7 +1683,7 @@ fn pick_side(
     // by the place it is given; the lower one may have a fixed place under both), where a
     // video goes on the lower plane at all, and where it reads a video's colours by the
     // same values as the lower plane does.
-    let middle = between.filter(|middle| {
+    let middle = between.filter(|(middle, _)| {
         let lower = bottom.zpos.map(|(_, place)| place).or(bottom_zpos);
         let upper = top.as_ref().and_then(|top| top.zpos).map(|(_, place)| place);
         let place = middle.zpos.map(|(_, place)| place);
@@ -1675,7 +1692,9 @@ fn pick_side(
         let colours = |layer: &Layer| (layer.encoding.map(|(_, values)| values), layer.range.map(|(_, values)| values));
         ordered && with_alpha.is_some() && colours(middle) == colours(&bottom) && middle.encoding.is_some()
     });
-    Ok(Side { crtc, bottom, top, middle, format, with_alpha, off })
+    let middle_slide = middle.as_ref().is_some_and(|(_, formats)| formats.contains(&plan::with_alpha(format)));
+    let middle = middle.map(|(middle, _)| middle);
+    Ok(Side { crtc, bottom, top, middle, middle_slide, format, with_alpha, off })
 }
 
 /// Makes `count` buffers of a size for whole pictures, each a framebuffer, and one with its
@@ -1728,6 +1747,8 @@ pub struct Screen {
     /// whether the lower one has an alpha, and the lower one's values for videos' colours.
     has_top: bool,
     has_middle: bool,
+    /// Whether the plane between the two takes a slide ([`Screen::show_apart`]).
+    middle_slide: bool,
     bottom_alpha: bool,
     encodings: Option<[Option<u64>; 3]>,
     ranges: Option<[Option<u64>; 2]>,
@@ -1951,7 +1972,8 @@ impl Screen {
             }
         });
         drop(taken);
-        let Side { crtc, bottom, top, middle, .. } = fill;
+        let Side { crtc, bottom, top, middle, middle_slide, .. } = fill;
+        let middle_slide = middle_slide && plan::slides_apart(is_pi4(), display.clock);
         let (has_top, has_middle, bottom_alpha) = (top.is_some(), middle.is_some(), bottom.alpha.is_some());
         let (encodings, ranges) = (bottom.encoding.map(|(_, values)| values), bottom.range.map(|(_, values)| values));
         let fbs = fbs_of(&buffers);
@@ -2013,6 +2035,7 @@ impl Screen {
             buffers,
             has_top,
             has_middle,
+            middle_slide,
             bottom_alpha,
             encodings,
             ranges,
@@ -2222,7 +2245,8 @@ impl Screen {
             }
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                return Err(other("no display buffer is free".to_owned()));
+                // (None has come free: the display is still taking what it was given, as in `post`.)
+                return Err(io::Error::from_raw_os_error(16));
             }
             state = self.stage.changed.wait_timeout(state, left.min(wait)).unwrap_or_else(PoisonError::into_inner).0;
         }
@@ -2301,8 +2325,36 @@ impl Screen {
         let (bottom, picture) = self.video_below(&video)?;
         let at = self.buffer_with(slide, None)?;
         let video_alpha = if self.fades_video() { video_alpha } else { SOLID };
-        let middle = kept.filter(|_| self.has_middle);
+        let middle = kept.filter(|_| self.has_middle).map(Middle::Video);
         let look = Look { bottom: (bottom, video_alpha), middle, top: Some((at, SOLID)), see_through: true };
+        self.post(look, Some(picture))
+    }
+
+    /// Whether a slide over a video can be shown on two planes ([`Screen::show_apart`]): there is a
+    /// plane between the video's and the upper one that takes a slide, and no key leaves beside the
+    /// screen (its mirror of a slide there is not made).
+    pub fn shows_apart(&self) -> bool {
+        self.middle_slide && self.has_middle && self.key_ids.is_empty()
+    }
+
+    /// Shows a slide over a video's picture on two planes: `slide` without one of its objects, and
+    /// above it `object` at `alpha`, which adds that object by as much (`plan::laid_over` makes it
+    /// from the slide without the object and the slide with it). A step that differs from the one
+    /// before in its alpha copies nothing and mixes nothing. Ask [`Screen::shows_apart`] first.
+    pub fn show_apart(
+        &mut self,
+        video: Video<'_>,
+        slide: Pixels<'_>,
+        object: Pixels<'_>,
+        alpha: u16,
+        video_alpha: u16,
+    ) -> io::Result<()> {
+        let (bottom, picture) = self.video_below(&video)?;
+        let between = self.buffer_with(slide, None)?;
+        let at = self.buffer_with(object, Some(between))?;
+        let video_alpha = if self.fades_video() { video_alpha } else { SOLID };
+        let middle = Some(Middle::Slide(between));
+        let look = Look { bottom: (bottom, video_alpha), middle, top: Some((at, alpha)), see_through: true };
         self.post(look, Some(picture))
     }
 
@@ -2355,7 +2407,7 @@ impl Screen {
     ) -> io::Result<()> {
         let (bottom, picture) = self.video_below(&video)?;
         let at = self.mixed(from, to, mix)?;
-        let middle = kept.filter(|_| self.has_middle);
+        let middle = kept.filter(|_| self.has_middle).map(Middle::Video);
         let look = Look { bottom: (bottom, video_alpha), middle, top: Some((at, SOLID)), see_through: true };
         self.post(look, Some(picture))
     }
@@ -2710,6 +2762,23 @@ mod tests {
         });
         assert_eq!(tap.shown(7), Poll::Ready(Some(Some((flipped, Duration::from_micros(16_667))))));
         assert_eq!(tap.shown(8), Poll::Ready(None), "another video's");
+    }
+
+    /// A step writes into a buffer the display doesn't read: none of a look's three planes'.
+    #[test]
+    fn a_look_has_the_buffers_of_all_its_planes() {
+        let look = |bottom, middle, top| Look { bottom: (bottom, SOLID), middle, top, see_through: true };
+        let video = Below::Video {
+            placed: Placed { source: [0; 4], onto: [0; 4] },
+            colours: (0, 0),
+            feed: None,
+            size: (1920, 1080),
+        };
+        let has = |look: Look| (0..4).filter(|&at| look.has(at)).collect::<Vec<_>>();
+        assert_eq!(has(look(video, Some(Middle::Slide(2)), Some((1, 7)))), [1, 2]);
+        // (A video's picture between the planes is in no buffer of the screen's.)
+        assert_eq!(has(look(video, Some(Middle::Video(2)), Some((1, 7)))), [1]);
+        assert_eq!(has(look(Below::Whole(0), None, Some((3, 7)))), [0, 3]);
     }
 
     #[test]

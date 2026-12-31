@@ -53,6 +53,11 @@ pub struct OutlinePath {
 }
 
 impl OutlinePath {
+    /// How many letters its steps are saved as.
+    pub fn letters(&self) -> usize {
+        write_steps(&self.steps).len()
+    }
+
     /// The same path with each of its points moved.
     pub fn moved(&self, to: impl Fn([f32; 2]) -> [f32; 2]) -> OutlinePath {
         let steps = self.steps.iter().map(|step| match *step {

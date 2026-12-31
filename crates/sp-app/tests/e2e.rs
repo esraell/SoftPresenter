@@ -36,6 +36,9 @@ static APP: LazyLock<String> = LazyLock::new(|| {
 /// The app's own limits on a quit.
 #[path = "../src/quit_watch/limits.rs"]
 mod quit_limits;
+#[path = "../src/test_ports.rs"]
+mod test_ports;
+mod waiting;
 
 /// One copy at a time (AGENTS.md: run one instance at a time), and honest timings.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
@@ -127,6 +130,86 @@ fn say_skipped(what: &str, why: &str) {
     let _ = writeln!(std::io::stderr(), "e2e: skipped {what}: {why}");
     if std::env::var_os("GITHUB_ACTIONS").is_some() {
         let _ = writeln!(std::io::stdout(), "::notice title=End-to-end test skipped::{what}: {why}");
+    }
+}
+
+/// The tests that judge how fast the app is, one name a line: run apart, on a quiet computer
+/// (AGENTS.md, End-to-end tests).
+const SPEED_TESTS: &str = include_str!("speed-tests.txt");
+
+/// Whether times are judged here: everywhere but on GitHub, whose computers do other people's work
+/// too and draw in software, so that a time says nothing of the app there. Nothing has to be set for
+/// a time to be judged; `SOFTPRESENTER_JUDGE_SPEED=1` judges on GitHub too, and `0` nowhere.
+fn speed_is_judged() -> bool {
+    judged(std::env::var("SOFTPRESENTER_JUDGE_SPEED").ok().as_deref(), std::env::var_os("GITHUB_ACTIONS").is_some())
+}
+
+fn judged(asked: Option<&str>, on_github: bool) -> bool {
+    match asked {
+        None | Some("") => !on_github,
+        Some("1") => true,
+        Some("0") => false,
+        Some(other) => panic!("SOFTPRESENTER_JUDGE_SPEED is 1 or 0, not {other:?}"),
+    }
+}
+
+#[test]
+fn times_are_judged_unless_it_is_github_or_somebody_says_not_to() {
+    assert!(judged(None, false) && judged(Some(""), false) && judged(Some("1"), false));
+    assert!(!judged(None, true) && judged(Some("1"), true));
+    assert!(!judged(Some("0"), false) && !judged(Some("0"), true));
+}
+
+#[test]
+fn every_speed_test_named_is_one() {
+    for name in SPEED_TESTS.lines() {
+        assert!(
+            include_str!("e2e.rs").contains(&format!("\nfn {name}() {{\n")),
+            "speed-tests.txt names {name}: no test"
+        );
+    }
+}
+
+/// The longest a Clear may take while the app reads or copies files made 2.5 s slow: a second with a
+/// graphics card, a quarter more where the processor draws. Fixed and not loosened: until 1.2.0 it was ten
+/// times the copy's own first Clear, between these two, which gave the quicker app the shorter time.
+struct ClearLimit {
+    most: Duration,
+    software: bool,
+}
+
+fn clear_limit(copy: &Copy<'_>) -> ClearLimit {
+    let software = draws_in_software(copy);
+    ClearLimit { most: Duration::from_millis(if software { 1250 } else { 1000 }), software }
+}
+
+impl std::fmt::Display for ClearLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let drawn = if self.software {
+            "in software; 1 s with a graphics card"
+        } else {
+            "with a graphics card; 1.25 s in software"
+        };
+        write!(f, "{:?} {drawn}", self.most)
+    }
+}
+
+/// The one way a test holds the app to a time: `kept` is whether it kept to it, `measured` says what
+/// was measured and the limit. Where times aren't judged that is only said, on GitHub as a notice, and
+/// the test goes on with all it checks besides. A test that does this is in [`SPEED_TESTS`], as only
+/// those are run on a quiet computer, where one that judged nothing counts as failed.
+fn judge_speed(run: &Run, kept: bool, measured: &str) {
+    let name = run.name;
+    assert!(SPEED_TESTS.lines().any(|line| line == name), "{name} judges a time: it belongs in speed-tests.txt");
+    if speed_is_judged() {
+        say(&format!("speed judged: {name}: {measured}"));
+        assert!(kept, "too slow: {measured}{}", run.context());
+        return;
+    }
+    let found = if kept { "within its limit" } else { "over its limit" };
+    say(&format!("speed not judged: {name}: {measured} ({found})"));
+    if std::env::var_os("GITHUB_ACTIONS").is_some() {
+        let _ = writeln!(std::io::stdout(), "::notice title=Speed measured, not judged::{name}: {measured} ({found})");
     }
 }
 
@@ -692,27 +775,11 @@ impl Quitted {
         self.assert_clean_with(run, &rest);
     }
 
-    /// The same of a copy that was given a slide with too much on it to draw. Where the processor draws,
-    /// the renderer finds that out by a panic it catches, and the app's panic hook writes that one down as
-    /// a crash (`drawings_refused`); the slide must then have been refused in words too.
-    fn assert_clean_but_for_a_drawing_refused(&self, run: &Run) {
-        let ((log, caught), (stderr, _)) = (drawings_refused(&self.log), drawings_refused(&self.stderr));
-        if caught > 0 {
-            assert!(log.contains("there is too much on it to draw"), "not refused in words{}", run.context());
-            say_skipped(run.name, &format!("{caught} drawings refused by a caught panic aren't judged as crashes"));
-        }
-        self.assert_clean_of(run, &log, &stderr);
-    }
-
     fn assert_clean_with(&self, run: &Run, log: &str) {
-        self.assert_clean_of(run, log, &self.stderr);
-    }
-
-    fn assert_clean_of(&self, run: &Run, log: &str, stderr: &str) {
         assert!(self.status.success(), "the copy exited with {}{}", self.status, run.context());
         for bad in ["[crash]", "panicked", "Graphics error"] {
             assert!(!log.contains(bad), "the copy's log says {bad:?}{}", run.context());
-            assert!(!stderr.contains(bad), "the copy's standard error says {bad:?}{}", run.context());
+            assert!(!self.stderr.contains(bad), "the copy's standard error says {bad:?}{}", run.context());
         }
         // Every reply to sp was written before it went (`control::finish_replies`).
         assert!(!self.log.contains("still unwritten"), "the copy went with replies unwritten{}", run.context());
@@ -767,41 +834,6 @@ fn only_the_windows_own_drawing_may_end_with_the_lost_device() {
     }
     let crash = log(RENDERER, INDEX).replace("[gpu] A drawing ended with the lost graphics device:", "[crash]");
     assert_eq!(drawings_the_loss_ended(&crash).1, 0, "one nobody caught is a crash");
-}
-
-/// A log, or a standard error, without the panics of the renderer's stages on the processor that ran out of
-/// room for a scene, and how many those were. The renderer catches each and refuses the scene
-/// (`third_party/vello/PROVENANCE.md`, "stages on the processor"). Only an index past the end, in the file
-/// of one of those stages: any other panic stays.
-fn drawings_refused(said: &str) -> (String, usize) {
-    let (mut rest, mut caught) = (String::new(), 0);
-    let mut lines = said.lines().peekable();
-    while let Some(line) = lines.next() {
-        let at = line.split_once("panicked at ").map(|(_, at)| at.replace('\\', "/")).unwrap_or_default();
-        let stage = at.contains("/vello_shaders-") && at.contains("/src/cpu/");
-        if stage && lines.next_if(|why| why.starts_with("index out of bounds: the len is ")).is_some() {
-            caught += 1;
-        } else {
-            rest.push_str(line);
-            rest.push('\n');
-        }
-    }
-    (rest, caught)
-}
-
-#[test]
-fn only_a_stage_out_of_room_is_a_drawing_refused() {
-    let log = |at: &str, why: &str| format!("[start] on\n1 [crash] panicked at {at}:90:5:\n{why}\n[quit] the end\n");
-    const STAGE: &str = "/r/vello_shaders-0.12.1/src/cpu/flatten.rs";
-    const ROOM: &str = "index out of bounds: the len is 2097152 but the index is 2097152";
-    let without = "[start] on\n[quit] the end\n".to_owned();
-    assert_eq!(drawings_refused(&log(STAGE, ROOM)), (without.clone(), 1));
-    assert_eq!(drawings_refused(&log(r"C:\r\vello_shaders-0.12.1\src\cpu\flatten.rs", ROOM)), (without, 1));
-    let stderr = format!("thread 'main' (8848) panicked at {STAGE}:90:5:\n{ROOM}\n");
-    assert_eq!(drawings_refused(&stderr), (String::new(), 1));
-    for other in [log("crates/sp-app/src/main.rs", ROOM), log(STAGE, "attempt to divide by zero")] {
-        assert_eq!(drawings_refused(&other), (other.clone(), 0));
-    }
 }
 
 /// A reply from `sp … --json`.
@@ -1143,7 +1175,7 @@ fn ready_names_what_is_wrong_with_a_playlist_and_changes_nothing() {
 
     // With a slide on screen: said, and left there.
     copy.ok(&["go", "Sample song", "1"]);
-    let before = copy.status();
+    let before = copy.keep_awake_settled();
     assert!(faults(&["ready", "Evening"]).contains(&"still_on_screen".to_owned()));
     let after = copy.status();
     for part in ["live", "media", "message", "props", "audio", "playlist", "selected_song"] {
@@ -2414,7 +2446,7 @@ fn a_song_too_large_to_open_again_is_refused_and_its_last_good_file_is_kept() {
     let before = refusals();
     copy.ok(&["slide", "text", "Evening Lights", "2", &long_words("at dawn")]);
     soon("the change refused", &|| refusals() > before);
-    copy.quit().assert_clean_but_for_a_drawing_refused(&run);
+    copy.quit().assert_clean(&run);
     assert_eq!(on_disk(), good, "the last good file is kept");
     let kept = songs_on_disk(&run.data.join("Not saved"));
     assert_eq!(kept.len(), 1, "kept once{}", run.context());
@@ -2434,10 +2466,10 @@ fn a_song_too_large_to_open_again_is_refused_and_its_last_good_file_is_kept() {
     soon("its file gone", &|| !song.exists());
     std::thread::sleep(Duration::from_millis(500));
     assert!(!list().contains("too large to save now"), "{}", run.context());
-    copy.quit().assert_clean_but_for_a_drawing_refused(&run);
+    copy.quit().assert_clean(&run);
     let copy = run.start(&aid);
     assert!(!copy.ok(&["notices"]).data.to_string().contains("too large to save"), "said once{}", run.context());
-    copy.quit().assert_clean_but_for_a_drawing_refused(&run);
+    copy.quit().assert_clean(&run);
 }
 
 /// A presentation file of one slide with so many boxes of words.
@@ -2478,6 +2510,162 @@ fn write_presentation_of_boxes(path: &Path, boxes: usize) {
         zip.write_all(text.as_bytes()).expect("its text");
     }
     zip.finish().expect("the zip");
+}
+
+/// A presentation file of two slides, each with a box at the left that moves to the middle: a red one at a
+/// click, over three seconds, and a green one with its slide.
+fn write_presentation_of_moves(path: &Path) {
+    const NAMESPACES: &str = "xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" \
+        xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" \
+        xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\"";
+    let slide = |colour: &str, begins: &str, when: &str, long: u32| {
+        format!(
+            "<p:sld {NAMESPACES}><p:cSld><p:spTree><p:sp><p:nvSpPr><p:cNvPr id=\"2\" name=\"Box\"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>\
+             <p:spPr><a:xfrm><a:off x=\"300000\" y=\"1571750\"/><a:ext cx=\"2000000\" cy=\"2000000\"/></a:xfrm><a:prstGeom prst=\"rect\"/>\
+             <a:solidFill><a:srgbClr val=\"{colour}\"/></a:solidFill></p:spPr></p:sp></p:spTree></p:cSld>\
+             <p:timing><p:tnLst><p:par><p:cTn nodeType=\"tmRoot\"><p:childTnLst><p:seq><p:cTn id=\"2\" nodeType=\"mainSeq\"><p:childTnLst>\
+             <p:par><p:cTn><p:stCondLst><p:cond delay=\"indefinite\"/>{begins}</p:stCondLst><p:childTnLst>\
+             <p:par><p:cTn><p:stCondLst><p:cond delay=\"0\"/></p:stCondLst><p:childTnLst>\
+             <p:par><p:cTn presetID=\"42\" presetClass=\"path\" fill=\"hold\" nodeType=\"{when}Effect\"><p:stCondLst><p:cond delay=\"0\"/></p:stCondLst><p:childTnLst>\
+             <p:animMotion origin=\"layout\" path=\"M 0 0 L 0.3578 0\"><p:cBhvr><p:cTn dur=\"{long}\" fill=\"hold\"/><p:tgtEl><p:spTgt spid=\"2\"/></p:tgtEl></p:cBhvr></p:animMotion>\
+             </p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par>\
+             </p:childTnLst></p:cTn></p:seq></p:childTnLst></p:cTn></p:par></p:tnLst></p:timing></p:sld>"
+        )
+    };
+    let with_slide = "<p:cond evt=\"onBegin\" delay=\"0\"><p:tn val=\"2\"/></p:cond>";
+    let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide";
+    let parts = [
+        (
+            "ppt/presentation.xml",
+            format!(
+                "<p:presentation {NAMESPACES}><p:sldIdLst><p:sldId id=\"256\" r:id=\"rId1\"/><p:sldId id=\"257\" r:id=\"rId2\"/></p:sldIdLst>\
+                 <p:sldSz cx=\"9144000\" cy=\"5143500\"/></p:presentation>"
+            ),
+        ),
+        (
+            "ppt/_rels/presentation.xml.rels",
+            format!(
+                "<Relationships><Relationship Id=\"rId1\" Target=\"slides/slide1.xml\" Type=\"{rel}\"/>\
+                 <Relationship Id=\"rId2\" Target=\"slides/slide2.xml\" Type=\"{rel}\"/></Relationships>"
+            ),
+        ),
+        ("ppt/slides/slide1.xml", slide("FF0000", "", "click", 3_000)),
+        ("ppt/slides/slide2.xml", slide("00C000", with_slide, "with", 500)),
+    ];
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(path).expect("the presentation file"));
+    for (name, text) in parts {
+        zip.start_file(name, zip::write::SimpleFileOptions::default()).expect("a part");
+        zip.write_all(text.as_bytes()).expect("its text");
+    }
+    zip.finish().expect("the zip");
+}
+
+/// A box that moves in a PowerPoint file moves on the screens at its click and stays; Back has it in its
+/// place again, and a Clear in the middle of its way takes it off for good. The picture a phone page fetches
+/// of the slide on screen has it where it stands there, also where it moves with its slide.
+#[test]
+fn a_box_that_moves_at_a_click_moves_on_the_screens_and_on_the_phones_picture() {
+    const PASSWORD: &str = "a password for this test";
+    /// How long this computer may take over one thing waited for, drawing with its processor.
+    const WITHIN: Duration = Duration::from_secs(90);
+    let Some(run) = Run::new("a_box_that_moves_at_a_click_moves_on_the_screens_and_on_the_phones_picture") else {
+        return;
+    };
+    let copy = run.start_with(&["--screens-only"], &[]);
+    let file = run.file("Moves.pptx");
+    write_presentation_of_moves(&file);
+    copy.sp(&["song", "import", &file.to_string_lossy()]);
+    wait_until(&run, "the presentation's slides", WITHIN, || copy.sp(&["song", "text", "Moves"]).ok);
+    copy.ok(&["settings", "set", "transition=cut"]);
+    assert!(run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
+    let port = crate::test_ports::free();
+    copy.ok(&["remote", "port", &port.to_string()]);
+    copy.ok(&["remote", "on"]);
+    let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
+    let page = remote::Page::new(port, certificate);
+    let body = serde_json::json!({ "password": PASSWORD }).to_string();
+    let headers = [("Origin", page.origin()), ("Content-Type", "application/json".to_owned())];
+    let headers: Vec<(&str, &str)> = headers.iter().map(|(name, value)| (*name, value.as_str())).collect();
+    let signed = page.http("POST", "/api/login", &headers, &body);
+    assert_eq!(signed.status, 200, "{}", signed.body);
+    let cookie = signed.header("set-cookie").expect("a cookie").to_owned();
+    let token = cookie
+        .strip_prefix(&format!("{}=", remote::COOKIE))
+        .and_then(|rest| rest.split(';').next())
+        .expect("the device's token")
+        .to_owned();
+    let mut socket = page.socket(&token);
+    page.send(&mut socket, serde_json::json!({"type": "hello", "preview": true}));
+    // What a picture has at the box's own place and in the middle, where it goes to.
+    let seen = |jpeg: &[u8]| {
+        let picture = image::load_from_memory(jpeg).expect("a picture").to_rgb8();
+        let (w, h) = picture.dimensions();
+        [w / 7, w / 2].map(|x| match picture.get_pixel(x, h / 2).0 {
+            [r, g, b] if r > 150 && g < 90 && b < 90 => "red",
+            [r, g, b] if r < 90 && g > 120 && b < 90 => "green",
+            [r, g, b] if r > 200 && g > 200 && b > 200 => "white",
+            [r, g, b] if r < 40 && g < 40 && b < 40 => "black",
+            _ => "other",
+        })
+    };
+    let screens = |socket: &mut remote::Socket, wanted: [&str; 2]| {
+        let (began, mut all) = (Instant::now(), Vec::new());
+        while all.last() != Some(&wanted) {
+            assert!(began.elapsed() < WITHIN, "the screens had {all:?}, never {wanted:?}{}", run.context());
+            all.extend(page.receive_preview(socket, Duration::from_secs(2)).map(|jpeg| seen(&jpeg)));
+        }
+    };
+    let with_cookie = format!("{}={token}", remote::COOKIE);
+    let phones = || {
+        let mut watcher = page.socket(&token);
+        page.send(&mut watcher, serde_json::json!({"type": "hello"}));
+        let snapshot = page.receive_type(&mut watcher, "snapshot");
+        let thumb = snapshot["parts"]["live"]["thumb"].as_str().unwrap_or_else(|| panic!("a thumb: {snapshot}"));
+        let began = Instant::now();
+        loop {
+            let answer = page.http("GET", thumb, &[("Cookie", &with_cookie)], "");
+            if answer.status == 200 {
+                return seen(&answer.bytes);
+            }
+            assert!(answer.status == 503 && began.elapsed() < WITHIN, "{thumb}: {}{}", answer.status, run.context());
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    };
+    let (home, there) = (["red", "white"], ["white", "red"]);
+
+    // Cleared on its way: nothing comes back when it would have arrived.
+    copy.ok(&["go", "Moves", "1"]);
+    screens(&mut socket, home);
+    copy.ok(&["next"]);
+    std::thread::sleep(Duration::from_millis(700));
+    copy.ok(&["clear", "slide"]);
+    screens(&mut socket, ["black", "black"]);
+    let cleared = Instant::now();
+    while cleared.elapsed() < Duration::from_secs(4) {
+        if let Some(jpeg) = page.receive_preview(&mut socket, Duration::from_secs(1)) {
+            assert_eq!(seen(&jpeg), ["black", "black"], "after the Clear{}", run.context());
+        }
+    }
+
+    copy.ok(&["go", "Moves", "1"]);
+    screens(&mut socket, home);
+    assert_eq!(phones(), home);
+    copy.ok(&["next"]);
+    screens(&mut socket, there);
+    assert_eq!(phones(), there);
+    copy.assert_live("Moves", 1);
+    copy.ok(&["previous"]);
+    screens(&mut socket, home);
+    assert_eq!(phones(), home);
+    copy.assert_live("Moves", 1);
+    copy.ok(&["next"]);
+    screens(&mut socket, there);
+    // One that moves with its slide.
+    copy.ok(&["next"]);
+    copy.assert_live("Moves", 2);
+    screens(&mut socket, ["white", "green"]);
+    assert_eq!(phones(), ["white", "green"]);
+    copy.quit().assert_clean(&run);
 }
 
 /// A settings file whose save fails (another program holds it for a moment; here a folder stands
@@ -3562,6 +3750,273 @@ fn a_crash_that_ends_the_app_is_sent_though_it_is_not_opened_again() {
         assert!(it.start().quit().status.success(), "{}", it.run.context());
     }
     assert_eq!((crashes(&it).len(), it.ends()), (1, vec!["ended_panic".to_owned()]), "{}", it.run.context());
+}
+
+/// The graphics stand still with the window's own small pictures, as Windows' software graphics do for
+/// seconds: `sp` is answered, slides go on and are changed, and nothing on the window's thread waits for
+/// the graphics; the pictures come once there is room. (Testing aids: SOFTPRESENTER_EARLY_ON_PROCESSOR and
+/// SOFTPRESENTER_HOLD_WINDOW_PICTURES_UNTIL. No times are judged: a drawing waited for in vain is said
+/// in the log.)
+#[test]
+fn a_window_whose_small_pictures_are_late_goes_on() {
+    let Some(run) = Run::new("a_window_whose_small_pictures_are_late_goes_on") else { return };
+    let go_on = run.file("go-on");
+    let held = go_on.to_string_lossy().into_owned();
+    let copy = run.start(&[
+        ("SOFTPRESENTER_EARLY_ON_PROCESSOR", "1"),
+        ("SOFTPRESENTER_HOLD_WINDOW_PICTURES_UNTIL", held.as_str()),
+    ]);
+    let file = run.file("Harbour Lights.txt");
+    std::fs::write(&file, song_text(&[("Verse 1", "Lanterns on the water"), ("Chorus", "Bring the boats home")]))
+        .expect("the song's file");
+    copy.ok(&["song", "import", &file.to_string_lossy()]);
+    for round in 0..3 {
+        copy.ok(&["go", "Harbour Lights", "1"]);
+        copy.ok(&["slide", "text", "Harbour Lights", "2", &format!("Bring the boats home {round}")]);
+        copy.ok(&["next"]);
+        assert!(copy.status().to_string().contains(&format!("Bring the boats home {round}")), "{}", run.context());
+    }
+    const LATE: &str = "One of the window's small pictures comes ";
+    std::thread::sleep(Duration::from_millis(1100));
+    let log = run.log();
+    assert!(!log.contains(LATE), "still held{}", run.context());
+    // (Of the window's own only: the screens' thread may say it of its, on slow graphics.)
+    let in_vain =
+        |line: &str| line.contains("[window] Could not draw") && line.contains("took too long to work out the picture");
+    assert!(!log.lines().any(in_vain), "waited for in vain{}", run.context());
+    std::fs::write(&go_on, "").expect("the file");
+    wait_for_log(&run, 0, LATE, Duration::from_secs(60));
+    copy.quit().assert_clean(&run);
+}
+
+/// A song is shown in a theme's version, which goes from its theme and stays in another's, and then nobody
+/// does anything: the window isn't drawn again and again. (Testing aid: SOFTPRESENTER_LOG_REPAINTS says what it is drawn for.)
+#[test]
+fn an_idle_window_is_left_alone_after_a_themes_version_has_gone() {
+    let Some(run) = Run::new("an_idle_window_is_left_alone_after_a_themes_version_has_gone") else { return };
+    let copy = run.start(&[("SOFTPRESENTER_LOG_REPAINTS", "4"), ("SOFTPRESENTER_HOME_ON_TOP", "1")]);
+    let file = run.file("Harbour Lights.txt");
+    std::fs::write(&file, song_text(&[("Verse 1", "Lanterns on the water"), ("Chorus", "Bring the boats home")]))
+        .expect("the song's file");
+    copy.ok(&["song", "import", &file.to_string_lossy()]);
+    copy.ok(&["theme", "duplicate", "Built-in", "as", "Evening"]);
+    for theme in ["Built-in", "Evening"] {
+        copy.ok(&["version", "add", "Offering", "to", theme, "from", "One language"]);
+    }
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["playlist", "add", "Harbour Lights", "to", "Sunday"]);
+    copy.ok(&["playlist", "item", "1", "show-with", "Offering", "in", "Sunday"]);
+    copy.ok(&["playlist", "open", "Sunday"]);
+    copy.ok(&["playlist", "go", "1"]);
+    std::thread::sleep(Duration::from_secs(3));
+    let last = copy.ok(&["theme", "template", "delete", "Built-in", "1", "in", "Offering"]);
+    assert!(last.text.contains("the version is gone"), "{}", last.text);
+    // The reports of what came after: the first has what the change itself drew.
+    let reports = || -> Vec<String> {
+        let log = run.log();
+        let said = log.lines().filter_map(|line| line.split_once("[repaints] ").map(|(_, words)| words));
+        said.filter(|words| words.contains(" drawings of the operator's window in ")).map(str::to_owned).collect()
+    };
+    let before = reports().len();
+    wait_until(&run, "two reports more", Duration::from_secs(60), || reports().len() >= before + 3);
+    let idle = reports()[before + 1..before + 3].to_vec();
+    say(&format!("idle: {idle:?}"));
+    for report in idle {
+        assert!(!report.contains("thumbnails of the size before"), "{report}{}", run.context());
+        let drawings: u32 = report.split(' ').next().and_then(|n| n.parse().ok()).expect("a number");
+        assert!(drawings <= 12, "{report}{}", run.context());
+    }
+    copy.quit().assert_clean(&run);
+}
+
+/// The graphics fail at every one of the window's small pictures, a dozen in sight: the window is hardly drawn
+/// while they are left alone, and the pictures come once they work. (Testing aids:
+/// SOFTPRESENTER_FAIL_WINDOW_PICTURES_UNTIL, and SOFTPRESENTER_LOG_REPAINTS says what the window is drawn for.)
+#[test]
+fn a_window_whose_small_pictures_all_fail_is_left_alone() {
+    let name = "a_window_whose_small_pictures_all_fail_is_left_alone";
+    let Some(run) = Run::new(name) else { return };
+    let go_on = run.file("go-on");
+    let until = go_on.to_string_lossy().into_owned();
+    let copy = run.start(&[
+        ("SOFTPRESENTER_FAIL_WINDOW_PICTURES_UNTIL", until.as_str()),
+        ("SOFTPRESENTER_LOG_REPAINTS", "4"),
+        ("SOFTPRESENTER_HOME_ON_TOP", "1"),
+    ]);
+    let file = run.file("Harbour Lights.txt");
+    let verses: Vec<(String, String)> =
+        (1..=12).map(|n| (format!("Verse {n}"), format!("Lantern {n} on the water"))).collect();
+    let verses: Vec<(&str, &str)> = verses.iter().map(|(name, words)| (name.as_str(), words.as_str())).collect();
+    std::fs::write(&file, song_text(&verses)).expect("the song's file");
+    copy.ok(&["song", "import", &file.to_string_lossy()]);
+    copy.ok(&["go", "Harbour Lights", "1"]);
+    // The pictures are made to fail in the graphics card's own painting. Where the processor works them
+    // out instead, they are drawn all the same, and there is nothing here to look at.
+    let on_processor = run.log().contains("pictures are worked out on the processor");
+    let (began, within) = (Instant::now(), Duration::from_secs(if on_processor { 20 } else { 60 }));
+    while !run.log().contains("[window] Could not draw a thumbnail") {
+        if began.elapsed() >= within {
+            assert!(on_processor, "the pictures were made to fail, and none did{}", run.context());
+            say_skipped(name, "the pictures can't be made to fail here: the processor works them out");
+            copy.quit().assert_clean(&run);
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    std::thread::sleep(Duration::from_secs(10));
+    let reports = || -> Vec<String> {
+        let log = run.log();
+        let said = log.lines().filter_map(|line| line.split_once("[repaints] ").map(|(_, words)| words));
+        said.filter(|words| words.contains(" drawings of the operator's window in ")).map(str::to_owned).collect()
+    };
+    let before = reports().len();
+    wait_until(&run, "two reports more", Duration::from_secs(60), || reports().len() >= before + 3);
+    let resting = reports()[before + 1..before + 3].to_vec();
+    say(&format!("resting: {resting:?}"));
+    for report in resting {
+        let drawings: u32 = report.split(' ').next().and_then(|n| n.parse().ok()).expect("a number");
+        assert!(drawings <= 16, "{report}{}", run.context());
+    }
+    // What the log says last of the editor.
+    let editor_says = |words: &str| {
+        run.log()
+            .lines()
+            .rev()
+            .find_map(|line| line.split_once("the editor "))
+            .is_some_and(|(_, said)| said.split(';').next().is_some_and(|editor| editor.ends_with(words)))
+    };
+    copy.ok(&["view", "edit"]);
+    wait_until(&run, "the editor", Duration::from_secs(30), || editor_says(": nothing yet"));
+    std::fs::write(&go_on, "").expect("the file");
+    wait_until(&run, "the slide in the editor", Duration::from_secs(30), || editor_says(": shown"));
+    copy.quit().assert_clean(&run);
+}
+
+/// A slide is open in the editor when the graphics come late, a theme's is opened there, and then the slide
+/// again: another's is never shown for either, and none stays blank until it is edited.
+/// (Testing aids: as above.)
+#[test]
+fn the_editor_shows_the_slide_open_in_it_or_nothing_when_the_graphics_are_late() {
+    let Some(run) = Run::new("the_editor_shows_the_slide_open_in_it_or_nothing_when_the_graphics_are_late") else {
+        return;
+    };
+    let go_on = run.file("go-on");
+    std::fs::write(&go_on, "").expect("the file");
+    let held = go_on.to_string_lossy().into_owned();
+    let copy = run.start(&[
+        ("SOFTPRESENTER_EARLY_ON_PROCESSOR", "1"),
+        ("SOFTPRESENTER_HOLD_WINDOW_PICTURES_UNTIL", held.as_str()),
+    ]);
+    for title in ["Harbour Lights", "Morning Tide"] {
+        let file = run.file(&format!("{title}.txt"));
+        std::fs::write(&file, song_text(&[("Verse 1", title)])).expect("the song's file");
+        copy.ok(&["song", "import", &file.to_string_lossy()]);
+    }
+    // What the log says last of the editor, once it says something else than `before`.
+    let editor = |before: &str| {
+        let mut said = String::new();
+        wait_until(&run, "the editor's picture", Duration::from_secs(60), || {
+            let log = run.log();
+            let last = log.lines().rev().find_map(|line| line.split_once("the editor ")?.1.split_once(';'));
+            said = last.map(|(editor, _)| editor.to_owned()).unwrap_or_default();
+            !said.is_empty() && said != before && said != "closed"
+        });
+        said
+    };
+    copy.ok(&["select", "Harbour Lights"]);
+    copy.ok(&["view", "edit"]);
+    wait_until(&run, "the first slide", Duration::from_secs(60), || editor("").ends_with(": shown"));
+    let first = editor("");
+    std::fs::remove_file(&go_on).expect("the file");
+    copy.ok(&["view", "themes"]);
+    let other = editor(&first);
+    assert!(other.ends_with(": nothing yet"), "{other}{}", run.context());
+    copy.ok(&["view", "edit"]);
+    let back = editor(&other);
+    assert_eq!(back, first, "it is there: {other}{}", run.context());
+    std::fs::write(&go_on, "").expect("the file");
+    copy.ok(&["view", "themes"]);
+    wait_until(&run, "the other slide", Duration::from_secs(60), || {
+        editor(&first) == other.replace("nothing yet", "shown")
+    });
+    copy.quit().assert_clean(&run);
+}
+
+/// A page asks for a picture while the graphics are at one of the window's for 12 s: it has it as soon as
+/// it is there, where it was told after 10 s that the app is too busy.
+#[test]
+fn a_page_has_its_picture_however_late_the_graphics_are() {
+    let Some(run) = Run::new("a_page_has_its_picture_however_late_the_graphics_are") else { return };
+    let go_on = run.file("go-on");
+    let held = go_on.to_string_lossy().into_owned();
+    let copy = run.start(&[
+        ("SOFTPRESENTER_EARLY_ON_PROCESSOR", "1"),
+        ("SOFTPRESENTER_HOLD_WINDOW_PICTURES_UNTIL", held.as_str()),
+    ]);
+    let green = run.file("Green.png");
+    write_png(&green, [40, 160, 60]);
+    copy.ok(&["media", "add", &green.to_string_lossy()]);
+    assert!(run.sp_with_input(&["remote", "password"], Some("a password for this test")).ok);
+    let port = crate::test_ports::free();
+    copy.ok(&["remote", "port", &port.to_string()]);
+    copy.ok(&["remote", "on"]);
+    let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
+    let page = remote::Page::new(port, certificate);
+    let headers = [("Origin", page.origin()), ("Content-Type", "application/json".to_owned())];
+    let headers: Vec<(&str, &str)> = headers.iter().map(|(name, value)| (*name, value.as_str())).collect();
+    let signed = page.http("POST", "/api/login", &headers, r#"{"password":"a password for this test"}"#);
+    let cookie = signed.header("set-cookie").and_then(|cookie| cookie.split(';').next()).expect("a cookie").to_owned();
+    let mut socket = page.socket(cookie.split_once('=').expect("its value").1);
+    page.send(&mut socket, serde_json::json!({"type": "hello"}));
+    let snapshot = page.receive_type(&mut socket, "snapshot");
+    let poster = snapshot["parts"]["bin"]["items"][0]["poster"].as_str().expect("its picture's address").to_owned();
+    let answer = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_secs(12));
+            std::fs::write(&go_on, "").expect("the file");
+        });
+        // It asks again when it is told to, as the page does.
+        let until = Instant::now() + Duration::from_secs(120);
+        loop {
+            let answer = page.http("GET", &poster, &[("Cookie", &cookie)], "");
+            let again = answer.header("retry-after").and_then(|wait| wait.parse().ok()).map(Duration::from_secs);
+            match again.filter(|_| answer.status == 503 && Instant::now() < until) {
+                Some(again) => std::thread::sleep(again),
+                None => return answer,
+            }
+        }
+    });
+    assert_eq!(answer.status, 200, "{}{}", answer.body, run.context());
+    copy.quit().assert_clean(&run);
+}
+
+/// A slide with too much on it, where the renderer finds that out by a panic of its own that it catches
+/// (the processor works the pictures out): the slide is refused in words, and the log, the reports and the
+/// next start know of no crash. (Testing aid: SOFTPRESENTER_EARLY_ON_PROCESSOR. That any other panic is a
+/// crash still: `a_crash_that_ends_the_app_is_sent_though_it_is_not_opened_again`.)
+#[test]
+fn a_slide_with_too_much_on_it_is_refused_and_is_no_crash() {
+    let Some(it) = Reporting::new("a_slide_with_too_much_on_it_is_refused_and_is_no_crash", true) else { return };
+    let set = [("SOFTPRESENTER_REPORTS_TEST_URL", it.address.as_str()), ("SOFTPRESENTER_EARLY_ON_PROCESSOR", "1")];
+    let copy = it.run.start(&set);
+    let file = it.run.file("Harbour Lights.txt");
+    std::fs::write(&file, song_text(&[("Verse 1", "Lanterns on the water")])).expect("the song's file");
+    copy.ok(&["song", "import", &file.to_string_lossy()]);
+    copy.ok(&["slide", "text", "Harbour Lights", "1", &"tonight ".repeat(3_250)]);
+    copy.ok(&["go", "Harbour Lights", "1"]);
+    wait_until(&it.run, "the slide refused", Duration::from_secs(60), || {
+        it.run.log().contains("there is too much on it to draw")
+    });
+    copy.ok(&["clear", "all"]);
+    // What the next start would read, had this one been ended now (a copy that quits takes its note away).
+    let note = std::fs::read_to_string(it.run.data.join("running")).expect("its running note");
+    let first = copy.quit();
+    let second = it.run.start(&set).quit();
+    let known = (note.contains("crashed"), crashes(&it).len(), it.ends());
+    assert_eq!(known, (false, 0, Vec::new()), "{}", it.run.context());
+    first.assert_clean(&it.run);
+    second.assert_clean(&it.run);
+    assert!(first.log.contains("[gpu] A picture had too much on it for the renderer"), "{}", it.run.context());
 }
 
 /// A crash no panic notes: the watcher sends what the system wrote of it, with no name or folder of
@@ -4988,18 +5443,153 @@ fn the_first_picture_waits_for_the_audiences_window_three_seconds_at_most() {
             .unwrap_or_else(|| panic!("no time in: {line}"));
         say(&format!("{name}: a set-up {slow} ms slow: {ms} ms"));
         // (Drawing in software, the set-up alone can take longer than those three seconds: then the
-        // window's picture went on before it was done, as it should.)
+        // window's picture went on before it was done, as it should. That it takes so long is the
+        // screens' own slowness.)
         let on = line.contains("went on before");
         let took = longest_set_up(log).unwrap_or_default();
         if on && !went_on {
             assert!(took >= 3000.0, "a set-up of {took:.0} ms was not waited for: {line}{}", run.context());
-            say_skipped(name, &format!("a wait that ends with the set-up: here that took {took:.0} ms"));
         }
+        judge_speed(
+            &run,
+            on == went_on,
+            &format!("a set-up held up by {slow} ms took {took:.0} ms, {ms} ms waited for"),
+        );
         let least = if on { 3000 } else { least };
         assert!(ms >= least && (on || !went_on), "{line}{}", run.context());
         let (waited, drawn) = (log.find(WAITED), log.find("first frame drawn"));
         assert!(drawn.is_some() && waited < drawn, "the picture came before its turn{}", run.context());
     }
+}
+
+/// On Windows an audience's window is black from the moment it is in sight, not white until its
+/// graphics are set up, and what is drawn then is seen. Read from the desktop, with the window's
+/// set-up held for longer than the reading takes.
+#[cfg(windows)]
+#[test]
+fn an_audiences_window_is_black_until_its_first_picture() {
+    let name = "an_audiences_window_is_black_until_its_first_picture";
+    const AT: &str = "Screen 1: asked for a window; the window is on ";
+    // How bright the brightest of nine places of the window is (0 to 255).
+    const READS: &str = r#"param([int]$x, [int]$y)
+Add-Type -Name D -Namespace N -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetProcessDPIAware();'
+[void][N.D]::SetProcessDPIAware()
+Add-Type -AssemblyName System.Drawing
+$b = New-Object System.Drawing.Bitmap 1, 1
+$g = [System.Drawing.Graphics]::FromImage($b)
+$most = 0
+foreach ($i in 100, 480, 860) { foreach ($j in 100, 270, 480) {
+  $g.CopyFromScreen($x + $i, $y + $j, 0, 0, $b.Size)
+  $c = $b.GetPixel(0, 0); $most = [Math]::Max($most, [Math]::Max($c.R, [Math]::Max($c.G, $c.B)))
+} }
+"brightest $most"
+"#;
+    let Some(run) = Run::new(name) else { return };
+    let script = run.file("reads.ps1");
+    std::fs::write(&script, READS).expect("the script");
+    let aids = [("SOFTPRESENTER_SLOW_SET_UP", "15000"), ("SOFTPRESENTER_SCREENS_ON_TOP", "1")];
+    let copy = run.start(&aids);
+    let from = wait_for_log(&run, 0, AT, Duration::from_secs(60));
+    let log = run.log();
+    let at = log[from..].lines().next().and_then(|line| line.rsplit_once(" at ")?.1.split_once(','));
+    let (x, y) = at.unwrap_or_else(|| panic!("no place{}", run.context()));
+    let brightest = || -> Option<u32> {
+        let read = Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(&script)
+            .args([x.trim(), y.trim()])
+            .output()
+            .expect("the desktop's reader");
+        String::from_utf8_lossy(&read.stdout).split_once("brightest ")?.1.trim().parse().ok()
+    };
+    let before = brightest();
+    let still_set_up = longest_set_up(&run.log()).is_none();
+    copy.ok(&["test", "white"]);
+    let began = Instant::now();
+    let mut white = brightest();
+    while white.is_some_and(|white| white < 200) && began.elapsed() < Duration::from_secs(60) {
+        std::thread::sleep(Duration::from_millis(500));
+        white = brightest();
+    }
+    say(&format!("{name}: {before:?} before its first picture, {white:?} with a white one"));
+    copy.quit().assert_clean(&run);
+    let (Some(before), Some(white)) = (before, white) else {
+        say_skipped(name, "the desktop can't be read here");
+        return;
+    };
+    assert!(still_set_up, "read too late, once it was set up{}", run.context());
+    assert!(white >= 200, "the window never showed its picture: {white}{}", run.context());
+    assert!(before < 40, "it stood there at {before} of 255 before its first picture{}", run.context());
+}
+
+/// The screens' painter is readied for a first video as the app starts, with a graphics card. Where
+/// the processor does the drawing that is left out: it kept the graphics busy for six seconds, and
+/// the first screen's window and the operator's came that much later.
+#[test]
+fn the_painter_is_readied_for_a_video_only_where_a_graphics_card_draws() {
+    let Some(run) = Run::new("the_painter_is_readied_for_a_video_only_where_a_graphics_card_draws") else { return };
+    let copy = run.start(&[]);
+    let software = draws_in_software(&copy);
+    copy.ok(&["status"]);
+    let quitted = copy.quit();
+    quitted.assert_clean(&run);
+    let readied = quitted.log.contains("The screens' painter was readied for a 1920 x 1080 video in ");
+    let left_out = quitted.log.contains("The screens' painter was not readied for a video: the graphics are software");
+    assert_eq!((readied, left_out), (!software, software), "{}", run.context());
+}
+
+/// A screen's window is set up again only at a size it has, and in the end at its last one: at a
+/// start not at all, though Windows tells the size it first made the window at once the window is
+/// set up at ours (that cost two set-ups, seconds each where the processor draws), and dragged
+/// larger and smaller, never at a size after its last.
+#[test]
+fn a_screens_window_is_set_up_again_only_at_a_size_it_has() {
+    let name = "a_screens_window_is_set_up_again_only_at_a_size_it_has";
+    const AGAIN: &str = "Testing aid: the window of \"Screen 1\" is given another size, ";
+    const AFTER: &str = "Testing aid: the window of \"Screen 1\" is ";
+    let Some(run) = Run::new(name) else { return };
+    let copy = run.start(&[("SOFTPRESENTER_SCREEN_RESIZE_AID", "960x1300x2@12")]);
+    copy.ok(&["go", "Sample song", "1"]);
+    let began = Instant::now();
+    let after = loop {
+        let log = run.log();
+        let said = log.lines().find(|line| line.contains(AFTER) && line.contains(" after its resizes"));
+        if let Some(line) = said {
+            break line.split_once(AFTER).and_then(|(_, size)| size.split(' ').next()).unwrap_or_default().to_owned();
+        }
+        assert!(began.elapsed() < Duration::from_secs(60), "the window's resizes never ended{}", run.context());
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    // What the screens' thread still has to read, where the processor draws.
+    let sizes = || -> Vec<(f64, String)> {
+        let log = run.log();
+        let again = log.lines().filter_map(|line| {
+            let (before, size) = line.split_once(AGAIN)?;
+            let at = before.split_once('+')?.1.split_once('s')?.0.parse().ok()?;
+            Some((at, size.trim().to_owned()))
+        });
+        again.collect()
+    };
+    let began = Instant::now();
+    while sizes().last().map(|(_, size)| size) != Some(&after) {
+        assert!(
+            began.elapsed() < Duration::from_secs(30),
+            "left at {:?}, not {after}{}",
+            sizes().last(),
+            run.context()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let all = sizes();
+    say(&format!(
+        "{name}: {} sizes, the last {after}; at the start: {:?}",
+        all.len(),
+        all.iter().filter(|(at, _)| *at < 12.0).collect::<Vec<_>>()
+    ));
+    copy.ok(&["go", "Sample song", "2"]);
+    copy.quit().assert_clean(&run);
+    assert!(all.iter().all(|(at, _)| *at >= 12.0), "set up again before anything resized it: {all:?}");
+    assert!((2..=80).contains(&all.len()), "{all:?}");
 }
 
 /// A window resized while its pictures come late is still drawn, at its size, afterwards. Every
@@ -5056,23 +5646,18 @@ fn resized_while_late(name: &str, run: &Run, how: &str) {
          resized: {}, drawn after: {drew}",
         resized_at.is_some()
     ));
-    // On Linux the answers come between two sizes, however slow the drawing is.
-    let software = draws_in_software(&copy) && !cfg!(target_os = "linux");
     let quitted = copy.quit();
     assert!(resized_at.is_some(), "the window was resized there and back twice within two minutes{}", run.context());
     // Not asserted on a Mac that asks on the window's thread: Metal's own wait for a picture (up
     // to a second, for a window that is covered, as a quiet copy's comes to be) can't be cut
     // short, and is not the 150 ms played here. Asked for on a thread of the window's own, as a
-    // Mac does unasked, that wait is the other thread's. Nor on Windows where the processor draws:
-    // answers wait behind the drawing itself.
-    if software {
-        say_skipped(name, "the answers' times aren't judged where the processor draws");
+    // Mac does unasked, that wait is the other thread's.
+    if !(cfg!(target_os = "macos") && how == "brief") {
+        let measured = format!(
+            "{slow} of {asked} answers waited 300 ms or more while the window was resized (the slowest {longest:?})"
+        );
+        judge_speed(run, slow <= 3 && asked >= 20 * slow, &measured);
     }
-    assert!(
-        software || (cfg!(target_os = "macos") && how == "brief") || (slow <= 3 && asked >= 20 * slow),
-        "{slow} of {asked} answers waited 300 ms or more while the window was resized (the slowest {longest:?}){}",
-        run.context()
-    );
     quitted.assert_clean(run);
     if !drew {
         // Told apart from a window left without a picture by whether it was ever given one:
@@ -5084,6 +5669,59 @@ fn resized_while_late(name: &str, run: &Run, how: &str) {
         );
         say_skipped(name, "the copy's window was given no picture to draw into (covered, or the display is asleep)");
     }
+}
+
+/// Where the graphics draw in software the operator's window hands them one picture at a time, and
+/// the last change is always drawn. Its pictures once stood in one line with the screens' own, up to
+/// 34 of them, and a Clear behind them for seconds. Here the graphics count as taking 400 ms over
+/// each (SOFTPRESENTER_SLOW_WINDOW_PICTURES), and the window changes faster than that.
+///
+/// It shows this only where the window is given pictures (not on a Mac whose quiet copy is
+/// covered, which it says).
+#[test]
+fn in_software_the_operators_window_hands_over_one_picture_at_a_time_and_the_last_change_is_drawn() {
+    let name = "in_software_the_operators_window_hands_over_one_picture_at_a_time_and_the_last_change_is_drawn";
+    let Some(run) = Run::new(name) else { return };
+    // (Without the clock's seconds, so that nothing but the changes asks for a drawing.)
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_WINDOW_PICTURES", "400"), ("SOFTPRESENTER_CLOCK_SECONDS", "0")]);
+    let drawings = || -> Vec<String> {
+        let log = run.log();
+        let said = log.lines().filter_map(|line| line.split_once("the operator's window's drawing no. "));
+        said.filter_map(|(_, what)| what.split_once(" was ")).map(|(_, what)| what.trim().to_owned()).collect()
+    };
+    // Rested: nothing is drawn for a second.
+    let rested = || {
+        let mut seen = (drawings().len(), Instant::now());
+        let began = Instant::now();
+        while seen.1.elapsed() < Duration::from_secs(1) && began.elapsed() < Duration::from_secs(60) {
+            std::thread::sleep(Duration::from_millis(50));
+            let now = drawings().len();
+            if now != seen.0 {
+                seen = (now, Instant::now());
+            }
+        }
+        drawings()
+    };
+    let before = rested().len();
+    for _ in 0..10 {
+        copy.ok(&["view", "bible"]);
+        copy.ok(&["view", "service"]);
+    }
+    let after = rested();
+    let (handed, left_out): (Vec<&String>, Vec<&String>) =
+        after[before..].iter().partition(|what| what.starts_with("handed over"));
+    say(&format!("{name}: {} handed over, {} left out", handed.len(), left_out.len()));
+    copy.quit().assert_clean(&run);
+    if !after.iter().any(|what| what.starts_with("handed over")) {
+        say_skipped(name, "the copy's window was given no picture to draw into (covered, or the display is asleep)");
+        return;
+    }
+    // (Of the changes only: a drawing that takes on a new size, as at the start, passes its turn.)
+    let more = handed.iter().find(|what| **what != "handed over, 1 unfinished");
+    assert_eq!(more, None, "one at a time{}", run.context());
+    assert!(!left_out.is_empty(), "the window changed faster than its pictures were finished{}", run.context());
+    let last = after.last().expect("a drawing");
+    assert!(last.starts_with("handed over"), "the last change was drawn, not {last}{}", run.context());
 }
 
 /// A window whose next picture is late doesn't hold up `sp`. Each drawing waited on the window's
@@ -5122,17 +5760,12 @@ fn a_window_whose_picture_is_late_does_not_hold_up_sp() {
             "{name} (asked for {how:?}): with each window picture 0.9 s late, status answered {asked} times in 8 s, {slow} of them in \
          300 ms or more, the slowest in {longest:?}"
         ));
-        // (A few may be late for reasons of the computer's own, as in the test of a window not shown; many
-        // where the processor draws, which holds them up by itself.)
+        // (A few may be late for reasons of the computer's own, as in the test of a window not shown.)
         let software = draws_in_software(&copy);
-        if software {
-            say_skipped(name, "the answers' times aren't judged where the processor draws");
-        }
-        assert!(
-            software || (slow <= 3 && asked >= 20 * slow),
-            "{slow} of {asked} answers waited 300 ms or more behind the window's picture (the slowest {longest:?}){}",
-            run.context()
+        let measured = format!(
+            "{slow} of {asked} answers waited 300 ms or more behind the window's picture (the slowest {longest:?})"
         );
+        judge_speed(&run, slow <= 3 && asked >= 20 * slow, &measured);
         let quitted = copy.quit();
         quitted.assert_clean(&run);
         // Said only of a late picture that no drawing waited for on the window's thread.
@@ -5142,18 +5775,14 @@ fn a_window_whose_picture_is_late_does_not_hold_up_sp() {
             run.context()
         );
         // Only the first is waited for as long as it takes, as the window opens. (Waits after one
-        // said a moment ago are counted together, "busy again 8 times". Where the processor draws,
-        // the drawings themselves are said so.)
+        // said a moment ago are counted together, "busy again 8 times".)
         let waited: Vec<&str> = quitted
             .log
             .lines()
             .filter(|line| line.contains("[stall] the window's thread was busy") && line.contains("drawing the window"))
             .collect();
-        assert!(
-            software || (waited.len() <= 1 && !waited.iter().any(|line| line.contains("busy again"))),
-            "the window's thread waited for the window's picture: {waited:?}{}",
-            run.context()
-        );
+        let once = waited.len() <= 1 && !waited.iter().any(|line| line.contains("busy again"));
+        judge_speed(&run, once, &format!("the window's thread waited while drawing the window: {waited:?}"));
     }
     // The way back, in a copy of its own: the same aid holds the window's thread.
     let before = run.beside();
@@ -5229,15 +5858,11 @@ fn next_reaches_the_audience_at_once_while_the_window_cannot_draw() {
                 "no press was held by the window, so this shows nothing: {took:?}{}",
                 run.context()
             );
-        } else if draws_in_software(&copy) {
-            say_skipped(name, "how soon a press reaches the audience isn't judged where the processor draws");
         } else {
             // One may be late for reasons of the computer's own.
-            assert!(
-                took[8] < Duration::from_millis(400),
-                "presses reached the audience late: {took:?}{}",
-                run.context()
-            );
+            let measured =
+                format!("the presses reached the audience after {took:?}, all but one of them within 400 ms");
+            judge_speed(&run, took[8] < Duration::from_millis(400), &measured);
         }
         copy.quit().assert_clean(&run);
     }
@@ -5840,7 +6465,7 @@ fn bin_on_a_page(copy: &Copy<'_>) -> Value {
     let run = copy.run;
     if copy.ok(&["remote"]).data["on"] != true {
         assert!(run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
-        let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+        let port = crate::test_ports::free();
         copy.ok(&["remote", "port", &port.to_string()]);
         copy.ok(&["remote", "on"]);
     }
@@ -7662,6 +8287,77 @@ fn a_video_that_cant_play_in_a_followed_folder_is_told_of() {
     copy.quit().assert_clean(&run);
 }
 
+/// A video the app may not open, put into a folder a media playlist follows, comes in and is told of as what
+/// it is, not held back as one FFmpeg gave no answer about.
+#[cfg(unix)]
+#[test]
+fn a_video_the_app_may_not_open_in_a_followed_folder_is_told_of() {
+    use std::os::unix::fs::PermissionsExt;
+    let name = "a_video_the_app_may_not_open_in_a_followed_folder_is_told_of";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = small_video(&run, name, "Closed.mp4") else { return };
+    std::fs::set_permissions(&video, std::fs::Permissions::from_mode(0o000)).expect("its mode");
+    if std::fs::File::open(&video).is_ok() {
+        println!("SKIPPED: {name}: this user may open any file");
+        return;
+    }
+    let folder = run.file("Loops");
+    std::fs::create_dir_all(&folder).expect("the folder");
+    write_png(&folder.join("Blue.png"), [30, 90, 200]);
+    let from = run.log().len();
+    let copy = run.start(&[]);
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "follow", "Loop", &folder.to_string_lossy()]);
+    std::fs::rename(&video, folder.join("Closed.mp4")).expect("into the folder");
+    wait_until(&run, "the notice", Duration::from_secs(40), || {
+        notices_said(&copy).iter().any(|text| text.contains("Closed.mp4 couldn't be opened"))
+    });
+    let log = run.log()[from..].to_owned();
+    let came = log.find("Closed.mp4 appeared in a followed folder");
+    let asked = log.find("Asked 3 times").unwrap_or(log.len());
+    assert!(came.is_some_and(|came| came < asked), "it came in only once FFmpeg was no longer asked{}", run.context());
+    assert!(copy.ok(&["media"]).text.contains("Closed.mp4"), "{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
+/// A video known to play whose picture FFmpeg gave no answer about has its turn in a media playlist: it
+/// isn't gone past until FFmpeg is asked again.
+#[cfg(unix)]
+#[test]
+fn a_media_playlist_plays_a_video_while_its_picture_is_asked_for_again() {
+    let name = "a_media_playlist_plays_a_video_while_its_picture_is_asked_for_again";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = video_of_length(&run, name, "Grey.mkv", 20) else { return };
+    let copy = with_pictures_in_the_bin(&run, &["Blue.png"], &[]);
+    copy.ok(&["media", "add", &video.to_string_lossy()]);
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "add", "Grey.mkv", "Blue.png", "to", "Loop"]);
+    let checks = run.data.join("video-checks.json");
+    wait_until(&run, "its check to be kept", Duration::from_secs(60), || {
+        std::fs::read_to_string(&checks).is_ok_and(|kept| kept.contains("Grey.mkv"))
+    });
+    copy.quit().assert_clean(&run);
+
+    let (from, until) = (run.log().len(), run.file("answers"));
+    // Testing aid: the system ends each FFmpeg that looks at the file, until `until` is there.
+    let aids =
+        [("SOFTPRESENTER_FFMPEG_KILLED", "Grey"), ("SOFTPRESENTER_FFMPEG_KILLED_UNTIL", &*until.to_string_lossy())];
+    let copy = run.start(&aids);
+    // (What was found the last time is taken in some seconds after the start.)
+    let plays = "the still of a video that plays couldn't be read: it can be shown";
+    wait_for_log(&run, from, plays, Duration::from_secs(40));
+    assert!(!run.log()[from..].contains("Asked 3 times"), "gone past until it was no longer asked{}", run.context());
+    std::fs::write(&until, b"").expect("FFmpeg answers from now on");
+    copy.ok(&["media-playlist", "play", "Loop"]);
+    let mut first = Value::Null;
+    wait_until(&run, "the playlist's first", Duration::from_secs(8), || {
+        first = copy.status()["media"].clone();
+        !first.is_null()
+    });
+    assert_eq!(first, "Grey.mkv", "{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
 /// A picture this computer can't read, in a folder a media playlist follows, is named in a notice, which
 /// goes once the picture is taken out: it used to be left out with a line in the log alone.
 #[test]
@@ -7927,18 +8623,14 @@ fn a_library_of_100_videos_is_checked_quietly_and_told_of_in_one_notice() {
             } else {
                 std::fs::copy(&good, &path).expect("a video");
             }
-            // A file of this moment may still be being copied, and is told of by itself, later.
+            // (A file of this moment may still be being copied: those still are by when they were made or
+            // touched, which no program can set, and are told of with the others all the same.)
             let hour_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
             let file = std::fs::File::options().write(true).open(&path).expect("the video again");
             file.set_modified(hour_ago).expect("its time set");
             serde_json::json!({ "path": path })
         })
         .collect();
-    // Windows also says when a file was made, which a program can't set back: the last is old enough
-    // after ten seconds.
-    if cfg!(windows) {
-        std::thread::sleep(Duration::from_secs(11));
-    }
     let list = serde_json::json!({ "entries": entries, "playlists": [] });
     std::fs::write(run.data.join("media.json"), list.to_string()).expect("the media bin's file");
     let began = Instant::now();
@@ -7996,13 +8688,9 @@ fn a_4k_video_being_checked_holds_up_neither_next_nor_quitting() {
         all.sort();
         all[all.len() - 2]
     };
-    if draws_in_software(&copy) {
-        say_skipped(name, "the slowest Next isn't judged where the processor draws beside a 4K video");
-    } else {
-        let (calm, checked) = (slow(&before), slow(&during));
-        let most = calm + Duration::from_millis(300);
-        assert!(checked < most, "the second slowest Next took {checked:?}, {calm:?} before{}", run.context());
-    }
+    let (calm, checked) = (slow(&before), slow(&during));
+    let most = calm + Duration::from_millis(300);
+    judge_speed(&run, checked < most, &format!("the second slowest Next took {checked:?}, {calm:?} before"));
     // It is quit while an FFmpeg reads the file: for its tile, its check, or (the screens free) its
     // measuring.
     copy.ok(&["clear", "slide"]);
@@ -8021,13 +8709,12 @@ fn a_4k_video_being_checked_holds_up_neither_next_nor_quitting() {
     println!("{name}: it quit in {:?}", asked.elapsed());
     #[cfg(unix)]
     {
-        // One reading a tile's picture isn't ended with the app: it ends by itself, with that picture.
-        // Every other is told to end as the app quits, and has a second for it.
+        // Each is told to end as the app quits, and has a second for it.
         let quitted = Instant::now();
         let first = ffmpegs_on(&video);
-        let of_the_app = || ffmpegs_on(&video).iter().any(|command| !command.contains(" -frames:v 1 "));
-        wait_until(&run, "the app's FFmpegs on the file to end", Duration::from_secs(1), || !of_the_app());
-        wait_until(&run, "the tile's FFmpeg to end", Duration::from_secs(10), || ffmpegs_on(&video).is_empty());
+        wait_until(&run, "the app's FFmpegs on the file to end", Duration::from_secs(1), || {
+            ffmpegs_on(&video).is_empty()
+        });
         println!("{name}: the last FFmpeg ended {:?} after the app; there were {first:?}", quitted.elapsed());
     }
 }
@@ -13167,10 +13854,11 @@ fn a_window_refused_its_picture_at_once_is_asked_again() {
 
 /// Clears the words as a window is given no picture, `after_ms` after it asked.
 ///
-/// The picture is the first the window asks for six seconds after the start. On a Mac running
+/// The picture is the first the window asks for once the test says so, just before the Clear (not so
+/// many seconds after the start: drawn in software, a window can take ten to come). On a Mac running
 /// other tests, whose windows come and go over it, the window may be uncovered just then: drawn
-/// again for that, it has asked, and has been asked again, before the Clear. Such a try says
-/// nothing of the Clear, and is made again.
+/// again for that, it may have been given no picture for that one, and not for the Clear's. Such a
+/// try says nothing of the Clear, and is made again.
 fn a_window_given_no_picture_is_asked_again(name: &'static str, after_ms: u32) {
     const TRIES: u32 = 3;
     for attempt in 1..=TRIES {
@@ -13182,11 +13870,13 @@ fn a_window_given_no_picture_is_asked_again(name: &'static str, after_ms: u32) {
     panic!("in each of {TRIES} tries the window was drawn again before the Clear");
 }
 
-/// One try of it: false when the picture was asked for before the Clear.
+/// One try of it: false when the window was uncovered before the Clear was done.
 fn a_window_given_no_picture_was_tried(name: &'static str, after_ms: u32) -> bool {
     const ASKED_AGAIN: &str = "a window is asked for a picture after the one that never came";
     let Some(run) = Run::new(name) else { return true };
-    let copy = run.start(&[("SOFTPRESENTER_HOLD_WINDOW_PICTURE", &format!("{after_ms}@6:none"))]);
+    let refuse = run.file("refuse the next picture");
+    let copy =
+        run.start(&[("SOFTPRESENTER_HOLD_WINDOW_PICTURE", &format!("{after_ms}@{}:none", refuse.to_string_lossy()))]);
     let file = run.file("Hill Road.txt");
     std::fs::write(&file, song_text(&[("Verse 1", "Morning light on the hill")])).expect("the song's file");
     copy.ok(&["song", "import", &file.to_string_lossy()]);
@@ -13195,14 +13885,16 @@ fn a_window_given_no_picture_was_tried(name: &'static str, after_ms: u32) -> boo
     copy.ok(&["go", "Hill Road"]);
     std::thread::sleep(Duration::from_secs(8));
     let from = run.log().len();
+    std::fs::write(&refuse, "").expect("the file that says so");
     copy.ok(&["clear", "slide"]);
     std::thread::sleep(Duration::from_secs(5));
     let quitted = copy.quit();
-    if quitted.log.get(..from).unwrap_or_default().contains(ASKED_AGAIN) {
+    let after = quitted.log.get(from..).unwrap_or_default();
+    let cleared = after.find("[control] [\"clear\"").expect("the Clear in the log");
+    if after[..cleared].contains("the window is uncovered") {
         quitted.assert_clean(&run);
         return false;
     }
-    let after = quitted.log.get(from..).unwrap_or_default();
     // (The screens' thread waits 50 ms for a window. One refused at once can be late too, on a
     // computer that is busy.)
     if after_ms > 50 {
@@ -14429,8 +15121,11 @@ fn a_stage_screen_on_ndi_is_sent_the_fade(name: &'static str, audience_on_ndi: b
     let (ended, from) = (fades(), run.log().len());
     copy.ok(&["next"]);
     wait_for_fade(ended + 1);
-    let fade = stage_fade(&since(from), first, second);
+    let mut fade = stage_fade(&since(from), first, second);
     say(&format!("{name}: a dissolve that cut another short reached the stage screen on NDI as {fade:.2?}"));
+    // Those still coming of the fade cut short have the first slide's words: on a slow computer it had
+    // hardly begun, so its pictures show the second slide nearly whole.
+    fade.drain(..fade.iter().take_while(|(_, words)| *words < 0.15).count());
     let last_mix = fade.iter().rposition(|(screen, _)| *screen < 0.9).unwrap_or_else(|| {
         panic!("the audience screen's picture on the stage never showed the mix: {fade:.2?}{}", run.context())
     });
@@ -15812,7 +16507,8 @@ fn a_copy_paints_its_slides_where_the_suite_asks() {
     let Some(run) = Run::new("a_copy_paints_its_slides_where_the_suite_asks") else { return };
     let copy = run.start(&[]);
     let said = "Slides are painted on the processor, on a thread of their own";
-    wait_for_log(&run, 0, "The screens' painter was readied", Duration::from_secs(60));
+    // "was readied for a 1920 x 1080 video", or in software "was not readied for a video".
+    wait_for_log(&run, 0, "readied for a ", Duration::from_secs(60));
     let asked = std::env::var("E2E_SLIDE_PAINTER").ok();
     if asked.as_deref() == Some("processor") {
         wait_for_log(&run, 0, said, Duration::from_secs(60));
@@ -18241,11 +18937,7 @@ fn stood_still(log: &str) -> bool {
 
 /// Waits until `ready` holds, asking again every tenth of a second, for at most `within`.
 fn wait_until(run: &Run, what: &str, within: Duration, mut ready: impl FnMut() -> bool) {
-    let began = Instant::now();
-    while !ready() {
-        assert!(began.elapsed() < within, "{what}: not within {within:?}{}", run.context());
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    waiting::until(within, || run.context(), || if ready() { Ok(()) } else { Err(what.to_owned()) });
 }
 
 /// An OpenLyrics song comes in where you are, as any song file does: picked with the import key
@@ -20733,10 +21425,8 @@ fn a_track_slow_to_open_holds_up_neither_the_window_nor_other_commands() {
     // And the timing switch, for the log's word on each held reply.
     let copy = run.start(&[("SOFTPRESENTER_AUDIO_OPEN_SLOW", "3000"), ("SOFTPRESENTER_TRACE_CLI", "1")]);
     copy.ok(&["audio", "add", &tone.to_string_lossy(), &broken.to_string_lossy()]);
-    // How long `sp` takes on this computer with nothing to wait for, and what counts as held up:
-    // far longer than that, and well short of the track's opening.
-    let usual = copy.ok(&["status"]).took;
-    let held_up = (usual * 10).clamp(Duration::from_millis(1500), SLOW / 2);
+    // What counts as held up: the same on every computer and for every version, half the track's opening.
+    let held_up = SLOW / 2;
     // Plays a track with `sp` on a thread of its own, asking `status` meanwhile: the reply, how
     // many times `status` was answered while it waited, and the slowest of those. And whether any
     // said the sound output was waited for (as it is for a few milliseconds where the output
@@ -20787,7 +21477,11 @@ fn a_track_slow_to_open_holds_up_neither_the_window_nor_other_commands() {
             run.context()
         );
         assert!(played.took >= Duration::from_millis(500), "said after only {:?}{}", played.took, run.context());
-        assert!(longest < held_up, "a status waited {longest:?} while the output started{}", run.context());
+        judge_speed(
+            &run,
+            longest < held_up,
+            &format!("a status waited {longest:?} while the output started (below {held_up:?})"),
+        );
         let began = Instant::now();
         while copy.status()["audio"]["waiting_for_sound_output"] == true {
             if began.elapsed() > Duration::from_secs(30) {
@@ -20816,18 +21510,11 @@ fn a_track_slow_to_open_holds_up_neither_the_window_nor_other_commands() {
         played.took,
         run.context()
     );
-    assert!(
-        played.took < Duration::from_millis(4500),
-        "audio play answered after {:?}: at the five seconds' end, not once the track was heard{}",
-        played.took,
-        run.context()
-    );
+    let measured = format!("audio play answered after {:?} (below 4.5 s: not at the five seconds' end)", played.took);
+    judge_speed(&run, played.took < Duration::from_millis(4500), &measured);
     assert!(asked >= 2, "status was answered {asked} times while the track opened{}", run.context());
-    assert!(
-        longest < held_up,
-        "a status waited {longest:?} while the track opened (usually {usual:?}){}",
-        run.context()
-    );
+    let measured = format!("a status waited {longest:?} while the track opened (below {held_up:?})");
+    judge_speed(&run, longest < held_up, &measured);
     assert_eq!(copy.status()["audio"]["track"], "Tone");
 
     // One that can't be played: refused with why, once that is known; what plays goes on.
@@ -20841,7 +21528,11 @@ fn a_track_slow_to_open_holds_up_neither_the_window_nor_other_commands() {
         run.context()
     );
     assert!(asked >= 2, "status was answered {asked} times while the broken track opened{}", run.context());
-    assert!(longest < held_up, "a status waited {longest:?} while the broken track opened{}", run.context());
+    judge_speed(
+        &run,
+        longest < held_up,
+        &format!("a status waited {longest:?} while the broken track opened (below {held_up:?})"),
+    );
     let status = copy.status();
     assert_eq!(status["audio"]["track"], "Tone", "what played goes on: {}{}", status["audio"], run.context());
     copy.ok(&["audio", "stop"]);
@@ -21231,6 +21922,8 @@ mod remote {
         pub status: u16,
         pub headers: Vec<(String, String)>,
         pub body: String,
+        /// The body as it came, for a picture.
+        pub bytes: Vec<u8>,
     }
 
     impl Answer {
@@ -21295,7 +21988,8 @@ mod remote {
                     .filter_map(|line| line.split_once(':'))
                     .map(|(name, value)| (name.trim().to_ascii_lowercase(), value.trim().to_owned()))
                     .collect();
-                Answer { status: status.unwrap_or(0), headers, body: body.to_owned() }
+                let start = bytes.windows(4).position(|four| four == b"\r\n\r\n").map_or(bytes.len(), |at| at + 4);
+                Answer { status: status.unwrap_or(0), headers, body: body.to_owned(), bytes: bytes[start..].to_vec() }
             })
         }
 
@@ -21327,7 +22021,8 @@ mod remote {
                     .filter_map(|line| line.split_once(':'))
                     .map(|(name, value)| (name.trim().to_ascii_lowercase(), value.trim().to_owned()))
                     .collect();
-                Answer { status: status.unwrap_or(0), headers, body: body.to_owned() }
+                let start = bytes.windows(4).position(|four| four == b"\r\n\r\n").map_or(bytes.len(), |at| at + 4);
+                Answer { status: status.unwrap_or(0), headers, body: body.to_owned(), bytes: bytes[start..].to_vec() }
             })
         }
 
@@ -21569,7 +22264,7 @@ fn a_program_paired_to_read_follows_the_show_over_http() {
     copy.ok(&["song", "new", "Hill Road", "--words", &words]);
     let set = run.sp_with_input(&["remote", "password"], Some(PASSWORD));
     assert!(set.ok, "{}", set.text);
-    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    let port = crate::test_ports::free();
     copy.ok(&["remote", "port", &port.to_string()]);
     copy.ok(&["remote", "on"]);
     let pairing = copy.ok(&["remote", "pair", "--read"]);
@@ -21640,7 +22335,7 @@ fn page_for_confirmation_test(copy: &Copy<'_>) -> (remote::Page, remote::Socket,
     let run = copy.run;
     let password = run.sp_with_input(&["remote", "password"], Some(PASSWORD));
     assert!(password.ok, "{}", password.text);
-    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    let port = crate::test_ports::free();
     copy.ok(&["remote", "port", &port.to_string()]);
     copy.ok(&["remote", "on"]);
     let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
@@ -22289,7 +22984,10 @@ fn a_page_is_told_what_next_will_do_in_a_passage_a_command_put_up() {
     phone.until("the verse, from no item", |parts| {
         parts["live"]["live"]["slide"] == 2 && parts["live"]["live_item"].is_null()
     });
-    assert_eq!(phone.parts["live"]["next"], serde_json::json!({"kind": "end", "of": "item"}));
+    // (The item opened above goes into the Bible page as the window is drawn next. Until then the
+    // page is told that Next isn't known: `App::page_next`.)
+    let end = serde_json::json!({"kind": "end", "of": "item"});
+    phone.until("the end told", |parts| parts["live"]["next"] == end);
     // (Not `next_as_said`: the Bible page's Next steps the show, and its reply has no `at_end`.)
     let said = phone.page.command(&mut phone.socket, 900, &["next"]);
     assert_eq!(said["ok"], true, "{said}");
@@ -22869,7 +23567,7 @@ fn remote_pictures_sent_from_a_page_are_added_and_deleted_with_their_files() {
     copy.ok(&["media", "add", &mine.to_string_lossy()]);
     let set = run.sp_with_input(&["remote", "password"], Some(PASSWORD));
     assert!(set.ok, "{}", set.text);
-    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    let port = crate::test_ports::free();
     copy.ok(&["remote", "port", &port.to_string()]);
     copy.ok(&["remote", "on"]);
     let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
@@ -23027,6 +23725,110 @@ fn remote_pictures_sent_from_a_page_are_added_and_deleted_with_their_files() {
     assert!(!listed().contains("Sent.png"), "a file sent from a page joined it: {}", listed());
 }
 
+/// Turns Remote Control on and signs a page in: the page, and its cookie.
+fn page_signed_in(run: &Run, copy: &Copy) -> (remote::Page, String) {
+    const PASSWORD: &str = "a password for this test";
+    let set = run.sp_with_input(&["remote", "password"], Some(PASSWORD));
+    assert!(set.ok, "{}", set.text);
+    let port = crate::test_ports::free();
+    copy.ok(&["remote", "port", &port.to_string()]);
+    copy.ok(&["remote", "on"]);
+    let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
+    let page = remote::Page::new(port, certificate);
+    let login = serde_json::json!({ "password": PASSWORD }).to_string();
+    let headers = [("Origin", &*page.origin()), ("Content-Type", "application/json")];
+    let right = page.http("POST", "/api/login", &headers, &login);
+    assert_eq!(right.status, 200, "{}", right.body);
+    let token = right
+        .header("set-cookie")
+        .and_then(|cookie| cookie.strip_prefix(&format!("{}=", remote::COOKIE)))
+        .and_then(|rest| rest.split(';').next())
+        .expect("the device's token")
+        .to_owned();
+    (page, format!("{}={token}", remote::COOKIE))
+}
+
+/// Sends a file from a page to the bin, and gives the answer's words.
+fn sent_from(page: &remote::Page, cookie: &str, name: &str, bytes: &[u8]) -> String {
+    let origin = page.origin();
+    let kind = ("Content-Type", "application/octet-stream");
+    let headers = [("Origin", origin.as_str()), ("Cookie", cookie), kind, ("X-SP-Name", name)];
+    page.post_bytes("/api/media/upload", &headers, bytes).body
+}
+
+/// A video sent from a page whose FFmpeg is ended before it answers (as when the app quits, FFmpeg crashes
+/// or somebody ends it) stays, file and tile: through more such tries, through quitting, and until it is
+/// read. One FFmpeg itself can't read is still turned away, its file with it.
+#[cfg(unix)]
+#[test]
+fn a_video_sent_from_a_page_stays_when_ffmpeg_is_ended_before_it_answers() {
+    let name = "a_video_sent_from_a_page_stays_when_ffmpeg_is_ended_before_it_answers";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = video_of_length(&run, name, "Sent.mkv", 5) else { return };
+    let bytes = std::fs::read(&video).expect("the video");
+    let until = run.file("answers");
+    // Testing aid: the system ends each FFmpeg that looks at the file, until `until` is there.
+    let aids =
+        [("SOFTPRESENTER_FFMPEG_KILLED", "Sent"), ("SOFTPRESENTER_FFMPEG_KILLED_UNTIL", &*until.to_string_lossy())];
+    let copy = run.start(&aids);
+    let (page, cookie) = page_signed_in(&run, &copy);
+    let kept = run.data.join("Media").join("Uploads").join("Sent.mkv");
+    let stays = |copy: &Copy, when: &str| {
+        assert!(kept.exists(), "{when}: its file was deleted{}", run.context());
+        assert_eq!(copy.ok(&["media"]).data, serde_json::json!(["Sent.mkv"]), "{when}{}", run.context());
+    };
+    let answer = sent_from(&page, &cookie, "Sent.mkv", &bytes);
+    assert!(answer.contains("Added Sent.mkv"), "{answer}{}", run.context());
+    assert!(run.log().contains("FFmpeg gave no answer about this video"), "{}", run.context());
+    stays(&copy, "FFmpeg was ended");
+    copy.quit().assert_clean(&run);
+    assert!(kept.exists(), "its file was deleted as the app quit{}", run.context());
+
+    // It is asked about again, three times in all.
+    let from = run.log().len();
+    let copy = run.start(&aids);
+    wait_for_log(&run, from, "Asked 3 times: the file stays", Duration::from_secs(40));
+    stays(&copy, "three times ended");
+    copy.quit().assert_clean(&run);
+
+    let from = run.log().len();
+    std::fs::write(&until, b"").expect("FFmpeg answers from now on");
+    let copy = run.start(&aids);
+    wait_for_log(&run, from, "read the bin's", Duration::from_secs(30));
+    assert!(!run.log()[from..].contains("FFmpeg gave no answer"), "{}", run.context());
+    stays(&copy, "FFmpeg answered");
+
+    let (page, cookie) = page_signed_in(&run, &copy);
+    let answer = sent_from(&page, &cookie, "Broken.mkv", &[7u8; 4096]);
+    assert!(!answer.contains("Added"), "{answer}{}", run.context());
+    assert!(!kept.with_file_name("Broken.mkv").exists(), "a file that is no video was kept{}", run.context());
+    stays(&copy, "beside a broken one");
+    copy.quit().assert_clean(&run);
+}
+
+/// A picture sent from a page that there is no memory for just then stays, file and tile, and is read once
+/// there is.
+#[test]
+fn a_picture_sent_from_a_page_stays_when_there_is_no_memory_for_it() {
+    let Some(run) = Run::new("a_picture_sent_from_a_page_stays_when_there_is_no_memory_for_it") else { return };
+    let picture = run.file("Sent.png");
+    write_png(&picture, [200, 40, 40]);
+    // Testing aid: no memory for it the first time.
+    let copy = run.start(&[("SOFTPRESENTER_SHORT_PICTURES", "1:Sent")]);
+    let (page, cookie) = page_signed_in(&run, &copy);
+    let answer = sent_from(&page, &cookie, "Sent.png", &std::fs::read(&picture).expect("the picture"));
+    assert!(answer.contains("Added Sent.png"), "{answer}{}", run.context());
+    assert!(run.log().contains("no memory for it just now"), "{}", run.context());
+    let kept = run.data.join("Media").join("Uploads").join("Sent.png");
+    assert!(kept.exists(), "its file was deleted{}", run.context());
+    copy.ok(&["announce", "media", "Sent.png"]);
+    copy.wait_for("the picture", Duration::from_secs(40), |status| status["announcements"] == "Sent.png");
+    std::thread::sleep(Duration::from_secs(12));
+    assert!(kept.exists(), "its file was deleted later{}", run.context());
+    assert_eq!(copy.ok(&["media"]).data, serde_json::json!(["Sent.png"]), "{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
 /// A video sent from a page and announced while its still is being read plays on when the still can't be
 /// read, and its file, which is the app's own, isn't deleted under it. (Behind the words, one just added
 /// waits for its still, so it can't be playing yet: `without_unavailable_media`.)
@@ -23043,7 +23845,7 @@ fn a_video_sent_from_a_page_that_plays_keeps_its_file_when_its_still_cant_be_rea
     let copy = run.start(&[("SOFTPRESENTER_SLOW_PICTURES", "12000:Sent")]);
     let set = run.sp_with_input(&["remote", "password"], Some(PASSWORD));
     assert!(set.ok, "{}", set.text);
-    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    let port = crate::test_ports::free();
     copy.ok(&["remote", "port", &port.to_string()]);
     copy.ok(&["remote", "on"]);
     let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
@@ -24477,7 +25279,7 @@ fn remote_control_signs_in_takes_a_snapshot_runs_a_command_and_signs_out() {
     let set = run.sp_with_input(&["remote", "password"], Some(PASSWORD));
     assert!(set.ok, "{}", set.text);
     // A free port of this computer's, never the usual 4316 (the owner's copy may use it).
-    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    let port = crate::test_ports::free();
     copy.ok(&["remote", "port", &port.to_string()]);
     let on = copy.ok(&["remote", "on"]);
     assert_eq!(on.data["on"], true, "{on:?}");
@@ -24788,7 +25590,7 @@ fn a_page_command_expecting_an_old_playlist_is_refused() {
 
     const PASSWORD: &str = "a password for this test";
     assert!(run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
-    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    let port = crate::test_ports::free();
     copy.ok(&["remote", "port", &port.to_string()]);
     copy.ok(&["remote", "on"]);
     let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
@@ -24881,7 +25683,7 @@ fn remote_control_sends_a_change_at_once_and_one_that_happens_by_itself_with_it(
     // How many drawings of the window have been held back so far.
     let drawn = || run.log().matches("a drawing of the window held back").count();
     assert!(run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
-    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    let port = crate::test_ports::free();
     copy.ok(&["remote", "port", &port.to_string()]);
     copy.ok(&["remote", "on"]);
     let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
@@ -25034,7 +25836,7 @@ fn remote_pair_opens_a_code_a_program_pairs_with_until_it_is_closed() {
     assert!(run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
     // Off, nothing could pair.
     copy.refused(&["remote", "pair"], "Switch Remote Control on first: sp remote on.");
-    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    let port = crate::test_ports::free();
     copy.ok(&["remote", "port", &port.to_string()]);
     let on = copy.ok(&["remote", "on"]);
     let fingerprint = on.data["fingerprint"].as_str().expect("the key fingerprint").to_owned();
@@ -25141,7 +25943,7 @@ fn remote_pair_opens_a_code_a_program_pairs_with_until_it_is_closed() {
 fn two_programs_paired(run: &Run, copy: &Copy<'_>) -> (remote::Page, remote::Socket, remote::Socket) {
     const PASSWORD: &str = "a password for this test";
     assert!(run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
-    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    let port = crate::test_ports::free();
     copy.ok(&["remote", "port", &port.to_string()]);
     copy.ok(&["remote", "on"]);
     let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
@@ -25469,7 +26271,7 @@ fn a_phone_joins_the_room_only_while_the_copys_audience_screens_are_clear() {
     let Some(run) = Run::new("a_phone_joins_the_room_only_while_the_copys_audience_screens_are_clear") else { return };
     let copy = run.start(&[]);
     assert!(run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
-    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    let port = crate::test_ports::free();
     copy.ok(&["remote", "port", &port.to_string()]);
     copy.ok(&["remote", "on"]);
     let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
@@ -25756,7 +26558,7 @@ fn in_a_screens_only_copy_a_phone_joins_the_room_only_while_the_screens_are_clea
     };
     let copy = run.start_with(&["--screens-only"], &[]);
     assert!(run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
-    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    let port = crate::test_ports::free();
     copy.ok(&["remote", "port", &port.to_string()]);
     copy.ok(&["remote", "on"]);
     let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
@@ -25897,7 +26699,7 @@ fn a_device_forgotten_that_couldnt_be_saved_isnt_let_in_after_a_start() {
     let Some(run) = Run::new("a_device_forgotten_that_couldnt_be_saved_isnt_let_in_after_a_start") else { return };
     let mut copy = run.start(&[]);
     assert!(run.sp_with_input(&["remote", "password"], Some("a password for this test")).ok);
-    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    let port = crate::test_ports::free();
     copy.ok(&["remote", "port", &port.to_string()]);
     copy.ok(&["remote", "on"]);
     let folder = run.data.join("remote");
@@ -25939,7 +26741,7 @@ fn remote_control_switched_off_that_couldnt_be_saved_stays_off_after_a_start() {
     };
     let mut copy = run.start(&[]);
     assert!(run.sp_with_input(&["remote", "password"], Some("a password for this test")).ok);
-    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    let port = crate::test_ports::free();
     copy.ok(&["remote", "port", &port.to_string()]);
     copy.ok(&["remote", "on"]);
     let folder = run.data.join("remote");
@@ -26011,7 +26813,7 @@ fn a_screens_only_copys_live_preview_is_the_audience_windows_picture() {
     copy.ok(&["media", "add", &red.to_string_lossy(), &blue.to_string_lossy()]);
     copy.ok(&["media", "show", "Red"]);
     assert!(run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
-    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    let port = crate::test_ports::free();
     copy.ok(&["remote", "port", &port.to_string()]);
     copy.ok(&["remote", "on"]);
     let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
@@ -26124,7 +26926,7 @@ fn a_screens_only_copys_live_preview_never_has_the_rooms_code() {
         ],
     );
     assert!(run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
-    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    let port = crate::test_ports::free();
     copy.ok(&["remote", "port", &port.to_string()]);
     copy.ok(&["remote", "on"]);
     let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
@@ -26277,7 +27079,7 @@ fn a_page_cannot_undo_while_a_song_is_edited_at_the_computer() {
     let copy = run.start(&[]);
     copy.ok(&["song", "new", "River", "--words", "The river flows"]);
     assert!(run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
-    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    let port = crate::test_ports::free();
     copy.ok(&["remote", "port", &port.to_string()]);
     copy.ok(&["remote", "on"]);
     let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
@@ -27575,7 +28377,7 @@ fn remote_listen_this_computer_is_kept_and_disconnects_the_pages() {
     let kept_off = copy.ok(&["remote", "listen", "network"]);
     let first_two: Vec<&str> = kept_off.text.lines().take(2).collect();
     assert_eq!(first_two, [NETWORK, "Remote Control is off."], "{}", kept_off.text);
-    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    let port = crate::test_ports::free();
     copy.ok(&["remote", "port", &port.to_string()]);
     copy.ok(&["remote", "on"]);
     let on = copy.ok(&["remote", "status"]);
@@ -28220,7 +29022,7 @@ fn phone_preview_attempt(run: &Run) -> Result<(), String> {
     copy.ok(&["media", "show", "Phone Red"]);
     // A page signs in and watches the live preview.
     assert!(run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
-    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    let port = crate::test_ports::free();
     copy.ok(&["remote", "port", &port.to_string()]);
     copy.ok(&["remote", "on"]);
     let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
@@ -29679,8 +30481,7 @@ fn a_picture_slow_to_copy_holds_up_neither_clear_nor_the_window() {
     // Testing aid: SOFTPRESENTER_SLOW_FILES makes each file read, measured or copied this slow.
     const SLOW: Duration = Duration::from_millis(2500);
     let copy = run.start(&[("SOFTPRESENTER_SLOW_FILES", "2500")]);
-    let usual = copy.ok(&["clear", "all"]).took;
-    let held_up = (usual * 10).clamp(Duration::from_millis(1000), SLOW / 2);
+    let held_up = clear_limit(&copy);
     // The reply to `words`, with Clear asked for again and again until it has come.
     let meanwhile = |words: &[&str]| {
         std::thread::scope(|scope| {
@@ -29690,7 +30491,8 @@ fn a_picture_slow_to_copy_holds_up_neither_clear_nor_the_window() {
                 longest = longest.max(copy.ok(&["clear", "all"]).took);
                 clears += 1;
             }
-            assert!(clears > 1 && longest < held_up, "{words:?}: {clears} clears, the slowest in {longest:?}");
+            let measured = format!("{:?}: {clears} clears, the slowest in {longest:?} (below {held_up})", &words[..2]);
+            judge_speed(&run, clears > 1 && longest < held_up.most, &measured);
             asked.join().expect("its reply")
         })
     };
@@ -30186,8 +30988,7 @@ fn songs_slow_to_import_hold_up_neither_clear_nor_the_window() {
         .into();
     let copy = run.start(&[("SOFTPRESENTER_SLOW_FILES", "2500")]);
     let before = titles(&copy).len();
-    let usual = copy.ok(&["clear", "all"]).took;
-    let held_up = (usual * 10).clamp(Duration::from_millis(1000), Duration::from_millis(1250));
+    let held_up = clear_limit(&copy);
     let meanwhile = |words: &[&str]| {
         std::thread::scope(|scope| {
             let asked = scope.spawn(|| run.sp(words));
@@ -30196,7 +30997,8 @@ fn songs_slow_to_import_hold_up_neither_clear_nor_the_window() {
                 longest = longest.max(copy.ok(&["clear", "all"]).took);
                 clears += 1;
             }
-            assert!(clears > 1 && longest < held_up, "{words:?}: {clears} clears, the slowest in {longest:?}");
+            let measured = format!("{:?}: {clears} clears, the slowest in {longest:?} (below {held_up})", &words[..2]);
+            judge_speed(&run, clears > 1 && longest < held_up.most, &measured);
             let reply = asked.join().expect("its reply");
             assert!(reply.ok, "{words:?}: {}{}", reply.text, run.context());
             reply
@@ -31242,7 +32044,8 @@ fn a_folder_slow_to_look_through_holds_up_neither_clear_nor_the_window() {
             longest = longest.max(copy.ok(&["clear", "all"]).took);
             assert!(began.elapsed() < Duration::from_secs(120), "{what}{}", run.context());
         }
-        assert!(longest < Duration::from_millis(1250), "{what}: the slowest Clear took {longest:?}");
+        let measured = format!("{what}: the slowest Clear took {longest:?} (below 1.25 s)");
+        judge_speed(&run, longest < Duration::from_millis(1250), &measured);
     };
     let come = |name: &str| titles(&copy).iter().filter(|title| title.starts_with(name)).count();
     clear_until("the folder dropped", &|| come("Lamp") == 2);
@@ -31520,8 +32323,6 @@ fn the_notice_that_slides_are_being_made_goes_with_its_own_import() {
 struct SlowFiles<'a> {
     copy: Copy<'a>,
     asked: PathBuf,
-    /// The processor draws, and a Clear waits behind that, for seconds.
-    software: bool,
 }
 
 /// How much slower each file read, measured or copied is in [`SlowFiles`].
@@ -31536,11 +32337,7 @@ impl<'a> SlowFiles<'a> {
     }
 
     fn of(copy: Copy<'a>, asked: PathBuf) -> SlowFiles<'a> {
-        let software = draws_in_software(&copy);
-        if software {
-            say_skipped(copy.run.name, "how long a Clear waits isn't judged where the processor draws; the log is");
-        }
-        SlowFiles { copy, asked, software }
+        SlowFiles { copy, asked }
     }
 
     /// Does this in the editors.
@@ -31567,7 +32364,7 @@ impl<'a> SlowFiles<'a> {
             longest = longest.max(self.copy.ok(&["clear", "all"]).took);
             std::thread::sleep(Duration::from_millis(50));
         }
-        assert!(self.software || longest < SLOW_FILE, "{what}: a Clear waited {longest:?}");
+        judge_speed(self.copy.run, longest < SLOW_FILE, &format!("{what}: a Clear waited {longest:?} (below 1.5 s)"));
     }
 
     fn quit(self) {
@@ -32042,7 +32839,7 @@ fn a_main_computer_drives_a_room_box_and_both_come_back_after_a_restart() {
     let room_run = run.beside();
     let boxed = room_run.start_with(&["--screens-only"], &[]);
     assert!(room_run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
-    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    let port = crate::test_ports::free();
     boxed.ok(&["remote", "port", &port.to_string()]);
     boxed.ok(&["remote", "on"]);
     // The box opens the attach: a code and the key check.
@@ -32297,11 +33094,7 @@ fn catalog_answer(target: &str, changed: bool) -> (&'static str, Vec<u8>) {
 
 /// Waits for something to hold, a minute and a half at the most.
 fn wait_for(run: &Run, what: &str, holds: &dyn Fn() -> bool) {
-    let began = Instant::now();
-    while !holds() {
-        assert!(began.elapsed() < Duration::from_secs(90), "{what}{}", run.context());
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    wait_until(run, what, waiting::GENEROUS, holds);
 }
 
 /// Whether a song's words hold these.
@@ -33796,7 +34589,7 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
     let room_stage = |boxed: &Copy<'_>| doing(boxed, "Room Stage");
     const SWITCHED_OFF: &str = "Switched off";
     assert!(room_run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
-    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    let port = crate::test_ports::free();
     boxed.ok(&["remote", "port", &port.to_string()]);
     boxed.ok(&["remote", "on"]);
     let certificate = std::fs::read(room_run.data.join("remote").join("cert.der")).expect("the certificate it made");
@@ -34527,7 +35320,7 @@ fn a_phones_command_as_the_main_comes_back_is_carried_out_as_let_in() {
     boxed.ok(&["macro", "add", "Lights out", "audience", "off"]);
     boxed.ok(&["slide", "macro", "Sample song", "2", "Lights out"]);
     assert!(room_run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
-    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    let port = crate::test_ports::free();
     boxed.ok(&["remote", "port", &port.to_string()]);
     boxed.ok(&["remote", "on"]);
     let certificate = std::fs::read(room_run.data.join("remote").join("cert.der")).expect("the certificate it made");
@@ -34651,13 +35444,18 @@ done
 
     /// Sends one picture of this device's as two planes, all one colour.
     fn sends(&self, session: u32) {
+        self.sends_grey(session, 90);
+    }
+
+    /// The same, this bright.
+    fn sends_grey(&self, session: u32, bright: u8) {
         let (width, height) = (320_u32, 180_u32);
         let mut bytes = b"SPM2".to_vec();
         for number in [2, width, height, session, width * height * 3 / 2] {
             bytes.extend(number.to_le_bytes());
         }
         bytes.extend(0_u64.to_le_bytes());
-        bytes.extend([90].repeat((width * height) as usize));
+        bytes.extend([bright].repeat((width * height) as usize));
         bytes.extend([100, 200].repeat((width * height / 4) as usize));
         self.give("send", &bytes);
     }
@@ -34800,6 +35598,116 @@ fn a_phones_screen_is_a_video_input_that_only_a_person_shows() {
     copy.quit().assert_clean(&run);
 }
 
+/// A device whose screen stands still sends no new picture: its last one stays in the box on the
+/// audience's screens for as long as the device is there, though the operator's window can do
+/// nothing for five seconds (`SOFTPRESENTER_SLOW_DRAWING`, once). It once faded out after two
+/// and stayed away until something moved on the device. One that goes while the window is held so
+/// leaves the screens meanwhile, and the next one's picture is its own.
+#[test]
+#[cfg(unix)]
+fn a_still_airplay_picture_stays_on_the_screens_while_the_window_is_held() {
+    let name = "a_still_airplay_picture_stays_on_the_screens_while_the_window_is_held";
+    const HELD: Duration = Duration::from_secs(5);
+    if sp_video::ffmpeg_program().is_none() {
+        return say_skipped(name, "FFmpeg isn't on this computer");
+    }
+    let Some(run) = Run::new(name) else { return };
+    let mirror = StandInMirror::new(&run);
+    let screens = r#"{"format":"softpresenter-screens","version":1,"screens":[
+        {"id":"6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5e22","name":"Stream",
+         "output":{"decklink":{"device":"Pretend DeckLink (1)","mode":"1080p29.97"}}}]}"#;
+    std::fs::create_dir_all(&run.data).expect("the copy's data folder");
+    std::fs::write(run.data.join("screens.json"), screens).expect("the screens' file");
+    let hold = run.file("hold");
+    let copy = run.start(&[
+        ("SOFTPRESENTER_MIRROR_HELPER", &mirror.program()),
+        ("SOFTPRESENTER_PRETEND_DECKLINK", "1"),
+        // Away from the words.
+        ("SOFTPRESENTER_NDI_SAMPLE", "40,40,200,100"),
+        ("SOFTPRESENTER_SLOW_DRAWING", &format!("{}@{}", HELD.as_millis(), hold.display())),
+    ]);
+    let sent = |from: usize| -> Vec<f64> {
+        sent_pictures(run.log().get(from..).unwrap_or_default()).into_iter().map(|(_, mean)| mean).collect()
+    };
+    // The box as bright as this on the screens, for a second and more.
+    let rests_at = |what: &str, right: &dyn Fn(f64) -> bool| -> f64 {
+        let (began, mut since) = (Instant::now(), Instant::now());
+        let mut last = None;
+        loop {
+            let now = sent(0).last().copied();
+            if now != last {
+                (last, since) = (now, Instant::now());
+            }
+            if let Some(mean) = last.filter(|mean| right(*mean) && since.elapsed() >= Duration::from_millis(1200)) {
+                return mean;
+            }
+            assert!(began.elapsed() < Duration::from_secs(60), "{what}: the screens rest at {last:?}{}", run.context());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    // The window's next drawing is held, once; the place in the log before it.
+    let window_is_held = || {
+        let from = run.log().len();
+        std::fs::write(&hold, "").expect("the file that has it held");
+        copy.ok(&["select", "Sample song"]);
+        let began = Instant::now();
+        while hold.exists() {
+            assert!(began.elapsed() < Duration::from_secs(20), "no drawing was held{}", run.context());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        (from, Instant::now())
+    };
+    let held_until = |from: usize| -> usize {
+        let began = Instant::now();
+        loop {
+            if let Some(at) = run.log().get(from..).and_then(|log| log.find("a drawing of the window held back")) {
+                return from + at;
+            }
+            assert!(began.elapsed() < Duration::from_secs(30), "the drawing never went on{}", run.context());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    copy.ok(&["settings", "set", "transition=cut"]);
+    copy.ok(&["mirror", "on"]);
+    wait_for_mirror(&copy, "it listening", |mirror| !mirror["port"].is_null());
+    copy.ok(&["object", "add", "slide", "Sample song", "1", "airplay", "x=0", "y=0", "w=1920", "h=1080"]);
+    copy.ok(&["go", "Sample song", "1"]);
+    let empty = rests_at("the empty box", &|_| true);
+    mirror.connects(&copy, 1, "Anna's iPhone");
+    mirror.sends_grey(1, 200);
+    let whole = rests_at("its picture", &|mean| mean > empty + 100.0);
+
+    // Held, and then not: the picture stands there all the while, and after.
+    let (from, _) = window_is_held();
+    held_until(from);
+    std::thread::sleep(Duration::from_secs(3));
+    let seen = sent(from);
+    assert!(seen.iter().all(|mean| (mean - whole).abs() < 1.0), "it was {whole} and went to {seen:?}{}", run.context());
+
+    // It goes while the window is held: off the screens before the window goes on.
+    let (from, at) = window_is_held();
+    mirror.says(&serde_json::json!({"event": "stopped", "id": 1, "name": "Anna's iPhone", "why": "it said goodbye"}));
+    assert!(at.elapsed() < HELD / 4, "said too late to show anything{}", run.context());
+    let until = held_until(from);
+    let seen: Vec<f64> = sent_pictures(&run.log()[from..until]).into_iter().map(|(_, mean)| mean).collect();
+    assert!(
+        seen.last().is_some_and(|mean| (mean - empty).abs() < 1.0),
+        "it went to {seen:?} of {empty}{}",
+        run.context()
+    );
+
+    // The next one shows its own.
+    let from = run.log().len();
+    mirror.connects(&copy, 2, "Tom's iPad");
+    let next = rests_at("the next one's picture", &|mean| mean > empty + 20.0);
+    assert!(next < whole - 50.0, "{next} beside {whole}");
+    std::thread::sleep(Duration::from_secs(4));
+    assert_eq!(sent(from).last(), Some(&next), "it stands still too{}", run.context());
+    let seen = sent(from);
+    assert!(seen.iter().all(|mean| *mean < whole - 50.0), "the one before was seen: {seen:?}{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
 /// At a SoftPresenter Room box that follows its main, renaming what the box's own show has up
 /// (a prop, an input tile, the playlist its song came from), or moving its item in the playlist,
 /// changes nothing people see and leaves the main's picture: from `sp`, from an assistant with
@@ -34829,7 +35737,7 @@ fn a_rename_or_a_move_at_a_room_box_leaves_the_mains_picture() {
     boxed.ok(&["prop", "new", "Own Logo"]);
     boxed.ok(&["media", "input", "add", "Lectern"]);
     assert!(room_run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
-    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    let port = crate::test_ports::free();
     boxed.ok(&["remote", "port", &port.to_string()]);
     boxed.ok(&["remote", "on"]);
     let certificate = std::fs::read(room_run.data.join("remote").join("cert.der")).expect("the certificate it made");
@@ -34998,7 +35906,7 @@ fn a_new_phone_may_take_the_room_once_the_main_lets_go_or_quits() {
     std::fs::write(room_run.data.join("screens.json"), screens).expect("the box's screens");
     let boxed = room_run.start_with(&["--screens-only"], &[]);
     assert!(room_run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
-    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    let port = crate::test_ports::free();
     boxed.ok(&["remote", "port", &port.to_string()]);
     boxed.ok(&["remote", "on"]);
     // The box's own show has a slide up behind the main's picture: it is no reason to refuse.
@@ -35208,6 +36116,34 @@ fn a_room_phone_lets_a_screen_in_at_the_rooms_own_box_only() {
     copy.quit().assert_clean(&other);
 }
 
+/// What `mirror on` answered where there is no FFmpeg: refused for that, with nothing listening for a
+/// device, and the reason kept for the settings page.
+#[cfg(unix)]
+fn refused_for_want_of_ffmpeg(run: &Run, copy: &Copy<'_>, reply: &Value) {
+    let says = "AirPlay needs FFmpeg, and FFmpeg isn\u{2019}t on this computer.";
+    assert_eq!(reply["ok"], false, "{reply}{}", run.context());
+    assert!(reply["text"].as_str().is_some_and(|text| text.contains(says)), "{reply}");
+    let mirror = copy.ok(&["mirror"]).data;
+    assert!(mirror["running"] == false && mirror["port"].is_null(), "{mirror}{}", run.context());
+    assert_eq!(mirror["problem"], says, "{mirror}");
+}
+
+/// A room's box without FFmpeg: its admin's page is told why AirPlay doesn't come on.
+#[test]
+#[cfg(unix)]
+fn a_rooms_box_without_ffmpeg_says_why_airplay_does_not_come_on() {
+    let Some(run) = Run::new("a_rooms_box_without_ffmpeg_says_why_airplay_does_not_come_on") else { return };
+    let mirror = StandInMirror::new(&run);
+    let program = mirror.program();
+    // Testing aid: SOFTPRESENTER_HIDE_FFMPEG behaves as on a computer without FFmpeg.
+    let environment = [("SOFTPRESENTER_MIRROR_HELPER", program.as_str()), ("SOFTPRESENTER_HIDE_FFMPEG", "1")];
+    let boxed = run.start_with(&["--screens-only"], &environment);
+    let (page, _phone) = joined_room_phone(&run, &boxed);
+    let mut admin = signed_in_page(&page);
+    refused_for_want_of_ffmpeg(&run, &boxed, &page.command(&mut admin, 1, &["mirror", "on"]));
+    boxed.quit().assert_clean(&run);
+}
+
 /// At a room's box AirPlay has one switch, its admin's: `mirror on|off` at the box or from a page
 /// signed in with the password. A room phone and a paired program are refused it; a tile added,
 /// given AirPlay or deleted, by whoever, changes nothing, and the reply says that it is off and
@@ -35270,6 +36206,12 @@ fn airplay_at_a_rooms_box_is_switched_by_its_admin_alone() {
     }
     assert!(!is_on(), "who was refused switched it on{}", run.context());
     let on = page.command(&mut admin, 11, &["mirror", "on"]);
+    if sp_video::ffmpeg_program().is_none() {
+        refused_for_want_of_ffmpeg(&run, &boxed, &on);
+        say_skipped(&format!("{}'s part with AirPlay on", run.name), "FFmpeg isn't on this computer");
+        boxed.quit().assert_clean(&run);
+        return;
+    }
     assert!(on["ok"] == true && is_on(), "the admin's page: {on}{}", run.context());
     let read = page.command(&mut admin, 12, &["mirror"]);
     assert_eq!(read["data"]["on"], true, "{read}");
@@ -35364,7 +36306,7 @@ fn signed_in_page(page: &remote::Page) -> remote::Socket {
 #[cfg(unix)]
 fn joined_room_phone(run: &Run, copy: &Copy<'_>) -> (remote::Page, remote::Socket) {
     assert!(run.sp_with_input(&["remote", "password"], Some("a password for this test")).ok);
-    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    let port = crate::test_ports::free();
     copy.ok(&["remote", "port", &port.to_string()]);
     copy.ok(&["remote", "on"]);
     let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");

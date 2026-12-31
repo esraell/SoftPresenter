@@ -799,6 +799,32 @@ mod tests {
         }
     }
 
+    /// The same, with his mute said by the desk just as the app asks for that value again, so it looks
+    /// like the answer, and the line lost before the answer itself comes: nothing more is said of it,
+    /// and as the desk is back it has what it last said. The mic stays shut.
+    #[test]
+    fn a_mic_muted_by_hand_as_it_is_asked_for_and_the_line_goes_stays_shut() {
+        let desk = idle_desk();
+        desk.set(0x00, 0x01, 0x00, 0x00); // mic 2 open, camera 1 on program
+        // Its first get is the read on connecting; the second asks again, as after a scene.
+        desk.desk().hand_as_asked = Some((2, ((0x00, 0x01), (0x00, 0x01))));
+        let atem = switcher::Fake::start(switcher::studio(1));
+        let mut gear = gear(Duration::from_millis(300));
+        three_cameras(&mut gear);
+        gear.mixer_command_here(&words("mixer allow mutes on")).expect("allow");
+        gear.mixer_command_here(&words("mixer automation on")).expect("on");
+        gear.atem_command(&words(&format!("atem connect {}", atem.address))).expect("the switcher");
+        assert!(until(&mut gear, |gear| gear.program() == Some(1)));
+        gear.mixer_command_here(&words(&format!("mixer connect {}", desk.typed()))).expect("the desk");
+        let muted = |gear: &Gear| gear.mixer.muted(mixer::Strip::Input(2)) == Some(true);
+        assert!(until(&mut gear, |gear| desk.desk().connections == 2 && muted(gear)), "{:?}", gear.mixer.status);
+        atem.push(&[switcher::program(0, 2)]);
+        assert!(until(&mut gear, |_| !desk.changes().is_empty()), "the cut is made up for");
+        a_while(&mut gear);
+        assert_eq!(desk.changes(), vec![mute(1, true), mute(3, true)], "mic 2 isn't opened");
+        assert!(muted(&gear), "still shut");
+    }
+
     fn past_two_seconds(gear: &mut Gear) {
         let end = Instant::now() + Duration::from_millis(2600);
         while Instant::now() < end {

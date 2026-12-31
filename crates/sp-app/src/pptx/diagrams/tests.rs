@@ -534,7 +534,7 @@ fn a_row_or_a_column_is_laid_out_as_its_layout_says() {
 }
 
 /// Only a layout that was set beside PowerPoint's own pictures and found right leaves the slide unmarked,
-/// and one that goes from right to left is left to the boxes.
+/// and one that goes from right to left is marked too.
 #[test]
 fn a_layout_known_to_come_out_right_leaves_no_mark() {
     let deck = laid_out(&["One", "Two"], &row("fromL", "w"));
@@ -551,7 +551,48 @@ fn a_layout_known_to_come_out_right_leaves_no_mark() {
     assert_eq!(with(layout, "layout/test", "layout/defaults"), ["a diagram may look a little different"]);
     let all = "presName=\"all\"/>";
     let back = "presName=\"all\"><dgm:presLayoutVars><dgm:dir val=\"rev\"/></dgm:presLayoutVars></dgm:prSet>";
-    assert_eq!(with("ppt/diagrams/data1.xml", all, back), [IN_BOXES]);
+    let data = "ppt/diagrams/data1.xml";
+    assert_eq!(with(data, all, back), ["a diagram may look a little different"]);
+    // Even with a layout known to come out right.
+    let known = text_of_part(&deck, layout).replace("layout/test", "layout/default");
+    let backwards = text_of_part(&deck, data).replace(all, back);
+    let deck = with_part(&with_part(&deck, layout, &known), data, &backwards);
+    assert_eq!(boxes_of(&deck).1, ["a diagram may look a little different"]);
+}
+
+fn text_of_part(deck: &[u8], name: &str) -> String {
+    String::from_utf8(unzip_all(deck).into_iter().find(|(at, _)| at == name).unwrap().1).unwrap()
+}
+
+/// An arrow between the points that we can't draw is missing and said; a shape the words stand on that we
+/// can't draw leaves them to the boxes, or they could be white on white.
+#[test]
+fn a_shape_without_words_that_cannot_be_drawn_leaves_the_diagram_its_form() {
+    let arrows =
+        |form: &str| row("fromL", "w").replace("type=\"sp\"/>", &format!("type=\"sp\"/><dgm:shape type=\"{form}\"/>"));
+    let known = boxes_of(&laid_out(&["One", "Two"], &arrows("rightArrow")));
+    assert_eq!(known.1, ["a diagram may look a little different"]);
+    let unknown = boxes_of(&laid_out(&["One", "Two"], &arrows("swooshArrow")));
+    let mut marks = unknown.1;
+    marks.sort();
+    assert_eq!(marks, ["a diagram may look a little different", "a shape couldn't be drawn"]);
+    assert_eq!(unknown.0, known.0);
+    let under = row("fromL", "w").replace("type=\"rect\"", "type=\"swooshArrow\"");
+    assert!(under.contains("swooshArrow"));
+    assert_eq!(boxes_of(&laid_out(&["One", "Two"], &under)).1, [IN_BOXES]);
+    // Words without a shape of their own, on one that has none.
+    let on_a_plate = |form: &str| {
+        let hidden = arrows(form).replace("type=\"rect\"/>", "type=\"rect\" hideGeom=\"1\"/>");
+        assert!(hidden.contains("hideGeom"));
+        let stack = hidden.replace("type=\"lin\"", "type=\"composite\"").replace("fact=\"0.2\"", "fact=\"1\"");
+        let high = ["box", "gap"]
+            .map(|name| format!("<dgm:constr type=\"h\" for=\"ch\" forName=\"{name}\" refType=\"h\"/>"))
+            .concat();
+        stack.replace("<dgm:constrLst>", &format!("<dgm:constrLst>{high}"))
+    };
+    let plated = |form: &str| boxes_of(&laid_out(&["", "One"], &on_a_plate(form))).1;
+    assert_eq!(plated("rightArrow"), ["a diagram may look a little different"]);
+    assert_eq!(plated("swooshArrow"), [IN_BOXES]);
 }
 
 /// A pyramid: layers as high as each other, each as wide as the triangle is at its foot, with the first

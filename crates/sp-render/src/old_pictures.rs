@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use parley::PositionedLayoutItem;
-use sp_model::metafile::{Across, Cut, Down, Drawing, Fill as Filled, Go, High, Line, Step, Words};
+use sp_model::metafile::{Across, Corners, Cut, Down, Drawing, Ends, Fill as Filled, Go, High, Line, Step, Words};
 use sp_model::{Align, BoxStyle, TextStyle, Theme};
 use vello::kurbo::{Affine, BezPath, Cap, Join, Rect, Shape as _, Stroke};
 use vello::peniko::{Color, Fill};
@@ -87,10 +87,17 @@ fn form(scene: &mut Scene, path: &[Go], fill: Option<Filled>, line: Option<&Line
         // The thinnest line was a dot of a screen, about a thousandth of the picture.
         let thinnest = (size[0].max(size[1]) / 1000.0).max(1.0);
         let width = (line.width * size[0]).max(thinnest);
-        let (cap, join) = if line.round { (Cap::Round, Join::Round) } else { (Cap::Butt, Join::Miter) };
-        // (Round ends would close the gaps.)
-        let cap = if line.dashes.is_empty() { cap } else { Cap::Butt };
-        let mut stroke = Stroke::new(width).with_caps(cap).with_join(join);
+        let cap = match line.ends {
+            Ends::Round => Cap::Round,
+            Ends::Square => Cap::Square,
+            Ends::Flat => Cap::Butt,
+        };
+        let join = match line.corners {
+            Corners::Round => Join::Round,
+            Corners::Cut => Join::Bevel,
+            Corners::Pointed => Join::Miter,
+        };
+        let mut stroke = Stroke::new(width).with_caps(cap).with_join(join).with_miter_limit(10.0);
         if !line.dashes.is_empty() {
             let one = width.max(thinnest * 3.0);
             stroke = stroke.with_dashes(0.0, line.dashes.iter().map(|long| long * one).collect::<Vec<_>>());
@@ -133,6 +140,7 @@ fn write(scene: &mut Scene, fonts: &mut Fonts, words: &Words, size: [f64; 2]) {
     // Its letters: all together, or each at the place it has.
     let mut laid = Vec::new();
     let mut long = 0.0;
+    let mut narrower = 1.0;
     match &words.steps {
         None => {
             let layout = lay_out_within(fonts, &words.words, &[], &style, letters as f32, None);
@@ -140,12 +148,21 @@ fn write(scene: &mut Scene, fonts: &mut Fonts, words: &Words, size: [f64; 2]) {
             laid.push((0.0, layout));
         }
         Some(steps) => {
+            let (mut wide, mut room) = (0.0, 0.0);
             for (letter, step) in words.words.chars().zip(steps) {
+                let step = step * size[0];
                 if !letter.is_whitespace() {
-                    let one = letter.to_string();
-                    laid.push((long, lay_out_within(fonts, &one, &[], &style, letters as f32, None)));
+                    let one = lay_out_within(fonts, &letter.to_string(), &[], &style, letters as f32, None);
+                    wide += f64::from(one.full_width());
+                    room += step;
+                    laid.push((long, one));
                 }
-                long += step * size[0];
+                long += step;
+            }
+            // (A typeface that stands in for the file's own may have wider letters than there is room for:
+            // they are made narrower then, and don't run into each other.)
+            if room > 0.0 && wide > room * 1.03 {
+                narrower = (room / wide).max(0.5);
             }
         }
     }
@@ -168,14 +185,15 @@ fn write(scene: &mut Scene, fonts: &mut Fonts, words: &Words, size: [f64; 2]) {
         for item in layout.lines().flat_map(|line| line.items().collect::<Vec<_>>()) {
             let PositionedLayoutItem::GlyphRun(run) = item else { continue };
             let coords: Vec<i16> = run.run().normalized_coords().iter().map(|c| c.to_bits()).collect();
-            let (x, y) = ((left + from) as f32, baseline as f32 - run.baseline());
+            let y = baseline as f32 - run.baseline();
+            let place = place * Affine::translate((left + from, 0.0)) * Affine::scale_non_uniform(narrower, 1.0);
             scene
                 .draw_glyphs(run.run().font())
                 .font_size(run.run().font_size())
                 .transform(place)
                 .normalized_coords(&coords)
                 .brush(ink(words.colour))
-                .draw(Fill::NonZero, run.positioned_glyphs().map(|g| Glyph { id: g.id, x: g.x + x, y: g.y + y }));
+                .draw(Fill::NonZero, run.positioned_glyphs().map(|g| Glyph { id: g.id, x: g.x, y: g.y + y }));
         }
     }
     let thick = (letters / 16.0).max(1.0);
@@ -209,7 +227,7 @@ mod tests {
     #[test]
     fn forms_lines_cuts_and_bitmaps_are_where_they_should_be() {
         let red = Some(Filled { colour: RED, winding: false });
-        let line = Line { colour: BLUE, width: 0.05, dashes: Vec::new(), round: false };
+        let line = Line { colour: BLUE, width: 0.05, dashes: Vec::new(), ends: Ends::Flat, corners: Corners::Round };
         // One within the other, each the same way round: a hole.
         let ring = [square([0.05, 0.1, 0.45, 0.9]), square([0.15, 0.3, 0.35, 0.7])].concat();
         let half = Some(Arc::new(vec![[0.5, 0.0, 0.75, 1.0]]));
@@ -269,5 +287,13 @@ mod tests {
         assert!(inked(words(Across::Left, Down::Bottom, None))[3] <= 50);
         let [left, right, ..] = inked(words(Across::Left, Down::Baseline, Some(vec![0.25, 0.25])));
         assert!((100..106).contains(&left) && right >= 152, "{left} {right}");
+        // Less room than its letters need: narrower ones, each within its own, and as high as before.
+        let mut wide = words(Across::Left, Down::Baseline, None);
+        wide.words = "HH".to_owned();
+        let [_, free, top, _] = inked(wide.clone());
+        wide.steps = Some(vec![0.08, 0.08]);
+        let [left, right, squeezed, _] = inked(wide);
+        assert!(free > 124 && left >= 100 && right <= 132, "{free}: {left} {right}");
+        assert_eq!(squeezed, top);
     }
 }

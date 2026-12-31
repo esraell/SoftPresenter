@@ -189,6 +189,8 @@ mod system_language;
 mod test_folder;
 #[cfg(test)]
 mod test_gpu;
+#[cfg(test)]
+mod test_ports;
 mod testing_aids;
 mod theme_cli;
 mod theme_preview;
@@ -216,6 +218,7 @@ mod when;
 mod which_library;
 mod whole_file;
 mod window_plan;
+mod window_turn;
 mod writer;
 mod xml_limits;
 
@@ -247,7 +250,7 @@ use crate::output::next_picture::Next;
 use crate::output::{Frame, OutputHandle, OutputMsg};
 use crate::put_song::{Change, Kind, SongShow, Who};
 use crate::screens::Placed;
-use crate::thumbs::Thumbs;
+use crate::thumbs::{Change as PreviewChange, PreviewOf, Thumbs};
 
 /// The GPU device and its queue: one per process, shared with the output thread.
 pub struct Gpu {
@@ -3706,18 +3709,24 @@ fn log_keys() -> bool {
 /// (GitHub's Windows runners take half a second to a second and a half for one), so that what must
 /// not wait for the window's drawing (a change sent to the phone pages) can be tried on any
 /// computer. SOFTPRESENTER_SLOW_DRAWING=acquire:<ms> spends them where the drawing waits for the
-/// window's next picture (`acquiring`), as a slow graphics card does. Each drawing held back says
-/// so in the log. Only for a copy with its own data folder; read once.
+/// window's next picture (`acquiring`), as a slow graphics card does. With @<file> after them, one
+/// drawing alone, the next once that file (its whole path) is there: it is taken away as the
+/// drawing begins to wait. Each drawing held back says so in the log. Only for a copy with its own
+/// data folder; read once.
 fn slow_drawing_testing_aid(acquiring: bool) {
-    static SLOW: std::sync::OnceLock<Option<(bool, Duration)>> = std::sync::OnceLock::new();
+    static SLOW: std::sync::OnceLock<Option<(bool, Duration, Option<PathBuf>)>> = std::sync::OnceLock::new();
     let slow = SLOW.get_or_init(|| {
         let asked = testing_aids::var("SOFTPRESENTER_SLOW_DRAWING")?;
         let (acquiring, ms) = asked.trim().strip_prefix("acquire:").map_or((false, asked.trim()), |ms| (true, ms));
+        let (ms, once) = ms.split_once('@').map_or((ms, None), |(ms, file)| (ms, Some(PathBuf::from(file))));
         let ms = ms.parse::<u64>().ok().filter(|ms| *ms > 0)?;
-        Some((acquiring, Duration::from_millis(ms.min(10_000))))
+        Some((acquiring, Duration::from_millis(ms.min(10_000)), once))
     });
-    if let Some((_, slow)) = slow.filter(|(there, _)| *there == acquiring) {
-        std::thread::sleep(slow);
+    if let Some((_, slow, once)) = slow.as_ref().filter(|(there, ..)| *there == acquiring) {
+        if once.as_ref().is_some_and(|file| std::fs::remove_file(file).is_err()) {
+            return;
+        }
+        std::thread::sleep(*slow);
         applog::event("window", &format!("Testing aid: a drawing of the window held back {} ms", slow.as_millis()));
     }
 }
@@ -4027,6 +4036,23 @@ fn screen_window_level(screens_only: bool, quiet: bool, switch_set: bool) -> Win
     }
 }
 
+/// Shows a screen's window that has no picture yet. On Windows it is black until its first one,
+/// from the moment it is in sight: the window library's windows have no colour of their own there,
+/// and it stood white until the graphics were set up and had drawn, seconds where the processor
+/// draws. Never for a window with a picture, which the black could cover where OpenGL draws.
+#[cfg(not(target_os = "macos"))]
+fn show_without_a_picture(window: &Window) {
+    #[cfg(windows)]
+    if let Some(handle) = win32_handle(window) {
+        // (However this ends, the window is in sight after it.)
+        let comes_up = sp_winapi::ComesUpAtOnce::with_no_picture_yet(handle);
+        window.set_visible(true);
+        comes_up.ground([0, 0, 0]);
+        return;
+    }
+    window.set_visible(true);
+}
+
 /// Puts a screen's window on its display and shows it there, with no animation. On macOS it is
 /// a plain borderless window put on the display's frame above the menu bar and Dock (see
 /// `sp_video::cover_display`), never a full-screen Space, which slides in and out. Elsewhere it
@@ -4055,7 +4081,12 @@ fn put_on_display(
         }
         window.set_outer_position(monitor.position());
         window.set_fullscreen(Some(winit::window::Fullscreen::Borderless(Some(monitor.clone()))));
-        window.set_visible(true);
+        // (A hidden one has let go of its picture. A system that doesn't say shows it as ever.)
+        if window.is_visible() == Some(false) {
+            show_without_a_picture(window);
+        } else {
+            window.set_visible(true);
+        }
         Ok(())
     }
 }
@@ -4456,6 +4487,10 @@ struct UiTarget<'a> {
     /// How the surface is set up. A frame is drawn only while it is set up at the size the
     /// frame is made for (see `surface_setup`).
     set_up: &'a mut surface_setup::SetUp,
+    /// Whether the picture may be handed to the graphics yet (see `window_turn`), which isn't
+    /// asked while the window takes on a new size.
+    turn: &'a mut window_turn::Turn,
+    resizing: bool,
     renderer: &'a mut egui_wgpu::Renderer,
     ctx: &'a egui::Context,
     label: &'static str,
@@ -4507,7 +4542,8 @@ fn draw_ui(
     textures: &egui::TexturesDelta,
     times: &mut repaints::PaintTimes,
 ) -> bool {
-    let UiTarget { next: pictures, set_up, renderer, ctx: _, label, offscreen, shown, captured } = target;
+    let UiTarget { next: pictures, set_up, turn, resizing, renderer, ctx: _, label, offscreen, shown, captured } =
+        target;
     let mut step = Instant::now();
     let mut lap = |into: &mut Duration| {
         let now = Instant::now();
@@ -4532,7 +4568,13 @@ fn draw_ui(
     // later drawing without waiting, and the window is drawn again when it comes: on a Mac its
     // own thread says so (`AppEvent::WindowPicture`), elsewhere this thread looks between its
     // other work (`Pictures::look_again`).
+    // Where the graphics draw in software none is asked for before they have finished the last
+    // one: this drawing is owed (`window_turn`). Not while the window takes on a new size: that
+    // waits for the graphics itself, and Windows' own loop then brings no later drawing.
     let next = ask.then(|| {
+        if !resizing && !turn.may_draw(Instant::now(), || window_turn::look(&gpu.device)) {
+            return None;
+        }
         slow_drawing_testing_aid(true);
         match pictures.take(Instant::now()) {
             Next::Came(came) => {
@@ -4638,6 +4680,7 @@ fn draw_ui(
         gpu.queue.present(frame);
         lap(&mut times.present);
         gpu_finish::handed(&gpu.device, &gpu.queue, "the operator's window");
+        turn.handed(&gpu.queue);
         repaints::presented();
         start_steps::first_frame();
         surface_setup::race_aid_drew(screen.size_in_pixels);
@@ -4667,6 +4710,8 @@ fn draw_ui(
 struct HomeParts {
     next: surface_setup::WindowPictures,
     set_up: surface_setup::SetUp,
+    /// Whether its next picture may be handed to the graphics (see `window_turn`).
+    turn: window_turn::Turn,
     egui_state: egui_winit::State,
 }
 
@@ -4740,7 +4785,6 @@ struct Running {
     egui_ctx: egui::Context,
     egui_renderer: egui_wgpu::Renderer,
     thumbs: Thumbs,
-    preview: Option<egui::TextureId>,
     /// When it was last looked whether NDI is installed.
     ndi_checked: Option<Instant>,
     /// At that look, whether a runtime counts was still being found out: looked again soon.
@@ -4775,12 +4819,6 @@ struct Running {
     zoom_watch: interface_size::Watch,
     picture_scale: f32,
 
-    /// The preview picture before the last change, and when that change was, so the preview
-    /// fades as the output does.
-    preview_before: Option<egui::TextureId>,
-    preview_changed: Instant,
-    /// True when the Program preview last drew the stage picture, and when it did.
-    preview_shows_stage: bool,
     /// The one screen the Program preview was last told to look at.
     preview_screen_shown: Option<Uuid>,
     /// The screen the output thread was last asked to draw the live preview for (see
@@ -4797,11 +4835,6 @@ struct Running {
     next_repaint: Option<Instant>,
     /// The notices as the window last showed them, or was last asked to (see `pass`).
     notices_shown: notices::Shown,
-    /// The Edit view's picture of the slide being edited, and the words it was drawn from.
-    canvas: Option<egui::TextureId>,
-    canvas_for: Option<(sp_engine::SlideRef, Slide)>,
-    /// The backdrop that picture was drawn over, and the media picture, when it was that.
-    canvas_look: Option<(home::EditBackdrop, Option<sp_render::Picture>)>,
     /// What the line under the preview saying what Next will put on screen was last worked out
     /// from (see `refresh_next_line`).
     next_line_from: Option<NextLineFrom>,
@@ -6088,7 +6121,8 @@ impl App {
                     None,
                     Some(gpu.device.limits().max_texture_dimension_2d as usize),
                 );
-                Some(HomeParts { next, set_up, egui_state })
+                let turn = window_turn::Turn::new(&handle.adapter().get_info());
+                Some(HomeParts { next, set_up, turn, egui_state })
             }
             _ => None,
         };
@@ -6112,10 +6146,9 @@ impl App {
         };
         start_steps::mark("thumbnails' painter ready");
         // (No Program preview is painted where there is no window to show it in.)
-        let preview = match home_parts {
-            Some(_) => thumbs.preview(&gpu, &mut egui_renderer, &Layers::default(), &self.theme, None).0,
-            None => None,
-        };
+        if home_parts.is_some() {
+            thumbs.first_preview(&gpu, &mut egui_renderer, &self.theme);
+        }
         start_steps::mark("first preview painted");
         // On OpenGL the screens' thread waits for this before it draws (`OutputHandle::spawn`).
         output.window_painters_made();
@@ -6178,7 +6211,6 @@ impl App {
             egui_ctx,
             egui_renderer,
             thumbs,
-            preview,
             live_preview_ids,
             live_textures,
             live_preview_before: None,
@@ -6195,9 +6227,6 @@ impl App {
             #[cfg(target_os = "macos")]
             display_watch: None,
 
-            preview_before: None,
-            preview_changed: Instant::now(),
-            preview_shows_stage: false,
             preview_screen_shown: None,
             preview_from_screens: None,
             stage_preview_live: false,
@@ -6255,9 +6284,6 @@ impl App {
             playlist_song_version: self.show.version(),
             next_repaint: None,
             notices_shown: notices::Shown::default(),
-            canvas: None,
-            canvas_for: None,
-            canvas_look: None,
             next_line_from: None,
             page_next: None,
             ahead_from: None,
@@ -6325,7 +6351,7 @@ impl App {
                 _ => {}
             }
             if matches!(command, Command::Select(_)) {
-                running.home_state.song_chosen();
+                running.home_state.note_song_chosen();
             }
             let clears_words = self.show.live().is_some() && command == Command::Clear(sp_engine::Layer::Slides);
             let shows_media = matches!(command, Command::ShowMedia(_));
@@ -6572,11 +6598,11 @@ impl App {
         Some(self.show.moves_until().map_or(due, |until| due.max(until)))
     }
 
-    /// Whether a video in a box of the slide on screen comes, or leaves, by a build.
+    /// Whether a video in a box of the slide on screen comes, leaves or moves by a build.
     fn live_slide_has_a_video_that_builds(&self) -> bool {
         let builds = |object: &sp_model::Object| {
             matches!(&object.kind, sp_model::ObjectKind::Image { file, .. } if media::is_video(std::path::Path::new(file)))
-                && (object.build_in.is_some() || object.build_out.is_some() || object.goes_by_its_file())
+                && (object.build_in.is_some() || object.build_out.is_some() || !object.moments.is_empty())
         };
         self.show.live_slide().is_some_and(|(_, slide)| slide.objects.iter().any(builds))
     }
@@ -8474,7 +8500,7 @@ impl App {
                 running.home_window.request_redraw();
             }
             if canvas_shows {
-                running.canvas_for = None;
+                running.thumbs.canvas_changed();
                 running.home_window.request_redraw();
             }
         }
@@ -10859,7 +10885,7 @@ impl App {
             if let Some(running) = self.running.as_mut()
                 && open_it
             {
-                running.home_state.services.chosen = Some(item);
+                running.home_state.open_the_item(item, Some(self.show.selected()), self.show.live());
             }
             return self.announce_clicked(what, from);
         }
@@ -10871,7 +10897,7 @@ impl App {
             if let Some(running) = self.running.as_mut()
                 && open_it
             {
-                running.home_state.services.chosen = Some(item);
+                running.home_state.open_the_item(item, Some(self.show.selected()), self.show.live());
             }
             return id.map_or(Ok(()), |id| self.play_media_playlist(id).map(drop));
         }
@@ -10998,9 +11024,12 @@ impl App {
         };
         let running = self.running.as_mut()?;
         if open_it {
-            running.home_state.services.chosen = Some(item);
+            let song = matches!(stops.get(item), Some(running::Stop::Song { .. }));
+            // The next drawing chooses the song.
+            let selected = (!song).then(|| self.show.selected());
+            running.home_state.open_the_item(item, selected, self.show.live());
             // A song opened is chosen.
-            if matches!(stops.get(item), Some(running::Stop::Song { .. })) {
+            if song {
                 running.home_state.song_chosen();
             }
         }
@@ -11217,7 +11246,7 @@ impl App {
             }
         }
         drop(let_go);
-        self.refresh_preview(true);
+        self.refresh_preview(PreviewChange::Fades);
         // The picture or video the slide Next would show is read ahead, so it goes on sharp.
         if let Some(item) =
             next_media.and_then(|id| self.show.media().iter().find(|item| item.id == id && item.ndi.is_none()))
@@ -11233,9 +11262,8 @@ impl App {
         about(&self.show)
     }
 
-    /// Redraws the Program preview: what the audience sees, or what the stage sees. `fade` lets
-    /// it fade from the last picture as the screens do; a clock's tick doesn't fade.
-    fn refresh_preview(&mut self, fade: bool) {
+    /// Redraws the Program preview: what the audience sees, or what the stage sees.
+    fn refresh_preview(&mut self, change: PreviewChange) {
         // A screens-only copy has no window to show it in: nothing is painted for it.
         if screens_only::on() {
             return;
@@ -11249,6 +11277,21 @@ impl App {
         let Some(running) = self.running.as_mut() else {
             return;
         };
+        running.stage_preview_at = Instant::now();
+        let of = preview_of(&running.home_state);
+        // The screens' own picture is shown in its place: nothing is painted that nobody sees.
+        if running.preview_is_covered() {
+            running.thumbs.preview_covered(of, change);
+            return;
+        }
+        // Not its turn yet: it is painted as things are once it is (`tick_window_pictures`).
+        let shown = running.thumbs.preview_shown().now;
+        if !running.thumbs.wants_preview(of, change) {
+            if running.thumbs.preview_shown().now != shown {
+                running.home_window.request_redraw();
+            }
+            return;
+        }
         let backdrop = running.home_state.backdrop.as_ref().map(|backdrop| (backdrop.id, backdrop.drawn_fit()));
         // The preview is small: it takes the small copy.
         let media = self
@@ -11320,8 +11363,6 @@ impl App {
             waiting: None,
             placement: sp_render::Placement::default(),
         };
-        running.stage_preview_at = Instant::now();
-        running.preview_shows_stage = state.preview_stage;
         if state.preview_stage {
             // The stage screens' picture: the time, this slide, the next, a timer, the stage message.
             let (now, next) = stage::at_step(live_slide, next_slide, sp_model::BuildClock::settled(step));
@@ -11359,25 +11400,54 @@ impl App {
                 _ => None,
             });
             let layout = stage::theme_for(&template);
-            let (now, before) = running.thumbs.preview(
+            running.thumbs.preview(
                 &running.gpu,
                 &mut running.egui_renderer,
                 &layers,
                 &layout,
                 shown_screen.map(|screen| (screen, &audience, &*theme)),
             );
-            running.preview = now;
-            running.preview_before = before;
-            let now = Instant::now();
-            running.preview_changed = if fade { now } else { now.checked_sub(Duration::from_secs(60)).unwrap_or(now) };
-            running.stage_preview_at = now;
-            return;
+        } else {
+            running.thumbs.preview(&running.gpu, &mut running.egui_renderer, &audience, &theme, None);
         }
-        let (now, before) = running.thumbs.preview(&running.gpu, &mut running.egui_renderer, &audience, &theme, None);
-        running.preview = now;
-        running.preview_before = before;
+        running.home_window.request_redraw();
+    }
+
+    /// The window's own preview is about to be shown, the screens' having covered it until now: it is made
+    /// as things are, before the window is drawn.
+    fn uncover_preview(&mut self) {
+        let shown = |running: &Running| running.thumbs.preview_is_covered() && !running.preview_is_covered();
+        if self.running.as_ref().is_some_and(shown) {
+            self.refresh_preview(PreviewChange::AtOnce);
+        }
+    }
+
+    /// The pictures that wait while the graphics are at the ones before: tells whoever's turn has come. The
+    /// preview is painted here; tiles and the slide being edited ask as the window is drawn, and pages and
+    /// Stream Decks each time round. Says when to look again.
+    fn tick_window_pictures(&mut self) -> Option<Instant> {
         let now = Instant::now();
-        running.preview_changed = if fade { now } else { now.checked_sub(Duration::from_secs(60)).unwrap_or(now) };
+        if self.running.as_ref()?.thumbs.preview_due(now) {
+            self.refresh_preview(PreviewChange::ByItself);
+        }
+        let running = self.running.as_mut()?;
+        let (again, canvas) = running.thumbs.tried_again(now);
+        if canvas {
+            running.home_window.request_redraw();
+        }
+        let mut preview = false;
+        for who in running.thumbs.call_next(now).into_iter().flatten() {
+            match who {
+                thumbs::Who::Preview => preview = true,
+                thumbs::Who::Tile(_) | thumbs::Who::Canvas => running.home_window.request_redraw(),
+                thumbs::Who::Page | thumbs::Who::Deck => {}
+            }
+        }
+        if preview {
+            self.refresh_preview(PreviewChange::ByItself);
+        }
+        let thumbs = &self.running.as_ref()?.thumbs;
+        [thumbs.behind().then(|| thumbs.look_again(Instant::now())), again].into_iter().flatten().min()
     }
 
     /// Takes in what the system says of files dragged from another program: the window library's
@@ -11984,9 +12054,15 @@ impl App {
             if self.video_plays(*id) {
                 continue;
             }
+            // Nor one a page sent that nothing is known against: it stays, and is read again.
+            let stays = self.upload_waits(*id) && (*gone || self.bin_pictures.may_be_good(*id));
+            if stays && self.bin_pictures.short(*id).is_some() {
+                continue;
+            }
             // What is the matter with a video that is there, its
             // check says. (One a page sent is refused: see `take_media_read`.)
-            let there = !gone && !self.upload_waits(*id);
+            let refused_upload = !stays && self.upload_waits(*id);
+            let there = !gone && !refused_upload;
             let video = self.show.media().iter().find(|item| item.id == *id && there && media::is_video(&item.path));
             // One known to play goes up without its still: whoever asked for it isn't told that it can't.
             let plays = |item: &MediaItem| {
@@ -12007,7 +12083,8 @@ impl App {
                 && let Some(item) = self.show.media().iter().find(|item| item.id == *id)
                 // (A video that is there stays in the bin, marked, and so in its playlists.)
                 // (Not one a page sent, which is refused: see `take_media_read`.)
-                && (*gone || !media::is_video(&item.path) || self.upload_waits(*id))
+                && !stays
+                && (*gone || !media::is_video(&item.path) || refused_upload)
             {
                 turned_away.push(*id);
             }
@@ -12020,6 +12097,10 @@ impl App {
     /// there.
     fn take_media_read(&mut self) {
         use bin_pictures::Arrived;
+        // A picture cut short as the app went (`sp_video::end_stills`) says nothing of its file.
+        if self.left {
+            return;
+        }
         let arrived = self.bin_pictures.take_arrived();
         if arrived.is_empty() {
             return;
@@ -12157,6 +12238,14 @@ impl App {
                     // stay where nobody can play it: it goes, its file with it, and the page is
                     // told why.
                     let by_hand = self.added_by_hand.remove(&id);
+                    // Nor one a page sent that nothing is known against (no memory for it just then, its drive
+                    // away, or FFmpeg ended before it answered): its file, maybe the only one, is never
+                    // deleted for that. The page is told it was added, which it was.
+                    let stays = self.upload_waits(id) && (gone || self.bin_pictures.may_be_good(id));
+                    if stays {
+                        self.upload_read(id, None);
+                    }
+                    let by_hand = by_hand && !stays;
                     let checked = self.show.media().get(index).is_some_and(|item| media::is_video(&item.path));
                     if by_hand && (gone || !never_read || !checked || self.upload_waits(id)) {
                         if never_read {
@@ -12283,7 +12372,7 @@ impl App {
         if refresh {
             self.refresh_output();
         } else if preview {
-            self.refresh_preview(false);
+            self.refresh_preview(PreviewChange::AtOnce);
         }
     }
 
@@ -16480,11 +16569,11 @@ impl App {
         let bible_layout_choice = self.bible_layout_choice();
         // Remote pages' slide pictures have new addresses now; the old ones are let go.
         if let Some(shared) = self.remote.shared() {
-            shared.forget_pictures();
+            shared.pictures.forget();
         }
         if let Some(running) = self.running.as_mut() {
             running.thumbs.forget_all();
-            running.canvas_for = None;
+            running.thumbs.canvas_changed();
             let state = &mut running.home_state;
             state.list_themes(&self.themes);
             state.theme_for_songs = self.songs_theme;
@@ -16735,7 +16824,7 @@ impl App {
         running.home_state.editing = edit.theme.templates.first().map(|first| EditDraft::of_template(first, 0));
         running.home_state.theme_edit = Some(edit);
         running.home_state.bible_open = false;
-        running.canvas_for = None;
+        running.thumbs.canvas_changed();
         running.home_window.request_redraw();
     }
 
@@ -17326,7 +17415,8 @@ impl App {
             let attrs = if covering && cfg!(target_os = "macos") {
                 attrs.with_decorations(false).with_visible(false)
             } else {
-                attrs
+                // On Windows it is shown below, black, once it has its place and size.
+                attrs.with_visible(!cfg!(windows))
             };
             let attrs = attrs.with_window_level(level);
             let attrs = if quiet { attrs.with_active(false) } else { attrs };
@@ -17358,6 +17448,11 @@ impl App {
                     continue;
                 }
                 put_on = Some(*rect);
+            }
+            // One not put on a display (it is an ordinary window, or its display has just gone).
+            #[cfg(windows)]
+            if put_on.is_none() {
+                show_without_a_picture(&window);
             }
             log_placement(&screen.name, place, &window, &displays);
             window.set_cursor_visible(pointer_shown(place));
@@ -17832,19 +17927,18 @@ impl App {
         running.home_state.media_on_screen = on_screens.is_some();
         let backdrop = running.home_state.edit_backdrop;
         let media = on_screens.filter(|_| backdrop == home::EditBackdrop::Media);
-        let look = (backdrop, media.as_ref().map(|(picture, _)| picture.clone()));
-        let same_look = running.canvas_look.as_ref().is_some_and(|(was, picture)| {
-            *was == look.0
-                && match (picture, &look.1) {
-                    (None, None) => true,
-                    (Some(a), Some(b)) => a.same_as(b),
-                    _ => false,
-                }
-        });
-        if editing == running.canvas_for && same_look {
+        let Some((at, slide)) = editing else {
+            if running.thumbs.close_canvas(&mut running.egui_renderer) {
+                running.home_window.request_redraw();
+            }
             return;
-        }
-        if let Some((at, slide)) = &editing {
+        };
+        let picture = media.as_ref().map(|(picture, _)| picture.clone());
+        let look = thumbs::CanvasLook { slide: slide.clone(), backdrop, media: picture };
+        let theme_open = running.home_state.theme_edit.as_ref().map(|edit| edit.index);
+        let shown = running.thumbs.canvas_shown();
+        // (Not its turn yet: the window is drawn again, and this asked again, once it is.)
+        if running.thumbs.wants_canvas((at, slide.id, theme_open), look) {
             // A stage layout is drawn with the stage's plain look, as the editor works with it.
             let stage_theme = (at.presentation == stage::STAGE_SLOT && running.home_state.theme_edit.is_none())
                 .then(|| running.home_state.stage_layouts.get(at.slide).map(stage::editor_theme))
@@ -17856,11 +17950,59 @@ impl App {
                 (None, None) => song_theme.as_deref().unwrap_or(&self.theme),
             };
             let behind = (backdrop.drawn(media.is_some()), media.as_ref().map(|(picture, fit)| (picture, *fit)));
-            running.canvas = running.thumbs.canvas(&running.gpu, &mut running.egui_renderer, slide, theme, behind);
+            let of = thumbs::canvas_is_of(at, theme_open.is_some() && real_song.is_none(), &slide);
+            running.thumbs.canvas(&running.gpu, &mut running.egui_renderer, (&slide, of), theme, behind);
         }
-        running.canvas_look = Some(look);
-        running.canvas_for = editing;
-        running.home_window.request_redraw();
+        if running.thumbs.canvas_shown() != shown {
+            running.home_window.request_redraw();
+        }
+    }
+
+    /// Testing aid: SOFTPRESENTER_SCREEN_RESIZE_AID=<from>x<to>x<rounds>@<seconds> resizes the first
+    /// screen's window as SOFTPRESENTER_RESIZE_AID does the operator's: in 20 steps, 50 ms apart,
+    /// from that width (points; 16:9) to the other and back, that many times, beginning that many
+    /// seconds after the start. The log says each set-up of a screen's window at another size
+    /// (`Output::resize`), and the size the window has a second after the last step.
+    fn screen_resize_testing_aid(&mut self) {
+        static STEP: std::sync::Mutex<(u32, Option<Instant>)> = std::sync::Mutex::new((0, None));
+        let Some(wanted) = testing_aids::var("SOFTPRESENTER_SCREEN_RESIZE_AID").and_then(|a| resize_aid_wanted(&a))
+        else {
+            return;
+        };
+        let Some((rounds, after)) = wanted.stays else { return };
+        let Some(running) = self.running.as_mut() else { return };
+        let Some(have) = running.screen_windows.first() else { return };
+        let Ok(mut step) = STEP.lock() else { return };
+        let now = Instant::now();
+        if step.0 > rounds * 40 {
+            return;
+        }
+        let due = step.1.unwrap_or(now + after.saturating_sub(applog::since_start()));
+        step.1 = Some(due);
+        if now < due {
+            repaints::wake_at(&mut running.next_repaint, due, repaints::Timer::Toolkit);
+            return;
+        }
+        if step.0 == rounds * 40 {
+            let size = have.window.inner_size();
+            applog::event(
+                "screens",
+                &format!(
+                    "Testing aid: the window of \"{}\" is {}x{} after its resizes",
+                    have.name, size.width, size.height
+                ),
+            );
+            step.0 += 1;
+            return;
+        }
+        step.0 += 1;
+        let at = (step.0 - 1) % 40 + 1;
+        let fraction = f64::from(if at <= 20 { at } else { 40 - at }) / 20.0;
+        let width = wanted.from + (wanted.to - wanted.from) * fraction;
+        let _ = have.window.request_inner_size(winit::dpi::LogicalSize::new(width, width * 9.0 / 16.0));
+        let next = now + Duration::from_millis(if step.0 == rounds * 40 { 1000 } else { 50 });
+        step.1 = Some(next);
+        repaints::wake_at(&mut running.next_repaint, next, repaints::Timer::Toolkit);
     }
 
     /// Testing aid: SOFTPRESENTER_RESIZE_AID=<from>x<to> (window widths in points) resizes the
@@ -18071,6 +18213,7 @@ impl App {
         // Undo and Redo are drawn greyed when the history has nothing to take back.
         self.note_show_history(false);
         self.refresh_next_line();
+        self.uncover_preview();
         // The song in front (being edited, or chosen) may have a theme of its own.
         let in_front = self
             .running
@@ -18113,7 +18256,7 @@ impl App {
         } = running;
         // A screens-only copy has no window to lay out and draw: what is above is all it does
         // (`windowless_pass`).
-        let (Some(window), Some(HomeParts { next: home_next, set_up: home_set_up, egui_state })) =
+        let (Some(window), Some(HomeParts { next: home_next, set_up: home_set_up, turn: home_turn, egui_state })) =
             (home_window.window(), home_parts.as_mut())
         else {
             return Vec::new();
@@ -18247,6 +18390,7 @@ impl App {
             let scale = window.scale_factor() as f32;
             [(points.x * scale).round() as u32, (points.y * scale).round() as u32]
         });
+        let own_preview = thumbs.preview_shown();
         thumbs.begin_frame();
         thumbs.set_timers(&running.home_state.timers);
         running.home_state.bible.keep_read_ahead();
@@ -18254,7 +18398,7 @@ impl App {
         // How far the preview's fade has got: the same time and easing as the output's.
         let seconds = running.home_state.dissolve_seconds();
         let amount = if seconds > 0.0 {
-            let t = (running.preview_changed.elapsed().as_secs_f32() / seconds).clamp(0.0, 1.0);
+            let t = (own_preview.changed.elapsed().as_secs_f32() / seconds).clamp(0.0, 1.0);
             t * t * (3.0 - 2.0 * t)
         } else {
             1.0
@@ -18284,14 +18428,12 @@ impl App {
             .as_ref()
             .map(OutputHandle::live_stage_preview)
             .filter(|(_, drawn)| running.stage_preview_live && *drawn > running.stage_preview_asked_at);
-        let shown = if running.home_state.preview_stage {
-            live_stage.and_then(|(front, _)| live_ids.get(2 + front))
-        } else {
-            live.and_then(|(front, _)| live_ids.get(front))
-        };
+        let stage = running.stage_preview_live.then_some(running.stage_preview_asked_at);
+        let shown = live_preview_shown(running.output.as_ref(), running.home_state.preview_stage, stage)
+            .and_then(|at| live_ids.get(at));
         let preview = match shown {
             Some(texture) => home::Preview { now: Some(*texture), before: None, amount: 1.0, undrawn },
-            _ => home::Preview { now: running.preview, before: running.preview_before, amount, undrawn },
+            _ => home::Preview { now: own_preview.now, before: own_preview.before, amount, undrawn },
         };
         let (show, pictures) = (&self.show, &self.bin_pictures);
         let ndi_media_thumbnails = &self.ndi_media_thumbnails;
@@ -18308,7 +18450,7 @@ impl App {
             None => state.bible_open,
         };
         let theme = edited.unwrap_or(if on_bible { bible_theme } else { songs_theme });
-        let canvas = running.canvas;
+        let canvas = thumbs.canvas_shown();
         let home_state = &mut running.home_state;
         home_state.preview_in_view = false;
         home_state.preview_painted = false;
@@ -18345,17 +18487,7 @@ impl App {
                         }
                         None => bible_theme,
                     };
-                    let key = Uuid::from_u128(slide.id.as_u128() ^ version.as_u128());
-                    match thumbs.kept(key) {
-                        Some(kept) => Some(kept),
-                        None => match theme.slide_in_version(slide, version) {
-                            Some(mut shown) => {
-                                shown.id = key;
-                                thumbs.get_in_version(gpu, egui_renderer, &shown, slide.id, media_for(slide), theme)
-                            }
-                            None => thumbs.get(gpu, egui_renderer, slide, media_for(slide), theme),
-                        },
-                    }
+                    thumbs.in_version(gpu, egui_renderer, (slide, version), media_for(slide), theme)
                 }
                 ThumbOf::Layout(index, slide) => {
                     // A layout is made anew each frame; an id from its template's (a version's
@@ -18364,13 +18496,13 @@ impl App {
                     let mut kept = slide.clone();
                     let template = slide.template.map_or(index as u128, |id| id.as_u128());
                     kept.id = Uuid::from_u128(0x7068_656d_655f_6c61_796f_7574_0000_0000 ^ template);
-                    thumbs.get(gpu, egui_renderer, &kept, None, theme)
+                    thumbs.get_as(gpu, egui_renderer, &kept, thumbs::made_of(slide), None, theme)
                 }
-                ThumbOf::Own(slide, own, again) => {
+                ThumbOf::Own(slide, of, own, again) => {
                     if again {
                         thumbs.forget(slide.id);
                     }
-                    thumbs.get(gpu, egui_renderer, slide, None, own)
+                    thumbs.get_as(gpu, egui_renderer, slide, of, None, own)
                 }
                 ThumbOf::Input(source) => {
                     let picture = ndi_card_pictures.get(source)?;
@@ -18386,9 +18518,7 @@ impl App {
                         // Still being read: a plain dark tile until it is there (the window is
                         // woken then), rather than asking to be drawn again and again.
                         None if item.ndi_source().is_some_and(|source| !ndi_in::needs_ndi(source)) => None,
-                        None if item.ndi.is_some() => thumbs
-                            .kept(item.id)
-                            .or_else(|| thumbs.waiting(gpu, egui_renderer).map(|texture| (texture, false))),
+                        None if item.ndi.is_some() => thumbs.last_of(gpu, egui_renderer, item.id),
                         None => thumbs.waiting(gpu, egui_renderer).map(|texture| (texture, false)),
                     }
                 }
@@ -18411,12 +18541,19 @@ impl App {
             Some(wait) if wait < delay => (wait, repaints::Timer::Settling),
             _ => (delay, repaints::Timer::Toolkit),
         };
-        let (delay, why) =
-            if thumbs.stale_shown() { (Duration::ZERO, repaints::Timer::OldThumbnails) } else { (delay, why) };
+        // (Those in the line have the window drawn as their turn comes: `tick_window_pictures`.)
+        let (delay, why) = match thumbs.drawn_again_in(Instant::now()) {
+            Some(wait) if wait < delay => (wait, repaints::Timer::OldThumbnails),
+            _ => (delay, why),
+        };
         // An animation is drawn at most a frame a screen refresh apart. A window macOS isn't
         // showing does not wait for the screen, and would otherwise be drawn thousands of times
         // a second while the preview fades.
         let delay = delay.max(FRAME);
+        // (While a picture waits for the graphics they aren't kept busy with the window itself. When they
+        // rest it is drawn as ever, and nothing of the picture's asks for that: `Thumbs::drawn_again_in`.)
+        let busy = thumbs.behind() && !thumbs.rests(Instant::now());
+        let delay = if busy { delay.max(Duration::from_millis(100)) } else { delay };
         // Testing aid: redraw continuously, to check that memory stays flat under load.
         // (Not while the window's picture is still to come: nothing paces the drawings then.)
         let delay =
@@ -18434,6 +18571,8 @@ impl App {
         let target = UiTarget {
             next: home_next,
             set_up: home_set_up,
+            turn: home_turn,
+            resizing: home_resize.is_some() || dragging || took_size_on,
             renderer: egui_renderer,
             ctx: egui_ctx,
             label: "home window",
@@ -18442,8 +18581,13 @@ impl App {
             captured: self.options.capture_home.is_some(),
         };
         let (jobs, screen, times, presented) = paint_ui(gpu, target, full);
+        // The picture this drawing is owed has the window drawn as soon as there is room for it:
+        // laid out sooner for an animation, it would only take the processor's time from that.
+        if home_turn.owes() {
+            running.next_repaint = None;
+        }
         // Nothing was shown: the drawing made when the picture comes needn't wait for a refresh.
-        if home_next.waiting() {
+        if home_next.waiting() || home_turn.owes() {
             running.home_paced.at_once();
         }
         // Drawn again until the last size has been taken on and has rested. While the edge is
@@ -18481,7 +18625,7 @@ impl App {
         }
         // A picture shown after a rest has the window drawn once more (see `surface_setup::Paired`),
         // whatever this drawing set the next one to.
-        let (here, waiting) = (surface_setup::pairs_here(), home_next.waiting());
+        let (here, waiting) = (surface_setup::pairs_here(), home_next.waiting() || home_turn.owes());
         if let Some(at) = running.home_paired.drawing_done(here, presented, waiting, laying_out, Instant::now()) {
             repaints::wake_at(&mut running.next_repaint, at, repaints::Timer::Second);
         }
@@ -18561,12 +18705,13 @@ impl App {
             // Wait for the window's pictures and for the fade to end, with a moment for the
             // screens' last picture of it. The canvas is redrawn after this frame if a read
             // has just invalidated it.
-            let faded = running.preview_changed.elapsed().as_secs_f32() >= running.home_state.dissolve_seconds() + 0.25;
+            let faded =
+                thumbs.preview_shown().changed.elapsed().as_secs_f32() >= running.home_state.dissolve_seconds() + 0.25;
             let waited = home_capture_ready(
                 wait.is_none_or(|seconds| started.elapsed().as_secs_f32() >= seconds),
                 self.bin_pictures.any_coming(),
                 || thumbs.pictures_pending(),
-                running.home_state.editing.is_none() || running.canvas_for.is_some(),
+                running.home_state.editing.is_none() || thumbs.canvas_shown().is_some(),
                 faded,
             );
             // (A version goes in at quit only with the screens clear.)
@@ -19702,7 +19847,8 @@ impl App {
         // The window's own stage picture in the Program preview shows the time, so it is
         // redrawn each second (the screens' thread does that for the one it draws); switching
         // between the audience and the stage redraws it straight away.
-        let switched = running.preview_shows_stage != state.preview_stage || looked_again;
+        let stage_shown = matches!(running.thumbs.preview_of(), Some(PreviewOf::Stage(_)));
+        let switched = stage_shown != state.preview_stage || looked_again;
         let own_stage = state.preview_stage && !running.stage_preview_live;
         let ticking = state.preview_painted && (own_stage || links_tick);
         let stage_at = running.stage_preview_at + Duration::from_secs(1);
@@ -19715,7 +19861,7 @@ impl App {
             if slide_changed {
                 self.refresh_output();
             } else if switched || stage_tick {
-                self.refresh_preview(switched);
+                self.refresh_preview(if switched { PreviewChange::Fades } else { PreviewChange::ByItself });
             }
             return;
         };
@@ -19729,9 +19875,9 @@ impl App {
         running.overlay_sent = Some(overlay);
         if message_changed || slide_changed {
             self.refresh_output();
-        } else if switched || stage_tick || clock_changed || running.preview_shows_stage {
+        } else if switched || stage_tick || clock_changed || stage_shown {
             // The stage picture shows timers and the stage message, so any change redraws it.
-            self.refresh_preview(switched);
+            self.refresh_preview(if switched { PreviewChange::Fades } else { PreviewChange::ByItself });
         }
     }
 
@@ -20407,7 +20553,7 @@ impl App {
             }
             // The window also draws its own preview when it cannot use one from the screens.
             if running.output.is_none() || (running.home_state.preview_stage && !running.stage_preview_live) {
-                self.refresh_preview(false);
+                self.refresh_preview(PreviewChange::ByItself);
                 if let Some(running) = &self.running {
                     running.home_window.request_redraw();
                 }
@@ -20775,6 +20921,7 @@ impl App {
         self.remote.stop_announcing();
         reports::wait_saved();
         wait_for_videos_let_go();
+        sp_video::end_stills();
         self.delete_sent_files_left();
         // No turn of the event loop is left: WebView2's browsers get their moment here.
         #[cfg(windows)]
@@ -21041,6 +21188,8 @@ impl App {
         if !self.safety_copy_before_quit() {
             return;
         }
+        // Last, as no turn of the event loop comes after this one: until then the bin goes on reading.
+        sp_video::end_stills();
         self.delete_sent_files_left();
         self.install_update_at_quit();
         // All done: nothing is left for `exiting` to do.
@@ -21059,20 +21208,30 @@ fn home_capture_ready(
     delay_elapsed && !media_pending && !slide_pictures_pending() && canvas_ready && faded
 }
 
-/// Invalidates the canvas and asks for a frame if any window drawing was waiting for the arriving
-/// picture. The preview is refreshed immediately when it was waiting.
-fn redraw_after_picture_read(
-    (preview, canvas, thumbnail): (bool, bool, bool),
-    canvas_for: &mut Option<(sp_engine::SlideRef, Slide)>,
-    redraw: impl FnOnce(),
-) -> bool {
-    if canvas {
-        *canvas_for = None;
+/// Which of the live preview's textures, the screens' thread's own, the Program preview shows (the audience's
+/// two, then the stage's), once there is a picture in one; the window's own is shown until then.
+/// `stage`: that a stage screen's is drawn, once more than this many have been.
+fn live_preview_shown(output: Option<&OutputHandle>, looks_at_stage: bool, stage: Option<u64>) -> Option<usize> {
+    if looks_at_stage {
+        let (front, drawn) = output?.live_stage_preview();
+        stage.is_some_and(|asked_at| drawn > asked_at).then_some(2 + front)
+    } else {
+        let (front, drawn) = output?.live_preview();
+        (drawn > 0).then_some(front)
     }
-    if preview || canvas || thumbnail {
-        redraw();
+}
+
+impl Running {
+    /// Whether the screens' own picture is shown as the Program preview, and not the window's.
+    fn preview_is_covered(&self) -> bool {
+        let stage = self.stage_preview_live.then_some(self.stage_preview_asked_at);
+        live_preview_shown(self.output.as_ref(), self.home_state.preview_stage, stage).is_some()
     }
-    preview
+}
+
+/// What the Program preview looks at.
+fn preview_of(state: &HomeState) -> PreviewOf {
+    if state.preview_stage { PreviewOf::Stage(state.preview_screen) } else { PreviewOf::Audience }
 }
 
 impl App {
@@ -21842,13 +22001,17 @@ impl App {
                 return;
             }
             AppEvent::SlidePictureRead(file) => {
-                self.remote.picture_read(&file);
+                if let Some(shared) = self.remote.shared() {
+                    shared.pictures.file_read(&file, Instant::now());
+                }
+                self.streamdeck_file_read(&file);
                 if let Some(running) = self.running.as_mut() {
                     let affected = running.thumbs.picture_read(&file);
-                    if redraw_after_picture_read(affected, &mut running.canvas_for, || {
-                        running.home_window.request_redraw()
-                    }) {
-                        self.refresh_preview(false);
+                    if affected != (false, false, false) {
+                        running.home_window.request_redraw();
+                    }
+                    if affected.0 {
+                        self.refresh_preview(PreviewChange::AtOnce);
                     }
                 }
                 return;
@@ -22119,7 +22282,16 @@ impl App {
             match event {
                 // Also how a display going is noticed at once on Windows: the system moves its
                 // windows to the main display, which moves or resizes them.
-                WindowEvent::Resized(size) => {
+                WindowEvent::Resized(said) => {
+                    // The size it has now, not the one it had when this was sent (on Windows, where
+                    // the window library keeps what a window says until the app comes to it).
+                    let said = (said.width, said.height);
+                    let window = running.screen_windows.iter().find(|have| have.screen == screen);
+                    let (width, height) = match window.filter(|_| cfg!(windows)) {
+                        Some(have) => window_plan::size_to_take(said, || have.window.inner_size().into()),
+                        None => said,
+                    };
+                    let size = winit::dpi::PhysicalSize::new(width, height);
                     if let Some(output) = &running.output {
                         output.send(OutputMsg::Resized(screen, size.width, size.height));
                     }
@@ -22410,6 +22582,7 @@ impl App {
                 reports::stats::ui_frame(drawing.elapsed(), &steps);
                 reports::stats::phase(reports::stats::Who::Ui, reports::stats::UI_DRAWN);
                 self.resize_testing_aid();
+                self.screen_resize_testing_aid();
                 // A command chosen from a right-click menu in the window, done as the menu bar's.
                 if let Some(action) = self.running.as_mut().and_then(|r| r.home_state.menu_asked.take()) {
                     self.menu_action(el, action);
@@ -22724,11 +22897,11 @@ impl App {
         let room_at = self.sync_room_screen();
         // A Stream Deck plugged into this computer: the keys whose face changed are sent it.
         let streamdeck_at = self.tick_streamdeck();
+        let pictures_at = self.tick_window_pictures();
         // What Settings › Integrations asked of the switcher, the mixer and the decks, and what
         // it shows of them, while it is open.
         self.tick_studio_cards(el);
-        // AirPlay: what Settings asked, what the receiving program said, and a still
-        // screen's picture kept from fading.
+        // AirPlay: what Settings asked, and what the receiving program said.
         let mirror_at = self.tick_mirror();
         let testing_at = self.testing_aids_look_again();
         let Some(running) = self.running.as_mut() else {
@@ -22766,6 +22939,18 @@ impl App {
             }
             surface_setup::LookedAgain::NotYet(at) => Some(at),
         };
+        // So it is for one left out while the graphics were at the one before.
+        let device = &running.gpu.device;
+        let turn = running.home_parts.as_mut().map(|parts| &mut parts.turn);
+        let looked = turn.map(|turn| turn.look_again(Instant::now(), || window_turn::look(device)));
+        let turn_at = match looked {
+            None | Some(surface_setup::LookedAgain::NotNeeded) => None,
+            Some(surface_setup::LookedAgain::Came) => {
+                running.home_window.request_redraw();
+                None
+            }
+            Some(surface_setup::LookedAgain::NotYet(at)) => Some(at),
+        };
         // Once thumbnails and previews have stopped being drawn, their painter gives back the
         // GPU memory a heavy slide made it take.
         let thumbs_rest_at = running.thumbs.rest_when_settled(Instant::now());
@@ -22776,8 +22961,10 @@ impl App {
             (running.next_repaint, "the window's next drawing"),
             (pass_at, "the work of the window's drawing, with no window"),
             (picture_at, "the window's late picture"),
+            (turn_at, "the window's picture, once the graphics have finished the one before"),
             (graphics_at, "another graphics device"),
             (thumbs_rest_at, "the thumbnails' painter resting"),
+            (pictures_at, "the window's small pictures, once the graphics have room"),
             (save_at, "saving"),
             (values_at, "live values"),
             (values_save_at, "live values to save"),
@@ -23506,6 +23693,10 @@ fn main() -> ExitCode {
     sp_render::keep_pictures_for(picture_reading::memory_in_all());
     // Large font files are mapped from private copies in the app's caches folder.
     sp_render::copy_large_fonts_into_caches();
+    // Before the fonts are looked for: only new font files are then opened for their names.
+    if let Some(file) = song_pack::beside("font-names.cache") {
+        sp_render::keep_font_names_in(file, stall::is_quitting);
+    }
     // The operator's window draws a placeholder for a web page box with no picture yet; the
     // screens, on their own threads, never do.
     sp_render::show_placeholders(true);
@@ -24590,24 +24781,6 @@ mod tests {
             }
         }
         let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn slide_picture_event_redraws_the_window_and_refreshes_only_affected_views() {
-        use super::{Slide, redraw_after_picture_read};
-        let canvas = (sp_engine::SlideRef { presentation: 0, slide: 0 }, Slide::new(Vec::new()));
-        for (affected, expected_preview, expected_canvas, expected_redraws) in [
-            ((false, false, false), false, Some(canvas.clone()), 0),
-            ((true, false, false), true, Some(canvas.clone()), 1),
-            ((false, true, false), false, None, 1),
-            ((false, false, true), false, Some(canvas.clone()), 1),
-            ((true, true, true), true, None, 1),
-        ] {
-            let mut canvas_for = Some(canvas.clone());
-            let mut redraws = 0;
-            let preview = redraw_after_picture_read(affected, &mut canvas_for, || redraws += 1);
-            assert_eq!((preview, canvas_for, redraws), (expected_preview, expected_canvas, expected_redraws));
-        }
     }
 
     /// The Program preview's stage picture is a stage screen's own, drawn by the screens'

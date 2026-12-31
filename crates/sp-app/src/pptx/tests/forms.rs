@@ -66,12 +66,17 @@ fn a_solid_shape_drawn_flat_is_named() {
         come("homePlate", &solid, "", false).check.into_iter().flat_map(|(_, said)| said).collect::<Vec<_>>()
     };
     let camera = |view: &str| format!("<a:scene3d><a:camera {view}</a:scene3d>");
-    for flat in [String::new(), camera("prst=\"orthographicFront\"/>")] {
+    let turn = "<a:rot lat=\"0\" lon=\"0\" rev=\"5400000\"/></a:camera>";
+    // (One turned as it lies is drawn so.)
+    for flat in
+        [String::new(), camera("prst=\"orthographicFront\"/>"), camera(&format!("prst=\"orthographicFront\">{turn}"))]
+    {
         assert!(said(&flat).is_empty(), "{flat}");
     }
     for turned in [
         camera("prst=\"isometricRightUp\"/>"),
-        camera("prst=\"orthographicFront\"><a:rot lat=\"0\" lon=\"0\" rev=\"5400000\"/></a:camera>"),
+        camera(&format!("prst=\"isometricRightUp\">{turn}")),
+        camera("prst=\"orthographicFront\"><a:rot lat=\"600000\" lon=\"0\" rev=\"5400000\"/></a:camera>"),
     ] {
         assert_eq!(said(&turned), ["a 3-D shape came in flat"], "{turned}");
     }

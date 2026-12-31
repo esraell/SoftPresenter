@@ -984,8 +984,9 @@ pub(crate) fn apply_on(desk: &mut impl Desk, planned: Planned) -> Outcome {
             *item = read;
         }
     }
+    let selected = desk.show().selected();
     let state = desk.state_mut().ok_or_else(|| refused("The app isn't ready.".to_owned()))?;
-    carry_out(state, change).map_err(refused)
+    carry_out(state, change, selected).map_err(refused)
 }
 
 /// The refusal of a plan whose playlists, playlist, song, media or version have moved since it
@@ -1044,11 +1045,10 @@ fn moved(desk: &impl Desk, planned: &Planned) -> Option<Refusal> {
 }
 
 /// The change made, through the window's own changes, and the reply it always had.
-fn carry_out(state: &mut HomeState, change: Change) -> Result<Reply, String> {
+fn carry_out(state: &mut HomeState, change: Change, selected: usize) -> Result<Reply, String> {
     match change {
         Change::Open { at, name } => {
-            state.services.show(at);
-            state.playlist_open = true;
+            state.open_playlist(at, selected);
             Ok(Reply::done(format!("Showing the playlist {name}.")))
         }
         Change::New { name } => {

@@ -577,7 +577,7 @@ impl crate::App {
         if changed {
             // What pages are told (the status names the backdrop), and the Program preview.
             self.remote.stir();
-            self.refresh_preview(false);
+            self.refresh_preview(crate::PreviewChange::AtOnce);
         }
     }
 

@@ -37,18 +37,22 @@ pub const TEST_COPY_ONLY: &[&str] = &[
     "SOFTPRESENTER_SLOW_PRESENT",
     "SOFTPRESENTER_SLOW_SET_UP",
     "SOFTPRESENTER_HOLD_WINDOW_PICTURE",
+    "SOFTPRESENTER_HOLD_WINDOW_PICTURES_UNTIL",
+    "SOFTPRESENTER_FAIL_WINDOW_PICTURES_UNTIL",
     "SOFTPRESENTER_PREVIEW_BUSY",
     "SOFTPRESENTER_WINDOW_NOT_SHOWN",
     "SOFTPRESENTER_WINDOW_UNSYNCED",
     "SOFTPRESENTER_PLANES_REFUSE",
     "SOFTPRESENTER_WINDOW_PICTURE_LATE",
     "SOFTPRESENTER_LATE_FENCE",
+    "SOFTPRESENTER_SLOW_WINDOW_PICTURES",
     "SOFTPRESENTER_LONE_PICTURE",
     "SOFTPRESENTER_OUTPUT_ROOM",
     "SOFTPRESENTER_OUTPUT_PANIC",
     "SOFTPRESENTER_LOSE_GPU",
     "SOFTPRESENTER_SURFACE_RACE",
     "SOFTPRESENTER_SHADER_FAILS",
+    "SOFTPRESENTER_EARLY_ON_PROCESSOR",
     "SOFTPRESENTER_PAINTERS_TOGETHER",
     // Read by the copy of the graphics library's OpenGL layer (`third_party/wgpu-hal`).
     "SOFTPRESENTER_SLOW_GL_PIPELINES",
@@ -90,6 +94,7 @@ pub const TEST_COPY_ONLY: &[&str] = &[
     "SOFTPRESENTER_END_SESSION_WHEN",
     "SOFTPRESENTER_STOP_DRAWING_AFTER",
     "SOFTPRESENTER_RESIZE_AID",
+    "SOFTPRESENTER_SCREEN_RESIZE_AID",
     "SOFTPRESENTER_CLOSE_BUTTON_PLAY",
     "SOFTPRESENTER_CLOSE_BUTTON_IN_WINDOWS",
     "SOFTPRESENTER_STRESS",
@@ -136,6 +141,8 @@ pub const TEST_COPY_ONLY: &[&str] = &[
     "SOFTPRESENTER_OTHER_DRIVE",
     "SOFTPRESENTER_HIDE_NDI",
     "SOFTPRESENTER_HIDE_FFMPEG",
+    "SOFTPRESENTER_FFMPEG_KILLED",
+    "SOFTPRESENTER_FFMPEG_KILLED_UNTIL",
     "SOFTPRESENTER_NO_AV1",
     "SOFTPRESENTER_PRETEND_NDI",
     "SOFTPRESENTER_HIDE_DECKLINK",
@@ -283,6 +290,7 @@ pub const ANY_COPY: &[&str] = &[
     "SOFTPRESENTER_E2E_FOLDER",
     "SOFTPRESENTER_E2E_ONE_WINDOW_SHOWN",
     "SOFTPRESENTER_E2E_REQUIRE_GL",
+    "SOFTPRESENTER_JUDGE_SPEED",
     "SOFTPRESENTER_KEEP_SONGBOOK",
     "SOFTPRESENTER_TEST_ROOT",
     "SOFTPRESENTER_TEST_FFMPEG",
@@ -563,6 +571,45 @@ mod tests {
             "the temporary folder named itself: a test uses test_folder::folder(), and the program is named in \
              the list here: {wrong:#?}"
         );
+    }
+
+    /// A test that names a port itself takes it from `test_ports::free()`: one the system chose and the
+    /// test let go again was given to a test beside it in between. (Seen where both are done at once: a
+    /// listener with a name of its own, dropped later, isn't.)
+    #[test]
+    fn no_test_lets_go_a_port_the_system_chose_and_uses_it() {
+        let mut wrong = Vec::new();
+        for (path, text) in every_source_file() {
+            for said in text.split(';') {
+                let chosen = said.split_once(concat!("::", "bind(")).map(|(_, after)| after);
+                let chosen = chosen.filter(|after| after.split(')').next().is_some_and(|to| to.ends_with(['0', '"'])));
+                if chosen.is_some_and(|after| after.contains("local_addr") && after.contains("port()")) {
+                    wrong.push(format!("{}: {}", path.display(), said.trim()));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "a port let go and used, not one of test_ports::free(): {wrong:#?}");
+    }
+
+    /// Two processes' ports, played by two holders that begin at the same row: none is given twice, each
+    /// is free, one that somebody listens on is passed over, and all are where neither a system nor a
+    /// service we know of has its own.
+    #[test]
+    fn the_ports_tests_name_are_each_given_once_and_never_by_the_system() {
+        use crate::test_ports::Ports;
+        let listen = |port: u16| std::net::TcpListener::bind(("127.0.0.1", port));
+        let (mut one, mut other) = (Ports::new(), Ports::new());
+        let mut given = BTreeSet::new();
+        for _ in 0..40 {
+            for port in [one.free(), other.free()] {
+                assert!((28_500..32_000).contains(&port), "{port}");
+                assert!(given.insert(port), "{port} twice");
+                drop(listen(port).expect("it is free"));
+            }
+        }
+        let next = one.free() + 1;
+        let taken = listen(next);
+        assert_ne!(one.free(), next, "{taken:?}");
     }
 
     #[test]

@@ -140,10 +140,22 @@ impl crate::App {
             let shown = self.show_item_unopened((list, at), &chosen, song, number)?;
             return Ok(Reply::done(format!("{shown} {why}")));
         }
-        let live = self.show.live().map(|at| at.presentation);
+        // Refused before anything is opened.
+        if let (Some(song), Some(number)) = (song, slide) {
+            let presentation = self.show.presentations().get(song).ok_or("That song is gone.")?;
+            if !(1..=presentation.slide_count()).contains(&number) {
+                return Err(format!(
+                    "{} has {} slides; there is no slide {number}.",
+                    presentation.title,
+                    presentation.slide_count()
+                ));
+            }
+        }
+        let (up, selected) = (self.show.live(), self.show.selected());
+        let live = up.map(|at| at.presentation);
         self.with_state(|state| {
             state.services.show(list);
-            state.services.chosen = Some(at);
+            state.open_the_item(at, song.or(Some(selected)), up);
             state.playlist_open = true;
             // As a click on it does, also when it is the open one already: Next goes by it.
             state.opened_here();
@@ -200,14 +212,6 @@ impl crate::App {
         };
         let mut commands = vec![Command::Select(song)];
         if let Some(number) = slide {
-            let presentation = self.show.presentations().get(song).ok_or("That song is gone.")?;
-            if !(1..=presentation.slide_count()).contains(&number) {
-                return Err(format!(
-                    "{} has {} slides; there is no slide {number}.",
-                    presentation.title,
-                    presentation.slide_count()
-                ));
-            }
             commands.push(Command::GoTo(SlideRef { presentation: song, slide: number - 1 }));
             // On screen from this item: of a song the playlist has twice, this copy.
             self.with_state(|state| state.show_from_item(Some(at)));

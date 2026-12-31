@@ -43,10 +43,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use parley::fontique::{
-    Blob, COPY_SUFFIX, Collection, CollectionOptions, FontInfo, SourceCache, SourceId, SourceInfo, SourceKind,
-    SourceLoader, map_unchanging,
+    Blob, COPY_SUFFIX, Collection, CollectionOptions, FontInfo, FontInfoOverride, SourceCache, SourceId, SourceInfo,
+    SourceKind, SourceLoader, map_unchanging,
 };
 use parley::{FontContext, LayoutContext};
 use sp_model::DEFAULT_FONT_FAMILY;
@@ -75,6 +76,65 @@ fn add_bundled(collection: &mut Collection) {
     for data in BUNDLED {
         collection.register_fonts(Blob::new(Arc::new(data)), None);
     }
+}
+
+/// The typefaces most PowerPoint files name, for the words and for the titles. They come with
+/// Microsoft's programs, so many computers haven't got them.
+const CALIBRIS: [&str; 2] = ["Calibri", "Calibri Light"];
+
+/// Carlito, whose letters are as wide as Calibri's: Regular, Bold, Italic and Bold Italic, built into
+/// the program as their project released them, licensed under the SIL Open Font License 1.1
+/// (`fonts/Carlito-OFL.txt`).
+static CARLITO: [&[u8]; 4] = [
+    include_bytes!("../fonts/Carlito-Regular.ttf"),
+    include_bytes!("../fonts/Carlito-Bold.ttf"),
+    include_bytes!("../fonts/Carlito-Italic.ttf"),
+    include_bytes!("../fonts/Carlito-BoldItalic.ttf"),
+];
+
+/// Where a collection has no Calibri, has Carlito answer to that name, so that words set in Calibri
+/// break into the same lines; and the same for Calibri Light, which comes out heavier, and its bold in
+/// Carlito's. (Where the computer has Calibri's light face, the collection finds it by that name, though
+/// Windows and the Mac count it among Calibri's weights.) All text is laid out by families looked up in a
+/// collection, so this is the one place that decides it. Nothing answers to "Carlito" by this, and
+/// [`Fonts::family_names`] goes on leaving out what the computer hasn't got.
+fn stand_in_for_calibri(collection: &mut Collection) {
+    // (The same four for both names: a letter drawn for one is there for the other.)
+    let files = CARLITO.map(|data| Blob::new(Arc::new(data)));
+    for name in CALIBRIS {
+        if collection.family_id(name).is_some() {
+            continue;
+        }
+        for file in &files {
+            let named = FontInfoOverride { family_name: Some(name), ..FontInfoOverride::default() };
+            collection.register_fonts(file.clone(), Some(named));
+        }
+    }
+}
+
+/// Whether a font is one of [`CARLITO`]'s files, and none of the computer's.
+fn is_stand_in(font: &FontInfo) -> bool {
+    matches!(font.source().kind(), SourceKind::Memory(data) if CARLITO.iter().any(|ours| std::ptr::eq(*ours, data.as_ref())))
+}
+
+/// Those of the font families `used` that this computer hasn't got. `listed` is
+/// [`Fonts::family_names`]; a face of a family, such as Calibri Light, isn't in that list, and is
+/// known by its own name. None while the list is empty, the fonts not being found yet, nor while those
+/// names aren't all known (the first start on a slow disk): one missing might be one of them. Opens no
+/// file and waits for nothing, so the window may ask as it draws.
+pub fn missing_fonts(used: &[String], listed: &[String]) -> Vec<String> {
+    missing_from(FOUND.get(), used, listed)
+}
+
+fn missing_from(found: Option<&Collection>, used: &[String], listed: &[String]) -> Vec<String> {
+    if listed.is_empty() || found.is_some_and(|here| !here.face_names_known()) {
+        return Vec::new();
+    }
+    let mut missing = sp_model::missing_fonts(used, listed);
+    if let Some(here) = found {
+        missing.retain(|name| !here.has_face_named(name));
+    }
+    missing
 }
 
 /// Font lookup and text-layout scratch space. Make one per thread that draws and keep it.
@@ -264,11 +324,55 @@ fn elsewhere() -> Option<Loaded> {
     ELSEWHERE.with_borrow(Clone::clone)
 }
 
+/// Where the names of the faces are kept between starts; see [`keep_font_names_in`].
+static NAMES_KEPT: OnceLock<(PathBuf, fn() -> bool)> = OnceLock::new();
+/// How long a start waits for names not kept yet. Enough where the files are at hand; a hard disk just
+/// switched on would need many seconds, and the operator's window waits for the fonts.
+const NAMES_WAITED_FOR: Duration = Duration::from_millis(150);
+
+/// Has the names of the installed fonts' faces ("Calibri Light", of Calibri) kept in this file on
+/// Windows, so that a start doesn't open every font file for them. The app says so once, before the
+/// fonts are looked for, and says when it has begun to quit. Without it (tests, tools) they are all read
+/// each time, however long it takes.
+pub fn keep_font_names_in(file: PathBuf, quitting: fn() -> bool) {
+    let _ = NAMES_KEPT.set((file, quitting));
+}
+
+/// Reads the names a start didn't wait for, for the next one: a while after it, as a service may be on,
+/// one file at a time with a rest before each, and none once the app quits, which doesn't wait for this.
+#[cfg(windows)]
+fn read_font_names_later(file: &'static Path, quitting: fn() -> bool) {
+    let read = move || {
+        std::thread::sleep(Duration::from_secs(30));
+        parley::fontique::keep_face_names(&parley::fontique::font_folders(), file, &|| {
+            std::thread::sleep(Duration::from_millis(50));
+            !quitting()
+        });
+    };
+    // (Without the thread, the next start goes on from what this one read.)
+    let _ = std::thread::Builder::new().name("font names".into()).spawn(read);
+}
+
+#[cfg(not(windows))]
+fn read_font_names_later(_: &'static Path, _: fn() -> bool) {}
+
 /// The computer's fonts, looked for now if no thread has yet. Not on the screens' thread.
 fn found() -> &'static Collection {
     FOUND.get_or_init(|| {
         let mut collection = Collection::new(CollectionOptions { shared: false, system_fonts: true });
         add_bundled(&mut collection);
+        // (Before the copies are handed out: looking a name up then opens no file, on any thread.)
+        match NAMES_KEPT.get() {
+            Some((file, quitting)) => {
+                let until = Instant::now() + NAMES_WAITED_FOR;
+                collection.learn_face_names(Some(file), &|| Instant::now() < until);
+                if !collection.face_names_known() {
+                    read_font_names_later(file, *quitting);
+                }
+            }
+            None => _ = collection.learn_face_names(None, &|| true),
+        }
+        stand_in_for_calibri(&mut collection);
         READ_SO_FAR.fetch_add(1, Ordering::AcqRel);
         collection
     })
@@ -468,7 +572,8 @@ fn send(job: Job) -> bool {
     jobs.lock().is_ok_and(|tx| tx.send(job).is_ok())
 }
 
-/// A collection of the bundled fonts alone.
+/// A collection of SoftPresenter Sans alone. (What stands in for Calibri isn't in it: the screens draw
+/// with this until the computer's fonts are found, and Calibri may be among those.)
 fn bundled_only() -> Collection {
     let mut collection = Collection::new(CollectionOptions { shared: false, system_fonts: false });
     add_bundled(&mut collection);
@@ -485,10 +590,12 @@ impl Fonts {
         Fonts::with(collection, found)
     }
 
-    /// Only the bundled fonts, none of the computer's: text in SoftPresenter Sans is laid out
-    /// and drawn the same on every computer. For pictures that are compared with stored ones.
+    /// Only the fonts built into the program, none of the computer's: text in SoftPresenter Sans is
+    /// laid out and drawn the same on every computer. For pictures that are compared with stored ones.
     pub fn bundled_only() -> Fonts {
-        Fonts::with(bundled_only(), true)
+        let mut collection = bundled_only();
+        stand_in_for_calibri(&mut collection);
+        Fonts::with(collection, true)
     }
 
     fn with(collection: Collection, found: bool) -> Fonts {
@@ -709,12 +816,21 @@ impl Fonts {
     }
 
     /// The names of the font families installed on this computer, sorted, with the default
-    /// typeface first.
+    /// typeface first. Calibri and Calibri Light are there only where the computer has them, not where
+    /// another stands in for them.
     pub fn family_names(&mut self) -> Vec<String> {
+        let collection = &mut self.font_cx.collection;
+        let stood_in = CALIBRIS.map(|name| {
+            let family = collection.family_by_name(name);
+            family.is_some_and(|family| family.fonts().iter().any(is_stand_in)).then_some(name)
+        });
         // A name beginning with a dot is one of the system's own private faces (a Mac lists
         // ".Aqua Kana", ".Apple Color Emoji UI"…), not for choosing.
-        let mut names: Vec<String> =
-            self.font_cx.collection.family_names().filter(|name| !name.starts_with('.')).map(str::to_owned).collect();
+        let mut names: Vec<String> = collection
+            .family_names()
+            .filter(|name| !name.starts_with('.') && !stood_in.contains(&Some(*name)))
+            .map(str::to_owned)
+            .collect();
         names.sort_by_key(|name| name.to_lowercase());
         names.dedup();
         if let Some(at) = names.iter().position(|name| name == DEFAULT_FONT_FAMILY) {
@@ -738,6 +854,7 @@ impl Fonts {
     pub(crate) fn only_from(paths: &[&Path]) -> Fonts {
         let mut collection = Collection::new(CollectionOptions { shared: false, system_fonts: false });
         collection.load_fonts_from_paths(paths);
+        collection.learn_face_names(None, &|| true);
         Fonts::with(collection, true)
     }
 }
@@ -751,7 +868,7 @@ mod tests {
 
     use parley::PositionedLayoutItem;
     use parley::fontique::{FallbackKey, MappedFrom, Script, info_data};
-    use sp_model::{Object, Role, Slide, Theme};
+    use sp_model::{BoxStyle, Object, Role, Slide, Theme};
 
     use super::*;
     use crate::scene::{build_scene, lay_out};
@@ -922,6 +1039,464 @@ mod tests {
             let wide = |mark: sp_model::EndMark| widths.iter().find(|(have, _, _)| *have == mark).expect("laid out").2;
             assert!(wide(sp_model::EndMark::SmallSquare) < wide(sp_model::EndMark::Square), "{widths:?}");
             assert!(wide(sp_model::EndMark::Bullet) < wide(sp_model::EndMark::Dot), "{widths:?}");
+        }
+    }
+
+    /// A letter as it is laid out: the file it is from, the letter there and its place.
+    type Letter = (u64, u32, f32, f32);
+
+    /// Words laid out in a look, line by line, with the file each letter is from.
+    fn lines_of(fonts: &mut Fonts, text: &str, spans: &[sp_model::TextSpan], style: &BoxStyle) -> Vec<Vec<Letter>> {
+        let layout = lay_out(fonts, text, spans, style, 60.0, 900.0);
+        let line = |line: parley::Line<'_, _>| {
+            let runs = line.items().filter_map(|item| match item {
+                PositionedLayoutItem::GlyphRun(run) => Some(run),
+                PositionedLayoutItem::InlineBox(_) => None,
+            });
+            runs.flat_map(|run| {
+                let file = run.run().font().data.id();
+                run.positioned_glyphs().map(|glyph| (file, glyph.id, glyph.x, glyph.y)).collect::<Vec<_>>()
+            })
+            .collect()
+        };
+        layout.lines().map(line).collect()
+    }
+
+    fn in_family(family: &str, weight: u16, italic: bool) -> BoxStyle {
+        let plain = Theme::builtin().templates[0].boxes[0].clone();
+        BoxStyle { font_family: family.to_owned(), weight, italic, ..plain }
+    }
+
+    /// The files of a family, as letters laid out in it name them.
+    fn files_of(fonts: &mut Fonts, family: &str) -> Vec<u64> {
+        let family = fonts.font_cx.collection.family_by_name(family).expect("the family");
+        let file = |font: &FontInfo| match font.source().kind() {
+            SourceKind::Memory(data) => data.id(),
+            SourceKind::Path(path) => panic!("a file of the computer's: {}", path.display()),
+        };
+        family.fonts().iter().map(file).collect()
+    }
+
+    const WORDS: &str = "Свет во тьме светит, і темрява його не здолала. ¿Quién? Größe, grace and truth.";
+
+    /// Words in Calibri or Calibri Light, on a computer without them, are in the letters as wide as
+    /// Calibri's, in each of the four faces (a bold Calibri Light in the bold), whether the whole box is set in it or a few words, and however it is written.
+    #[test]
+    fn words_in_a_calibri_the_computer_lacks_are_as_wide_as_in_calibri() {
+        let mut fonts = Fonts::bundled_only();
+        // How wide the space, a, W, Zhe and 0 are in each face, of 2048.
+        let widths = [
+            (400, false, [463, 981, 1822, 1411, 1038]),
+            (700, false, [463, 1011, 1856, 1509, 1038]),
+            (400, true, [463, 1053, 1823, 1610, 1038]),
+            (700, true, [463, 1081, 1857, 1695, 1038]),
+        ];
+        let faces = |family| widths.map(|(weight, italic, widths)| (family, weight, italic, widths));
+        let mut files = Vec::new();
+        for (family, weight, italic, widths) in CALIBRIS.into_iter().flat_map(faces) {
+            for (letter, wide) in [' ', 'a', 'W', 'ж', '0'].into_iter().zip(widths) {
+                let style = in_family(family, weight, italic);
+                let layout = lay_out(&mut fonts, &format!("{letter}|"), &[], &style, 2048.0, 100_000.0);
+                let bar = lay_out(&mut fonts, "|", &[], &style, 2048.0, 100_000.0);
+                assert_eq!(
+                    (layout.full_width() - bar.full_width()).round(),
+                    wide as f32,
+                    "{letter:?} {family} {weight} {italic}"
+                );
+            }
+            let lines = lines_of(&mut fonts, WORDS, &[], &in_family(family, weight, italic));
+            assert!(lines.len() > 1 && lines.iter().flatten().all(|letter| letter.1 != 0), "every letter is there");
+            let mut from: Vec<u64> = lines.iter().flatten().map(|letter| letter.0).collect();
+            from.dedup();
+            assert_eq!(from.len(), 1, "all from one file");
+            files.extend(from);
+            assert_eq!(lines_of(&mut fonts, WORDS, &[], &in_family(&family.to_uppercase(), weight, italic)), lines);
+        }
+        let light = files.split_off(4);
+        assert_eq!(light, files, "the same files, not a second set of them");
+        files.sort_unstable();
+        files.dedup();
+        assert_eq!(files.len(), 4, "a file for each face");
+        // A few words of a box.
+        let some = sp_model::SpanStyle { font_family: Some("Calibri".to_owned()), ..sp_model::SpanStyle::default() };
+        let span = sp_model::TextSpan { start: 5, end: 7, style: some };
+        let lines = lines_of(&mut fonts, WORDS, &[span], &in_family(DEFAULT_FONT_FAMILY, 400, false));
+        let from: Vec<bool> = lines.iter().flatten().map(|letter| files.contains(&letter.0)).collect();
+        assert_eq!(from.iter().filter(|own| **own).count(), 2, "{from:?}");
+        assert!(from[5] && from[6]);
+    }
+
+    /// The person still sees that Calibri isn't on the computer, and never the name of what stands in.
+    #[test]
+    fn a_stood_in_calibri_is_not_listed_as_installed() {
+        let mut fonts = Fonts::bundled_only();
+        for name in CALIBRIS {
+            assert!(fonts.font_cx.collection.family_id(name).is_some(), "{name} is stood in for");
+        }
+        assert!(fonts.font_cx.collection.family_id("Carlito").is_none());
+        assert_eq!(fonts.family_names(), [DEFAULT_FONT_FAMILY]);
+        let used = CALIBRIS.map(str::to_owned);
+        assert_eq!(sp_model::missing_fonts(&used, &fonts.family_names()), used);
+        // Nor on this computer, unless it has them itself.
+        let mut own = Collection::new(CollectionOptions { shared: false, system_fonts: true });
+        let mut now = Fonts::with(found().clone(), true);
+        for name in ["Calibri", "Calibri Light", "Carlito"] {
+            let listed = now.family_names().iter().any(|listed| listed.eq_ignore_ascii_case(name));
+            assert_eq!(listed, own.family_id(name).is_some(), "{name}");
+        }
+    }
+
+    /// A Calibri or a Calibri Light that is on the computer is left as it is, and listed; where only
+    /// one of them is there, the other is stood in for.
+    #[test]
+    fn a_calibri_the_computer_has_is_the_one_used() {
+        for (has, lacks) in [("Calibri", "Calibri Light"), ("Calibri Light", "Calibri")] {
+            let own = FontInfoOverride { family_name: Some(has), ..FontInfoOverride::default() };
+            let mut collection = bundled_only();
+            collection.register_fonts(Blob::new(Arc::new(BUNDLED[0])), Some(own));
+            let mut before = Fonts::with(collection.clone(), true);
+            stand_in_for_calibri(&mut collection);
+            let mut after = Fonts::with(collection, true);
+            let file = files_of(&mut before, has);
+            assert_eq!((file.len(), files_of(&mut after, has)), (1, file));
+            for (weight, italic) in [(400, false), (700, true)] {
+                let style = in_family(has, weight, italic);
+                let lines = lines_of(&mut after, WORDS, &[], &style);
+                assert_eq!(lines, lines_of(&mut before, WORDS, &[], &style));
+            }
+            assert_eq!(files_of(&mut after, lacks).len(), 4, "{lacks} is stood in for");
+            assert_eq!(after.family_names(), [DEFAULT_FONT_FAMILY, has]);
+        }
+    }
+
+    /// Words in every typeface but the two come out as they did: in our own, in others the computer
+    /// hasn't got (Calibri's sisters too), and in one it has, with letters that typeface lacks.
+    #[test]
+    fn what_stands_in_for_calibri_changes_no_other_words() {
+        let mut before = Collection::new(CollectionOptions { shared: false, system_fonts: true });
+        add_bundled(&mut before);
+        let mut after = before.clone();
+        stand_in_for_calibri(&mut after);
+        let (mut before, mut after) = (Fonts::with(before, true), Fonts::with(after, true));
+        let mut families: Vec<String> = [DEFAULT_FONT_FAMILY, "Candara Light", "Carlito", "Aptos", "No Such Face"]
+            .into_iter()
+            .chain(["Arial", "DejaVu Sans"])
+            .map(str::to_owned)
+            .collect();
+        families.push(before.family_names().pop().expect("a family"));
+        let words = format!("{WORDS} ✝ 光 אור 😀");
+        for family in families {
+            for (weight, italic) in [(400, false), (700, true)] {
+                let style = in_family(&family, weight, italic);
+                let (was, is) = [&mut before, &mut after].map(|fonts| lines_of(fonts, &words, &[], &style)).into();
+                // (Each collection gives the bundled files the same numbers; those of the computer's are
+                // read once for all.)
+                assert_eq!(is, was, "{family} {weight} {italic}");
+            }
+        }
+    }
+
+    const ENGLISH: u16 = 0x409;
+
+    /// A font file with these names (which, in what language, what) and this weight.
+    fn renamed(font: &[u8], names: &[(u16, u16, &str)], weight: u16) -> Vec<u8> {
+        let mut font = font.to_vec();
+        let count = names.len() as u16;
+        let mut table: Vec<u8> = [0, count, 6 + count * 12].into_iter().flat_map(u16::to_be_bytes).collect();
+        let mut texts = Vec::new();
+        for (id, language, text) in names {
+            let text: Vec<u8> = text.encode_utf16().flat_map(u16::to_be_bytes).collect();
+            let record = [3, 1, *language, *id, text.len() as u16, texts.len() as u16];
+            table.extend(record.into_iter().flat_map(u16::to_be_bytes));
+            texts.extend(text);
+        }
+        table.extend(texts);
+        let record = |font: &[u8], tag: &[u8]| {
+            let tables = usize::from(u16::from_be_bytes([font[4], font[5]]));
+            (0..tables).map(|table| 12 + table * 16).find(|at| &font[*at..at + 4] == tag).expect("the table")
+        };
+        let (names_at, os2) = (record(&font, b"name"), record(&font, b"OS/2"));
+        let place = [font.len() as u32, table.len() as u32].map(u32::to_be_bytes).concat();
+        font[names_at + 8..names_at + 16].copy_from_slice(&place);
+        let os2 = u32::from_be_bytes(font[os2 + 8..os2 + 12].try_into().expect("four")) as usize;
+        font[os2 + 4..os2 + 6].copy_from_slice(&weight.to_be_bytes());
+        font.extend(table);
+        font
+    }
+
+    /// The names a face of `family` has: its old family, its full name, its family.
+    fn face_names<'a>(old: &'a str, full: &'a str, family: &'a str) -> [(u16, u16, &'a str); 4] {
+        [(1, ENGLISH, old), (4, ENGLISH, full), (6, ENGLISH, full), (16, ENGLISH, family)]
+    }
+
+    /// The weight and slant of each font a name leads to.
+    fn faces_of(fonts: &mut Fonts, name: &str) -> Option<Vec<(f32, bool)>> {
+        let family = fonts.font_cx.collection.family_by_name(name)?;
+        let mut faces: Vec<_> = family
+            .fonts()
+            .iter()
+            .map(|font| (font.weight().value(), font.style() != parley::FontStyle::Normal))
+            .collect();
+        faces.sort_by(|a, b| a.partial_cmp(b).expect("weights"));
+        Some(faces)
+    }
+
+    /// Windows and the Mac keep Calibri's light face among Calibri's: words in "Calibri Light" are in
+    /// that face, not in what stands in for it, nor in another of Calibri's; bold is that face too,
+    /// drawn heavier, as Windows does it.
+    #[test]
+    fn a_calibri_light_filed_under_calibri_is_the_one_used() {
+        let mut collection = bundled_only();
+        let faces = [
+            (CARLITO[0], "Calibri", "Calibri", 400),
+            (CARLITO[1], "Calibri", "Calibri Bold", 700),
+            (CARLITO[0], "Calibri Light", "Calibri Light", 300),
+            (CARLITO[2], "Calibri Light", "Calibri Light Italic", 300),
+        ];
+        let mut files = Vec::new();
+        for (font, old, full, weight) in faces {
+            let data = Blob::new(Arc::new(renamed(font, &face_names(old, full, "Calibri"), weight)));
+            files.push(data.id());
+            let named = FontInfoOverride { family_name: Some("Calibri"), ..FontInfoOverride::default() };
+            collection.register_fonts(data, Some(named));
+        }
+        collection.learn_face_names(None, &|| true);
+        stand_in_for_calibri(&mut collection);
+        let mut fonts = Fonts::with(collection, true);
+        let mut file =
+            |family, weight, italic| lines_of(&mut fonts, WORDS, &[], &in_family(family, weight, italic))[0][0].0;
+        assert_eq!(file("Calibri Light", 400, false), files[2]);
+        assert_eq!(file("CALIBRI LIGHT", 300, false), files[2]);
+        assert_eq!(file("Calibri Light", 700, false), files[2]);
+        assert_eq!(file("Calibri Light", 400, true), files[3]);
+        assert_eq!((file("Calibri", 400, false), file("Calibri", 700, false)), (files[0], files[1]));
+        assert_eq!(fonts.family_names(), [DEFAULT_FONT_FAMILY, "Calibri"], "a face is not a family");
+    }
+
+    /// Any face is found by its own names, in each language, where no family has them, and nothing else
+    /// is. The names are read once: files changed or gone afterwards change nothing, on the screens'
+    /// thread or any other, so a look-up opens none.
+    #[test]
+    fn a_face_is_found_by_its_own_names_and_no_file_is_opened_for_it() {
+        let folder = crate::test_folder::folder();
+        let chinese = [(1, 0x804, "\u{7b49}\u{7ebf} Light")];
+        let light = [&face_names("Heavy Face Light", "Heavy Face Light", "Heavy Face")[..], &chinese].concat();
+        let faces = [
+            ("a", CARLITO[0], &face_names("Heavy Face", "Heavy Face", "Heavy Face")[..], 400),
+            ("b", CARLITO[1], &face_names("Heavy Face", "Heavy Face Bold", "Heavy Face"), 700),
+            ("c", CARLITO[3], &face_names("Heavy Face", "Heavy Face Bold Italic", "Heavy Face"), 700),
+            ("d", CARLITO[1], &face_names("Black Face Heavy", "Black Face Heavy", "Heavy Face"), 900),
+            ("e", CARLITO[0], &light, 300),
+            ("g", CARLITO[2], &face_names("Heavy Face Light Italic", "Heavy Face Light Italic", "Heavy Face"), 300),
+            // Its old family is another family's name, and goes on leading there.
+            ("f", CARLITO[0], &face_names("Heavy Face", "Other Face Thin", "Other Face"), 100),
+        ];
+        for (file, font, names, weight) in faces {
+            std::fs::write(folder.join(file).with_extension("ttf"), renamed(font, names, weight)).expect("written");
+        }
+        let mut fonts = Fonts::only_from(&[&folder]);
+        let collection = fonts.font_cx.collection.clone();
+        let listed = fonts.family_names();
+        // Whatever opened a file now would find a face of another name in it, or none.
+        for file in ["a", "b", "c"] {
+            let late = renamed(CARLITO[0], &face_names("Heavy Face Late", "Heavy Face Late", "Heavy Face"), 400);
+            std::fs::write(folder.join(file).with_extension("ttf"), late).expect("written");
+        }
+        for file in ["d", "e", "f", "g"] {
+            std::fs::remove_file(folder.join(file).with_extension("ttf")).expect("gone");
+        }
+        let all = vec![(300.0, false), (300.0, true), (400.0, false), (700.0, false), (700.0, true), (900.0, false)];
+        let light = vec![(300.0, false), (300.0, true)];
+        let look = |fonts: &mut Fonts| {
+            assert_eq!(faces_of(fonts, "Heavy Face"), Some(all.clone()));
+            assert_eq!(faces_of(fonts, "black face heavy"), Some(vec![(900.0, false)]));
+            assert_eq!(faces_of(fonts, "Heavy Face Light"), Some(light.clone()), "with its italic");
+            assert_eq!(faces_of(fonts, "\u{7b49}\u{7ebf} Light"), Some(light.clone()));
+            assert_eq!(
+                faces_of(fonts, "Heavy Face Bold"),
+                Some(vec![(700.0, false), (700.0, true)]),
+                "with its italic"
+            );
+            assert_eq!(faces_of(fonts, "Heavy Face Bold Italic"), Some(vec![(700.0, true)]));
+            assert_eq!(faces_of(fonts, "Other Face Thin"), Some(vec![(100.0, false)]));
+            for name in ["Heavy Face Late", "Heavy Face Thin", "Heavy", "Light", "Heavy Faces Light", " ", ""] {
+                assert_eq!(faces_of(fonts, name), None, "{name:?}");
+            }
+        };
+        look(&mut fonts);
+        assert_eq!(fonts.family_names(), listed, "a face is not a family");
+        let screens = std::thread::scope(|scope| {
+            let screens = scope.spawn(|| {
+                read_fonts_elsewhere(Arc::new(|| ()));
+                look(&mut Fonts::with(collection, true));
+            });
+            screens.join()
+        });
+        assert!(screens.is_ok(), "otherwise on the screens' thread");
+    }
+
+    /// What was read of the font files is kept between starts: then none is opened but those that are new
+    /// or changed, and what a kept face says is what its file says. A damaged file is made again.
+    #[test]
+    fn the_names_of_the_faces_are_kept_and_only_new_font_files_are_opened() {
+        let base = crate::test_folder::folder();
+        let (folder, keep) = (base.join("fonts"), base.join("own").join("font-names.cache"));
+        let folders = [folder.clone()];
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let write = |file: &str, font, names: &[(u16, u16, &str)], weight| {
+            std::fs::write(folder.join(file), renamed(font, names, weight)).expect("written");
+        };
+        write("a.ttf", CARLITO[0], &face_names("Heavy Face", "Heavy Face", "Heavy Face"), 400);
+        write("b.ttf", CARLITO[0], &face_names("Heavy Face Light", "Heavy Face Light", "Heavy Face"), 300);
+        write("c.ttf", CARLITO[2], &face_names("Heavy Face Light", "Heavy Face Light Italic", "Heavy Face"), 300);
+        std::fs::write(folder.join("desktop.ini"), "[no font]").expect("written");
+        // Reading so slow that the start's time is over after this many files.
+        let learn = |files: usize| {
+            let left = std::sync::atomic::AtomicUsize::new(files);
+            let go_on = || left.try_update(Ordering::AcqRel, Ordering::Acquire, |left| left.checked_sub(1)).is_ok();
+            let mut collection = bundled_only();
+            let learnt = collection.learn_face_names_in(&folders, Some(&keep), &go_on);
+            assert_eq!(collection.face_names_known(), learnt.all);
+            // While some names aren't known, nothing is called missing.
+            let (used, listed) = (["Heavy Face Light", "No Such Face"].map(str::to_owned), ["Heavy Face".to_owned()]);
+            let missing: &[&str] = if learnt.all { &["No Such Face"] } else { &[] };
+            assert_eq!(missing_from(Some(&collection), &used, &listed), missing);
+            let lines = |fonts: &mut Fonts, italic| {
+                lines_of(fonts, WORDS, &[], &in_family("Heavy Face Light", 400, italic))
+                    .into_iter()
+                    .map(|line| line.into_iter().map(|(_, glyph, x, y)| (glyph, x, y)).collect::<Vec<_>>())
+                    .collect::<Vec<_>>()
+            };
+            let mut fonts = Fonts::with(collection, true);
+            let drawn = [false, true].map(|italic| lines(&mut fonts, italic));
+            ((learnt.all, learnt.opened), faces_of(&mut fonts, "Heavy Face Light"), drawn)
+        };
+        let light = Some(vec![(300.0, false), (300.0, true)]);
+        // Starts too slow for it leave all as it was, and each gets further.
+        let (none, unknown, substitute) = learn(0);
+        assert_eq!((none, unknown), ((false, 0), None));
+        for _ in 0..2 {
+            assert_eq!(learn(1), ((false, 1), None, substitute.clone()));
+        }
+        let (first, faces, drawn) = learn(9);
+        assert_eq!((first, &faces), ((true, 2), &light));
+        assert_ne!(drawn, substitute);
+        let again = learn(0);
+        assert_eq!(again, ((true, 0), light.clone(), drawn.clone()), "no file is opened, and all is the same");
+        // Damaged: cut short, changed, of another kind.
+        let whole = std::fs::read_to_string(&keep).expect("kept");
+        for damaged in [&whole[..whole.len() / 2], &whole.replace("300", "900"), "", "something else\n"] {
+            std::fs::write(&keep, damaged).expect("written");
+            assert_eq!(learn(9), ((true, 4), light.clone(), drawn.clone()));
+        }
+        // The rest read later: nothing once the app quits, and otherwise all, for the next start.
+        std::fs::remove_file(&keep).expect("gone");
+        parley::fontique::keep_face_names(&folders, &keep, &|| false);
+        assert!(!keep.exists());
+        parley::fontique::keep_face_names(&folders, &keep, &|| true);
+        assert_eq!(learn(0), ((true, 0), light.clone(), drawn.clone()));
+        // Nothing half written is left beside it.
+        assert_eq!(std::fs::read_dir(base.join("own")).expect("the folder").count(), 1);
+        // One taken away, one new, one changed.
+        std::fs::remove_file(folder.join("c.ttf")).expect("gone");
+        write("d.ttf", CARLITO[1], &face_names("Heavy Face Black", "Heavy Face Black", "Heavy Face"), 900);
+        write("b.ttf", CARLITO[0], &face_names("Heavy Face Light", "Heavy Face Light too", "Heavy Face"), 310);
+        let changed = learn(9);
+        let after = learn(0);
+        assert_eq!((changed.0, changed.1), ((true, 2), Some(vec![(310.0, false)])));
+        assert_eq!((after.0, after.1), ((true, 0), Some(vec![(310.0, false)])));
+    }
+
+    /// Does something while nobody can open a file, as when another program holds it.
+    #[cfg(any(unix, windows))]
+    fn while_held<T>(file: &Path, work: impl FnOnce() -> T) -> T {
+        #[cfg(windows)]
+        let _held = {
+            use std::os::windows::fs::OpenOptionsExt as _;
+            std::fs::OpenOptions::new().read(true).share_mode(0).open(file).expect("held")
+        };
+        #[cfg(unix)]
+        let open_to = |mode| {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(mode)).expect("set");
+        };
+        #[cfg(unix)]
+        open_to(0o000);
+        let came = work();
+        #[cfg(unix)]
+        open_to(0o644);
+        came
+    }
+
+    /// A font file another program holds, or that can't be read just now, takes no names from the others,
+    /// and isn't kept as one without faces: the next start reads it.
+    #[test]
+    #[cfg(any(unix, windows))]
+    fn a_font_file_that_cannot_be_read_now_is_tried_again_at_the_next_start() {
+        let base = crate::test_folder::folder();
+        let (folders, keep) = ([base.join("fonts")], base.join("font-names.cache"));
+        std::fs::create_dir_all(&folders[0]).expect("a folder");
+        let files =
+            [("a.ttf", "Heavy Face Light", 300), ("b.ttf", "Heavy Face Black", 900)].map(|(file, name, weight)| {
+                let file = folders[0].join(file);
+                std::fs::write(&file, renamed(CARLITO[0], &face_names(name, name, "Heavy Face"), weight))
+                    .expect("written");
+                file
+            });
+        let learn = || {
+            let mut collection = bundled_only();
+            let learnt = collection.learn_face_names_in(&folders, Some(&keep), &|| true);
+            let known = ["Heavy Face Light", "Heavy Face Black"].map(|name| collection.has_face_named(name));
+            ((learnt.all, learnt.opened), known)
+        };
+        let (first, still) = while_held(&files[1], || (learn(), learn()));
+        let (then, after) = (learn(), learn());
+        // The same where the rest is read later.
+        std::fs::remove_file(&keep).expect("gone");
+        while_held(&files[1], || parley::fontique::keep_face_names(&folders, &keep, &|| true));
+        let later = learn();
+        assert_eq!(first, ((true, 2), [true, false]));
+        assert_eq!(still, ((true, 1), [true, false]), "only the one held is tried again");
+        assert_eq!((then, after), (((true, 1), [true, true]), ((true, 0), [true, true])));
+        assert_eq!(later, ((true, 1), [true, true]));
+    }
+
+    /// The same with a face every such computer has, as the system files it.
+    #[test]
+    #[cfg(any(windows, target_os = "macos"))]
+    fn a_light_face_of_the_systems_is_found_and_not_called_missing() {
+        let name = if cfg!(windows) { "Segoe UI Light" } else { "Helvetica Neue Light" };
+        let mut fonts = Fonts::new();
+        let faces = faces_of(&mut fonts, name).expect("the face");
+        assert!(faces.iter().all(|(weight, _)| *weight == 300.0), "{faces:?}");
+        let (used, listed) = ([name, "No Such Face"].map(str::to_owned), fonts.family_names());
+        assert_eq!(missing_fonts(&used, &listed), ["No Such Face"]);
+        assert!(missing_fonts(&used, &[]).is_empty(), "nothing is called missing before the fonts are found");
+        assert!(!listed.iter().any(|family| family == name));
+    }
+
+    /// How much of the time it takes to find the fonts goes to the names of their faces. Prints; run by
+    /// hand.
+    #[test]
+    #[ignore = "a measurement, run by hand with --nocapture"]
+    fn how_long_the_names_of_the_faces_take() {
+        let keep = crate::test_folder::folder().join("font-names.cache");
+        for kept in [false, false, true, true, true, true] {
+            let started = std::time::Instant::now();
+            let mut collection = Collection::new(CollectionOptions { shared: false, system_fonts: true });
+            let found = started.elapsed();
+            let learnt = collection.learn_face_names(kept.then_some(&*keep), &|| true);
+            let all = started.elapsed();
+            let ids: Vec<_> = collection.family_ids().collect();
+            let faces: usize =
+                ids.iter().filter_map(|id| collection.family(*id)).map(|family| family.fonts().len()).sum();
+            let size = std::fs::metadata(&keep).map_or(0, |about| about.len());
+            println!(
+                "{} families, {faces} faces: found in {found:?}, their names in {:?}, {} files opened, kept: {kept}, {size} bytes",
+                ids.len(),
+                all - found,
+                learnt.opened
+            );
         }
     }
 

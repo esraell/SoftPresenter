@@ -28,13 +28,11 @@ pub mod policy;
 pub mod server;
 pub mod state;
 
-use std::collections::{HashSet, VecDeque};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use sp_model::Uuid;
 use tokio::sync::oneshot;
 
 use crate::commands::codes::Code;
@@ -56,13 +54,8 @@ pub enum ToApp {
         dry_run: bool,
         reply: oneshot::Sender<Reply>,
     },
-    Thumb {
-        slide: Uuid,
-        version: Option<Uuid>,
-        /// The look the address asked for: drawn only when it is the current one.
-        look: String,
-        reply: oneshot::Sender<server::Thumbed>,
-    },
+    /// There may be something to do for the slides' pictures (`server::pictures`).
+    Pictures,
     Refresh {
         reply: oneshot::Sender<()>,
     },
@@ -90,13 +83,6 @@ impl ToApp {
     fn given_up(&self) -> bool {
         matches!(self, ToApp::Command { reply, .. } if reply.is_closed())
     }
-}
-
-struct ThumbRequest {
-    slide: Uuid,
-    version: Option<Uuid>,
-    look: String,
-    reply: oneshot::Sender<server::Thumbed>,
 }
 
 /// The server's way to the app: each request wakes the event loop.
@@ -154,10 +140,8 @@ impl server::Backend for Bridge {
         answer
     }
 
-    fn thumb(&self, slide: Uuid, version: Option<Uuid>, look: String) -> oneshot::Receiver<server::Thumbed> {
-        let (reply, answer) = oneshot::channel();
-        (self.send)(ToApp::Thumb { slide, version, look, reply });
-        answer
+    fn pictures_asked(&self) {
+        (self.send)(ToApp::Pictures);
     }
 
     fn refresh(&self) -> oneshot::Receiver<()> {
@@ -340,10 +324,7 @@ pub struct Remote {
     hashing: bool,
     /// Remote Control goes on once the password being set is kept ([`Request::FirstPassword`]).
     on_with_password: bool,
-    /// Slides waiting to be drawn for pages, a few at a time.
     asks: asks::Pending,
-    thumbs_waiting: VecDeque<ThumbRequest>,
-    thumbs_reading: Vec<(ThumbRequest, HashSet<String>)>,
     /// When the state was last published, and its seldom-changing parts.
     pub(crate) published: Option<Instant>,
     pub(crate) published_slow: Option<Instant>,
@@ -443,8 +424,6 @@ fn on_unsaved(problem: &str) -> String {
 
 /// Slides drawn for pages each time the event loop goes round, at most.
 pub const DRAW_AT_ONCE: usize = 3;
-/// The most slides waiting to be drawn; past that a page is told the app is busy.
-pub const MOST_WAITING_THUMBS: usize = 64;
 
 impl Remote {
     /// Reads Remote Control's settings; nothing listens yet. Its server reads the show's state
@@ -478,8 +457,6 @@ impl Remote {
             hashing: false,
             on_with_password: false,
             asks: asks::Pending::default(),
-            thumbs_waiting: VecDeque::new(),
-            thumbs_reading: Vec::new(),
             published: None,
             published_slow: None,
             library_from: None,
@@ -2465,20 +2442,12 @@ impl crate::App {
                     }
                 }
             }
-            ToApp::Thumb { slide, version, look, reply } => {
-                self.remote.thumbs_reading.retain(|(request, _)| !request.reply.is_closed());
-                if self.remote.thumbs_waiting.len() + self.remote.thumbs_reading.len() >= MOST_WAITING_THUMBS {
-                    let _ = reply.send(server::Thumbed::Missing);
-                } else {
-                    self.remote.thumbs_waiting.push_back(ThumbRequest { slide, version, look, reply });
-                }
-            }
             ToApp::Refresh { reply } => {
                 self.tick_remote_state(true);
                 let _ = reply.send(());
             }
             // Seen by `tick_remote`, which runs once the event loop has nothing else to do.
-            ToApp::Pages => {}
+            ToApp::Pages | ToApp::Pictures => {}
             ToApp::ScreensInUse { reply } => {
                 // A box that still shows the picture of a main that has gone: a phone may join over
                 // it, whatever its own show has behind it, once the room isn't kept for the main.
@@ -3688,7 +3657,7 @@ mod tests {
         trial.on_here();
         here(&trial, "switched off and on");
         // Each other way it starts again: a new port, a new certificate, one made again.
-        let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+        let port = crate::test_ports::free();
         trial.remote.set_port(port, unreachable_bridge).expect("a new port");
         assert_eq!(trial.local().port(), port);
         here(&trial, "a new port");
@@ -3719,10 +3688,6 @@ mod tests {
         blocker
     }
 
-    fn free_port() -> u16 {
-        std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port()
-    }
-
     #[test]
     fn where_to_listen_that_cant_be_kept_changes_nothing() {
         let mut trial = Trial::new("listen-unsaved");
@@ -3751,7 +3716,7 @@ mod tests {
         let (kept, listening) = (trial.store().saved.port, trial.local().port());
         let before = trial.remote.shared().cloned().expect("on");
         let blocker = block_saving(&trial);
-        let port = free_port();
+        let port = crate::test_ports::free();
         let refused = with_language(Language::English, || trial.remote.set_port(port, unreachable_bridge))
             .expect_err("it can't be kept");
         assert!(refused.starts_with("Could not write "), "{refused}");
@@ -4300,7 +4265,7 @@ mod tests {
         assert_eq!(announced.fingerprint_hex, hex(&trial));
 
         // A new port: announced on it.
-        let port = free_port();
+        let port = crate::test_ports::free();
         trial.remote.set_port(port, unreachable_bridge).expect("a new port");
         assert_eq!(wanted(&mut trial).expect("announced").map(|a| a.port), Some(port));
         // A new certificate: with its new key.
@@ -4423,7 +4388,7 @@ mod tests {
         trial.on();
         // A new port: registered over the old record, on the one responder, never taken back
         // (lists keep the computer).
-        let port = free_port();
+        let port = crate::test_ports::free();
         trial.remote.set_port(port, unreachable_bridge).expect("a new port");
         let said = self::asked(&asked);
         assert_eq!((said.started, said.withdrawn, said.stopped_soon, said.stopped_now), (1, 0, 0, 0));
@@ -4458,7 +4423,7 @@ mod tests {
         };
         assert_eq!(counts(&asked), (1, 1, 0));
         // A restart that goes on announcing: one record registered over the old, no take-back.
-        trial.remote.set_port(free_port(), unreachable_bridge).expect("a new port");
+        trial.remote.set_port(crate::test_ports::free(), unreachable_bridge).expect("a new port");
         assert_eq!(counts(&asked), (1, 2, 0), "a restart took the record back");
         // On this computer only, announcing stops: one take-back.
         trial.listen(&["this-computer"]).expect("here");

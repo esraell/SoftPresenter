@@ -14,11 +14,6 @@ fn bridge() -> Bridge {
     Bridge::new(|_| true)
 }
 
-/// A port nothing listens on now.
-fn free_port() -> u16 {
-    std::net::TcpListener::bind(("127.0.0.1", 0)).and_then(|listener| listener.local_addr()).expect("a port").port()
-}
-
 fn reaches(port: u16) -> bool {
     std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
 }
@@ -30,7 +25,7 @@ fn the_listener_is_off_until_switched_on_and_the_choice_is_kept() {
     let mut overlays = Overlays::open(Some(folder.clone()));
     assert!(!overlays.wanted() && !overlays.is_on(), "off unless switched on");
     assert_eq!((overlays.port(), overlays.address()), (LOCAL_PORT, None));
-    let port = free_port();
+    let port = crate::test_ports::free();
     overlays.set_port(port, &engine, bridge).expect("kept");
     assert!(!overlays.is_on(), "a port chosen switches nothing on");
     overlays.switch(true, &engine, bridge).expect("on");
@@ -65,10 +60,10 @@ fn a_new_port_is_listened_on_at_once_and_one_that_cant_be_had_changes_nothing() 
     let folder = folder("port");
     let engine = crate::showstate::Engine::new();
     let mut overlays = Overlays::open(Some(folder.clone()));
-    let first = free_port();
+    let first = crate::test_ports::free();
     overlays.set_port(first, &engine, bridge).expect("kept");
     overlays.switch(true, &engine, bridge).expect("on");
-    let second = free_port();
+    let second = crate::test_ports::free();
     overlays.set_port(second, &engine, bridge).expect("moved");
     assert!(reaches(second) && !reaches(first));
     assert_eq!(overlays.port(), second);
@@ -157,7 +152,7 @@ fn the_example_is_written_only_when_asked_and_never_over_a_page_that_is_there() 
     assert_eq!(overlays.custom_folder(), Some(data.join("overlays").as_path()));
     assert!(overlays.custom_pages().is_empty());
     assert!(!data.join("overlays").exists(), "nothing is written unasked");
-    let port = free_port();
+    let port = crate::test_ports::free();
     overlays.set_port(port, &engine, bridge).expect("kept");
     overlays.switch(true, &engine, bridge).expect("on");
     assert!(!data.join("overlays").exists(), "nor by switching the pages on");

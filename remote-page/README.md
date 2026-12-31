@@ -52,6 +52,11 @@ Try 390 × 844 and 430 × 932 (iPhones), 375 × 667 (a small iPhone), and 360 ×
 (Android). Browser bars take some of that height. Then turn the phone on its side: 740 × 360, and
 748 × 298 with a browser's bar.
 
+**A field and its keyboard** are only shown to work on a real phone, or in the iPhone Simulator's Safari. A
+keyboard moves the page, and none of the ways above does that. Held upright, scroll the list down first, then tap the
+field and type: the field and its key must stay in sight. Do the same sideways, where a field may scroll away with
+its list: start at the list's top there.
+
 ## What is where
 
 | File | What it is |

@@ -184,6 +184,7 @@
   "inspector.build.step.fill": "{name}, заливка",
   "inspector.build.step.paragraph": "{name}, абзац {n}",
   "inspector.build.step.leaves": "{name} уходит",
+  "inspector.build.step.moves": "{name} перемещается",
   "inspector.build.in": "Появляется",
   "inspector.build.out": "Уходит",
   "inspector.build.none": "Нет",

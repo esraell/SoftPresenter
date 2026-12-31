@@ -345,6 +345,8 @@ impl crate::App {
                                 let again =
                                     chosen.as_ref().and_then(|(was, item)| found_again(&playlist.items, item, *was));
                                 services.chosen = again;
+                                // The item open is one made again, not one opened since.
+                                running.home_state.open_as_chosen = None;
                             }
                         }
                         PlaylistStep::Offer(newer) => {

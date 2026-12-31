@@ -89,14 +89,15 @@ pub fn is_a_guess(geometry: Node, (w, h): (f64, f64)) -> bool {
     })
 }
 
-/// Whether a shape is more than its outline: solid, seen from a side or turned by its camera, or with
-/// a shadow inside. We draw it flat.
+/// Whether a shape is more than its outline: solid, seen from a side, or with a shadow inside. We draw it
+/// flat. (One its camera only turns as it lies is drawn so.)
 pub fn has_depth(geometry: Node) -> bool {
     let look: Vec<Node> = geometry.parent().into_iter().flat_map(|look| look.descendants()).collect();
+    let aslant = |turned: Node| ["lat", "lon"].iter().any(|way| turned.attribute(*way).is_some_and(|by| by != "0"));
     look.iter().any(|node| match node.tag_name().name() {
         "camera" => {
             node.attribute("prst") != Some("orthographicFront")
-                || node.children().any(|turned| named_element(turned, "rot"))
+                || node.children().filter(|turned| named_element(*turned, "rot")).any(aslant)
         }
         "sp3d" => node.attribute("extrusionH").is_some_and(|deep| deep != "0"),
         "innerShdw" => true,

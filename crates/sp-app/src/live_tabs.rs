@@ -1589,7 +1589,7 @@ fn message_settings(ui: &mut egui::Ui, message: &mut Message, select_name: bool)
 pub fn prop_picture(ui: &egui::Ui, thumb: &mut Thumb, rect: Rect, corner: f32, prop: &crate::props::Prop) {
     let key = sp_model::Uuid::from_u128(prop.id.as_u128() ^ 0x7072_6f70_7069_6374_7572_6500_0000_0000);
     let said = signature(&[&serde_json::to_string(&prop.slide).unwrap_or_default()]);
-    own_picture(ui, thumb, rect, corner, key, &prop.slide, prop_theme(), said);
+    own_picture(ui, thumb, rect, corner, (key, prop.slide.id), &prop.slide, prop_theme(), said);
 }
 
 /// The theme a prop's picture is drawn with: the built-in one's boxes on black, as a prop lies
@@ -3577,7 +3577,7 @@ impl<'a> StagePictures<'a> {
         let timers = format!("{} {running:?}", crate::links::timers_said(&self.overlay.timers));
         let said = signature(&[&shown, &timers, &serde_json::to_string(layout).unwrap_or_default()]);
         let key = sp_model::Uuid::from_u128(layout.id.as_u128() ^ 0x7374_6167_6570_6963_7475_7265_0000_0000);
-        own_picture(ui, thumb, rect, corner, key, &stage, &crate::stage::theme_for(layout), said);
+        own_picture(ui, thumb, rect, corner, (key, layout.id), &stage, &crate::stage::theme_for(layout), said);
     }
 }
 
@@ -3916,6 +3916,43 @@ mod tests {
 
     fn show() -> sp_engine::Show {
         sp_engine::Show::new(vec![Arc::new(parse_song_text("One", "Words\n"))])
+    }
+
+    /// A prop's, a stage layout's and a theme template's tile and the editor's picture of the same count as one
+    /// picture, so one the graphics always fail at isn't taken for two.
+    #[test]
+    fn a_tile_and_the_editor_say_they_are_of_the_same() {
+        use crate::thumbs::{canvas_is_of, made_of};
+        let state = HomeState {
+            props: vec![crate::props::Prop::new("Welcome".to_owned())],
+            stage_layouts: crate::stage::builtin_layouts(),
+            ..HomeState::default()
+        };
+        let mut tiles = Vec::new();
+        let ctx = egui::Context::default();
+        let output = ctx.run_ui(RawInput::default(), |ui| {
+            tiles.clear();
+            let thumb: &mut Thumb = &mut |of| {
+                if let crate::home::ThumbOf::Own(_, of, ..) = of {
+                    tiles.push(of);
+                }
+                None
+            };
+            let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(160.0, 90.0));
+            prop_picture(ui, thumb, rect, 0.0, &state.props[0]);
+            StagePictures::of(&show(), &state).paint(ui, thumb, rect, 0.0, &state.stage_layouts[0]);
+        });
+        output.drop_without_applying_deltas();
+        let prop = crate::studio::prop_draft(&state, 0).expect("the prop");
+        let stage = crate::stage_editor::draft(&state, 0).expect("the layout");
+        assert_eq!(tiles, [&prop, &stage].map(|draft| canvas_is_of(draft.at, false, &draft.slide)));
+        // A template's slide is made anew for each; a song's slide that uses it is one of its own.
+        let template = &sp_model::Theme::builtin().templates[0];
+        let (tile, open) = (template.as_slide("Words"), template.as_slide("Words"));
+        assert_ne!(tile.id, open.id);
+        let at = sp_engine::SlideRef { presentation: 0, slide: 0 };
+        assert_eq!(made_of(&tile), canvas_is_of(at, true, &open));
+        assert_eq!(canvas_is_of(at, false, &open), open.id);
     }
 
     /// What a drawing left on screen: each text with its place, and each filled block with its colour.

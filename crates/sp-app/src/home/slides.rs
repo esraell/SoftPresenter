@@ -888,21 +888,41 @@ pub(super) fn playlist_songs(show: &Show, state: &mut HomeState) -> Arc<Vec<Opti
 ///   column back on a library that has it.
 /// - A Bible passage or the VoxLive item chosen: the playlist stays.
 fn keep_in_step(show: &Show, state: &mut HomeState, songs: &[Option<usize>], commands: &mut Vec<Command>) -> bool {
+    if state.later_pass {
+        return true;
+    }
     let selected = show.selected();
     let chosen = state.services.chosen;
     let now = (state.services.current, chosen, selected);
     let seen = state.open_seen.replace(now);
+    let open_as_chosen = state.open_as_chosen.take();
     let names = |item: Option<usize>| item.and_then(|item| songs.get(item).copied().flatten());
     if names(chosen) == Some(selected) {
+        return true;
+    }
+    // The open item's song, chosen by a click in this very drawing: in step once that is done.
+    let asked = crate::studio::to_be_selected(show, commands);
+    if names(chosen) == Some(asked) {
+        state.open_seen = Some((now.0, chosen, asked));
         return true;
     }
     let Some((list, was_chosen, was_selected)) = seen else { return true };
     if (list != now.0 || was_chosen != chosen)
         && let Some(song) = names(chosen)
     {
-        if !commands.contains(&Command::Select(song)) {
+        // Another song chosen in this very drawing is newer than the item, and followed next time; so is
+        // an item opened later in it.
+        if !commands.iter().any(|command| matches!(command, Command::Select(_))) {
             commands.push(Command::Select(song));
         }
+        state.open_seen = Some((now.0, chosen, song));
+        return true;
+    }
+    // An item put into the playlist and opened (a picture dropped there, say) after the song was
+    // chosen, with no drawing between, is newer than the song.
+    // (One that names a song is settled above.)
+    let open = state.services.open_uid().filter(|_| names(chosen).is_none());
+    if open.is_some() && open_as_chosen.is_some_and(|as_chosen| as_chosen != open) {
         return true;
     }
     // A Bible passage in one of the Bible's own places leaves the playlist showing.
@@ -1236,6 +1256,7 @@ pub fn slide_scroll(
         // The menu of the slide on screen asked for (modifier-O): its slide is brought into view
         // too, without making its item the open one again.
         let changed = live_now != state.live_seen;
+        let opened_since = state.opened_over.take() == Some(live_now.map(|(live, _)| live));
         if changed || state.live_menu.is_some() {
             state.live_seen = live_now;
             let (open, started) = (state.services.chosen, state.live_item);
@@ -1258,9 +1279,10 @@ pub fn slide_scroll(
                 // window on the item it has open, and the slides where they are.
                 let by_command = live_now.is_some_and(|(live, _)| state.up_by_command == Some(live.presentation));
                 let item = decks[at].item();
-                let beside = by_command && item.is_some() && item != open;
+                let beside = (by_command && item.is_some() && item != open) || opened_since;
                 if changed
                     && !by_command
+                    && !opened_since
                     && let Some(item) = item
                 {
                     state.services.chosen = Some(item);
@@ -1842,17 +1864,10 @@ fn draw_slides(
                         FontId::proportional(14.0),
                         TEXT_FAINT,
                     );
-                } else {
-                    match thumb(of) {
-                        Some((texture, overflow)) => {
-                            egui::Image::from_texture((texture, picture.size()))
-                                .corner_radius(ROUND)
-                                .paint_at(ui, picture);
-                            if overflow {
-                                mark_does_not_fit(ui, picture, deck.bible || deck.passage.is_some());
-                            }
-                        }
-                        None => ui.ctx().request_repaint(),
+                } else if let Some((texture, overflow)) = thumb(of) {
+                    egui::Image::from_texture((texture, picture.size())).corner_radius(ROUND).paint_at(ui, picture);
+                    if overflow {
+                        mark_does_not_fit(ui, picture, deck.bible || deck.passage.is_some());
                     }
                 }
                 // A slide switched off stays in the song but is stepped over: it is dimmed.
@@ -1975,14 +1990,8 @@ fn draw_slides(
                 ui.painter().text(pos2(columns.number, middle), Align2::LEFT_CENTER, &number, fixed(13.0), ink);
                 let strength = if first || is_live { 1.0 } else { 0.45 };
                 // Its picture, though not shown here, tells whether its words fit; drawn once.
-                let overflow = !state.pages_waiting.contains_key(&slide.id)
-                    && match thumb(of) {
-                        Some((_, overflow)) => overflow,
-                        None => {
-                            ui.ctx().request_repaint();
-                            false
-                        }
-                    };
+                let overflow =
+                    !state.pages_waiting.contains_key(&slide.id) && thumb(of).is_some_and(|(_, overflow)| overflow);
                 if overflow {
                     care_mark(ui, pos2(columns.dot, middle), deck.bible || deck.passage.is_some());
                 } else {
@@ -2443,13 +2452,10 @@ fn item_tile(
     ui.painter().rect_filled(picture, ROUND, Color32::BLACK);
     let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
     match pictures {
-        [] => {}
-        [one] => match one {
-            Some(texture) => {
-                egui::Image::from_texture((*texture, picture.size())).corner_radius(ROUND).paint_at(ui, picture);
-            }
-            None => ui.ctx().request_repaint(),
-        },
+        [] | [None] => {}
+        [Some(texture)] => {
+            egui::Image::from_texture((*texture, picture.size())).corner_radius(ROUND).paint_at(ui, picture);
+        }
         several => {
             // One behind another, the first in front at the lower left.
             let step = vec2(picture.width(), picture.height()) * 0.07;
@@ -2461,11 +2467,8 @@ fn item_tile(
                     picture.max - vec2(behind * step.x, n * step.y),
                 );
                 ui.painter().rect_filled(card, 4.0, Color32::from_gray(24));
-                match texture {
-                    Some(texture) => {
-                        ui.painter().image(*texture, card, whole, Color32::WHITE);
-                    }
-                    None => ui.ctx().request_repaint(),
+                if let Some(texture) = texture {
+                    ui.painter().image(*texture, card, whole, Color32::WHITE);
                 }
                 ui.painter().rect_stroke(
                     card,
@@ -2869,7 +2872,7 @@ fn item_bar(
             let missing = match kept {
                 Some(missing) => missing,
                 None => {
-                    let missing = sp_model::missing_fonts(&sp_model::fonts_used(song, theme), &state.fonts);
+                    let missing = sp_render::missing_fonts(&sp_model::fonts_used(song, theme), &state.fonts);
                     state.lists.missing_fonts.keep((epoch, at, theme.clone(), state.fonts.clone()), missing)
                 }
             };
@@ -3538,15 +3541,12 @@ pub fn found_grid(
             }
             let picture = Rect::from_min_size(rect.min, grid.picture);
             ui.painter().rect_filled(picture, ROUND, Color32::BLACK);
-            if let Some(slide) = state.bible.found_slide(&found.kept) {
-                match thumb(ThumbOf::BibleSlide(slide)) {
-                    Some((texture, overflow)) => {
-                        egui::Image::from_texture((texture, picture.size())).corner_radius(ROUND).paint_at(ui, picture);
-                        if overflow {
-                            mark_does_not_fit(ui, picture, true);
-                        }
-                    }
-                    None => ui.ctx().request_repaint(),
+            if let Some(slide) = state.bible.found_slide(&found.kept)
+                && let Some((texture, overflow)) = thumb(ThumbOf::BibleSlide(slide))
+            {
+                egui::Image::from_texture((texture, picture.size())).corner_radius(ROUND).paint_at(ui, picture);
+                if overflow {
+                    mark_does_not_fit(ui, picture, true);
                 }
             }
             // The strip: the ink dot of slides the app makes, and the verse's name, cut short
@@ -4867,6 +4867,200 @@ mod tests {
         assert_eq!(state.services.chosen, Some(0), "which opens its item");
     }
 
+    /// However many things come before the window is drawn again (it can take a tenth of a second),
+    /// the one asked for last wins: an item opened by a click or a command stays open after a song
+    /// chosen or a slide put on just before, and what comes after it is followed.
+    #[test]
+    fn of_what_comes_before_one_drawing_the_last_asked_for_wins() {
+        let (mut show, mut state) = playlist(&[("Alpha", 2), ("Beta", 2)]);
+        show.add_media(sp_model::MediaItem::new("Garden.png".into(), "Garden.png".into()));
+        let garden = show.media()[0].id;
+        state.services.add(Item::Media { id: garden, name: "Garden.png".to_owned() });
+        state.services.add(Item::song("title:Gone", "Gone"));
+        let (alpha, beta, picture, gone) = (0, 1, 2, 3);
+        // In no playlist.
+        let outside = show.add_presentation(song("Outside", 1));
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        fn all(show: &mut Show, commands: Vec<Command>) {
+            for command in commands {
+                show.apply(command);
+            }
+        }
+        let click = |show: &mut Show, state: &mut HomeState, item: usize| {
+            let mut asked = Vec::new();
+            crate::studio::carry_out_item_ask(show, state, &mut asked, crate::studio::ItemAsk::Open(item));
+            all(show, asked);
+        };
+        // As `sp playlist go` opens one.
+        let command = |show: &mut Show, state: &mut HomeState, item: usize| {
+            let song = Some(item).filter(|item| *item < 2);
+            state.open_the_item(item, song.or(Some(show.selected())), show.live());
+            all(show, song.map(Command::Select).into_iter().collect());
+        };
+        // Drawn twice: what the first drawing puts right, the second must leave alone.
+        let mut drawn = |show: &mut Show, state: &mut HomeState| {
+            for _ in 0..2 {
+                let asked = run(&ctx, show, state, Vec::new(), &mut time);
+                all(show, asked);
+            }
+            state.services.chosen
+        };
+        let put_on =
+            |show: &mut Show, slide: usize| all(show, vec![Command::GoTo(SlideRef { presentation: 1, slide })]);
+        for by_click in [true, false] {
+            let open = |show: &mut Show, state: &mut HomeState, item: usize| {
+                if by_click { click(show, state, item) } else { command(show, state, item) }
+            };
+            for item in [picture, gone] {
+                click(&mut show, &mut state, beta);
+                assert_eq!(drawn(&mut show, &mut state), Some(beta));
+                command(&mut show, &mut state, alpha);
+                open(&mut show, &mut state, item);
+                assert_eq!(drawn(&mut show, &mut state), Some(item), "{item} over a song, by a click: {by_click}");
+            }
+            for item in [picture, alpha] {
+                show.apply(Command::ClearAll);
+                drawn(&mut show, &mut state);
+                put_on(&mut show, 0);
+                open(&mut show, &mut state, item);
+                assert_eq!(drawn(&mut show, &mut state), Some(item), "{item} over a slide, by a click: {by_click}");
+            }
+            // The other way round: a slide, or a song, after the item opened.
+            open(&mut show, &mut state, picture);
+            put_on(&mut show, 1);
+            assert_eq!(drawn(&mut show, &mut state), Some(beta), "a slide after it, by a click: {by_click}");
+            for (item, then) in [(picture, alpha), (alpha, beta), (beta, alpha)] {
+                open(&mut show, &mut state, item);
+                show.apply(Command::Select(then));
+                assert_eq!(drawn(&mut show, &mut state), Some(then), "{then} after {item}, by a click: {by_click}");
+                assert_eq!(show.selected(), then);
+            }
+        }
+        // A phone's taps, which leave the window on the item it has open: what leads Next is whichever of
+        // the two, or of two phones, came last.
+        let tap = |show: &mut Show, state: &mut HomeState, song: usize| {
+            state.show_by_command(song);
+            all(show, vec![Command::GoTo(SlideRef { presentation: song, slide: 0 })]);
+        };
+        click(&mut show, &mut state, alpha);
+        drawn(&mut show, &mut state);
+        tap(&mut show, &mut state, beta);
+        click(&mut show, &mut state, picture);
+        assert_eq!(drawn(&mut show, &mut state), Some(picture), "a click after a phone's tap");
+        assert!(!state.command_leads(beta), "the picture leads Next");
+        click(&mut show, &mut state, alpha);
+        drawn(&mut show, &mut state);
+        click(&mut show, &mut state, picture);
+        tap(&mut show, &mut state, beta);
+        assert_eq!(drawn(&mut show, &mut state), Some(picture), "a phone's tap after a click");
+        assert!(state.command_leads(beta), "the phone's song leads Next");
+        tap(&mut show, &mut state, beta);
+        tap(&mut show, &mut state, alpha);
+        assert_eq!(drawn(&mut show, &mut state), Some(picture), "two phones");
+        assert!(state.command_leads(alpha) && !state.command_leads(beta), "the last one's leads Next");
+        // Next opens Beta, whose song the drawing chooses; a picture clicked in that drawing.
+        click(&mut show, &mut state, alpha);
+        drawn(&mut show, &mut state);
+        state.open_the_item(beta, None, show.live());
+        let asked = run(&ctx, &show, &mut state, Vec::new(), &mut time);
+        assert!(asked.contains(&Command::Select(beta)), "{asked:?}");
+        state.services.chosen = Some(picture);
+        all(&mut show, asked);
+        run(&ctx, &show, &mut state, Vec::new(), &mut time);
+        assert_eq!(state.services.chosen, Some(picture), "a picture clicked as the drawing catches up");
+        // A song chosen, then another playlist opened that hasn't got it.
+        state.services.add_service();
+        state.open_playlist(0, show.selected());
+        click(&mut show, &mut state, beta);
+        run(&ctx, &show, &mut state, Vec::new(), &mut time);
+        // The one listed already, clicked again, changes nothing: Next's song is still chosen, and a
+        // song chosen just before still opens its item.
+        click(&mut show, &mut state, alpha);
+        run(&ctx, &show, &mut state, Vec::new(), &mut time);
+        state.open_the_item(beta, None, show.live());
+        state.open_playlist(0, show.selected());
+        let asked = run(&ctx, &show, &mut state, Vec::new(), &mut time);
+        assert!(asked.contains(&Command::Select(beta)), "{asked:?}");
+        // The same drawing once more, before that is carried out: nothing is taken back.
+        state.later_pass = true;
+        decks(&show, &mut state, &mut Vec::new());
+        assert_eq!(state.services.chosen, Some(beta), "a second pass of the drawing");
+        all(&mut show, asked);
+        show.apply(Command::Select(alpha));
+        state.open_playlist(0, show.selected());
+        run(&ctx, &show, &mut state, Vec::new(), &mut time);
+        assert_eq!(state.services.chosen, Some(alpha), "the playlist listed already, clicked again");
+        // Next's song not caught up with yet, and another chosen in that drawing: that one.
+        state.open_the_item(beta, None, show.live());
+        let mut asked = vec![Command::Select(outside)];
+        decks(&show, &mut state, &mut asked);
+        assert_eq!(asked, [Command::Select(outside)]);
+        click(&mut show, &mut state, beta);
+        run(&ctx, &show, &mut state, Vec::new(), &mut time);
+        show.apply(Command::Select(alpha));
+        state.open_playlist(1, show.selected());
+        run(&ctx, &show, &mut state, Vec::new(), &mut time);
+        assert!(state.playlist_open, "the playlist asked for stays listed");
+        assert_eq!((state.services.current, state.services.chosen), (1, None));
+    }
+
+    /// A picture put into the playlist, which opens it, and a song chosen, with no drawing between:
+    /// the later of the two stays.
+    #[test]
+    fn a_picture_added_right_after_a_song_is_chosen_stays_the_open_item() {
+        let (mut show, mut state) = playlist(&[("Alpha", 2), ("Beta", 2)]);
+        show.add_media(sp_model::MediaItem::new("Garden.png".into(), "Garden.png".into()));
+        let garden = Item::Media { id: show.media()[0].id, name: "Garden.png".to_owned() };
+        let (ctx, mut time) = (egui::Context::default(), 0.0);
+        // As the app carries it out (`App::apply`).
+        let choose = |show: &mut Show, state: &mut HomeState, song: usize| {
+            state.note_song_chosen();
+            show.apply(Command::Select(song));
+        };
+        let add = |state: &mut HomeState| {
+            let open = state.services.chosen;
+            crate::studio::add_items(state, 0, vec![garden.clone()]);
+            assert_ne!(state.services.chosen, open, "what is added is opened");
+            state.services.chosen
+        };
+        run(&ctx, &show, &mut state, Vec::new(), &mut time);
+        choose(&mut show, &mut state, 1);
+        let picture = add(&mut state);
+        for _ in 0..2 {
+            run(&ctx, &show, &mut state, Vec::new(), &mut time);
+            assert_eq!(state.services.chosen, picture, "added after the song");
+        }
+        let beta = state.services.front().items.iter().position(|item| item.title() == "Beta");
+        choose(&mut show, &mut state, 0);
+        run(&ctx, &show, &mut state, Vec::new(), &mut time);
+        add(&mut state);
+        choose(&mut show, &mut state, 1);
+        run(&ctx, &show, &mut state, Vec::new(), &mut time);
+        assert_eq!(state.services.chosen, beta.map(|at| at + 1), "a song chosen after it");
+        // Put in just above the open item, whose place it takes; and put in a placeholder's place.
+        choose(&mut show, &mut state, 0);
+        let at = state.services.chosen.expect("an open item");
+        state.services.insert(at, garden.clone());
+        state.item_put_in(at);
+        run(&ctx, &show, &mut state, Vec::new(), &mut time);
+        assert_eq!(state.services.chosen, Some(at), "in the open item's place");
+        let place = state.services.add(Item::Placeholder { name: "Sermon".to_owned() });
+        run(&ctx, &show, &mut state, Vec::new(), &mut time);
+        choose(&mut show, &mut state, 1);
+        assert!(state.services.fill(place, garden.clone()));
+        run(&ctx, &show, &mut state, Vec::new(), &mut time);
+        assert_eq!(state.services.chosen, Some(place), "a placeholder filled");
+        // The song chosen last, and then a header put in above what is open: still the song.
+        add(&mut state);
+        choose(&mut show, &mut state, 0);
+        state.services.place_in(0, 0, Item::Header { name: "Welcome".to_owned() });
+        state.item_put_in(0);
+        run(&ctx, &show, &mut state, Vec::new(), &mut time);
+        let open = state.services.chosen.map(|at| state.services.front().items[at].title().to_owned());
+        assert_eq!(open.as_deref(), Some("Alpha"), "a header above changes nothing");
+    }
+
     #[test]
     fn opening_an_item_chooses_its_song_and_a_song_chosen_elsewhere_opens_its_item() {
         let (mut show, mut state) = playlist(&[("Alpha", 2), ("Beta", 2), ("Gamma", 2)]);
@@ -5091,9 +5285,9 @@ mod tests {
         let first = crate::studio::TOP_BAR + 16.0 + 36.0 + 39.6;
         let row = |top: f32| pos2(110.0, first + top + 15.0);
         // Beta's row: Beta is opened (chosen, and scrolled to), and the screens keep Alpha.
-        let asked = click(&ctx, &show, &mut state, row(42.0), &mut time);
+        let asked = press_and_release(&ctx, &mut show, &mut state, row(42.0), time + 0.1);
+        time += 1.0;
         assert!(!asked.is_empty() && asked.iter().all(|command| *command == Command::Select(1)), "{asked:?}");
-        show.apply(Command::Select(1));
         assert_eq!(state.services.chosen, Some(1));
         assert_eq!(show.live(), Some(SlideRef { presentation: 0, slide: 1 }));
         // The header: nothing is opened; the slides go to it.
@@ -5126,7 +5320,8 @@ mod tests {
         assert!(rect_of(&state, 1, 20).min.y > bottom, "it starts out of sight");
         show.apply(Command::GoTo(far));
         for _ in 0..4 {
-            run(&ctx, &show, &mut state, Vec::new(), &mut time);
+            frame_applied(&ctx, &mut show, &mut state, Vec::new(), time + 0.1);
+            time += 0.1;
         }
         let now = rect_of(&state, 1, 20);
         assert!(now.min.y >= top + CLEAR_ABOVE - 1.0, "clear of the bar at the top: {now:?}");

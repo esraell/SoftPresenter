@@ -485,7 +485,7 @@ impl crate::App {
             && let Some(theme) = self.themes.get(at)
         {
             running.home_state.theme_editor_takes(theme, show);
-            running.canvas_for = None;
+            running.thumbs.canvas_changed();
         }
         if self.show.live().is_none() {
             self.refresh_output();

@@ -34,14 +34,8 @@ impl Backend for FakeBackend {
         oneshot::channel().1
     }
 
-    fn thumb(
-        &self,
-        _slide: sp_model::Uuid,
-        _version: Option<sp_model::Uuid>,
-        _look: String,
-    ) -> oneshot::Receiver<super::super::Thumbed> {
+    fn pictures_asked(&self) {
         self.0.asked_more.store(true, Ordering::Release);
-        oneshot::channel().1
     }
 
     fn refresh(&self) -> oneshot::Receiver<()> {

@@ -82,8 +82,9 @@ const SMALL: u32 = 320;
 const SMALL_EVERY: Duration = Duration::from_millis(250);
 /// The screens' thread is woken for a picture at most this often.
 const WAKE_LEAST: Duration = Duration::from_millis(4);
-/// How often a connected device's last picture is kept from fading while its screen is still.
-const KEEP_EVERY: Duration = Duration::from_millis(500);
+/// How often a connected device is looked at while its screen is still: the sound output it is to
+/// be heard on may still be opening.
+const LOOK_EVERY: Duration = Duration::from_millis(500);
 /// How long the helper is given to leave by itself once its input is closed.
 const LEAVE_WITHIN: Duration = Duration::from_millis(1500);
 /// A helper that ran this long before it stopped is started again at once, as if it never failed.
@@ -794,32 +795,65 @@ fn small_of(planes: &sp_video::Planes<'_>) -> Option<sp_render::Picture> {
 /// Whose pictures are taken from the helper: only the device's the app has let in and knows of.
 /// Its pictures and the word that it is connected come by two ways, so the first may be here
 /// before the app has taken the last device's screen off; they wait at the door until it has.
-#[derive(Default)]
+///
+/// The app lets one in; that it has gone is said here by whoever hears it first, which is the
+/// thread that reads the helper: the window's may be busy for seconds.
 struct Door {
     /// The one whose pictures are taken, those that have gone, and whether the helper has.
     state: Mutex<(Option<u32>, Vec<u32>, bool)>,
     turned: Condvar,
+    /// Told whenever a device is let in, and when that one has gone.
+    there: fn(bool),
+}
+
+/// One that tells nobody: the renderer has one mirrored screen for the whole program.
+#[cfg(test)]
+impl Default for Door {
+    fn default() -> Door {
+        Door::telling(|_| {})
+    }
 }
 
 impl Door {
+    fn telling(there: fn(bool)) -> Door {
+        Door { state: Mutex::default(), turned: Condvar::new(), there }
+    }
+
     fn turn(&self, turn: impl FnOnce(&mut (Option<u32>, Vec<u32>, bool))) {
-        turn(&mut self.state.lock().unwrap_or_else(PoisonError::into_inner));
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let was = state.0;
+        turn(&mut state);
+        // (Under the lock, so that what is told last is what is so.)
+        if state.0 != was {
+            (self.there)(state.0.is_some());
+        }
+        drop(state);
         self.turned.notify_all();
     }
 
     fn open(&self, session: u32) {
-        self.turn(|state| state.0 = Some(session));
+        // (It may have gone again before the app came to let it in.)
+        self.turn(|(open, over, closed)| {
+            if !*closed && !over.contains(&session) {
+                *open = Some(session);
+            }
+        });
     }
 
     fn over(&self, session: u32) {
         self.turn(|(open, over, _)| {
-            over.push(session);
+            if !over.contains(&session) {
+                over.push(session);
+            }
             open.take_if(|open| *open == session);
         });
     }
 
     fn close(&self) {
-        self.turn(|state| state.2 = true);
+        self.turn(|(open, _, closed)| {
+            *open = None;
+            *closed = true;
+        });
     }
 
     /// Whether this device's pictures are taken now, without waiting for an answer.
@@ -925,8 +959,10 @@ impl Lines {
 }
 
 /// Reads what the helper says until it ends: what the app acts on goes to it, which is woken for
-/// it; a line for the log goes to `lines` and wakes nobody.
-fn read_events(errors: impl Read, to: &Sender<Event>, lines: &Lines, wake: &Waker) {
+/// it; a line for the log goes to `lines` and wakes nobody. A device that goes, or the helper with
+/// it, is over at the `door` at once: its last picture leaves the audience's screens though the
+/// app is busy.
+fn read_events(errors: impl Read, to: &Sender<Event>, lines: &Lines, door: &Door, wake: &Waker) {
     let mut reader = BufReader::new(errors);
     while let Some(line) = read_line(&mut reader) {
         if line.trim().is_empty() {
@@ -936,13 +972,19 @@ fn read_events(errors: impl Read, to: &Sender<Event>, lines: &Lines, wake: &Wake
             Event::Log(text) => lines.add(text),
             Event::Unknown(line) => lines.add(format!("the helper said: {line}")),
             event => {
+                if let Event::Stopped { id, .. } = &event
+                    && let Ok(session) = u32::try_from(*id)
+                {
+                    door.over(session);
+                }
                 if to.send(event).is_err() {
-                    return;
+                    break;
                 }
                 wake();
             }
         }
     }
+    door.close();
 }
 
 /// Held pictures are handed on early beyond this many bytes of them, the oldest first, and past
@@ -1531,18 +1573,17 @@ impl Mirror {
         let _ = input.flush();
         let (to, events) = std::sync::mpsc::channel();
         let lines = Lines::new(|line| crate::applog::event("mirror", line)).map_err(|e| could_not(&e))?;
-        let waker = wake.clone();
+        let door = Arc::new(Door::telling(sp_render::set_mirror_there));
+        let (heard_at, at_door, waker) = (Arc::clone(&door), Arc::clone(&door), wake.clone());
         std::thread::Builder::new()
             .name("mirror events".to_owned())
             .spawn(move || {
-                read_events(errors, &to, &lines, &waker);
+                read_events(errors, &to, &lines, &heard_at, &waker);
                 // The end of its words: the app looks, and finds it gone.
                 waker();
             })
             .map_err(|e| could_not(&e))?;
         let (shared, waker) = (self.shared.clone(), wake.clone());
-        let door = Arc::new(Door::default());
-        let at_door = Arc::clone(&door);
         self.shared.broken.store(false, Ordering::Release);
         std::thread::Builder::new()
             .name("mirror pictures".to_owned())
@@ -2248,8 +2289,8 @@ impl crate::App {
     }
 
     /// Does what Settings › AirPlay asked, takes in what the helper said, starts it again
-    /// if it stopped, tells the renderer whether a box wants its pictures, and keeps a still
-    /// screen's picture from fading. Says when to look again.
+    /// if it stopped, and tells the renderer whether a box wants its pictures. Says when to look
+    /// again.
     pub(crate) fn tick_mirror(&mut self) -> Option<Instant> {
         // Left on when the app last closed: on again, once the window is there.
         if !self.mirror.started && self.running.is_some() {
@@ -2315,16 +2356,13 @@ impl crate::App {
             }
         }
         self.airplay_whole();
-        if wanted && connected {
-            sp_render::keep_mirror();
-        }
         if let Some(running) = self.running.as_mut()
             && self.mirror.view(&mut running.home_state.mirror)
         {
             running.home_window.request_redraw();
         }
-        let keep_at = (wanted && connected).then(|| now + if editing { Duration::from_millis(33) } else { KEEP_EVERY });
-        [keep_at, self.mirror.retry_at].into_iter().flatten().min()
+        let look_at = (wanted && connected).then(|| now + if editing { Duration::from_millis(33) } else { LOOK_EVERY });
+        [look_at, self.mirror.retry_at].into_iter().flatten().min()
     }
 
     /// The helper stopped by itself while switched on: said once, and started again after a wait
@@ -2554,6 +2592,47 @@ mod tests {
         assert_eq!(said_name(&"n".repeat(NAME_SAID)).chars().count(), NAME_SAID + 2);
     }
 
+    /// Whether the device that shows its screen is there is told as the app lets it in, and as the
+    /// helper says it has gone or goes itself, though the app, busy for seconds, has come to none
+    /// of it.
+    #[test]
+    fn a_device_that_goes_is_told_of_though_the_app_is_busy() {
+        static TOLD: Mutex<Vec<bool>> = Mutex::new(Vec::new());
+        let told = || std::mem::take(&mut *TOLD.lock().unwrap());
+        // What had been told each time the app was woken, which here does nothing else.
+        let hears = |door: &Door, said: &[&str]| {
+            let (to, _events) = std::sync::mpsc::channel();
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let see = Arc::clone(&seen);
+            let wake: Waker = Arc::new(move || see.lock().unwrap().push(TOLD.lock().unwrap().clone()));
+            read_events(said.join("\n").as_bytes(), &to, &Lines::new(|_| {}).unwrap(), door, &wake);
+            std::mem::take(&mut *seen.lock().unwrap())
+        };
+        let first_goes = r#"{"event":"stopped","id":1,"name":"A phone","why":"it said goodbye"}"#;
+        let next_comes = r#"{"event":"connected","id":2,"name":"Another"}"#;
+        let next_goes = r#"{"event":"stopped","id":2,"name":"Another","why":""}"#;
+        let door = Door::telling(|there| TOLD.lock().unwrap().push(there));
+        door.open(1);
+        assert_eq!(told(), [true]);
+        // The next one's going is nothing to the one that is there, and is not forgotten.
+        assert_eq!(hears(&door, &[next_goes, first_goes, next_comes]), [vec![], vec![false], vec![false]]);
+        assert!(!door.lets_in(1), "none of its pictures is taken any more");
+        assert_eq!(told(), [false], "once");
+        // The app comes to it all: what it says again changes nothing.
+        door.over(1);
+        door.open(2);
+        assert!(told().is_empty(), "the next one had gone before it was let in");
+        // The helper goes, and says nothing of its device.
+        let door = Door::telling(|there| TOLD.lock().unwrap().push(there));
+        door.open(3);
+        hears(&door, &[r#"{"event":"problem","text":"FFmpeg stopped."}"#]);
+        assert_eq!(told(), [true, false]);
+        // A helper left for another says nothing of the other's device.
+        door.close();
+        door.over(3);
+        assert!(told().is_empty());
+    }
+
     /// Someone on the network has the helper say line after line while the disk is slow: what
     /// matters comes all the same, the window is woken for nothing else, and the rest is counted.
     #[test]
@@ -2584,7 +2663,7 @@ mod tests {
         });
         let (to, events) = std::sync::mpsc::channel();
         // Comes to its end although not one line can be written yet.
-        read_events(all.as_bytes(), &to, &lines, &wake);
+        read_events(all.as_bytes(), &to, &lines, &Door::default(), &wake);
         drop((to, lines));
         assert_eq!(events.iter().collect::<Vec<_>>(), said.map(parse_event));
         assert_eq!(woken.load(Ordering::Acquire), 3);

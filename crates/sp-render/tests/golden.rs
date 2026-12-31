@@ -1543,6 +1543,20 @@ fn a_paragraph_flies_and_fades_by_itself() {
     let (first, last) = lit_rows(&with(Some((BuildEffect::Fly, 0.5))), w, h).expect("drawn");
     assert_eq!(first, top, "the first stays where it is");
     assert!(last > bottom + 60 && last < h - 20, "{last}, from {bottom}");
+    // In a box cut at an edge half way down it comes from there, and is seen all the way.
+    let mut s = slide("One\nTwo", None);
+    let placed = SlideRect { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 };
+    s.objects[0].frame = Some(placed);
+    s.objects[0].cut = Some(sp_model::Cut { edge: SlideRect { h: 540.0, ..placed }, placed });
+    if let ObjectKind::Text { style: own, .. } = &mut s.objects[0].kind {
+        *own = TextStyle { valign: Some(VAlign::Top), size: Some(120.0), ..TextStyle::default() };
+    }
+    s.objects[0].shown_paragraphs = Some(vec![1.0, 0.0]);
+    let (effect, direction) = (BuildEffect::Fly, Direction::FromBottom);
+    s.objects[0].moving_paragraphs = vec![MovingParagraph { paragraph: 1, effect, direction, amount: 0.5 }];
+    let (first, last) = lit_rows(&render(Some(&s), w, h), w, h).expect("drawn");
+    assert_eq!(first, top);
+    assert!(last > bottom + 15 && last < h / 2 - 2, "{last}, from {bottom}");
     // Faded: in its place, at half its light. The first one as it was.
     let faded = with(Some((BuildEffect::Dissolve, 0.5)));
     let light = |pixels: &[u8], rows: std::ops::Range<u32>| {
@@ -4680,6 +4694,16 @@ fn a_slide_too_heavy_for_the_processor_stages_is_refused_and_the_next_one_is_dra
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     let refuse =
         |easel: &mut Easel| asked_again(|| easel.painter.paint(&easel.device, &easel.queue, &too_heavy, &view, w, h));
+    // What the program's panic hook is told of each panic on this thread.
+    let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (hears, here, before_it) = (told.clone(), std::thread::current().id(), std::panic::take_hook());
+    std::panic::set_hook(Box::new(move |info| {
+        if std::thread::current().id() == here {
+            hears.lock().unwrap().push(sp_render::panic_is_too_heavy_a_scene(info));
+        } else {
+            before_it(info);
+        }
+    }));
     let asked = std::time::Instant::now();
     assert_eq!(refuse(&mut on_processor), Err(sp_render::PaintError::TooHeavy), "too heavy, and says so");
     let worked_out = asked.elapsed();
@@ -4689,6 +4713,24 @@ fn a_slide_too_heavy_for_the_processor_stages_is_refused_and_the_next_one_is_dra
     let asked_again = std::time::Instant::now();
     assert_eq!(refuse(&mut on_processor), Err(sp_render::PaintError::TooHeavy), "and again");
     let at_once = asked_again.elapsed();
+    // Each of those panics is known for what it is, and no other is: not after them, on the same thread.
+    let heard = || std::mem::take(&mut *told.lock().unwrap());
+    let caught = heard();
+    let ended = |run: &dyn Fn()| std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).is_err();
+    let fault_ended = ended(&|| panic!("a fault of ours"));
+    let fault = heard();
+    // Nor is a fault of the renderer's own in such a stage, which is caught there as well.
+    use sp_render::vello::as_stage_on_processor;
+    let (room, past) = (vec![0u32; 4], std::hint::black_box(4));
+    let all_ended = ended(&|| assert_eq!(as_stage_on_processor(|| room[past]), 0))
+        && ended(&|| as_stage_on_processor(|| assert!(past < 4, "a check in a stage")))
+        && ended(&|| assert_eq!(as_stage_on_processor(|| std::hint::black_box(None::<u32>).unwrap()), 0));
+    let in_a_stage = heard();
+    // (Judged only with the usual hook back: a check that failed would ask ours.)
+    drop(std::panic::take_hook());
+    assert!(!caught.is_empty() && caught.iter().all(|heavy| *heavy), "{caught:?}");
+    assert!(fault_ended && fault == [false], "a fault is a crash: {fault:?}");
+    assert!(all_ended && in_a_stage == [true, false, false], "only a full room is no crash: {in_a_stage:?}");
 
     for ((name, scene), expected) in light.iter().zip(&expected) {
         let got = on_processor.paint(scene, 1280, 720).expect("paint after a slide that was refused");

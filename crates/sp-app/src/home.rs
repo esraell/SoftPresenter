@@ -559,6 +559,15 @@ pub struct HomeState {
     /// The playlist in front, its open item and the song chosen when the slides last looked,
     /// so that whichever of them changes next brings the others into step.
     pub open_seen: Option<(usize, Option<usize>, usize)>,
+    /// The item open as a song was last chosen (its id: it may move since), until the slides are drawn
+    /// next: another one open then is newer than that song ([`HomeState::note_song_chosen`]).
+    pub open_as_chosen: Option<Option<sp_model::Uuid>>,
+    /// The window is being drawn once more for the same drawing (`egui` asks for a second pass now and
+    /// then): what the first pass asked for isn't carried out yet, so nothing is brought into step.
+    pub later_pass: bool,
+    /// What was on screen as an item was opened ([`HomeState::open_the_item`]), until the slides are
+    /// drawn next: they don't open that slide's item again.
+    pub opened_over: Option<Option<SlideRef>>,
     /// The playlist item whose slide went on screen last (a click on it, or a key starting
     /// it), so a song the playlist holds twice is known to be on screen from the right place.
     pub live_item: Option<usize>,
@@ -3235,7 +3244,8 @@ pub struct Preview {
     pub undrawn: Option<crate::output::Undrawn>,
 }
 
-/// Which thumbnail the window is asking for.
+/// Which thumbnail the window is asking for. There is none until it has come: then the window is drawn for it
+/// ([`crate::thumbs::Thumbs::drawn_again_in`]), so nothing that shows one asks for that.
 #[derive(Clone, Copy)]
 pub enum ThumbOf<'a> {
     /// A slide of a Bible passage, drawn with the theme Bible slides use.
@@ -3255,8 +3265,9 @@ pub enum ThumbOf<'a> {
     /// one.
     Input(&'a str),
     /// A slide drawn with a theme of its own (a prop's, a stage layout's), kept under the
-    /// slide's id; `true` draws it again first, for when what it shows has changed.
-    Own(&'a Slide, &'a sp_model::Theme, bool),
+    /// slide's id; `true` draws it again first, for when what it shows has changed. The id is what the editor's
+    /// picture of the same goes by ([`crate::thumbs::canvas_is_of`]).
+    Own(&'a Slide, sp_model::Uuid, &'a sp_model::Theme, bool),
 }
 
 impl Default for HomeState {
@@ -3415,6 +3426,9 @@ impl Default for HomeState {
             drop_flash: None,
             live_seen: None,
             open_seen: None,
+            opened_over: None,
+            open_as_chosen: None,
+            later_pass: false,
             passages: slides::PassageDecks::default(),
             rows: slides::RowHeights::default(),
             removed_songs: Vec::new(),
@@ -4133,9 +4147,41 @@ impl HomeState {
         self.services.chosen.filter(|_| self.playlist_open)
     }
 
+    /// Opens an item of the playlist in front, by a click, a key or a command. What was chosen or
+    /// went on screen just before is older than this, though the window hasn't been drawn since: it
+    /// doesn't take the open item back at the next drawing (`slides::keep_in_step`, and the slides
+    /// that follow the one on screen, `live`). `selected`: the song chosen once this is done, the
+    /// item's own when the caller chooses it; none when the next drawing is to choose it.
+    pub fn open_the_item(&mut self, item: usize, selected: Option<usize>, live: Option<SlideRef>) {
+        self.services.chosen = Some(item);
+        self.opened_over = Some(live);
+        if let Some(selected) = selected {
+            self.open_seen = Some((self.services.current, Some(item), selected));
+        }
+    }
+
+    /// Lists a playlist in the left column, brought to the front with no item open; the one listed
+    /// already stays as it is. A song chosen just before (`selected`: the one chosen now) opens
+    /// nothing in it, and doesn't take the window out of it.
+    pub fn open_playlist(&mut self, index: usize, selected: usize) {
+        let listed = self.playlist_open && self.services.current == index;
+        self.services.show(index);
+        self.playlist_open = true;
+        if !listed {
+            self.open_seen = Some((self.services.current, self.services.chosen, selected));
+        }
+    }
+
+    /// Makes a new playlist and lists it, as [`HomeState::open_playlist`] does.
+    pub fn open_new_playlist(&mut self, selected: usize) {
+        self.services.add_service();
+        self.playlist_open = true;
+        self.open_seen = Some((self.services.current, self.services.chosen, selected));
+    }
+
     /// The open item's `uid`, while the left column lists the playlist in front.
     fn open_uid(&self) -> Option<sp_model::Uuid> {
-        self.open_item().and_then(|at| self.services.front().uids().get(at).copied())
+        self.services.open_uid().filter(|_| self.playlist_open)
     }
 
     /// A command puts a slide of this presentation on screen: the window stays on what it has
@@ -4167,6 +4213,12 @@ impl HomeState {
         if let Some(shown) = self.shown_by_command.as_mut() {
             shown.leads = false;
         }
+    }
+
+    /// The app carries out a choice of song: what is open now is older than it.
+    pub fn note_song_chosen(&mut self) {
+        self.open_as_chosen = Some(self.services.open_uid());
+        self.song_chosen();
     }
 
     /// A song is chosen in the window: nothing goes by what a command put up before it.
@@ -5798,6 +5850,7 @@ pub fn home_ui(
     preview: Preview,
     canvas: Option<TextureId>,
 ) -> Vec<Command> {
+    state.later_pass = ui.ctx().current_pass_index() > 0;
     // A panel of the inspector belongs to the Edit view: however the editor was left (a tab of
     // the toolbar, Go to the Slide on Screen, a command from the phone or `sp`, an import
     // ending), no panel is left open behind it to take the Service view's Escape.
@@ -8124,16 +8177,13 @@ fn slide_list(
                 if ui.is_rect_visible(places.picture) {
                     ui.painter().rect_filled(places.picture, LIST_PICTURE_CORNER, Color32::BLACK);
                     let of = if movable { ThumbOf::Slide(slide) } else { ThumbOf::BibleSlide(slide) };
-                    match thumb(of) {
-                        Some((texture, overflow)) => {
-                            egui::Image::from_texture((texture, places.picture.size()))
-                                .corner_radius(LIST_PICTURE_CORNER)
-                                .paint_at(ui, places.picture);
-                            if overflow {
-                                mark_does_not_fit(ui, places.picture, false);
-                            }
+                    if let Some((texture, overflow)) = thumb(of) {
+                        egui::Image::from_texture((texture, places.picture.size()))
+                            .corner_radius(LIST_PICTURE_CORNER)
+                            .paint_at(ui, places.picture);
+                        if overflow {
+                            mark_does_not_fit(ui, places.picture, false);
                         }
-                        None => ui.ctx().request_repaint(),
                     }
                     // A slide switched off stays in the song but is stepped over: it is dimmed.
                     if !slide.enabled {
@@ -11960,13 +12010,8 @@ fn template_pictures(
                         Some(texture) => Some(texture),
                         None => thumb(ThumbOf::Layout(index, slide)).map(|(texture, _)| texture),
                     };
-                    match picture {
-                        Some(texture) => {
-                            egui::Image::from_texture((texture, image.size()))
-                                .corner_radius(corner)
-                                .paint_at(ui, image);
-                        }
-                        None => ui.ctx().request_repaint(),
+                    if let Some(texture) = picture {
+                        egui::Image::from_texture((texture, image.size())).corner_radius(corner).paint_at(ui, image);
                     }
                 }
                 if renaming && let Some((_, typed)) = state.renaming_template.as_mut() {
@@ -27547,6 +27592,37 @@ mod tests {
                     output.drop_without_applying_deltas();
                 }
                 assert_eq!(marked, usize::from(spills), "{view:?}");
+            }
+        }
+    }
+
+    /// Thumbnails that are still to come have the window drawn as they come (`Thumbs::drawn_again_in`): what
+    /// shows them doesn't ask for it, over and over.
+    #[test]
+    fn a_thumbnail_still_to_come_asks_for_no_drawing_itself() {
+        let show = show(3);
+        let preview = Preview { amount: 1.0, ..Preview::default() };
+        for view in [SlideView::Grid, SlideView::Easy, SlideView::Table] {
+            for edited in [false, true] {
+                let at = SlideRef { presentation: 0, slide: 0 };
+                let editing = EditDraft::of(&show, at).filter(|_| edited);
+                let mut state = HomeState { slide_view: view, editing, window_hidden: true, ..HomeState::default() };
+                let ctx = egui::Context::default();
+                let (mut asked, mut again) = (0, std::time::Duration::ZERO);
+                for frame in 0..40 {
+                    let raw = RawInput { time: Some(f64::from(frame) * 0.1), ..input(None) };
+                    let output = ctx.run_ui(raw, |ui| {
+                        let mut thumb = |_: ThumbOf| {
+                            asked += 1;
+                            None
+                        };
+                        home_ui(ui, &show, &mut state, &Theme::builtin(), &mut thumb, preview, None);
+                    });
+                    again = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+                    output.drop_without_applying_deltas();
+                }
+                assert!(asked >= 40, "{view:?}, {edited}: {asked} asked for");
+                assert!(again > std::time::Duration::ZERO, "{view:?}, {edited}: {again:?}: {:?}", ctx.repaint_causes());
             }
         }
     }

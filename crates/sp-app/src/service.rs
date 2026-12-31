@@ -778,6 +778,11 @@ impl Services {
         true
     }
 
+    /// The id of the open item of the playlist in front.
+    pub fn open_uid(&self) -> Option<Uuid> {
+        self.front().uids().get(self.chosen?).copied()
+    }
+
     /// Puts items into a playlist (by its place), one after another in their order: after the
     /// item `after` when it is the playlist in front (the last one put in is chosen), else at
     /// its end. Returns the places they went to, one after another, or `None` when there is no

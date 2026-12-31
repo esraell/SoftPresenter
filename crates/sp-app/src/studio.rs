@@ -2568,7 +2568,8 @@ pub fn signature(parts: &[&str]) -> u64 {
 }
 
 /// A small picture of a slide drawn with a theme of its own, in `rect` with round corners: a
-/// prop's, or a stage layout's. `key` keeps it apart from other pictures of the same slide;
+/// prop's, or a stage layout's. `key` keeps it apart from other pictures of the same slide, `of` is what
+/// the editor's picture of it goes by ([`crate::thumbs::canvas_is_of`]);
 /// it is drawn again only when `said` (a [`signature`] of what it shows) is not what it was
 /// when it was last drawn, and is black until it is ready.
 #[allow(clippy::too_many_arguments)]
@@ -2577,7 +2578,7 @@ pub fn own_picture(
     thumb: &mut Thumb,
     rect: Rect,
     corner: f32,
-    key: sp_model::Uuid,
+    (key, of): (sp_model::Uuid, sp_model::Uuid),
     slide: &sp_model::Slide,
     theme: &sp_model::Theme,
     said: u64,
@@ -2586,16 +2587,11 @@ pub fn own_picture(
     let again = ui.data(|data| data.get_temp::<u64>(drawn)) != Some(said);
     let kept = sp_model::Slide { id: key, ..slide.clone() };
     ui.painter().rect_filled(rect, corner, Color32::BLACK);
-    match thumb(ThumbOf::Own(&kept, theme, again)) {
-        Some((texture, _)) => {
-            ui.data_mut(|data| data.insert_temp(drawn, said));
-            egui::Image::from_texture((texture, rect.size())).corner_radius(corner).paint_at(ui, rect);
-        }
-        None => {
-            // Forgotten already: the next frame draws it from fresh.
-            ui.data_mut(|data| data.insert_temp(drawn, said));
-            ui.ctx().request_repaint();
-        }
+    let shown = thumb(ThumbOf::Own(&kept, of, theme, again));
+    // (With none yet it is forgotten already: it is drawn from fresh.)
+    ui.data_mut(|data| data.insert_temp(drawn, said));
+    if let Some((texture, _)) = shown {
+        egui::Image::from_texture((texture, rect.size())).corner_radius(corner).paint_at(ui, rect);
     }
 }
 
@@ -4125,8 +4121,7 @@ fn chooser(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
     ui.spacing_mut().item_spacing = vec2(0.0, 1.0);
     let reorder = Carried::now(ui.ctx()).is_none() && !state.drop_hover;
     if chooser_head(ui, t("left.playlists", "Playlists"), t("left.playlists.new", "New playlist"), false) {
-        state.services.add_service();
-        state.playlist_open = true;
+        state.open_new_playlist(show.selected());
         state.renaming_service = Some((state.services.front_at(), state.services.front().name.clone()));
         state.rename_started = true;
     }
@@ -4187,8 +4182,7 @@ fn chooser(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
             continue;
         }
         if clicked {
-            state.services.show(index);
-            state.playlist_open = true;
+            state.open_playlist(index, show.selected());
             state.chooser_open = false;
             state.filter.clear();
         }
@@ -4525,10 +4519,9 @@ impl SongAsks {
                     add_items(state, at, made);
                 }
                 None => {
-                    state.services.add_service();
+                    state.open_new_playlist(show.selected());
                     let at = state.services.front_at();
                     state.services.put_in(at, None, made);
-                    state.playlist_open = true;
                     state.chooser_open = true;
                     state.renaming_service = Some((at, state.services.front().name.clone()));
                     state.rename_started = true;
@@ -5921,6 +5914,15 @@ pub fn items_to_take_out(state: &mut HomeState) -> Vec<usize> {
     }
 }
 
+/// The song chosen once this drawing's commands are carried out.
+pub fn to_be_selected(show: &Show, commands: &[Command]) -> usize {
+    let asked = commands.iter().rev().find_map(|command| match command {
+        Command::Select(song) => Some(*song),
+        _ => None,
+    });
+    asked.unwrap_or(show.selected())
+}
+
 /// Carries out what a playlist item's row, bar or menu asked for.
 pub fn carry_out_item_ask(show: &Show, state: &mut HomeState, commands: &mut Vec<Command>, ask: ItemAsk) {
     use crate::service::Item;
@@ -5928,7 +5930,12 @@ pub fn carry_out_item_ask(show: &Show, state: &mut HomeState, commands: &mut Vec
         ItemAsk::Rename(index) => state.rename_item(index),
         ItemAsk::Open(index) => {
             let Some(item) = state.services.front().items.get(index).cloned() else { return };
-            state.services.chosen = Some(index);
+            let song = match &item {
+                Item::Song { key, .. } => playlist_song(show, state, key),
+                _ => None,
+            };
+            let selected = song.unwrap_or_else(|| to_be_selected(show, commands));
+            state.open_the_item(index, Some(selected), show.live());
             // Opened again, it counts as chosen too: Next goes by it, not by what a command put up.
             state.opened_here();
             // Delete then takes it (or the items picked with it) out of the playlist.
@@ -5936,8 +5943,8 @@ pub fn carry_out_item_ask(show: &Show, state: &mut HomeState, commands: &mut Vec
             // The slides scroll to it, even if it was the one last scrolled to.
             state.slides_jump_to = Some(index);
             match item {
-                Item::Song { key, .. } => {
-                    if let Some(at) = playlist_song(show, state, &key) {
+                Item::Song { .. } => {
+                    if let Some(at) = song {
                         commands.push(Command::Select(at));
                         state.bible_open = false;
                     }
@@ -5954,7 +5961,7 @@ pub fn carry_out_item_ask(show: &Show, state: &mut HomeState, commands: &mut Vec
         }
         ItemAsk::Bible(index) => {
             if let Some(Item::Passage(saved)) = state.services.front().items.get(index).cloned() {
-                state.services.chosen = Some(index);
+                state.open_the_item(index, Some(to_be_selected(show, commands)), show.live());
                 state.opened_here();
                 state.bible_open = true;
                 state.bible.open_saved(&saved, show.live().map(|at| at.presentation), crate::home::SlidesOf::Page);
@@ -9893,7 +9900,6 @@ pub fn media_strip(
                                         .corner_radius(RADIUS)
                                         .paint_at(ui, image);
                                 }
-                                (None, None) if item.ndi.is_none() => ui.ctx().request_repaint(),
                                 (None, None) => {}
                             }
                             // With no picture it is dimmed, and its badge says why.

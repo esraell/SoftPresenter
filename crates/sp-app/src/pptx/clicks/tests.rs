@@ -1,4 +1,4 @@
-use super::super::tests::{frame, numbered_saver, on, text_shape, xfrm};
+use super::super::tests::{frame, frame_so_high, numbered_saver, on, text_shape, xfrm};
 use super::*;
 
 /// An effect as the program writes it: its class, its number and form, when it goes ("click", "with",
@@ -263,9 +263,14 @@ const BLUE: &str = "<a:solidFill><a:srgbClr val=\"203864\"/></a:solidFill>";
 
 /// A deck of one slide with these shapes, which goes through these steps.
 fn deck_of(shapes: &str, sequences: &str) -> Vec<u8> {
+    deck_so_high(5_143_500, shapes, sequences)
+}
+
+fn deck_so_high(high: usize, shapes: &str, sequences: &str) -> Vec<u8> {
     let timing = timed(sequences);
     let timing = &timing[timing.find("<p:timing>").unwrap()..];
-    frame(&[(String::new(), super::super::tests::slide("", "", shapes).replace("</p:sld>", timing), vec![])], vec![])
+    let slide = super::super::tests::slide("", "", shapes).replace("</p:sld>", timing);
+    frame_so_high(high, &[(String::new(), slide, vec![])], vec![])
 }
 
 fn come_in(deck: &[u8]) -> (Vec<Object>, Vec<String>) {
@@ -436,6 +441,310 @@ fn what_leaves_and_what_waits_does_so_on_every_object_of_its_shape() {
     assert_eq!(moments(instead), ["1+1.8 comes Whole Fly 0.5"]);
     assert_eq!(instead.moments[0].direction, Direction::FromTop);
     assert_eq!(moments(with_words(&objects, "Always")), Vec::<String>::new());
+}
+
+/// Beside a slide of 4:3 there is room on ours, where PowerPoint shows nothing.
+#[test]
+fn what_hangs_over_the_edge_of_a_narrower_slide_is_cut_there() {
+    let shape = |id: u32, x: i64, wide: i64, turn: &str, look: &str| {
+        text_shape(
+            "Box",
+            "",
+            &(xfrm(x, 600_000, wide, 1_000_000).replace("<a:xfrm", &format!("<a:xfrm{turn}")) + look),
+            "",
+        )
+        .replace("id=\"2\"", &format!("id=\"{id}\""))
+        .replace("name=\"Box\"", &format!("name=\"{id}\""))
+    };
+    let line = "<a:ln w=\"254000\"><a:solidFill><a:srgbClr val=\"203864\"/></a:solidFill></a:ln>";
+    let shapes = [
+        shape(3, 0, 9_144_000, "", BLUE),
+        shape(4, 8_144_000, 2_000_000, "", BLUE),
+        shape(5, 9_500_000, 500_000, "", BLUE),
+        shape(6, 0, 9_144_000, "", &format!("{BLUE}{line}")),
+        shape(7, 7_600_000, 1_500_000, "", BLUE),
+        shape(8, 7_600_000, 1_500_000, " rot=\"2700000\"", BLUE),
+        shape(9, 1_000_000, 1_000_000, "", BLUE),
+        shape(10, 1_000_000, 1_000_000, "", BLUE),
+        // Words that hang over keep their letters, and what fills our whole screen goes on doing so.
+        words_in(11, 8_144_000, "", &paragraph("Success")),
+        text_shape("Box", "", &(xfrm(-2_000_000, 0, 13_144_000, 6_858_000) + BLUE), "")
+            .replace("id=\"2\"", "id=\"12\"")
+            .replace("name=\"Box\"", "name=\"12\""),
+    ];
+    let flies = effect("entr", [2, 2], "click", 0, &shows(9, "", 500), "");
+    let steps = [press(&[flies]), press(&[comes("click", 0, 10, "")])];
+    let cut = |high: usize| {
+        let (objects, check) = come_in(&deck_so_high(high, &shapes.concat(), &sequence("mainSeq", &steps)));
+        assert_eq!(check, Vec::<String>::new());
+        let ground = objects.iter().find(|object| object.frame == Some(sp_model::WHOLE_SLIDE)).expect("a background");
+        assert_eq!(ground.cut, None, "it fills all of ours");
+        let edges = objects.iter().filter_map(|object| {
+            assert!(object.cut.is_none_or(|cut| Some(cut.placed) == object.frame));
+            Some((object.name.clone(), object.shown_within()?))
+        });
+        edges.collect::<Vec<_>>()
+    };
+    let four_by_three = cut(6_858_000);
+    let names: Vec<_> = four_by_three.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["4", "5", "6", "8", "9"]);
+    let edge = SlideRect { x: 240.0, y: 0.0, w: 1440.0, h: 1080.0 };
+    assert!(four_by_three.iter().all(|(_, at)| *at == edge), "{four_by_three:?}");
+    assert_eq!(cut(5_143_500), [], "one as wide as ours has no room beside it");
+}
+
+#[test]
+fn a_picture_with_clear_parts_is_cut_there_even_if_it_fills_our_screen() {
+    let picture = |link: &str, fill: &str| {
+        format!(
+            "<p:pic><p:nvPicPr><p:cNvPr id=\"4\" name=\"{link}\"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>\
+             <p:blipFill><a:blip r:embed=\"{link}\"/><a:stretch/></p:blipFill>\
+             <p:spPr>{}<a:prstGeom prst=\"rect\"/>{fill}</p:spPr></p:pic>",
+            xfrm(-2_000_000, -1_000_000, 13_144_000, 8_858_000)
+        )
+    };
+    let shapes = ["rId2", "rId3", "rId4"].map(|link| picture(link, "")).concat() + &picture("rId3", BLUE);
+    let links = vec![
+        ("rId2", "image", "../media/image1.jpg"),
+        ("rId3", "image", "../media/image2.png"),
+        ("rId4", "image", "../media/image3.png"),
+    ];
+    let png = |last: u8| {
+        let dots =
+            image::RgbaImage::from_fn(8, 8, |x, y| image::Rgba([0, 0, 200, if x + y == 14 { last } else { 255 }]));
+        let mut file = std::io::Cursor::new(Vec::new());
+        dots.write_to(&mut file, image::ImageFormat::Png).unwrap();
+        file.into_inner()
+    };
+    let deck = frame_so_high(
+        6_858_000,
+        &[(String::new(), super::super::tests::slide("", "", &shapes), links)],
+        vec![
+            ("ppt/media/image1.jpg".to_owned(), b"\xff\xd8\xff only its first bytes".to_vec()),
+            ("ppt/media/image2.png".to_owned(), png(0)),
+            ("ppt/media/image3.png".to_owned(), png(255)),
+        ],
+    );
+    let (objects, _) = come_in(&deck);
+    let cut: Vec<_> = objects.iter().map(|object| object.cut.is_some()).collect();
+    let what = "the background, a photo, one with a clear dot, one that could have some, and one on a colour";
+    assert_eq!(cut, [false, false, true, false, false], "{what}");
+}
+
+/// An effect that stays as it ends, as the program writes its moves.
+fn holding(class: &str, preset: u32, when: &str, wait: u32, made_of: &str) -> String {
+    effect(class, [preset, 0], when, wait, made_of, "").replace("presetClass", "fill=\"hold\" presetClass")
+}
+
+fn moves(when: &str, wait: u32, shape: u32, path: &str) -> String {
+    let on = target(shape, "");
+    let made_of = format!(
+        "<p:animMotion origin=\"layout\" path=\"{path}\" pathEditMode=\"relative\"><p:cBhvr><p:cTn dur=\"2000\" fill=\"hold\"/>{on}</p:cBhvr></p:animMotion>"
+    );
+    holding("path", 42, when, wait, &made_of)
+}
+
+/// A move as `press+wait to the right, down length`, and what stands beside it for older versions.
+fn moves_of(object: &Object) -> Vec<String> {
+    let moves = object.moments.iter().filter_map(|moment| {
+        let (right, down) = moment.moves_to()?;
+        let beside = object.moments.iter().any(|m| m.part == MomentPart::Nothing && m.click == moment.click);
+        assert_eq!(beside, moment.click > 0);
+        Some(format!("{}+{:.1} {right:.0},{down:.0} {:.1}", moment.click, moment.after, moment.seconds))
+    });
+    moves.collect()
+}
+
+const LEFT_OUT: &str = "a move or a change by animation was left out";
+
+#[test]
+fn what_moves_goes_where_its_path_ends() {
+    let shapes = words_in(4, 300_000, BLUE, &paragraph("One")) + &words_in(5, 4_800_000, "", &paragraph("Two"));
+    let come = |high: usize, steps: &[String]| {
+        let (objects, check) = come_in(&deck_so_high(high, &shapes, &sequence("mainSeq", steps)));
+        let ground = objects.iter().find(|object| object.fill == Some(Rgba::rgb(0x20, 0x38, 0x64))).unwrap();
+        assert_eq!(moves_of(ground), moves_of(with_words(&objects, "One")), "the box and its words together");
+        (["One", "Two"].map(|words| moves_of(with_words(&objects, words))), check)
+    };
+    let steps = [
+        press(&[moves("click", 0, 4, "M 5E-6 -2.22222E-6 L 0.125 0.5 "), comes("with", 0, 5, "")]),
+        // The second goes on from where the first one ended: both count from the shape's own place.
+        press(&[moves("click", 500, 4, "M 0.125 0.5 L -0.25 0 E")]),
+    ];
+    let first = vec!["1+0.0 240,540 2.0".to_owned(), "2+0.5 -480,0 2.0".to_owned()];
+    assert_eq!(come(5_143_500, &steps), ([first, vec![]], vec![]));
+    // A slide less wide than ours: the shares are of the deck's own.
+    let one = |path: &str| {
+        let ([own, _], check) = come(6_858_000, &[press(&[moves("click", 0, 4, path)])]);
+        (own.concat(), check)
+    };
+    assert_eq!(one("M 0 0 L 0.5 0"), ("1+0.0 720,0 2.0".to_owned(), vec![]));
+    // Written in other ways, and a curve that is straight.
+    for path in ["M0,0L0.5,0", "m 0 0 l 0.25 0 0.25 0", "M 0 0 C 0.1 0 0.3 0 0.5 0"] {
+        assert_eq!(one(path), ("1+0.0 720,0 2.0".to_owned(), vec![]), "{path}");
+    }
+    // Backwards: it comes from there to its own place.
+    let back = moves("with", 0, 4, "M 0 0 L 0.5 0").replace("presetClass", "spd=\"-100000\" presetClass");
+    let (objects, check) = come_in(&deck_so_high(6_858_000, &shapes, &sequence("mainSeq", &[press(&[back])])));
+    let part = with_words(&objects, "One").moments[0].part;
+    assert_eq!((part, check), (MomentPart::Moves { from: (720.0, 0.0), to: (0.0, 0.0) }, vec![]));
+    // A bent way: it goes straight there, and that is said.
+    let bent = vec![LEFT_OUT.to_owned()];
+    assert_eq!(one("M 0 0 C 0.1 0.3 0.3 0.3 0.5 0"), ("1+0.0 720,0 2.0".to_owned(), bent.clone()));
+    assert_eq!(one("M 0 0 L 0.3 0.3 L 0 0.2 Z"), ("1+0.0 0,0 2.0".to_owned(), bent.clone()));
+    // What we can't read, or isn't one, stays.
+    for path in ["", "M 0 0", "M 0 0 L 0.5", "M 0 0 L 1e9 0", "M 0 0 L NaN 0", "M 0 0 Q 1 1 0 1", "0 0 1 1"] {
+        assert_eq!(one(path), (String::new(), bent.clone()), "{path}");
+    }
+}
+
+#[test]
+fn a_move_that_does_not_stay_or_does_more_is_left_out_and_said() {
+    let shapes = words_in(4, 300_000, "", &paragraph("One")) + &words_in(5, 4_800_000, "", &paragraph("Two"));
+    let come = |shapes: &str, effect: String| {
+        let (objects, check) = come_in(&deck_of(shapes, &sequence("mainSeq", &[press(&[effect])])));
+        (moves_of(with_words(&objects, "One")).len(), check.concat())
+    };
+    let plain = moves("click", 0, 4, "M 0 0 L 0.5 0");
+    assert_eq!(come(&shapes, plain.clone()), (1, String::new()));
+    let left_out = [
+        plain.replace(" fill=\"hold\"", ""),
+        plain.replace("presetClass", "autoRev=\"1\" presetClass"),
+        plain.replace("dur=\"2000\"", "dur=\"2000\" repeatCount=\"indefinite\""),
+        plain.replace("</p:cBhvr></p:animMotion>", "</p:cBhvr><p:by x=\"1\" y=\"1\"/></p:animMotion>"),
+        plain.replace("<p:animMotion", &format!("{}<p:animMotion", shows(4, "", 500))),
+        plain.replace("pathEditMode", "rAng=\"5400000\" pathEditMode"),
+        plain.replace("presetClass", "spd=\"50000\" presetClass"),
+        // It gets smaller as well, which isn't followed: whole, it would lie over something else.
+        plain.clone()
+            + &holding(
+                "emph",
+                6,
+                "with",
+                0,
+                &format!(
+                    "<p:animScale><p:cBhvr><p:cTn dur=\"2000\" fill=\"hold\"/>{}</p:cBhvr><p:by x=\"5000\" y=\"5000\"/></p:animScale>",
+                    target(4, "")
+                ),
+            ),
+        plain.replace("<p:spTgt spid=\"4\">", &format!("<p:spTgt spid=\"4\">{}", lines(0, 0))),
+    ];
+    for effect in left_out {
+        assert_eq!(come(&shapes, effect.clone()), (0, LEFT_OUT.to_owned()), "{effect}");
+    }
+    // A line fastened to it, or to something in the group that moves, would stay behind.
+    let line = |to: u32| {
+        format!(
+            "<p:cxnSp><p:nvCxnSpPr><p:cNvPr id=\"9\" name=\"L\"/><p:cNvCxnSpPr><a:stCxn id=\"{to}\" idx=\"0\"/></p:cNvCxnSpPr><p:nvPr/></p:nvCxnSpPr><p:spPr>{}<a:prstGeom prst=\"line\"/><a:ln w=\"12700\"><a:solidFill><a:srgbClr val=\"000000\"/></a:solidFill></a:ln></p:spPr></p:cxnSp>",
+            xfrm(0, 0, 900_000, 900_000)
+        )
+    };
+    assert_eq!(come(&(shapes.clone() + &line(4)), plain.clone()), (1, LEFT_OUT.to_owned()));
+    assert_eq!(come(&(shapes.clone() + &line(5)), plain.clone()), (1, String::new()));
+    let group = format!(
+        "<p:grpSp><p:nvGrpSpPr><p:cNvPr id=\"30\" name=\"G\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>{shapes}</p:grpSp>"
+    );
+    let of_group = plain.replace("spid=\"4\"", "spid=\"30\"");
+    assert_eq!(come(&group, of_group.clone()), (1, String::new()));
+    assert_eq!(come(&(group + &line(5)), of_group), (1, LEFT_OUT.to_owned()));
+}
+
+#[test]
+fn words_that_move_off_a_smaller_slide_are_gone_there() {
+    let shapes = words_in(4, 300_000, BLUE, &paragraph("One"));
+    let come = |high: usize, presses: &[String]| {
+        let (objects, check) = come_in(&deck_so_high(high, &shapes, &sequence("mainSeq", presses)));
+        let own = with_words(&objects, "One");
+        let leaves = own.moments.iter().filter(|m| m.leaves).map(|m| (m.click, m.after)).collect::<Vec<_>>();
+        (moves_of(own).len(), leaves, check.concat())
+    };
+    let go = |path: &str| press(&[moves("click", 0, 4, path)]);
+    let off = go("M 0 0 L 1 0");
+    assert_eq!(come(6_858_000, std::slice::from_ref(&off)), (1, vec![(1, 2.0)], String::new()));
+    assert_eq!(come(5_143_500, std::slice::from_ref(&off)), (1, vec![], String::new()), "off our screen as well");
+    // Partly over the edge, or back again: there they would be seen beside the slide.
+    let left_out = (0, vec![], LEFT_OUT.to_owned());
+    assert_eq!(come(6_858_000, &[go("M 0 0 L 0.7 0")]), left_out);
+    assert_eq!(come(6_858_000, &[off, go("M 1 0 L 0 0")]), left_out);
+    // Back by one that is earlier in the file and later in time.
+    let both = press(&[moves("click", 9_000, 4, "M 0 0 L 0.01 0"), moves("with", 0, 4, "M 0 0 L 1 0")]);
+    assert_eq!(come(6_858_000, &[both]), left_out);
+    // Turned, its words stand where its box doesn't: that is 5.5 million high and 4 million wide.
+    let read = |shapes: &str| {
+        let steps = sequence("mainSeq", &[go("M 0 0 L -0.1 0")]);
+        let (objects, check) = come_in(&deck_so_high(6_858_000, shapes, &steps));
+        (moves_of(with_words(&objects, "One")).len(), check.concat())
+    };
+    let upright = words_in(4, 1_000_000, "", &paragraph("One"));
+    assert_eq!(read(&upright), (1, String::new()));
+    let turned = upright.replace("<a:xfrm>", "<a:xfrm rot=\"5400000\">");
+    assert_ne!(turned, upright);
+    assert_eq!(read(&turned), (0, LEFT_OUT.to_owned()));
+}
+
+#[test]
+fn what_is_hidden_after_its_move_is_gone_then() {
+    let shapes = words_in(4, 300_000, "", &paragraph("One")) + &words_in(5, 4_800_000, "", &paragraph("Two"));
+    let after = |what: &str| {
+        let on = target(4, "");
+        let then = format!(
+            "<p:subTnLst><p:set><p:cBhvr><p:cTn dur=\"1\"/>{on}<p:attrNameLst><p:attrName>{what}</p:attrName></p:attrNameLst></p:cBhvr>\
+             <p:to><p:strVal val=\"hidden\"/></p:to></p:set></p:subTnLst></p:cTn></p:par>"
+        );
+        let move_ = moves("click", 0, 4, "M 0 0 L 0.1 0");
+        let (own, end) = move_.split_at(move_.len() - "</p:cTn></p:par>".len());
+        assert_eq!(end, "</p:cTn></p:par>");
+        let steps = [press(&[format!("{own}{then}")]), press(&[comes("click", 0, 5, "")])];
+        let (objects, check) = come_in(&deck_of(&shapes, &sequence("mainSeq", &steps)));
+        let own = with_words(&objects, "One");
+        (moves_of(own).len(), own.moments.iter().any(|m| m.leaves && m.after == 2.0), check.concat())
+    };
+    assert_eq!(after("style.visibility"), (1, true, String::new()));
+    assert_eq!(after("ppt_c"), (0, false, LEFT_OUT.to_owned()), "its colour changes after it");
+}
+
+/// Many things with one id, in a group without one: gone through once, not once for each.
+#[test]
+fn many_shapes_that_a_line_names_take_no_time() {
+    let one = "<a><b><cNvPr id=\"1\"/></b></a>".repeat(150_000);
+    let xml = format!("<s><grpSp><stCxn id=\"1\"/>{one}</grpSp></s>");
+    let options = roxmltree::ParsingOptions { nodes_limit: 1_000_000, ..Default::default() };
+    let slide = Document::parse_with_options(&xml, options).unwrap();
+    let began = std::time::Instant::now();
+    assert_eq!(fastened(&slide), HashSet::from(["1"]));
+    assert!(began.elapsed().as_secs() < 20, "{:?}", began.elapsed());
+}
+
+/// Whether a box has words is found out once, not for each of its moves.
+#[test]
+fn many_moves_of_a_long_text_take_no_time() {
+    let shapes = words_in(4, 300_000, "", &paragraph(&format!("{}One", " ".repeat(10_000_000))));
+    let all: Vec<_> = (0..1_900).map(|_| moves("with", 0, 4, "M 0 0 L 0.01 0")).collect();
+    let deck = deck_so_high(6_858_000, &shapes, &sequence("mainSeq", &[press(&all)]));
+    let began = std::time::Instant::now();
+    let read = super::super::read(&deck, "D.pptx", 300, &mut numbered_saver(), &on).unwrap();
+    assert_eq!(read.slides.len(), 1);
+    assert!(began.elapsed().as_secs() < 12, "{:?}", began.elapsed());
+}
+
+#[test]
+fn one_that_turns_all_the_way_round_ends_as_it_began() {
+    let shapes = words_in(4, 300_000, "", &paragraph("One"));
+    let come = |by: &str, more: &str| {
+        let turns = format!(
+            "<p:animRot by=\"{by}\"><p:cBhvr><p:cTn dur=\"500\" fill=\"hold\" {more}/>{}</p:cBhvr></p:animRot>",
+            target(4, "")
+        );
+        let steps = [press(&[holding("emph", 8, "click", 0, &turns)]), press(&[comes("click", 0, 4, "")])];
+        let (objects, check) = come_in(&deck_of(&shapes, &sequence("mainSeq", &steps)));
+        let own = with_words(&objects, "One");
+        assert_eq!(own.moments.iter().map(|m| m.click).max(), Some(2), "the turn is a press all the same");
+        assert!(own.moments.iter().any(|m| m.click == 1 && m.part == MomentPart::Nothing));
+        check.concat()
+    };
+    assert_eq!((come("21600000", ""), come("-43200000", "")), (String::new(), String::new()));
+    assert_eq!(come("5400000", ""), LEFT_OUT, "a quarter");
+    assert_eq!(come("21600000", "repeatCount=\"indefinite\""), LEFT_OUT, "one that never stops");
 }
 
 #[test]

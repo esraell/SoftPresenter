@@ -232,9 +232,12 @@ fn what_cant_be_drawn_refuses_the_whole_and_says_why() {
 
     let bits = || stretch_bits(COPY, [0, 0, 100, 50], &four_dots(2));
     let of = |record: (u32, Vec<u8>)| read_all(&emf(&[bits(), record, EOF])).map_err(|refused| refused.why);
-    assert_eq!(of((43, longs(&[0, 0, 9, 9]))), Err(Why::NotDrawn));
+    // A region filled, an ArcTo; a cut that leaves a box out; one that says it has boxes, without them.
+    assert_eq!(of((71, longs(&[0, 0, 9, 9]))), Err(Why::NotDrawn));
+    assert_eq!(of((55, longs(&[0; 8]))), Err(Why::NotDrawn));
+    assert_eq!(of((75, longs(&[32, 4]))), Err(Why::NotDrawn));
     assert_eq!(of((75, longs(&[0, 5]))).map(|drawing| drawing.steps.len()), Ok(1));
-    assert_eq!(of((75, longs(&[32, 1]))), Err(Why::NotDrawn));
+    assert_eq!(of((75, longs(&[32, 1]))), Err(Why::Damaged));
     // The newer kind of drawing beside the plain one, and alone.
     let plus = |flags: i32| (70, longs(&[16, 0x2B46_4D45, 0x4001 | flags << 16, 12]));
     assert_eq!(of(plus(1)).map(|drawing| drawing.steps.len()), Ok(1));
@@ -268,6 +271,13 @@ fn a_file_that_asks_for_too_much_is_refused_before_it_gets_it() {
     assert!(read_all(&placed(&[vec![small.clone(); 1_100], vec![END]].concat())).is_ok());
     let each = vec![vec![(0x001E, vec![]), cut, small, (0x0127, words(&[-1]))]; 1_100].concat();
     assert_eq!(read_all(&placed(&[each, vec![END]].concat())).unwrap_err().why, Why::TooMuch);
+    // A line of many corners, so wide that each is rounded with many places of its own.
+    let zigzag: Vec<[i16; 2]> = (0..16_000).map(|at| [at % 2, 9]).collect();
+    let zigzag = |width: i32| {
+        let pen = (38, longs(&[1, 0, width, 0, 0]));
+        emf_steps(&[vec![pen, (37, longs(&[1]))], vec![(87, shorts(&zigzag)); 8]].concat()).map(|steps| steps.len())
+    };
+    assert_eq!((zigzag(1), zigzag(1_000)), (Ok(8), Err(Why::TooMuch)));
     // A line far out of the frame: whole it is nothing, but dashes are made all along it.
     let far = |style: i16| {
         let line = [(0x0214, words(&[0, i16::MIN])), (0x0213, words(&[0, i16::MAX])), END];
@@ -324,17 +334,29 @@ fn forms_and_lines_are_drawn_with_what_is_chosen() {
         (0x0213, words(&[50, 100])),
         (0x0213, words(&[0, 100])),
     ]);
-    let line = Line { colour: [255, 0, 0], width: 0.05, dashes: vec![], round: true };
+    let line = Line { colour: [255, 0, 0], width: 0.05, dashes: vec![], ends: Ends::Round, corners: Corners::Round };
     let fill = Some(Fill { colour: [0, 0, 255], winding: true });
-    let dashed = Line { colour: [0; 3], width: 0.01, dashes: vec![3.0, 1.0], round: true };
-    let on = |path: Vec<Go>| Step::Form { path, fill: None, line: Some(dashed.clone()), cut: None };
+    let dashed =
+        Line { colour: [0; 3], width: 0.01, dashes: vec![3.0, 1.0], ends: Ends::Flat, corners: Corners::Round };
+    let gaps = Line { colour: [255; 3], dashes: vec![], ..dashed.clone() };
+    let on = |path: Vec<Go>| {
+        [&gaps, &dashed].map(|line| Step::Form { path: path.clone(), fill: None, line: Some(line.clone()), cut: None })
+    };
+    let ([gaps_one, one], [gaps_two, two]) =
+        (on(vec![Go::To([0.0, 0.0]), Go::Line([1.0, 1.0])]), on(vec![Go::To([1.0, 1.0]), Go::Line([1.0, 0.0])]));
     let wanted = [
         Step::Form { path: square([0.5, 0.5]), fill, line: Some(line), cut: None },
         Step::Form { path: square([1.0, 1.0]), fill, line: None, cut: None },
-        on(vec![Go::To([0.0, 0.0]), Go::Line([1.0, 1.0])]),
-        on(vec![Go::To([1.0, 1.0]), Go::Line([1.0, 0.0])]),
+        gaps_one,
+        one,
+        gaps_two,
+        two,
     ];
     assert_eq!(steps, wanted);
+    // With nothing behind words there is nothing in the gaps either.
+    let clear =
+        vec![(0x0102, words(&[1])), pen(1, 1, 0), chosen(0), (0x0214, words(&[0, 0])), (0x0213, words(&[50, 100]))];
+    assert_eq!(steps_of(clear).len(), 1);
     // Filled with a pattern, or mixed with what is there.
     let shape = || (0x041B, words(&[50, 100, 0, 0]));
     assert_eq!(refused(vec![brush(2, 0), chosen(0), shape()]), Why::NotDrawn);
@@ -414,11 +436,46 @@ fn words_have_their_letters_place_and_look() {
     assert_eq!(refused(vec![(0x0108, words(&[3])), said(b"a")]), Why::NotDrawn);
     // From the pen, which goes on as far as the words say; where they don't, it isn't known.
     let from_the_pen = |steps: &[i16]| {
-        vec![(0x012E, words(&[1])), (0x0214, words(&[0, 20])), in_a_box([0, 0], 0, [0; 4], b"ab", steps), said(b"c")]
+        let start = [font(10, 0, 0, "Arial"), chosen(0), (0x012E, words(&[1])), (0x0214, words(&[0, 20]))];
+        [&start[..], &[in_a_box([0, 0], 0, [0; 4], b"ab", steps), said(b"c")]].concat()
     };
     assert_eq!(refused(from_the_pen(&[])), Why::Letters);
+    let mut turned = from_the_pen(&[5, 5]);
+    turned[0] = font(10, 900, 0, "Arial");
+    assert_eq!(refused(turned.clone()), Why::Letters, "the pen goes up");
+    // The last words may leave it anywhere; a line from there can't be drawn.
+    for mut last in [turned, from_the_pen(&[])] {
+        last.pop();
+        assert_eq!(one(last.clone()).words, "ab");
+        assert!(steps_of([&last[..], &[(0x0214, words(&[0, 0])), (0x0213, words(&[9, 9]))]].concat()).len() == 2);
+        last.push((0x0213, words(&[9, 9])));
+        assert_eq!(refused(last), Why::Damaged);
+    }
+    // In the screen's own typeface, which it is until one is chosen; no words need none, and no window.
+    assert_eq!(refused(vec![said(b"a")]), Why::Letters);
+    let square = (0x041B, words(&[25, 50, 0, 0]));
+    // Of blanks what is behind them shows, and a line under them; without either nothing does, in any typeface.
+    let clear = (0x0102, words(&[1]));
+    assert_eq!(steps_of(vec![clear.clone(), said(b"  "), square.clone()]).len(), 1);
+    assert_eq!(refused(vec![said(b"  "), square.clone()]), Why::Letters, "as large as nobody can tell");
+    let blanks = one(vec![font(10, 0, 0, "Arial"), chosen(0), said(b"  ")]);
+    assert_eq!((&blanks.words[..], blanks.behind), ("  ", Some([255; 3])));
+    let mut underlined = font(10, 0, 0, "Arial");
+    underlined.1[11] = 1;
+    assert_eq!(one(vec![underlined, chosen(0), clear, said(b"  ")]).words, "  ");
+    // Letters of another width than the typeface's: their steps say how far they go, but none are made wider.
+    let of_width = |width: i16, steps: &[i16]| {
+        let mut font = font(10, 0, 0, "Arial");
+        font.1[2..4].copy_from_slice(&words(&[width]));
+        read_all(&placed(&[font, chosen(0), in_a_box([0, 0], 0, [0; 4], b"ab", steps), END])).map(|_| ())
+    };
+    let of_width = |width, steps: &[i16]| of_width(width, steps).map_err(|refused| refused.why);
+    assert_eq!([of_width(4, &[5, 5]), of_width(4, &[]), of_width(0, &[])], [Ok(()), Err(Why::Letters), Ok(())]);
+    assert_eq!(of_width(9, &[9, 9]), Err(Why::Letters));
+    let none = [vec![said(b"")], window(100, 50), vec![square, END]].concat();
+    assert_eq!(read_all(&wmf(&none)).unwrap().steps.len(), 1);
     let steps = from_the_pen(&[5, 5]);
-    let made = steps_of([&steps[..3], &[in_a_box([0, 0], 0, [0; 4], b"c", &[5])]].concat());
+    let made = steps_of([&steps[..5], &[in_a_box([0, 0], 0, [0; 4], b"c", &[5])]].concat());
     let places: Vec<_> =
         made.iter().map(|step| if let Step::Words(words) = step { words.at } else { panic!() }).collect();
     assert_eq!(places, [[0.2, 0.0], [0.3, 0.0]]);
@@ -427,6 +484,8 @@ fn words_have_their_letters_place_and_look() {
 #[test]
 fn a_box_of_words_is_filled_and_cuts_them_and_a_cut_ends_with_what_was_saved() {
     let steps = steps_of(vec![
+        font(10, 0, 0, "Arial"),
+        chosen(0),
         in_a_box([0, 0], 2 | 4, [0, 0, 50, 25], b"ab", &[]),
         in_a_box([0, 0], 2, [0, 0, 100, 50], b"", &[]),
     ]);
@@ -484,6 +543,301 @@ fn a_mask_and_its_picture_are_one_that_shows_what_is_behind() {
 
 /// Files cut short at every place and with every byte changed: whatever comes of them, nothing ends the
 /// app, and what is drawn has the dots it says.
+/// The steps of an EMF of these records, whose frame is 100 by 50 dots.
+fn emf_steps(records: &[(u32, Vec<u8>)]) -> Result<Vec<Step>, Why> {
+    read_all(&emf(&[records, &[EOF]].concat())).map(|drawing| drawing.steps).map_err(|refused| refused.why)
+}
+
+/// Six numbers of a world: across, down, and from where.
+fn world(all: [f32; 6]) -> Vec<u8> {
+    all.iter().flat_map(|part| part.to_le_bytes()).collect()
+}
+
+/// Points of an EMF's record, in numbers of two bytes, after its box and their count.
+fn shorts(points: &[[i16; 2]]) -> Vec<u8> {
+    [longs(&[0, 0, 0, 0, points.len() as i32]), words(points.as_flattened())].concat()
+}
+
+/// A brush of this colour, made as number 1 and chosen.
+fn emf_brush(colour: i32) -> [(u32, Vec<u8>); 2] {
+    [(39, longs(&[1, 0, colour, 0])), (37, longs(&[1]))]
+}
+
+const NO_PEN: i32 = 0x8000_0008_u32.cast_signed();
+
+fn emf_font(charset: u8, turned: i32, face: &str) -> Vec<(u32, Vec<u8>)> {
+    let mut name: Vec<u8> = face.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    name.resize(64, 0);
+    let made = [longs(&[2, -10, 0, turned, 0, 700]), vec![1, 0, 0, charset, 0, 0, 0, 0], name].concat();
+    vec![(82, made), (37, longs(&[2]))]
+}
+
+/// ExtTextOutW. `mode` 2 is for words that go through the window as lines do.
+fn emf_words(mode: i32, at: [i32; 2], wanted: i32, over: [i32; 4], said: &str, steps: &[i32]) -> (u32, Vec<u8>) {
+    let units: Vec<u16> = said.encode_utf16().collect();
+    let mut letters: Vec<u8> = units.iter().flat_map(|unit| unit.to_le_bytes()).collect();
+    letters.resize(letters.len().next_multiple_of(4), 0);
+    let after = if steps.is_empty() { 0 } else { 76 + letters.len() as i32 };
+    let head = [&[0, 0, 0, 0, mode, 0, 0][..], &at, &[units.len() as i32, 76, wanted], &over, &[after]].concat();
+    (84, [longs(&head), letters, longs(steps)].concat())
+}
+
+#[test]
+fn an_emfs_forms_and_lines_go_through_its_window_and_its_world() {
+    let square = |[x0, y0, x1, y1]: [f64; 4]| through_all(&[[x0, y0], [x1, y0], [x1, y1], [x0, y1]]);
+    let fill = Some(Fill { colour: [255, 0, 0], winding: false });
+    let red = |at| Step::Form { path: square(at), fill, line: None, cut: None };
+    let start = [&emf_brush(0xFF)[..], &[(37, longs(&[NO_PEN]))]].concat();
+    let of = |records: Vec<(u32, Vec<u8>)>| emf_steps(&[start.clone(), records].concat()).unwrap();
+    let all = (43, longs(&[0, 0, 10, 10]));
+    assert_eq!(of(vec![all.clone()]), [red([0.0, 0.0, 0.1, 0.2])]);
+    let window = vec![(17, longs(&[8])), (9, longs(&[20, 20])), (11, longs(&[100, 50]))];
+    assert_eq!(of([window, vec![all.clone()]].concat()), [red([0.0, 0.0, 0.5, 0.5])]);
+    // Twice as large; 25 on before it (so 50), after it, instead of it, and none any more.
+    let world_of = |how: i32, all| (36, [world(all), longs(&[how])].concat());
+    let (twice, on) = ([2.0, 0.0, 0.0, 2.0, 0.0, 0.0], [1.0, 0.0, 0.0, 1.0, 25.0, 0.0]);
+    let set = (35, world(twice));
+    assert_eq!(of(vec![set.clone(), world_of(2, on), all.clone()]), [red([0.5, 0.0, 0.7, 0.4])]);
+    assert_eq!(of(vec![set.clone(), world_of(3, on), all.clone()]), [red([0.25, 0.0, 0.45, 0.4])]);
+    assert_eq!(of(vec![set.clone(), world_of(4, on), all.clone()]), [red([0.25, 0.0, 0.35, 0.2])]);
+    assert_eq!(of(vec![set.clone(), world_of(1, on), all.clone()]), [red([0.0, 0.0, 0.1, 0.2])]);
+    // A quarter with the clock, saved and put back.
+    let turned = (35, world([0.0, 1.0, -1.0, 0.0, 50.0, 0.0]));
+    let line = (87, shorts(&[[0, 0], [10, 0]]));
+    let pen = vec![(37, longs(&[0x8000_0007_u32.cast_signed()]))];
+    let made = of([pen, vec![(33, vec![]), turned, line.clone(), (34, longs(&[-1])), line]].concat());
+    let paths: Vec<_> =
+        made.iter().map(|step| if let Step::Form { path, .. } = step { path } else { panic!() }).collect();
+    assert_eq!(*paths[0], [Go::To([0.5, 0.0]), Go::Line([0.5, 0.2])]);
+    assert_eq!(*paths[1], [Go::To([0.0, 0.0]), Go::Line([0.1, 0.0])]);
+    // Polygons, in short numbers and in long ones; curves.
+    let two = [longs(&[0, 0, 0, 0, 2, 4, 2, 2]), words(&[0, 0, 10, 0, 0, 10, 10, 10])].concat();
+    let [Step::Form { path, .. }] = &of(vec![(91, two)])[..] else { panic!() };
+    let first = through_all(&[[0.0, 0.0], [0.1, 0.0]]);
+    assert_eq!(*path, [first, through_all(&[[0.0, 0.2], [0.1, 0.2]])].concat());
+    let long = (3, longs(&[0, 0, 0, 0, 3, 0, 0, 10, 0, 10, 10]));
+    assert_eq!(of(vec![long]), of(vec![(86, shorts(&[[0, 0], [10, 0], [10, 10]]))]));
+    assert_eq!(emf_steps(&[(85, shorts(&[[0, 0], [1, 1], [2, 2]]))]), Err(Why::Damaged), "a curve has three more");
+}
+
+#[test]
+fn an_emfs_line_is_as_wide_as_its_world_makes_it_and_no_wider_than_a_picture() {
+    let line = |grown: f32, width: i32, style: i32| {
+        let pen = (38, longs(&[1, style, width, 0, 0]));
+        let drawn = (87, shorts(&[[0, 0], [10, 0]]));
+        let steps = emf_steps(&[(35, world([grown, 0.0, 0.0, grown, 0.0, 0.0])), pen, (37, longs(&[1])), drawn])?;
+        let Some(Step::Form { line: Some(line), .. }) = steps.last().cloned() else { panic!("{steps:?}") };
+        Ok((steps.len(), line.width, !line.dashes.is_empty()))
+    };
+    // Dashed as thin as a dot of the screen, however many of the file's own numbers that is.
+    assert_eq!(line(1.0, 1, 1), Ok((2, 0.01, true)));
+    assert_eq!(line(0.125, 8, 1), Ok((2, 0.01, true)));
+    assert_eq!(line(4.0, 1, 1), Ok((1, 0.04, false)));
+    assert_eq!(line(1.0, 1_000, 0), Ok((1, 10.0, false)));
+    for (grown, width) in [(1.0, 1_001), (1e10, 5_000_000), (1e30, 1)] {
+        assert_eq!(line(grown, width, 0), Err(Why::Damaged), "{grown}, {width}");
+    }
+}
+
+#[test]
+fn an_emfs_cut_is_no_further_out_than_what_is_drawn() {
+    let grown = (35, world([1e30, 0.0, 0.0, 1e30, 0.0, 0.0]));
+    let cut = (30, longs(&[-1, -1, 1, 1]));
+    let back = (35, world([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]));
+    let all = (43, longs(&[0, 0, 10, 10]));
+    let steps = emf_steps(&[grown, cut, back, all]).unwrap();
+    let [Step::Form { cut: Some(cut), .. }] = &steps[..] else { panic!("{steps:?}") };
+    assert_eq!(**cut, [[-1e6, -1e6, 1e6, 1e6]]);
+}
+
+fn through_all(points: &[[f64; 2]]) -> Vec<Go> {
+    canvas::through(points.iter().copied(), true)
+}
+
+#[test]
+fn an_emfs_path_is_put_together_and_drawn_at_once() {
+    // A wide pen of its own dashes, flat ends and pointed corners.
+    let pen = (95, longs(&[3, 0, 0, 0, 0, 0x1_2207, 5, 0, 0xFF_0000, 0, 2, 10, 5]));
+    let start = [&emf_brush(0xFF)[..], &[pen, (37, longs(&[3]))]].concat();
+    let made = |last: u32| {
+        let path = vec![
+            (59, vec![]),
+            (27, longs(&[0, 0])),
+            (54, longs(&[50, 0])),
+            (88, shorts(&[[50, 10], [50, 20], [50, 25]])),
+            (61, vec![]),
+            (27, longs(&[100, 0])),
+            (89, shorts(&[[100, 25], [100, 50]])),
+            (60, vec![]),
+            (last, longs(&[0; 4])),
+        ];
+        let mut steps = emf_steps(&[start.clone(), path].concat()).unwrap();
+        assert_eq!(steps.len(), 1, "nothing is drawn before");
+        let Step::Form { path, fill, line, .. } = steps.remove(0) else { panic!() };
+        (path, fill.map(|fill| fill.colour), line)
+    };
+    let mut wanted = vec![
+        Go::To([0.0, 0.0]),
+        Go::Line([0.5, 0.0]),
+        Go::Curve([[0.5, 0.2], [0.5, 0.4], [0.5, 0.5]]),
+        Go::Close,
+        Go::To([1.0, 0.0]),
+        Go::Line([1.0, 0.5]),
+        Go::Line([1.0, 1.0]),
+    ];
+    let line =
+        Line { colour: [0, 0, 255], width: 0.05, dashes: vec![2.0, 1.0], ends: Ends::Flat, corners: Corners::Pointed };
+    assert_eq!(made(62), (wanted.clone(), Some([255, 0, 0]), None));
+    assert_eq!(made(64), (wanted.clone(), None, Some(line.clone())));
+    wanted.push(Go::Close);
+    assert_eq!(made(63), (wanted, Some([255, 0, 0]), Some(line)));
+    // Corners cut off that ours would leave pointed, said as a whole number or not; with its state it comes back.
+    let corner = |limits: Vec<(u32, Vec<u8>)>, style: i32| {
+        let pen = (95, longs(&[3, 0, 0, 0, 0, style, 5, 0, 0, 0, 0]));
+        let bent = (87, shorts(&[[0, 0], [10, 0], [0, 1]]));
+        emf_steps(&[limits, vec![pen, (37, longs(&[3])), bent]].concat()).map(|steps| steps.len())
+    };
+    let limit = |to: u32| (58, longs(&[to.cast_signed()]));
+    let (pointed, round) = (0x1_2000, 0x1_0000);
+    assert_eq!(corner(vec![limit(10)], pointed), Ok(1));
+    assert_eq!(corner(vec![limit(10.0_f32.to_bits())], pointed), Ok(1));
+    assert_eq!(corner(vec![limit(4)], pointed), Err(Why::NotDrawn));
+    assert_eq!(corner(vec![limit(4.0_f32.to_bits())], pointed), Err(Why::NotDrawn));
+    assert_eq!(corner(vec![limit(4)], round), Ok(1));
+    assert_eq!(corner(vec![(33, vec![]), limit(4), (34, longs(&[-1]))], pointed), Ok(1));
+    // The ends of dashes are made as corners are, and count so.
+    let ends = |style: i32| {
+        let pen = (95, longs(&[3, 0, 0, 0, 0, style, 100, 0, 0, 0, 2, 10, 10]));
+        let far = shorts(&[[-30_000, 0], [30_000, 0]]);
+        emf_steps(&[vec![pen, (37, longs(&[3]))], vec![(87, far); 15]].concat()).map(|steps| steps.len())
+    };
+    assert_eq!([ends(0x1_0207), ends(0x1_0007)], [Ok(15), Err(Why::TooMuch)]);
+    // Dashes of no length: dots, of round ends. With three of them the gap is a dash in its turn.
+    let dashes = |long: &[i32]| {
+        let head = [3, 0, 0, 0, 0, 0x1_0007, 5, 0, 0, 0, long.len() as i32];
+        let line = (87, shorts(&[[0, 0], [10, 0]]));
+        emf_steps(&[(95, longs(&[&head[..], long].concat())), (37, longs(&[3])), line]).map(|steps| steps.len())
+    };
+    assert_eq!([dashes(&[0, 20]), dashes(&[9, 0, 9])], [Err(Why::NotDrawn), Err(Why::NotDrawn)]);
+    assert_eq!(dashes(&[20, 0]), Ok(1));
+    // None there, one that isn't ended, words in one, one that is saved, a line with a pattern.
+    assert_eq!(emf_steps(&[(62, longs(&[0; 4]))]), Err(Why::Damaged));
+    assert_eq!(emf_steps(&[(59, vec![]), (62, longs(&[0; 4]))]), Err(Why::Damaged));
+    assert_eq!(emf_steps(&[(59, vec![]), emf_words(1, [0, 0], 0, [0; 4], "a", &[])]), Err(Why::NotDrawn));
+    assert_eq!(emf_steps(&[(59, vec![]), (33, vec![])]), Err(Why::NotDrawn));
+    assert_eq!(emf_steps(&[(95, longs(&[3, 0, 0, 0, 0, 0x1_0000, 5, 2, 0, 0, 0]))]), Err(Why::NotDrawn));
+}
+
+#[test]
+fn an_emfs_cuts_lie_within_each_other_and_come_back() {
+    let region = |how: i32, boxes: &[[i32; 4]]| {
+        let head = [32, 1, boxes.len() as i32, boxes.len() as i32 * 16, 0, 0, 0, 0];
+        (75, longs(&[&[32 + boxes.len() as i32 * 16, how][..], &head, boxes.as_flattened()].concat()))
+    };
+    let form = (43, longs(&[0, 0, 100, 50]));
+    let none = (75, longs(&[0, 5]));
+    let steps = emf_steps(&[
+        // A box and one within it; the first kept, so that no cut means that one.
+        (30, longs(&[0, 0, 50, 50])),
+        (28, vec![]),
+        region(5, &[[25, 0, 100, 25], [0, 25, 10, 50]]),
+        form.clone(),
+        none.clone(),
+        form.clone(),
+        region(1, &[[0, 0, 10, 10]]),
+        form.clone(),
+        // Nothing is left.
+        region(1, &[[90, 0, 100, 50]]),
+        form.clone(),
+    ])
+    .unwrap();
+    let cuts: Vec<_> = steps
+        .iter()
+        .map(|step| if let Step::Form { cut: Some(cut), .. } = step { cut.to_vec() } else { panic!() })
+        .collect();
+    let half = vec![[0.0, 0.0, 0.5, 1.0]];
+    assert_eq!(cuts, [vec![[0.25, 0.0, 0.5, 0.5], [0.0, 0.5, 0.1, 1.0]], half, vec![[0.0, 0.0, 0.1, 0.2]]]);
+    // A box that is turned isn't one.
+    let turned = (35, world([0.7, 0.7, -0.7, 0.7, 0.0, 0.0]));
+    assert_eq!(emf_steps(&[turned, (30, longs(&[0, 0, 50, 50]))]), Err(Why::NotDrawn));
+}
+
+#[test]
+fn an_emfs_words_have_their_letters_place_and_turn() {
+    let one = |records: Vec<(u32, Vec<u8>)>| {
+        emf_steps(&records).map(|steps| {
+            let [.., Step::Words(words)] = &steps[..] else { panic!("{steps:?}") };
+            words.clone()
+        })
+    };
+    let said = |mode, said: &str, steps: &[i32]| emf_words(mode, [10, 25], 0, [0, 0, -1, -1], said, steps);
+    let plain = emf_font(204, 0, "Calibri");
+    // (The last is one letter in two pairs of bytes.)
+    let made = one([plain.clone(), vec![said(2, "Свет𝄞", &[5, 5, 5, 5, 3, 2])]].concat()).unwrap();
+    assert_eq!((&made.words[..], &made.face[..], made.weight, made.italic), ("Свет𝄞", "Calibri", 700, true));
+    assert_eq!((made.at, made.high, made.turned), ([0.1, 0.5], High::Letters(0.2), 0.0));
+    assert_eq!(made.steps, Some(vec![0.05; 5]));
+    // Turned by the world, with the clock, and larger.
+    let turned = (35, world([0.0, 2.0, -2.0, 0.0, 0.0, 0.0]));
+    let made = one([plain.clone(), vec![turned, said(2, "a", &[5])]].concat()).unwrap();
+    assert!((made.turned - std::f64::consts::FRAC_PI_2).abs() < 1e-9, "{}", made.turned);
+    assert_eq!((made.at, made.high, made.steps), ([-0.5, 0.4], High::Letters(0.4), Some(vec![0.1])));
+    // Filled behind and cut to a box.
+    let boxed = emf_words(1, [0, 0], 6, [0, 0, 50, 25], "ab", &[5, 5]);
+    let steps = emf_steps(&[plain.clone(), vec![boxed]].concat()).unwrap();
+    let [Step::Form { fill: Some(fill), cut: None, .. }, Step::Words(words)] = &steps[..] else { panic!("{steps:?}") };
+    assert_eq!((fill.colour, words.behind), ([255; 3], None));
+    assert_eq!(words.cut.as_deref(), Some(&vec![[0.0, 0.0, 0.5, 0.5]]));
+    // Signs, in both their places; and what can't be told or isn't written so.
+    for signs in ["DW", "\u{F044}\u{F057}"] {
+        assert_eq!(one([emf_font(2, 0, "Symbol"), vec![said(1, signs, &[])]].concat()).unwrap().words, "ΔΩ");
+    }
+    let refused = |font: Vec<_>, last: Vec<_>| one([font, last].concat()).unwrap_err();
+    assert_eq!(refused(emf_font(2, 0, "Wingdings"), vec![said(1, "J", &[])]), Why::Letters);
+    assert_eq!(refused(emf_font(0, 0, "Wingdings"), vec![said(1, "J", &[])]), Why::Letters);
+    assert_eq!(refused(plain.clone(), vec![said(1, "\u{F04A}", &[])]), Why::Letters);
+    assert_eq!(refused(plain.clone(), vec![emf_words(1, [0, 0], 16, [0; 4], "a", &[])]), Why::Letters);
+    assert_eq!(refused(vec![(37, longs(&[0x8000_000D_u32.cast_signed()]))], vec![said(1, "a", &[])]), Why::Letters);
+    let mirrored = (35, world([-1.0, 0.0, 0.0, 1.0, 0.0, 0.0]));
+    let slanted = (35, world([1.0, 0.0, 0.5, 1.0, 0.0, 0.0]));
+    for bent in [mirrored, slanted] {
+        assert_eq!(refused(plain.clone(), vec![bent, said(2, "a", &[])]), Why::NotDrawn);
+    }
+    // A window that runs up mirrors them only where they go through it as lines do.
+    let up = vec![(17, longs(&[8])), (9, longs(&[100, -50])), (11, longs(&[100, 50])), (12, longs(&[0, 50]))];
+    assert_eq!(one([plain.clone(), up.clone(), vec![said(1, "a", &[])]].concat()).unwrap().at, [0.1, 0.5]);
+    assert_eq!(refused(plain, [up, vec![said(2, "a", &[])]].concat()), Why::NotDrawn);
+}
+
+#[test]
+fn an_emfs_white_mask_and_its_picture_are_one_and_a_box_takes_the_brush() {
+    // White where the picture is; and the picture, white where it isn't: red, nothing, blue, nothing.
+    let of = |colours: [[u8; 3]; 4]| {
+        let [a, b, c, d] = colours;
+        dib([2, 2], 24, 0, &[], &[&c[..], &d, &[0; 2], &a, &b, &[0; 2]].concat())
+    };
+    let (white, black) = ([255; 3], [0; 3]);
+    let mask = of([white, black, white, black]);
+    let picture = of([[0, 0, 255], white, [255, 0, 0], white]);
+    let all = [0, 0, 100, 50];
+    let pair = [stretch_bits(0x00EE_0086, all, &mask), stretch_bits(0x0088_00C6, all, &picture)];
+    let made = read_all(&emf(&[&pair[..], &[EOF]].concat())).unwrap();
+    assert_eq!(dots_of(&made), [RED, [0; 4], BLUE, [0; 4]]);
+    assert_eq!(emf_steps(&pair[..1]), Err(Why::Mixing(0x00EE_0086)));
+    let other = [pair[0].clone(), stretch_bits(0x0088_00C6, all, &of([black; 4]))];
+    assert_eq!(emf_steps(&other), Err(Why::Mixing(0x0088_00C6)));
+    // BitBlt without a bitmap: the brush, and the one that leaves all as it is.
+    let blt = |mixing: i32| {
+        let mut made = longs(&[0, 0, 0, 0, 10, 10, 40, 15, mixing, 0, 0]);
+        made.extend(world([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]));
+        (76, [made, longs(&[0; 6])].concat())
+    };
+    let steps = emf_steps(&[&emf_brush(0xFF)[..], &[blt(0x00F0_0021), blt(0x00AA_0029)]].concat()).unwrap();
+    let path = through_all(&[[0.1, 0.2], [0.5, 0.2], [0.5, 0.5], [0.1, 0.5]]);
+    let fill = Some(Fill { colour: [255, 0, 0], winding: false });
+    assert_eq!(steps, [Step::Form { path, fill, line: None, cut: None }]);
+}
+
 #[test]
 fn a_cut_or_changed_file_is_read_or_refused() {
     let mut wide = window(100, 50);
@@ -509,8 +863,27 @@ fn a_cut_or_changed_file_is_read_or_refused() {
         (11, longs(&[100, 50])),
         stretch_bits(COPY, [0, 0, 200, 100], &four_dots(2)),
         (34, longs(&[-1])),
-        EOF,
     ];
+    let more = [
+        &emf_brush(0xFF)[..],
+        &emf_font(0, 0, "Arial"),
+        &[
+            (95, longs(&[3, 0, 0, 0, 0, 0x1_2207, 5, 0, 0xFF_0000, 0, 2, 10, 5])),
+            (37, longs(&[3])),
+            (35, world([2.0, 0.0, 0.0, 2.0, 0.0, 0.0])),
+            (75, longs(&[48, 1, 32, 1, 1, 16, 0, 0, 0, 0, 0, 0, 90, 40])),
+            (91, [longs(&[0, 0, 0, 0, 2, 4, 2, 2]), words(&[0, 0, 10, 0, 0, 10, 10, 10])].concat()),
+            (45, longs(&[0, 0, 40, 40, 0, 20, 40, 20])),
+            (59, vec![]),
+            (88, shorts(&[[5, 1], [5, 2], [5, 2]])),
+            (60, vec![]),
+            (63, longs(&[0; 4])),
+            emf_words(2, [5, 5], 6, [0, 0, 50, 25], "abc", &[5, 5, 5]),
+            EOF,
+        ],
+    ]
+    .concat();
+    let through = [through.to_vec(), more].concat();
     let mut read_whole = 0;
     let mut tried = |bytes: &[u8]| {
         if let Some(Ok(drawing)) = read(bytes, &go) {
@@ -521,8 +894,9 @@ fn a_cut_or_changed_file_is_read_or_refused() {
                         assert_eq!(bitmap.dots.len(), bitmap.width as usize * bitmap.height as usize * 4);
                         assert!(at.iter().all(|side| side.is_finite()) && at[0] < at[2] && at[1] < at[3]);
                     }
-                    Step::Form { path, .. } => {
+                    Step::Form { path, line, .. } => {
                         assert!(path.iter().flat_map(Go::points).flatten().all(|side| side.is_finite()));
+                        assert!(line.as_ref().is_none_or(|line| (0.0..=10.0).contains(&line.width)));
                     }
                     Step::Words(words) => assert!(words.at.iter().all(|side| side.is_finite())),
                 }

@@ -2,7 +2,10 @@
 //! the box in the head some programs put before it.
 
 use super::bitmap::Head;
-use super::canvas::{Brush, Canvas, Font, Part, Pen, Place, Tool, colour, corners, dashes_of, round, rounded, through};
+use super::canvas::{
+    Brush, Canvas, Font, Part, Pen, Place, Tool, colour, corners, corners_of, dashes_of, ends_of, round, rounded,
+    through,
+};
 use super::{MOST_RECORDS, Read, Why, i16_at, letters, u16_at, u32_at};
 
 const PLACED: u32 = 0x9AC6_CDD7;
@@ -142,10 +145,16 @@ fn record(canvas: &mut Canvas<Window>, kind: u16, all: Numbers) -> Result<(), Wh
         // CreatePenIndirect: its kind, width and colour.
         0x02FA => {
             let (style, width) = (u32::from(all.word(0)?), f64::from(all.number(1)?).abs());
-            // (One wider than a dot is whole, whatever it says.)
-            let dashes = dashes_of(style & 15).filter(|_| width <= 1.0).unwrap_or_default();
+            let dashes = dashes_of(style & 15).unwrap_or_default();
             let colour = if style & 15 == 5 { None } else { Some(colour(all.long(3)?)?) };
-            canvas.keep(Tool::Pen(Pen { colour, width, dashes, round: style & 0xF00 == 0 }))?;
+            canvas.keep(Tool::Pen(Pen {
+                colour,
+                width,
+                dashes,
+                ends: ends_of(style),
+                corners: corners_of(style),
+                plain: true,
+            }))?;
         }
         // CreateBrushIndirect.
         0x02FC => {
@@ -217,31 +226,20 @@ fn record(canvas: &mut Canvas<Window>, kind: u16, all: Numbers) -> Result<(), Wh
         }
         // PatBlt: a box in the brush, in black or in white.
         0x061D => {
-            let place = canvas.place.place()?;
             let ([wide, high], [x, y]) = (all.place(2)?, all.place(4)?);
-            let ([x0, y0], [x1, y1]) = (place.of([x, y]), place.of([x + wide, y + high]));
-            let colour = match all.long(0)? {
-                0x00F0_0021 => match canvas.set.brush {
-                    Brush::Colour(colour) => colour,
-                    Brush::Nothing => return Ok(()),
-                    Brush::Pattern => return Err(Why::NotDrawn),
-                },
-                0x0000_0042 => [0; 3],
-                0x00FF_0062 => [255; 3],
-                mixing => return Err(Why::Mixing(mixing)),
-            };
-            canvas.fill_box([x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)], colour)?;
+            let over = canvas.place.place()?.boxed([x, y, x + wide, y + high])?;
+            canvas.fill_with(through(corners(over), true), all.long(0)?)?;
         }
         // IntersectClipRect.
         0x0416 => {
-            let within = placed(&canvas.place.place()?, all.sides(0)?);
+            let within = canvas.place.place()?.boxed(all.sides(0)?)?;
             canvas.cut_within(&[within])?;
         }
         // TextOut: the words, then where. They fill whole groups of two bytes.
         0x0521 => {
             let long = usize::from(all.word(0)?);
             let at = all.place(1 + long.div_ceil(2))?;
-            words(canvas, all.bytes(2, long)?, None, at)?;
+            words(canvas, all.bytes(2, long)?, None, at, None)?;
         }
         0x0A32 => words_in_a_box(canvas, all)?,
         // StretchDIB, DIBStretchBlt, DIBBitBlt: a bitmap over a box. The first says how its colours are
@@ -253,12 +251,6 @@ fn record(canvas: &mut Canvas<Window>, kind: u16, all: Numbers) -> Result<(), Wh
     Ok(())
 }
 
-/// A box of the file's numbers in the frame, from its first corner to its last.
-fn placed(place: &Place, [x0, y0, x1, y1]: [f64; 4]) -> [f64; 4] {
-    let ([x0, y0], [x1, y1]) = (place.of([x0, y0]), place.of([x1, y1]));
-    [x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)]
-}
-
 fn font(all: Numbers) -> Result<Font, Why> {
     let looks = all.bytes(10, 4)?;
     // (Its name ends at the first nothing, or with the record.)
@@ -268,6 +260,7 @@ fn font(all: Numbers) -> Result<Font, Why> {
     let face = letters::read(name, if charset == 204 { 204 } else { 0 }, "").unwrap_or_default();
     Ok(Font {
         height: all.number(0)?.into(),
+        width: all.number(1)?.into(),
         turned: all.number(2)?.into(),
         weight: all.word(4)?,
         italic: looks[0] != 0,
@@ -278,26 +271,22 @@ fn font(all: Numbers) -> Result<Font, Why> {
     })
 }
 
-/// Writes words, at `at` or where the pen is, which then goes on.
-fn words(canvas: &mut Canvas<Window>, bytes: &[u8], steps: Option<Vec<f64>>, at: [f64; 2]) -> Result<(), Why> {
-    if bytes.is_empty() {
+/// Writes these bytes, `within` a box of the frame if there is one.
+fn words(
+    canvas: &mut Canvas<Window>,
+    bytes: &[u8],
+    steps: Option<Vec<f64>>,
+    at: [f64; 2],
+    within: Option<([f64; 4], [bool; 2])>,
+) -> Result<(), Why> {
+    // (Nothing to say needs no window, which may not be set yet.)
+    if bytes.is_empty() && within.is_none() {
         return Ok(());
-    }
-    // (256: from the right.)
-    if canvas.set.align & 256 != 0 {
-        return Err(Why::Letters);
     }
     let place = canvas.place.place()?;
     let words = letters::read(bytes, canvas.set.font.charset, &canvas.set.font.face).ok_or(Why::Letters)?;
-    let from_the_pen = canvas.set.align & 1 != 0;
-    let at = if from_the_pen { canvas.set.at } else { at };
-    // (How far words go in a typeface isn't known here, so only those that say it can move the pen.)
-    let far = steps.as_ref().map(|steps| steps.iter().sum::<f64>());
-    canvas.write(place.of(at), words, steps, &place)?;
-    if from_the_pen {
-        canvas.set.at[0] += far.filter(|_| canvas.set.align & 6 == 0).ok_or(Why::Letters)?;
-    }
-    Ok(())
+    let (within, how) = within.unzip();
+    canvas.say_within(words, steps, at, &place, within, how.unwrap_or_default())
 }
 
 /// ExtTextOut: where, how many bytes, what of the box is wanted, the box if any, the words, and how far
@@ -318,22 +307,12 @@ fn words_in_a_box(canvas: &mut Canvas<Window>, all: Numbers) -> Result<(), Why> 
     let steps =
         steps.map(|steps| steps.as_chunks::<2>().0.iter().map(|step| i16::from_le_bytes(*step).into()).collect());
     if !boxed {
-        return words(canvas, bytes, steps, at);
+        return words(canvas, bytes, steps, at, None);
     }
     // (This box is written from its first corner, across first.)
     let side = |of: usize| all.number(4 + of).map(f64::from);
-    let within = placed(&canvas.place.place()?, [side(0)?, side(1)?, side(2)?, side(3)?]);
-    if wanted & SOLID != 0 {
-        canvas.fill_box(within, canvas.set.behind)?;
-    }
-    let (cut, solid) = (canvas.set.cut.clone(), canvas.set.solid);
-    if wanted & CUT != 0 {
-        canvas.cut_within(&[within])?;
-    }
-    canvas.set.solid &= wanted & SOLID == 0;
-    let made = words(canvas, bytes, steps, at);
-    (canvas.set.cut, canvas.set.solid) = (cut, solid);
-    made
+    let within = canvas.place.place()?.boxed([side(0)?, side(1)?, side(2)?, side(3)?])?;
+    words(canvas, bytes, steps, at, Some((within, [wanted & SOLID != 0, wanted & CUT != 0])))
 }
 
 fn bitmap(canvas: &mut Canvas<Window>, kind: u16, all: Numbers) -> Result<(), Why> {

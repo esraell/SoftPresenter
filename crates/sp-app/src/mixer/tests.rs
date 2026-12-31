@@ -642,9 +642,7 @@ fn a_stereo_linked_pair_is_one_channel() {
 
 #[test]
 fn a_refused_connection_says_so_and_keeps_trying() {
-    let closed = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-    let port = closed.local_addr().expect("address").port();
-    drop(closed);
+    let port = crate::test_ports::free();
     // Windows asks a closed port again for about two seconds before it says that it was refused, so a
     // try has as long as for a real desk: one cut short is told as no answer.
     let mut mixer = Connection::with(None, Timing { connect: Timing::DESK.connect, ..quick() });

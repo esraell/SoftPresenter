@@ -1119,5 +1119,34 @@ class FixtureSocket extends EventTarget {
     c.toBlob(b => this.emit(new Blob([new Uint8Array([1]), b])), 'image/jpeg'); }
   close(code = 1000) { if (this.readyState === 3) return; this.readyState = 3; clearInterval(this.beat); this.dispatchEvent(new CloseEvent('close', { code })); }
 }
-// A slide picture the app can't give (a passage only listed, or the app busy) leaves the slide's words showing.
-document.addEventListener('error', e => { if (e.target && e.target.matches && e.target.matches('img.sl-img')) e.target.hidden = true; }, true);
+// A slide picture the app can't give leaves the slide's words showing. One it has no time for now (503) is asked for again until
+// it comes, as long as the page shows its place: nothing else would bring it. One it can't draw as it is (422), or doesn't have,
+// isn't. One entry for each picture, whichever address it was asked for under: each time it is a new one, as Safari keeps one that
+// was refused as refused for as long as the page is open. It goes with the picture's last place, and its pause with it.
+const PICTURE_AGAIN = 2000, PICTURE_AGAIN_MOST = 15000, pictures = new Map(); let picturesAgain = 0, picturesWatch = 0;
+const pictureName = img => (img.getAttribute('src') || '').split('?')[0], picturePlaces = name => [...document.querySelectorAll('img.sl-img')].filter(img => pictureName(img) === name);
+function pictureGone(name, p) { pictures.delete(name); clearTimeout(p.asking); if (p.off) p.off.abort(); }
+function picturesWatched() { const here = new Set([...document.querySelectorAll('img.sl-img')].map(pictureName)); let any = false;
+  for (const [name, p] of pictures) if (p.asking) { if (here.has(name)) any = true; else pictureGone(name, p); }
+  if (!any) { clearInterval(picturesWatch); picturesWatch = 0; } }
+function pictureAsk(name, p, wait) { if (!picturesWatch) picturesWatch = setInterval(picturesWatched, 250);
+  if (!p.asking) p.asking = setTimeout(async () => {
+  const later = ms => { p.asking = 0; pictureAsk(name, p, ms); };
+  if (REMOTE.status !== 'on') return later(1000);      // the connection is away: it is asked for once it is back
+  const address = `${name}?again=${++picturesAgain}`; p.off = new AbortController(); let status = 0, told = 0, its = name;
+  try { const answer = await fetch(address, { signal: p.off.signal }); status = answer.status; told = 1000 * (answer.headers.get('Retry-After') || 0); its = new URL(answer.url).pathname; if (status === 200) await answer.blob(); } catch (_) { status = 0; /* away for a moment, or off */ }
+  if (pictures.get(name) !== p) return;
+  // (Where the app sent the page on, it is the picture of what the slide is now: shown, but not kept under the old address, which is the slide's again after an undo.)
+  if (status === 200) { p.asking = 0; p.came = its === name ? address : ''; for (const img of picturePlaces(name)) img.src = address; return; }
+  // (The slide may look different by now, and the app have sent the page on: what can't be drawn is what it was sent to.)
+  if (status === 422) { pictureCant.add(its); for (const img of picturePlaces(its)) { if (img.previousElementSibling && img.previousElementSibling.matches('.sl-words')) img.previousElementSibling.classList.add('sl-cant'); img.hidden = true; } }
+  if (status === 422 ? its === name : status && status !== 503) return pictureGone(name, p);
+  p.wait = Math.min(2 * p.wait, PICTURE_AGAIN_MOST); later(Math.max(p.wait, told)); }, wait); }
+document.addEventListener('error', e => { const img = e.target; if (!img || !img.matches || !img.matches('img.sl-img')) return;
+  img.hidden = true;
+  const name = pictureName(img), src = img.getAttribute('src'); if (!name.startsWith('/thumb/') || pictureCant.has(name)) return;
+  if (!pictures.has(name)) pictures.set(name, { wait: PICTURE_AGAIN, came: '', asking: 0 });
+  const p = pictures.get(name);
+  if (p.came && p.came !== src) { img.src = p.came; return; }      // drawn anew since: the one that came
+  p.came = ''; pictureAsk(name, p, p.wait); }, true);
+document.addEventListener('load', e => { const img = e.target; if (!img || !img.matches || !img.matches('img.sl-img')) return; img.hidden = false; const p = pictures.get(pictureName(img)); if (p) p.wait = PICTURE_AGAIN; }, true);

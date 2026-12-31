@@ -450,9 +450,30 @@ pub(crate) fn drawn_slide(
     words_hidden: bool,
     end_mark: Option<f32>,
 ) -> Arc<Slide> {
+    drawn_slide_with(slide, theme, version, (clock, None), values, words_hidden, end_mark)
+}
+
+/// [`drawn_slide`]; or, where one object alone is on its way at this point
+/// ([`Slide::one_on_its_way`]), the slide with that one all there or not at all (the second of
+/// `at`): the two pictures it fades between.
+fn drawn_slide_with(
+    slide: &Slide,
+    theme: &Theme,
+    version: Option<Uuid>,
+    at: (sp_model::BuildClock, Option<bool>),
+    values: &crate::links::Values,
+    words_hidden: bool,
+    end_mark: Option<f32>,
+) -> Arc<Slide> {
+    let (clock, there) = at;
     let in_version = version.and_then(|version| theme.slide_in_version(slide, version));
     let of = in_version.as_ref().unwrap_or(slide);
-    let (built, moving) = of.built(theme, clock);
+    let (mut built, moving) = of.built(theme, clock);
+    if let Some(there) = there
+        && let Some(one) = of.one_on_its_way(theme, clock)
+    {
+        one.all_or_nothing(&mut built, there);
+    }
     let filled = crate::links::fill(&built, values);
     let mut drawn = filled.into_owned();
     crate::links::fill_layout(&mut drawn, theme, values);
@@ -2825,6 +2846,32 @@ struct OverVideo {
     /// last picture stays on a plane of its own under the two slides
     /// (`Output::keep_left_video`). `None` everywhere else.
     kept_below: Option<KeptBelow>,
+    /// On a display's planes, for one object that fades alone on its slide: what laid over `from`
+    /// gives `to` (`sp_kms::plan::laid_over`), for a plane of its own (`Output::begin_build_fade`).
+    laid: Option<sp_render::Pixels>,
+}
+
+/// What a step of a fade over a video has on the display's plane between the video's and the upper
+/// one (`OverVideo`). The step is given it, since the fade is out of its screen's hands while one of
+/// its steps is shown.
+#[derive(Clone, Copy)]
+#[cfg_attr(not(target_os = "linux"), expect(dead_code))]
+enum Between<'a> {
+    Nothing,
+    /// Another video's last picture (`OverVideo::kept_below`).
+    Video(KeptBelow),
+    /// The slide it starts from, with this above it (`OverVideo::laid`).
+    Slide(&'a sp_render::Pixels),
+}
+
+impl OverVideo {
+    fn between(&self) -> Between<'_> {
+        match (self.kept_below, &self.laid) {
+            (Some(kept), _) => Between::Video(kept),
+            (None, Some(laid)) => Between::Slide(laid),
+            (None, None) => Between::Nothing,
+        }
+    }
 }
 
 /// The two pictures a fade goes between, for `Output::cache_sides`: the scenes, and the texture
@@ -2896,11 +2943,9 @@ enum Draw<'a> {
         &'a sp_render::CachedSide,
         sp_render::Weights,
         &'a sp_render::UnderOf,
-        /// (And, in a dissolve from another video, that video's last picture on a plane of
-        /// its own under both: `OverVideo::kept_below`. The step is given it here, since the
-        /// fade is out of its screen's hands while one of its steps is shown.)
+        /// (And what the plane between has.)
         #[cfg_attr(not(target_os = "linux"), expect(dead_code))]
-        Option<KeptBelow>,
+        Between<'a>,
     ),
     /// A step of a fade from a slide kept over a video on a display's plane to a whole picture
     /// without that video (`Fade::leaves`): only a screen on planes is given one.
@@ -2941,7 +2986,7 @@ impl Fade {
     fn plain(&self, look: sp_model::Transition, amount: f32) -> Option<Draw<'_>> {
         if let Some(over) = &self.over {
             let weights = sp_render::blend_weights(look.kind, amount)?;
-            return Some(Draw::Over(&over.from, &over.to.side, weights, &over.to.under, over.kept_below));
+            return Some(Draw::Over(&over.from, &over.to.side, weights, &over.to.under, over.between()));
         }
         if let Some((from, to)) = &self.leaves {
             return Some(Draw::Leave(from, to, sp_render::blend_weights(look.kind, amount)?));
@@ -2964,7 +3009,7 @@ impl Fade {
     fn over_ended(&self) -> Option<Draw<'_>> {
         let over = self.over.as_ref()?;
         let whole = sp_render::Weights { from: 0.0, to: 1.0, plus: [0.0; 3] };
-        Some(Draw::Over(&over.from, &over.to.side, whole, &over.to.under, over.kept_below))
+        Some(Draw::Over(&over.from, &over.to.side, whole, &over.to.under, over.between()))
     }
 
     /// The picture `amount` of the way through the fade, as a scene to paint. (Two slides kept
@@ -3774,21 +3819,26 @@ fn next_screen_texture(surface: &wgpu::Surface<'static>) -> Option<wgpu::Current
 }
 
 /// Testing aid: SOFTPRESENTER_HOLD_WINDOW_PICTURE=MS@SECONDS has the first picture a screen's
-/// window asks for that many seconds after the start come MS milliseconds late, once, as when
+/// window asks for that many seconds after its first one come MS milliseconds late, once, as when
 /// the window system is slow to give a window back a picture it has shown (on a Mac it can
-/// take a second). It works in a quiet run, whose windows are covered and otherwise answer at
-/// once. The operator's window is never held. With `:none` after it the picture doesn't come at
-/// all, as when the window system gives up on it (true here then), and the log says when a
-/// screen's window is next asked for one.
+/// take a second). With a file's path for the seconds it is the first picture asked for once that
+/// file is there: a test that makes it then doesn't depend on how long the start took. It works in
+/// a quiet run, whose windows are covered and otherwise answer at once. The operator's window is
+/// never held. With `:none` after it the picture doesn't come at all, as when the window system
+/// gives up on it (true here then), and the log says when a screen's window is next asked for one.
 fn hold_next_texture_once() -> bool {
-    static ASKED: std::sync::OnceLock<Option<(Duration, Instant, bool)>> = std::sync::OnceLock::new();
+    static ASKED: std::sync::OnceLock<Option<(Duration, HeldFrom, bool)>> = std::sync::OnceLock::new();
     static HELD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let asked = ASKED.get_or_init(|| {
         let asked = crate::testing_aids::var("SOFTPRESENTER_HOLD_WINDOW_PICTURE")?;
-        held_picture(&asked).map(|(hold, after, none)| (hold, Instant::now() + after, none))
+        held_picture(&asked, Instant::now())
     });
-    let Some((hold, at, none)) = asked else { return false };
-    if Instant::now() < *at {
+    let Some((hold, from, none)) = asked else { return false };
+    let begun = match from {
+        HeldFrom::Then(at) => Instant::now() >= *at,
+        HeldFrom::Once(file) => file.exists(),
+    };
+    if !begun {
         return false;
     }
     match HELD.fetch_add(1, std::sync::atomic::Ordering::Relaxed) {
@@ -3807,15 +3857,26 @@ fn hold_next_texture_once() -> bool {
     }
 }
 
-/// What SOFTPRESENTER_HOLD_WINDOW_PICTURE asks for: how long to hold the picture, and from how
-/// long after the start, and whether it then doesn't come at all. `None` for anything but
-/// milliseconds, and seconds from nought up.
-fn held_picture(asked: &str) -> Option<(Duration, Duration, bool)> {
+/// From when a picture is held ([`hold_next_texture_once`]).
+#[derive(Debug, PartialEq)]
+enum HeldFrom {
+    Then(Instant),
+    /// Once this file is there.
+    Once(std::path::PathBuf),
+}
+
+/// What SOFTPRESENTER_HOLD_WINDOW_PICTURE asks for at `now`: how long to hold the picture, from
+/// when, and whether it then doesn't come at all. `None` for anything but milliseconds, and seconds
+/// from nought up or a file's whole path.
+fn held_picture(asked: &str, now: Instant) -> Option<(Duration, HeldFrom, bool)> {
     let (asked, none) = asked.trim().strip_suffix(":none").map_or((asked, false), |asked| (asked, true));
     let (hold, after) = asked.split_once('@').unwrap_or((asked, "0"));
     let hold = Duration::from_millis(hold.trim().parse().ok()?);
-    let after = Duration::try_from_secs_f32(after.trim().parse().ok()?).ok()?;
-    Some((hold, after, none))
+    let from = match after.trim().parse() {
+        Ok(seconds) => HeldFrom::Then(now.checked_add(Duration::try_from_secs_f32(seconds).ok()?)?),
+        Err(_) => HeldFrom::Once(Some(std::path::PathBuf::from(after.trim())).filter(|file| file.is_absolute())?),
+    };
+    Some((hold, from, none))
 }
 
 /// Testing aid: SOFTPRESENTER_SLOW_PRESENT=MS or MS@SCREEN has every picture a screen's window
@@ -4300,6 +4361,17 @@ struct Output {
     /// Whether a build was still moving, or waiting to, as the last whole drawing of the screens
     /// began: they may be without its last step (see `building`).
     build_unfinished: bool,
+    /// On a display's planes: the one object that fades in or out alone on its slide, shown by the
+    /// planes (`output/planes.rs`); from its first step until anything else is drawn.
+    #[cfg(target_os = "linux")]
+    build_fade: Option<planes::BuildFade>,
+    /// The build that is painted at each step after all, and how far ahead of now it is drawn,
+    /// for it to go on from where the planes had it.
+    #[cfg(target_os = "linux")]
+    build_painted: Option<(planes::BuildAt, Duration)>,
+    /// While one of such a fade's two pictures is laid out: at which moment, and which.
+    #[cfg(target_os = "linux")]
+    build_side: Option<(sp_model::BuildClock, bool)>,
     /// Restrict a drawing from a picture poll to the inputs that changed.
     drawing_picture_changes: bool,
     video_changed: bool,
@@ -5380,6 +5452,13 @@ fn screens_painter(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Painter
     // gives are turned into colours by another: compiled now, not when the first video's first
     // picture comes. So is all else a video's first picture would be the first to need, up to
     // the size FFmpeg gives the screens' videos (1080p).
+    //
+    // Not where the processor does the drawing: the picture made for it then keeps the graphics
+    // busy for six seconds (Windows' software graphics on a Core i5), and all that is given to
+    // them meanwhile waits behind it. So the first screen's window was set up, and the operator's
+    // window came, that much later at every start, and a video's first picture came no sooner.
+    let graphics = device.adapter_info();
+    let software = crate::surface_setup::software_graphics(&graphics.name, graphics.device_type);
     let preparing = Instant::now();
     // (Not with a device that has been lost since the painter was begun: whoever asked for the
     // painter finds that out, and makes another with the next device.)
@@ -5388,9 +5467,14 @@ fn screens_painter(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Painter
         if let Err(e) = painter.prepare_texture_copy(device) {
             crate::applog::problem("output", &format!("Videos the system plays can't be drawn on this computer: {e}"));
         }
-        painter.prepare_video(device, queue, 1920, 1080)
+        if software { Ok(()) } else { painter.prepare_video(device, queue, 1920, 1080) }
     });
     match ready {
+        Some(Ok(())) if software => crate::applog::event(
+            "output",
+            "The screens' painter was not readied for a video: the graphics are software, and would be busy with it \
+             for seconds",
+        ),
         Some(Ok(())) => crate::applog::event(
             "output",
             &format!("The screens' painter was readied for a 1920 x 1080 video in {:?}", preparing.elapsed()),
@@ -5585,6 +5669,9 @@ impl Output {
             self.held.since(Part::Locks, For::Nothing, asking);
         }
         let going = going_on(&self.frame, &frame);
+        // (What the planes show of a build is what a fade to this frame starts from.)
+        #[cfg(target_os = "linux")]
+        self.leave_build_fade();
         if going.new_slide {
             // Another slide: a mark left out is said again should it come back.
             self.end_mark_left_out = None;
@@ -5922,6 +6009,12 @@ impl Output {
             ndi_pictures: NdiPictures::default(),
             input_delay: InputDelay::default(),
             build_unfinished: false,
+            #[cfg(target_os = "linux")]
+            build_fade: None,
+            #[cfg(target_os = "linux")]
+            build_painted: None,
+            #[cfg(target_os = "linux")]
+            build_side: None,
             drawing_picture_changes: false,
             video_changed: false,
             preview_shown: None,
@@ -6184,8 +6277,14 @@ fn one_pass(output: &mut Output, rx: &Inbox, mut woken: Option<Woken>) -> Result
                 output.step_fade();
                 output.pace_steps(began);
             } else {
-                output.take_video_picture();
-                output.draw(false);
+                #[cfg(target_os = "linux")]
+                let stepped = output.step_build();
+                #[cfg(not(target_os = "linux"))]
+                let stepped = false;
+                if !stepped {
+                    output.take_video_picture();
+                    output.draw(false);
+                }
                 output.pace_steps(began);
             }
             continue;
@@ -7492,6 +7591,10 @@ impl Output {
         // it. It is set up before the next picture is shown, once that one has come.
         target.configured = !next.waiting()
             && crate::first_picture::set_up(false, || configure(&self.device, next.surface(), &target.config));
+        if crate::testing_aids::var("SOFTPRESENTER_SCREEN_RESIZE_AID").is_some() {
+            let said = format!("Testing aid: the window of \"{}\" is given another size, {w}x{h}", target.name);
+            crate::applog::event("output", &said);
+        }
         target.texture = target_texture(&self.device, target.wide(), target.high());
         // Pictures built for the old size cannot be faded at the new one.
         target.shown = None;
@@ -7640,8 +7743,12 @@ impl Output {
         // words while they are hidden; with the end of a song's mark when it is due. (A stage
         // screen never gets here: no mark, as no copyright line.)
         let slide = frame.slide.as_ref().filter(|_| slide_shown).map(|slide| {
-            let clock = self.build_clock();
-            drawn_slide(slide, &theme, frame.version, clock, &values, frame.words_hidden, frame.end_mark)
+            // (Or one of the two pictures the object that fades in alone fades between.)
+            #[cfg(target_os = "linux")]
+            let at = self.build_side.map_or_else(|| (self.build_clock(), None), |(clock, there)| (clock, Some(there)));
+            #[cfg(not(target_os = "linux"))]
+            let at = (self.build_clock(), None);
+            drawn_slide_with(slide, &theme, frame.version, at, &values, frame.words_hidden, frame.end_mark)
         });
         let media = self.video_picture.clone().or_else(|| frame.media.clone());
         let announcement = self
@@ -7840,7 +7947,16 @@ impl Output {
 
     /// Where the slide on screen is in its builds now.
     fn build_clock(&self) -> sp_model::BuildClock {
-        clock_of(self.frame.build_step, self.slide_on, self.step_at, self.builds_done, Instant::now())
+        #[cfg(target_os = "linux")]
+        let ahead = self.build_painted.filter(|(at, _)| *at == self.build_at()).map_or(Duration::ZERO, |(_, by)| by);
+        #[cfg(not(target_os = "linux"))]
+        let ahead = Duration::ZERO;
+        self.build_clock_in(ahead)
+    }
+
+    /// Where it is in its builds so long from now.
+    fn build_clock_in(&self, ahead: Duration) -> sp_model::BuildClock {
+        clock_of(self.frame.build_step, self.slide_on, self.step_at, self.builds_done, Instant::now() + ahead)
     }
 
     /// True while a build on the slide on screen is moving, or waiting to, so it is drawn again
@@ -8253,7 +8369,7 @@ impl Output {
         self.panic_aid(PanicPlace::FadeCache);
         let to = self.split_side(what, id, frame, w, h);
         self.caching_fade = false;
-        Some(OverVideo { from: from.side, to: to?, kept_below: None })
+        Some(OverVideo { from: from.side, to: to?, kept_below: None, laid: None })
     }
 
     /// The two sides of a fade to a slide over a live input (an NDI source, a camera, a mirrored
@@ -8293,7 +8409,7 @@ impl Output {
         };
         let to = from.is_some().then(|| self.split_with(picture, what, id, frame, w, h)).flatten();
         self.caching_fade = false;
-        Some(OverVideo { from: from?, to: to?, kept_below: None })
+        Some(OverVideo { from: from?, to: to?, kept_below: None, laid: None })
     }
 
     /// The new picture of a fade: the slide kept over the video, as its texture shows it
@@ -10049,6 +10165,8 @@ impl Output {
         // A whole drawing is made for anything that could change a slide: the slides kept over
         // a video are made again from what is shown now.
         // (Those kept until now are what a fade to the next slide starts from.)
+        #[cfg(target_os = "linux")]
+        self.leave_build_fade();
         if which == Which::All {
             self.steady_before = std::mem::take(&mut self.steady);
             // (The last live input's picture isn't kept after it.)
@@ -10133,6 +10251,11 @@ impl Output {
                 }
                 fades && !stands
             };
+            // On a display's planes, the one object that fades in or out alone is shown by them.
+            #[cfg(target_os = "linux")]
+            if which == Which::All && !fades && !stands && self.begin_build_fade(index, &frame) {
+                continue;
+            }
             // A screen that shows the video on a display plane of its own keeps the slide over
             // it in a whole drawing too (a new slide that cuts in): painted whole, the picture
             // would leave the plane for this one drawing and come back with the next.
@@ -13346,7 +13469,26 @@ mod tests {
         frame
     }
 
-    /// The AirPlay device's next picture, all of one grey.
+    /// An AirPlay device is there until this is dropped, as the app says from the moment one is let in (after
+    /// [`sp_render::forget_mirror`], which forgets that too) until it goes. Its last picture stays meanwhile,
+    /// however long a busy computer that draws in software takes over one drawing.
+    struct AirplayIsThere;
+
+    impl AirplayIsThere {
+        #[must_use]
+        fn now() -> AirplayIsThere {
+            sp_render::set_mirror_there(true);
+            AirplayIsThere
+        }
+    }
+
+    impl Drop for AirplayIsThere {
+        fn drop(&mut self) {
+            sp_render::set_mirror_there(false);
+        }
+    }
+
+    /// The AirPlay device's next picture, all of one grey. It is there while [`AirplayIsThere`] is.
     fn airplay_picture_comes(grey: u8) {
         let source = sp_model::AIRPLAY_SOURCE;
         let (luma, chroma) = (vec![grey; 16 * 8], [128; 16 * 4]);
@@ -13370,6 +13512,7 @@ mod tests {
         output.frame = frame.clone();
         let mut mirror = crate::mirror::Mirror::for_test();
         mirror.let_in(1, "A phone".to_owned());
+        let there = AirplayIsThere::now();
         sp_render::set_mirror_receiving(true, false);
         let mut textures = Vec::new();
         for grey in [40, 90, 140] {
@@ -13381,6 +13524,7 @@ mod tests {
         }
         assert_eq!(textures, [textures[0]; 3], "one texture for all of them");
         // Its device goes: the last picture is there until it has faded.
+        drop(there);
         assert!(mirror.left(1));
         output.take_video_picture();
         let scene = output.show_for(Uuid::nil(), &frame, 64, 36);
@@ -13393,15 +13537,18 @@ mod tests {
         assert!(!shows_grey(&mut output, &device, &scene, 140), "the screen of a device that has gone");
         // The next one goes too, and is still seen.
         mirror.let_in(2, "The next".to_owned());
+        let there = AirplayIsThere::now();
         sp_render::set_mirror_receiving(true, false);
         airplay_picture_comes(140);
         output.take_video_picture();
+        drop(there);
         assert!(mirror.left(2));
         let scene = output.show_for(Uuid::nil(), &frame, 64, 36);
         assert!(shows_grey(&mut output, &device, &scene, 140), "the next one's");
         // Another is let in meanwhile. It has sent nothing yet, and then only its first picture's
         // arrival is known; drawn before and after the screens look for pictures.
         mirror.let_in(3, "Another".to_owned());
+        let _there = AirplayIsThere::now();
         for looked in [false, true] {
             for (receiving, first) in [(false, false), (true, false), (true, true)] {
                 if receiving {
@@ -13446,8 +13593,8 @@ mod tests {
         let empty = middle_of(&mut output, &device, &scene);
         let textures = output.painter.moving_pictures();
         airplay_picture_comes(235);
-        // (As the app does while the device sends: a still screen sends nothing new.)
-        let mut sends = Some(Beat::of(sp_render::keep_mirror));
+        // (As the app does while the device is there: a still screen sends nothing new.)
+        let mut there = Some(AirplayIsThere::now());
         // (A first picture that comes long after the box fades in, and so it does where the drawing
         // before it was slow.)
         let coming = Instant::now();
@@ -13481,10 +13628,10 @@ mod tests {
             assert!(visible < 0.1 || seen[0] > empty[0] + 10, "{seen:?} while {visible} visible");
             assert!(began.elapsed() < COMES_WITHIN, "it fades out");
             // (Its time runs from the first look, however long that took.)
-            sends = None;
+            there = None;
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert!(looks > 0 && sends.is_none(), "it was looked at before it had faded out");
+        assert!(looks > 0 && there.is_none(), "it was looked at before it had faded out");
         // Faded out: the screens' next look for pictures lets it go, and the painter its texture.
         output.take_video_picture();
         assert!(!output.capture_pictures.contains_key(&source), "kept after it faded out");
@@ -14391,6 +14538,99 @@ mod tests {
             wanted[at] = true;
             assert_eq!(hidden(&left), wanted, "{at}");
         }
+    }
+
+    /// The one object that fades in or out alone, shown by two of a display's planes: at each step the
+    /// slide without it and the slide with it, mixed as the hardware mixes them, are the slide as it is
+    /// painted then, whatever lies under the object or on it, and over a video too.
+    #[test]
+    fn an_object_that_fades_alone_is_the_same_on_planes_as_painted() {
+        use sp_kms::plan;
+        use sp_model::{Build, BuildClock, BuildEffect, Object, Rgba, Shape, SlideRect};
+        let shape = |rect: [f32; 4], colour: (u8, u8, u8), opacity| {
+            let mut object = Object::shape(Shape::Rectangle);
+            object.frame = Some(SlideRect { x: rect[0], y: rect[1], w: rect[2], h: rect[3] });
+            object.fill = Some(Rgba { r: colour.0, g: colour.1, b: colour.2, a: 255 });
+            object.opacity = opacity;
+            object
+        };
+        let fades = Some(Build { on_click: true, seconds: 1.0, ..Build::of(BuildEffect::Dissolve) });
+        let mut goes = shape([300.0, 200.0, 1300.0, 700.0], (240, 60, 20), 0.8);
+        (goes.build_in, goes.build_out) = (fades, fades);
+        // Under it, over it (and beside it), and one that isn't solid itself.
+        let slide = Slide::new(vec![
+            shape([0.0, 0.0, 1000.0, 1080.0], (20, 90, 200), 1.0),
+            goes,
+            shape([900.0, 500.0, 900.0, 400.0], (30, 200, 80), 0.5),
+        ]);
+        let theme = Theme::builtin();
+        let (w, h) = (480, 270);
+        let mut painter = sp_render::ProcessorPainter::new();
+        let mut paint = |clock: BuildClock, there: Option<bool>, over: bool| {
+            let drawn = drawn_slide_with(&slide, &theme, None, (clock, there), &no_values(), false, None);
+            let layers = Layers {
+                media: None,
+                ndi_media: None,
+                media_fit: sp_model::ImageFit::Fill,
+                slide: Some(&drawn),
+                overlay: None,
+                time: 0.0,
+                backdrop: None,
+                backdrop_picture: None,
+                mask: [0.0; 4],
+                announcement: None,
+                waiting: None,
+                placement: Default::default(),
+            };
+            let parts = sp_render::build_layer_parts(&mut Fonts::new(), &layers, &theme, w, h);
+            let mut scene = parts.over;
+            if !over {
+                scene = parts.under;
+                scene.append(&sp_render::build_layer_parts(&mut Fonts::new(), &layers, &theme, w, h).over, None);
+            }
+            let mut pixels = painter.paint(&scene, w, h, over, &[]).expect("painted").to_vec();
+            if over {
+                plan::premultiply(&mut pixels);
+            }
+            pixels
+        };
+        let most_apart = |a: &[u8], b: &[u8]| a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+        let mut seen_between = 0;
+        for step in [1, 2] {
+            for since_step in [0.0, 0.08, 0.31, 0.5, 0.77, 0.99] {
+                let clock = BuildClock { step, since_on: Some(30.0), since_step };
+                let one = slide.one_on_its_way(&theme, clock).expect("it is on its way alone");
+                assert!(one.only_fades);
+                let (_, shows) = one.stands(clock);
+                let weights = sp_render::blend_weights(sp_model::TransitionKind::Dissolve, shows).expect("a dissolve");
+                let at = format!("click {step}, {since_step} s");
+                // Alone: the lower plane over black, then the upper, each by its alpha.
+                let (without, with) = (paint(clock, Some(false), false), paint(clock, Some(true), false));
+                let painted = paint(clock, None, false);
+                let alphas = plan::alphas(weights.from, weights.to, weights.plus).expect("planes show it");
+                let share = |alpha: u16| f32::from(alpha) / f32::from(plan::SOLID);
+                let (lower, upper) = (share(alphas.from), share(alphas.to));
+                let shown: Vec<u8> = (without.iter().zip(&with).enumerate())
+                    .map(|(at, (a, b))| match at % 4 {
+                        3 => 255,
+                        _ => (f32::from(*b) * upper + (1.0 - upper) * f32::from(*a) * lower).round() as u8,
+                    })
+                    .collect();
+                assert!(most_apart(&shown, &painted) <= 2, "{at}: {} apart", most_apart(&shown, &painted));
+                seen_between += usize::from(most_apart(&shown, &with) > 20 && most_apart(&shown, &without) > 20);
+                // Over a video, on the plane above it: as solid as the painted one everywhere, so the
+                // same of any picture shows through.
+                let (without, with) = (paint(clock, Some(false), true), paint(clock, Some(true), true));
+                let painted = paint(clock, None, true);
+                let (mix, video) = plan::over_video(weights.from, weights.to, weights.plus).expect("planes show it");
+                assert_eq!(video, plan::SOLID, "{at}");
+                let mut shown = vec![0; with.len()];
+                let rows = plan::Rows { w: w as usize, h: h as usize, pitch: w as usize * 4, swap: false };
+                plan::mix_rows(&without, &with, &mut shown, rows, mix);
+                assert!(most_apart(&shown, &painted) <= 2, "{at}, over a video: {}", most_apart(&shown, &painted));
+            }
+        }
+        assert!(seen_between >= 6, "steps between the two pictures: {seen_between}");
     }
 
     #[test]
@@ -15498,20 +15738,16 @@ mod tests {
         let source = "a live inputs pictures reach a window";
         output.frame.enabled = true;
         output.frame.ndi_media = Some(source.to_owned());
-        let came = |shade: u8| {
-            let rgba = [shade, 90, 255 - shade, 255].repeat(64 * 36);
-            sp_render::show_ndi(source, sp_render::Picture::from_rgba(64, 36, rgba).expect("a picture"));
-        };
         let words = Slide::new(vec![sp_model::Object::text(sp_model::Role::primary(), "Morning light")]);
         for slide in [None, Some(Arc::new(words))] {
             let what = if slide.is_some() { "words" } else { "no words" };
             output.frame.slide = slide;
-            came(10);
+            input_gives(source, 10);
             output.draw(true);
             output.draw_with(false, Which::Moving);
             assert_eq!(output.steady.len(), 1, "{what}: the slide is kept");
             for shade in [60, 120, 240] {
-                came(shade);
+                input_gives(source, shade);
                 let paints = output.painter.paints();
                 output.draw_with(false, Which::Moving);
                 assert_eq!(output.painter.paints(), paints, "{what}: nothing is painted");
@@ -15525,7 +15761,7 @@ mod tests {
                 assert!(far.is_some_and(|far| far <= 3), "{what}: {far:?} away from the renderer's");
             }
         }
-        sp_render::forget_ndi(source);
+        input_is_lost(source);
     }
 
     /// A window of 64 x 36 showing words over a live input of its own (named `source`), cut in,
@@ -15816,6 +16052,7 @@ mod tests {
         sp_render::forget_mirror();
         output.frame.ndi_media = Some(sp_model::AIRPLAY_SOURCE.to_owned());
         output.frame.media_fit = sp_model::ImageFit::Stretch;
+        let _there = AirplayIsThere::now();
         airplay_picture_comes(235);
         output.take_video_picture();
         output.draw(true);
@@ -18601,11 +18838,16 @@ mod tests {
             assert_eq!(PretendSlow::parse(bad), None, "{bad:?}");
         }
         let ms = Duration::from_millis;
-        assert_eq!(held_picture("1000"), Some((ms(1000), Duration::ZERO, false)));
-        assert_eq!(held_picture(" 1000 @ 90 "), Some((ms(1000), Duration::from_secs(90), false)));
-        assert_eq!(held_picture("1000@6:none"), Some((ms(1000), Duration::from_secs(6), true)));
+        let now = Instant::now();
+        let then = |seconds| HeldFrom::Then(now + Duration::from_secs(seconds));
+        assert_eq!(held_picture("1000", now), Some((ms(1000), then(0), false)));
+        assert_eq!(held_picture(" 1000 @ 90 ", now), Some((ms(1000), then(90), false)));
+        assert_eq!(held_picture("1000@6:none", now), Some((ms(1000), then(6), true)));
+        let file = crate::test_folder::folder().join("now");
+        let asked = format!("0@{}:none", file.display());
+        assert_eq!(held_picture(&asked, now), Some((ms(0), HeldFrom::Once(file), true)));
         for bad in ["", "x", "-5", "1000@", "1000@-1", "1000@nan", "@3", "1.5@3", "1000@6:no"] {
-            assert_eq!(held_picture(bad), None, "{bad:?}");
+            assert_eq!(held_picture(bad, now), None, "{bad:?}");
         }
         assert_eq!(slow_present("150", "Screen 1"), Some(ms(150)));
         assert_eq!(slow_present(" 150 @ screen 1 ", "Screen 1"), Some(ms(150)));

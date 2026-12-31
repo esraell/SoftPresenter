@@ -810,7 +810,7 @@ impl crate::App {
             relend_ahead: RELEND_AHEAD,
             video_time: crate::media::VideoTime::default(),
         });
-        self.refresh_preview(false);
+        self.refresh_preview(crate::PreviewChange::AtOnce);
     }
 
     /// Puts a picture or a video from the media bin (the item at `index`) on the Announcements
@@ -898,7 +898,7 @@ impl crate::App {
         if let Some(problem) = refused {
             self.refuse_video(OnLayer::Announcements, &item.path, problem);
         }
-        self.refresh_preview(false);
+        self.refresh_preview(crate::PreviewChange::AtOnce);
         self.read_ahead_on_layer();
     }
 
@@ -932,7 +932,7 @@ impl crate::App {
         if let Some(output) = self.running.as_ref().and_then(|running| running.output.as_ref()) {
             output.send(OutputMsg::Announcement(Some(shown)));
         }
-        self.refresh_preview(false);
+        self.refresh_preview(crate::PreviewChange::AtOnce);
     }
 
     /// Whether what goes on round on the layer is still on the screens that show slides: a
@@ -1151,7 +1151,7 @@ impl crate::App {
         }
         if again && let Some(on) = self.announcing.as_ref().filter(|on| on.item == Some(id)) {
             sp_render::read_ahead(&on.shown.slide);
-            self.refresh_preview(false);
+            self.refresh_preview(crate::PreviewChange::AtOnce);
         }
     }
 

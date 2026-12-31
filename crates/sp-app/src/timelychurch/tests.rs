@@ -1043,9 +1043,7 @@ mod with_the_demo_church {
         assert_eq!(client::services(&church.base, &token, &from, &to, None), Err(Problem::Disconnected));
         assert_eq!(client::song(&church.base, &token, &Id::new("101"), None), Err(Problem::Disconnected));
         // Nothing listening there: the network is down, as far as the app can tell.
-        let closed = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-        let address = format!("http://{}", closed.local_addr().expect("address"));
-        drop(closed);
+        let address = format!("http://127.0.0.1:{}", crate::test_ports::free());
         assert!(matches!(client::services(&address, &token, &from, &to, None), Err(Problem::Unreachable(_))));
     }
 

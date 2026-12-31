@@ -81,12 +81,56 @@ fn an_object_comes_in_as_the_picture_kept_in_it_with_nothing_to_check() {
         &format!("</p:oleObj><mc:Fallback><p:oleObj>{}</p:oleObj></mc:Fallback>", inside(x, "")),
     );
     assert_eq!(came(&deck(&both, "image1.png", "<xml/>")), (vec!["Budget".to_owned()], vec![]));
-    // One on a colour, which isn't drawn.
-    let filled = of("<a:solidFill><a:srgbClr val=\"FFFF00\"/></a:solidFill>", "image1.png");
+    // One on a colour, and one on a pattern, which isn't drawn.
+    let yellow = "<a:solidFill><a:srgbClr val=\"FFFF00\"/></a:solidFill>";
+    assert_eq!(of(yellow, "image1.png"), (vec!["Budget".to_owned()], vec![]));
+    let filled = of("<a:pattFill prst=\"pct50\"/>", "image1.png");
     assert_eq!(filled.1, [AS_PICTURE]);
     assert_eq!(filled.0.len(), 1);
     // One in a form that isn't read is said once, as what it is.
     assert_eq!(of("", "image2.emf"), (vec![], vec![LEFT_OUT.to_owned()]));
+}
+
+#[test]
+fn a_picture_with_clear_parts_lies_on_its_own_colour() {
+    let mut clear = Vec::new();
+    let mut encoder = png::Encoder::new(&mut clear, 2, 2);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.write_header().unwrap().write_image_data(&[0; 16]).unwrap();
+    let of = |picture: Vec<u8>, blip: &str, look: &str| {
+        let shape = inside(BOX[0], look).replace("<a:blip r:embed=\"rId2\"/>", blip);
+        let links = vec![("rId2", "image", "../media/image1.png")];
+        let deck =
+            frame(&[(String::new(), slide("", "", &shape), links)], vec![("ppt/media/image1.png".to_owned(), picture)]);
+        let read = read(&deck, "D.pptx", 300, &mut numbered_saver(), &on).unwrap();
+        assert!(read.check.is_empty(), "{:?}", read.check);
+        let mut objects = read.slides[0].objects.iter();
+        let object = objects.find(|object| matches!(object.kind, ObjectKind::Image { .. })).unwrap().clone();
+        (object.fill, object.gradient.map(|gradient| gradient.angle), object.shadow.map(|shadow| shadow.opacity))
+    };
+    let plain = "<a:blip r:embed=\"rId2\"/>";
+    let yellow = "<a:solidFill><a:srgbClr val=\"FFFF00\"/></a:solidFill>";
+    let on_yellow = Some(Rgba::rgb(255, 255, 0));
+    assert_eq!(of(clear.clone(), plain, yellow), (on_yellow, None, None));
+    assert_eq!(of(clear.clone(), plain, "<a:noFill/>"), (None, None, None));
+    let stops =
+        "<a:gs pos=\"0\"><a:srgbClr val=\"FFFF00\"/></a:gs><a:gs pos=\"100000\"><a:srgbClr val=\"0000FF\"/></a:gs>";
+    let running = format!("<a:gradFill><a:gsLst>{stops}</a:gsLst><a:lin ang=\"0\"/></a:gradFill>");
+    let (from, runs, _) = of(clear.clone(), plain, &running);
+    assert!(from.is_some() && runs == Some(0.0), "{runs:?}");
+    // One that goes with its box, which is twice as wide as high, is turned as a shape's is.
+    let scaled = running.replace("ang=\"0\"", "ang=\"2700000\" scaled=\"1\"");
+    let turned = of(clear.clone(), plain, &scaled).1.unwrap();
+    assert!((turned - 2_f32.atan2(1.0).to_degrees()).abs() < 0.1, "{turned}");
+    // Its box is full then, and casts the shadow.
+    let cast = "<a:effectLst><a:outerShdw dist=\"50000\"><a:srgbClr val=\"000000\"/></a:outerShdw></a:effectLst>";
+    assert_eq!(of(clear.clone(), plain, cast).2, None);
+    assert!(of(clear.clone(), plain, &format!("{yellow}{cast}")).2.is_some());
+    // Behind one without clear parts nothing is seen; a faint one would make its colour faint too.
+    assert_eq!(of(picture_bytes(), plain, yellow).0, None);
+    let faint = "<a:blip r:embed=\"rId2\"><a:alphaModFix amt=\"50000\"/></a:blip>";
+    assert_eq!(of(clear, faint, yellow).0, None);
 }
 
 #[test]
@@ -102,6 +146,10 @@ fn an_object_of_an_older_file_has_its_picture_from_the_drawing_beside_the_slide(
     let left_out = (vec![], vec![LEFT_OUT.to_owned()]);
     assert_eq!(of("_s7", &drawing("", IMAGE)), whole);
     assert_eq!(of("_s7", &drawing("fillcolor=\"yellow\" stroked=\"false\"", IMAGE)), whole);
+    // A shape with a name of its own, and its number beside that.
+    let named = drawing("", IMAGE).replacen("id=\"_s7\"", "id=\"Object_x0020_2\" o:spid=\"_s7\"", 1);
+    assert_eq!(of("_s7", &named), whole);
+    assert_eq!(of("Object_x0020_2", &named), left_out);
     // Another shape's picture, none, one the drawing has no link for, and only a part of one.
     assert_eq!(of("_s8", &drawing("", IMAGE)), left_out);
     assert_eq!(of("_s7", &drawing("", "")), left_out);

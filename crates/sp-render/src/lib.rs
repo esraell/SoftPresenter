@@ -18,6 +18,9 @@ mod pictures;
 mod readers;
 mod scene;
 mod see_through;
+#[cfg(test)]
+#[path = "../../sp-app/src/test_folder.rs"]
+mod test_folder;
 mod waiting;
 mod worker;
 mod yuv;
@@ -26,17 +29,19 @@ pub use close_mark::{CloseMark, MarkLook, Square};
 pub use cpu::{NotDrawn, ProcessorPainter, slides_on_processor};
 pub use edit::{CaretLine, TextLine, TextPlace, text_place};
 pub use fade_blend::{FadeBlend, Weights, blend_weights};
-pub use fonts::{Fonts, bundled_regular, copy_large_fonts_into_caches};
+pub use fonts::{Fonts, bundled_regular, copy_large_fonts_into_caches, keep_font_names_in, missing_fonts};
 pub use gpu::{
     CachedSide, MovingPicture, OverContent, PaintError, Painter, Pixels, Turn, early_stages_on_processor,
     forget_frame_textures, moving_textures_made, read_pixels, read_pixels_gently, shows_nothing, target_texture,
     target_texture_for,
 };
-pub use lost::{device_lost, drawing, lost_from_now_on, panic_is_the_loss, set_device_lost, unless_lost};
+pub use lost::{
+    device_lost, drawing, lost_from_now_on, panic_is_the_loss, panic_is_too_heavy_a_scene, set_device_lost, unless_lost,
+};
 pub use media_pass::{LoneMedia, MediaPass};
 pub use old_pictures::draw_old_picture;
 pub use picture::{Picture, PixelOrder};
-pub use pictures::{MIRROR_SOURCE, forget_mirror, keep_mirror, mirror_quiet, set_mirror_receiving, show_mirror};
+pub use pictures::{MIRROR_SOURCE, forget_mirror, mirror_quiet, set_mirror_receiving, set_mirror_there, show_mirror};
 pub use pictures::{
     NDI_FADE, NDI_HOLD, forget_ndi, input_picture_came, ndi_activity, ndi_changes, ndi_quiet, ndi_ready, ndi_taken,
     ndi_visibility, note_input_picture, on_taken_picture, set_ndi_receiving, show_input_thumbnail, show_ndi,

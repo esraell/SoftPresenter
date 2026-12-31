@@ -224,7 +224,7 @@ fn scan_font<'a>(
     Some(())
 }
 
-fn all_names(
+pub(crate) fn all_names(
     name_table: &name::Name<'_>,
     id: NameId,
     pool: &mut Vec<String>,

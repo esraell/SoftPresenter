@@ -100,6 +100,25 @@ Everything is marked `SoftPresenter:` in the source. Removed from the published 
   from a scan holds any of the file's data. A file cut short during the moment it is being
   scanned can still kill the process; SoftPresenter scans once, as it starts, on a thread that
   doesn't draw the screens.
+- **`src/collection/faces.rs`:** new, with `Collection::learn_face_names` and `has_face_named` in
+  `src/collection/mod.rs`, whose `family_id`, `family_name` and `family` ask it last. A face is found by
+  its own name where no family has that name: its old family name or its full name, "Calibri Light" or
+  "Arial Black", which Office files use, and which DirectWrite and the scan on a Mac file under
+  "Calibri" and "Arial", the families they belong to. The names of all faces are learnt once, when
+  SoftPresenter has found the fonts and before any thread gets a copy of the collection, so that no
+  look-up opens a file. Such a face isn't listed among the family names, no name a family has leads
+  anywhere else than before, and variable fonts are passed over. No `unsafe` code. On Linux the
+  system's fonts are left as they were: fontconfig lists the old family name itself, for the whole
+  family.
+- **`src/collection/installed.rs`:** new, for the above on Windows: reads the names from the files in the
+  two folders fonts are installed in, only the tables needed (`table_data` and `info_data` in
+  `src/font.rs`), and keeps them in a small file between starts, with each font file's size and time of
+  change (`CharmapIndex::from_parts` and `FontInfo::of_one_weight` make a face from what was kept).
+  On one PC with 529 files in them, this took 0.6 s when DirectWrite made every face, as long when every
+  file was mapped, 45 to 70 ms this way, all with the files at hand, and 11 ms once they are kept, no
+  file being opened. A hard disk just switched on would need many seconds for all of them, which is why
+  they are kept, why SoftPresenter's first start reads for 0.15 s at most, and why `keep_face_names`
+  reads what is left later, one by one.
 - **`src/lib.rs`:** exports `SourceLoader`, `map_unchanging`, `MappedFrom` and `COPY_SUFFIX`,
   and `info_data` for SoftPresenter's tests.
 
