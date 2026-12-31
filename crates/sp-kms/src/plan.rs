@@ -911,20 +911,43 @@ pub fn lay_moved(under: &mut [u8], over: &[u8], display: (u32, u32), by: (i32, i
     }
     let ([x, y, w, h], [from_x, from_y]) =
         ([x, y, w, h].map(|side| side as usize), [source[0], source[1]].map(|side| (side >> 16) as usize));
+    let lay = |under: &mut [u8], over: &[u8]| {
+        for (under, over) in under.chunks_exact_mut(row).zip(over.chunks_exact(row)) {
+            lay_row(&mut under[x * 4..][..w * 4], &over[from_x * 4..][..w * 4], alpha);
+        }
+    };
+    let (under, over) = (&mut under[y * row..][..h * row], &over[from_y * row..][..h * row]);
+    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let bands = if h >= MIX_BAND_ROWS * 2 { cores.min(MIX_BANDS).min(h / MIX_BAND_ROWS) } else { 1 };
+    let band = row * h.div_ceil(bands);
+    std::thread::scope(|scope| {
+        let mut parts = under.chunks_mut(band).zip(over.chunks(band));
+        let first = parts.next();
+        for (under, over) in parts {
+            scope.spawn(move || lay(under, over));
+        }
+        if let Some((under, over)) = first {
+            lay(under, over);
+        }
+    });
+}
+
+/// One row of such a picture.
+fn lay_row(under: &mut [u8], over: &[u8], alpha: u16) {
     let alpha = u32::from(alpha);
-    for line in 0..h {
-        let over = &over[(from_y + line) * row + from_x * 4..][..w * 4];
-        let under = &mut under[(y + line) * row + x * 4..][..w * 4];
-        for (over, under) in over.as_chunks::<4>().0.iter().zip(under.as_chunks_mut::<4>().0) {
-            if *over == [0; 4] {
-                continue;
-            }
-            // (In 65535ths of 255ths; each side of the sum is 255 at the most.)
-            let clear = 255 * 65535 - u32::from(over[3]) * alpha;
-            for (over, under) in over.iter().zip(under) {
-                let shows = u64::from(u32::from(*over) * alpha) * 255 + u64::from(*under) * u64::from(clear);
-                *under = ((shows + 255 * 65535 / 2) / (255 * 65535)).min(255) as u8;
-            }
+    for (over, under) in over.as_chunks::<4>().0.iter().zip(under.as_chunks_mut::<4>().0) {
+        if *over == [0; 4] {
+            continue;
+        }
+        // (In 65535ths of 255ths; each side of the sum is 255 at the most.)
+        let clear = 255 * 65535 - u32::from(over[3]) * alpha;
+        if clear == 0 {
+            *under = *over;
+            continue;
+        }
+        for (over, under) in over.iter().zip(under) {
+            let shows = u64::from(u32::from(*over) * alpha) * 255 + u64::from(*under) * u64::from(clear);
+            *under = ((shows + 255 * 65535 / 2) / (255 * 65535)).min(255) as u8;
         }
     }
 }
@@ -1935,6 +1958,31 @@ mod tests {
     }
 
     /// Two slides that differ by more than something laid over the first are not taken apart.
+    /// A whole display's rows are laid in bands, each on a core: every pixel as in one of a single row.
+    #[test]
+    fn what_moves_is_laid_over_a_whole_display_as_over_one_row() {
+        let (w, h) = (16_usize, MIX_BAND_ROWS * 5 + 3);
+        let picture = |seed: usize| -> Vec<u8> {
+            let pixel = |at: usize| {
+                let solid = [0, 255, 90][at % 3];
+                [at * 7 % 256, at * 13 % 256, at * 29 % 256, 255].map(|value| (value * solid / 255) as u8)
+            };
+            (0..w * h).flat_map(|at| pixel(at / 5 + seed)).collect()
+        };
+        let (slide, over) = (picture(1), picture(2));
+        for (by, alpha) in [((0, 0), SOLID), ((-3, 70), SOLID), ((5, -70), 30_000), ((0, h as i32 - 1), SOLID)] {
+            let mut whole = slide.clone();
+            lay_moved(&mut whole, &over, (w as u32, h as u32), by, alpha);
+            for (y, laid) in whole.chunks(w * 4).enumerate() {
+                let mut row = slide[y * w * 4..][..w * 4].to_vec();
+                if let Some(from) = (y as i32 - by.1).try_into().ok().filter(|from: &usize| *from < h) {
+                    lay_moved(&mut row, &over[from * w * 4..][..w * 4], (w as u32, 1), (by.0, 0), alpha);
+                }
+                assert_eq!(laid, row, "row {y}, moved by {by:?} at {alpha}");
+            }
+        }
+    }
+
     #[test]
     fn a_slide_that_something_laid_over_another_cant_make_is_not_shown_on_two_planes() {
         let fits = |without: [u8; 4], with: [u8; 4]| laid_over(&without, &with, &mut [0; 4]);
