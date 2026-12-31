@@ -78,12 +78,8 @@ fn at_low_priority(command: &Command) -> Command {
 /// it stops, `stop` is set, no first piece came in [`FIRST_WITHIN`], or `within` has passed since
 /// the first. The program has ended when this returns.
 fn take(mut command: Command, piece: usize, want: u64, within: Duration, stop: &AtomicBool) -> Option<Came> {
-    let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().ok()?;
-    let (Some(mut out), Some(mut errors)) = (child.stdout.take(), child.stderr.take()) else {
-        let _ = child.kill();
-        let _ = child.wait();
-        return None;
-    };
+    let mut run = ANSWERS.start(&mut command).ok()?;
+    let (mut out, mut errors) = (run.out.take()?, run.err.take()?);
     let (tell, told) = std::sync::mpsc::channel();
     let reader = std::thread::spawn(move || {
         let mut bytes = vec![0u8; piece];
@@ -148,7 +144,7 @@ fn take(mut command: Command, piece: usize, want: u64, within: Duration, stop: &
     if end == End::RanOut && !hopeless.load(Ordering::Relaxed) {
         let since = Instant::now();
         while since.elapsed() < ENDS_WITHIN {
-            match child.try_wait() {
+            match run.try_wait() {
                 Ok(None) => std::thread::sleep(Duration::from_millis(5)),
                 Ok(Some(status)) => {
                     well = status.success();
@@ -158,8 +154,7 @@ fn take(mut command: Command, piece: usize, want: u64, within: Duration, stop: &
             }
         }
     }
-    let _ = child.kill();
-    let _ = child.wait();
+    drop(run);
     // The reader may be about to say one more has come: nobody listens, and it ends.
     drop(told);
     let _ = reader.join();
@@ -288,11 +283,9 @@ fn speed_of(came: &Came, fps: f64) -> Option<f64> {
 /// of the two says that it is the file.
 fn no_picture(path: &Path, came: Option<&Came>) -> Why {
     let Some(ffprobe) = tool("ffprobe") else { return Why::NoFfmpeg };
-    let out = quiet(ffprobe)
-        .args(["-v", "error", "-print_format", "json", "-show_streams", "-show_format"])
-        .arg(path)
-        .stdin(Stdio::null())
-        .output();
+    let out = ANSWERS.output(
+        quiet(ffprobe).args(["-v", "error", "-print_format", "json", "-show_streams", "-show_format"]).arg(path),
+    );
     let Ok(out) = out else { return Why::Unfinished };
     let said = without_name(&String::from_utf8_lossy(&out.stderr), path);
     if may_pass(&said) || !(out.status.success() || of_the_file(&said)) {
@@ -497,6 +490,85 @@ mod tests {
         for script in ["exit 0", "echo '/Videos/a.mp4: Invalid data found when processing input' >&2; exit 1"] {
             assert!(ran(script).blames(path), "{script}");
         }
+    }
+
+    /// Set for the copy of this test program that quits as the app does: the file it asks FFmpeg about.
+    #[cfg(unix)]
+    const QUITS_WHILE_IT_ASKS: &str = "SP_TEST_QUITS_WHILE_IT_ASKS";
+
+    /// The FFmpegs and ffprobes on a file now, by their pids.
+    #[cfg(unix)]
+    fn programs_on(file: &Path) -> Vec<String> {
+        let all = Command::new("/bin/ps").args(["-axww", "-o", "pid=,command="]).output().expect("ps");
+        let on = |line: &&str| line.contains(&*file.to_string_lossy());
+        String::from_utf8_lossy(&all.stdout)
+            .lines()
+            .filter(on)
+            .filter_map(|line| line.split_whitespace().next().map(str::to_owned))
+            .collect()
+    }
+
+    /// Whatever FFmpeg or ffprobe is asked for an answer as the app quits ends with it. The file is a pipe
+    /// nobody writes to, so each goes on for ever unless it is ended.
+    #[cfg(unix)]
+    #[test]
+    fn nothing_asked_of_ffmpeg_outlives_the_app() {
+        type Ask = fn(&Path);
+        let asks: [(&str, Ask); 6] = [
+            ("what a video is", |path| _ = probe(path)),
+            ("how long it lasts", |path| _ = read_lengths(path, &serde_json::Value::Null)),
+            ("why it has no picture", |path| _ = no_picture(path, None)),
+            ("its last key picture", |path| _ = last_key(path, 0.0, 1.0, 1.0)),
+            ("what a sound is", |path| _ = sound_info(path)),
+            ("whether its sound plays", |path| {
+                let ffmpeg = tool("ffmpeg").expect("FFmpeg");
+                let command = sound_command(&ffmpeg, path, 0.0, false, 48_000, None);
+                _ = take(command, 2048, 1, FIRST_WITHIN, &AtomicBool::new(false));
+            }),
+        ];
+        if let Some(asked) = std::env::var_os(QUITS_WHILE_IT_ASKS) {
+            let (which, file) = asked.to_str().and_then(|asked| asked.split_once(' ')).expect("which, and the file");
+            let (ask, file) = (asks[which.parse::<usize>().expect("a number")].1, PathBuf::from(file));
+            let on = file.clone();
+            std::thread::spawn(move || ask(&on));
+            let began = Instant::now();
+            while programs_on(&file).is_empty() || ANSWERS.running().as_ref().is_none_or(Vec::is_empty) {
+                assert!(began.elapsed() < Duration::from_secs(30), "it was never asked");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            end_answers();
+            std::process::exit(7);
+        }
+        if tool("ffmpeg").is_none() || tool("ffprobe").is_none() {
+            println!("no FFmpeg here: not checked");
+            return;
+        }
+        let mut left = Vec::new();
+        for (which, (what, _)) in asks.iter().enumerate() {
+            let name = format!("sp-asked-at-quit-{}-{which}.mkv", std::process::id());
+            let file = crate::test_folder::folder().join(name);
+            assert!(Command::new("mkfifo").arg(&file).status().expect("mkfifo").success());
+            let copy = Command::new(std::env::current_exe().expect("this test program"))
+                .args(["ffmpeg::measuring::tests::nothing_asked_of_ffmpeg_outlives_the_app", "--exact", "--nocapture"])
+                .env(QUITS_WHILE_IT_ASKS, format!("{which} {}", file.display()))
+                .output()
+                .expect("the copy ran");
+            let quitted = Instant::now();
+            while !programs_on(&file).is_empty() && quitted.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let on = programs_on(&file);
+            for pid in &on {
+                let _ = Command::new("/bin/kill").args(["-9", pid]).status();
+            }
+            let _ = std::fs::remove_file(&file);
+            let said = String::from_utf8_lossy(&copy.stderr);
+            assert_eq!(copy.status.code(), Some(7), "NOTHING LEARNT of {what}: {said}");
+            if !on.is_empty() {
+                left.push(*what);
+            }
+        }
+        assert!(left.is_empty(), "FFmpeg goes on after the app, asked {left:?}");
     }
 
     /// A Raspberry Pi's own decoder isn't measured, nor FFmpeg's on the processor in its place;
