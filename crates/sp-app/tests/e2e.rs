@@ -8701,16 +8701,19 @@ fn a_4k_video_being_checked_holds_up_neither_next_nor_quitting() {
     let (calm, checked) = (slow(&before), slow(&during));
     let most = calm + Duration::from_millis(300);
     judge_speed(&run, checked < most, &format!("the second slowest Next took {checked:?}, {calm:?} before"));
-    // It is quit while an FFmpeg reads the file: for its tile, its check, or (the screens free) its
-    // measuring.
+    // It is quit while an FFmpeg reads a file: one added now, as the first may have been read in full by this
+    // time (on a quick computer it always was).
     copy.ok(&["clear", "slide"]);
+    let again = run.file("Four K again.mkv");
+    std::fs::hard_link(&video, &again).expect("the video under another name");
+    copy.ok(&["media", "add", &again.to_string_lossy()]);
     #[cfg(unix)]
     {
         let began = Instant::now();
-        while ffmpegs_on(&video).is_empty() && began.elapsed() < Duration::from_secs(5) {
+        while ffmpegs_on(&again).is_empty() && began.elapsed() < Duration::from_secs(5) {
             std::thread::sleep(Duration::from_millis(5));
         }
-        if ffmpegs_on(&video).is_empty() {
+        if ffmpegs_on(&again).is_empty() {
             say_skipped(name, "no FFmpeg was on the file as the app was quit, so none could be left behind");
         }
     }
@@ -8721,18 +8724,25 @@ fn a_4k_video_being_checked_holds_up_neither_next_nor_quitting() {
     {
         // Each is told to end as the app quits, and has a second for it.
         let quitted = Instant::now();
-        let first = ffmpegs_on(&video);
-        wait_until(&run, "the app's FFmpegs on the file to end", Duration::from_secs(1), || {
-            ffmpegs_on(&video).is_empty()
-        });
+        // (Of both names.)
+        let either = run.file("Four K");
+        let first = ffmpegs_on(&either);
+        waiting::until(
+            Duration::from_secs(1),
+            || run.context(),
+            || match &ffmpegs_on(&either)[..] {
+                [] => Ok(()),
+                left => Err(format!("these FFmpegs of the app's to end (pid, parent, state, start): {left:#?}")),
+            },
+        );
         println!("{name}: the last FFmpeg ended {:?} after the app; there were {first:?}", quitted.elapsed());
     }
 }
 
-/// The commands of the FFmpegs that read a file now.
+/// The FFmpegs that read a file now: pid, parent, state, when it was started and command.
 #[cfg(unix)]
 fn ffmpegs_on(video: &Path) -> Vec<String> {
-    let all = Command::new("/bin/ps").args(["-axww", "-o", "command="]).output().expect("ps");
+    let all = Command::new("/bin/ps").args(["-axww", "-o", "pid=,ppid=,stat=,lstart=,command="]).output().expect("ps");
     let all = String::from_utf8_lossy(&all.stdout).into_owned();
     let video = video.to_string_lossy();
     let of_it = |line: &&str| line.contains(&*video) && (line.contains("ffmpeg") || line.contains("ffprobe"));
