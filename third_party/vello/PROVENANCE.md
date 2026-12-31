@@ -205,7 +205,7 @@ Everything is marked `SoftPresenter:` in the source. Removed from the published 
   apart, so the frames that must not be late never wait for it either, and a new one is drawn
   only once those before it are finished (`Renderer::room_aside`). SoftPresenter draws the
   operator's preview so, and the operator's window its own small pictures.
-  `Renderer::pretend_unfinished` is for tests.
+  `Renderer::pretend_unfinished` is for tests, and `Renderer::drop_frames` holds for such a frame too.
 - **`src/wgpu_engine.rs`, buffers filled on the processor:** when a stage on the GPU needs a
   buffer the processor's stages filled, upstream makes a GPU buffer of the buffer's whole
   constant size and sends it all (about 80 MB a frame for the three the last stage reads,

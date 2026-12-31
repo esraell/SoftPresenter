@@ -817,6 +817,13 @@ impl Renderer {
             }
             return Err(Error::SceneTooHeavy);
         }
+        // A test may ask for the frame to be dropped, as in `render_checked`: none of its commands
+        // are sent, and its pictures, which the resolver has counted as sent, are forgotten.
+        if self.frames_to_drop > 0 {
+            self.frames_to_drop -= 1;
+            self.forget_pictures(device, queue);
+            return Err(Error::FrameDropped);
+        }
         let target = render.out_image();
         // The stages' own counters say how much of the two large buffers they wrote (asked
         // for before the last stage is recorded, which takes what says so out of the render).
