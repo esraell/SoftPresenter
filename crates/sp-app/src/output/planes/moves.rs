@@ -82,6 +82,33 @@ impl Moves {
     }
 }
 
+/// What a screen shows of a move cut short: a fade from it starts with these pixels, where painting them
+/// again would hold its first step back.
+pub(in super::super) struct LeftMove {
+    id: Uuid,
+    size: (u32, u32),
+    kept: Kept,
+}
+
+enum Kept {
+    Mixed(Pixels),
+    /// (Mixed only when a fade does start.)
+    At(Box<Moves>, (i32, i32), f32),
+}
+
+impl LeftMove {
+    pub(in super::super) fn is_of(&self, id: Uuid, size: (u32, u32)) -> bool {
+        (self.id, self.size) == (id, size)
+    }
+
+    pub(in super::super) fn pixels(self) -> Option<Pixels> {
+        match self.kept {
+            Kept::Mixed(mixed) => Some(mixed),
+            Kept::At(moves, by, shows) => moves.mixed(by, shows),
+        }
+    }
+}
+
 impl Output {
     /// The pictures of an object that moves, painted once each; `None` when the display's planes can't
     /// show it so, or the painter left one of them to the GPU.
@@ -197,9 +224,12 @@ impl Output {
     /// Something else is drawn while an object moves. Over a video, the slide as the screen shows it now
     /// is kept as the one over it, for a fade to the next slide to start from. With a picture over the
     /// object, the screen is first shown what it shows as one picture: three of its buffers are in use
-    /// till then, and a fade needs two.
+    /// till then, and a fade needs two. Without a video such a fade starts from these pixels too
+    /// ([`LeftMove`]).
     pub(super) fn leave_moves(&mut self, id: Uuid, moves: Moves, by: (i32, i32), shows: f32) {
+        let size = moves.size;
         if moves.over.is_none() && moves.above.is_none() {
+            self.left_move = Some(LeftMove { id, size, kept: Kept::At(Box::new(moves), by, shows) });
             return;
         }
         let Some(mixed) = moves.mixed(by, shows) else { return };
@@ -211,6 +241,7 @@ impl Output {
             // (Refused, it goes on showing what it does, and the drawing that follows is tried by itself.)
             self.show_as_one(index, &mixed);
         }
+        self.left_move = Some(LeftMove { id, size, kept: Kept::Mixed(mixed) });
     }
 
     /// While the display has no buffers yet for the pictures of an object that moves: what it shows (a

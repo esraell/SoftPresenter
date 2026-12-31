@@ -71,7 +71,7 @@ use super::{
 
 mod moves;
 
-pub(super) use moves::Moves;
+pub(super) use moves::{LeftMove, Moves};
 
 /// A display's planes, as a screen is shown on them.
 pub(super) struct OnPlanes {
@@ -992,6 +992,8 @@ impl Output {
     /// they stayed in the GPU's memory: 1.1 GB after 30 fades on a Raspberry Pi 5, and 3.9 GB
     /// after a minute of a video.
     pub(super) fn hand_over_for_planes(&mut self) {
+        // (No fade began from it, and the screen may show something else from now on.)
+        self.left_move = None;
         let mut direct = false;
         for target in &mut self.targets {
             if let Onto::Planes(planes) = &mut target.onto {

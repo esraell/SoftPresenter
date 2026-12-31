@@ -2886,18 +2886,20 @@ struct Sides<'a> {
 }
 
 /// The whole picture a fade starts from: its scene, and the texture it is painted in already,
-/// when there is one.
+/// when there is one, or its pixels.
 #[derive(Clone, Copy)]
 struct Before<'a> {
     scene: &'a vello::Scene,
     painted: Option<&'a wgpu::Texture>,
+    pixels: Option<&'a sp_render::Pixels>,
 }
 
 impl Before<'_> {
     /// The picture kept in a texture of its own: copied where it is painted already at this size,
     /// or painted. Painted on the processor, it is the picture painted before, kept there (or
     /// painted again from its scene): a copy made on the GPU would have only the GPU hold its
-    /// pixels, and the renderer there paint what is drawn from it.
+    /// pixels, and the renderer there paint what is drawn from it. Its own pixels, where it comes with
+    /// them, are taken as they are.
     fn cache(
         self,
         painter: &mut Painter,
@@ -2906,6 +2908,9 @@ impl Before<'_> {
         w: u32,
         h: u32,
     ) -> Result<sp_render::CachedSide, sp_render::PaintError> {
+        if let Some(pixels) = self.pixels.filter(|_| painter.paints_on_processor()) {
+            return painter.cache_pixels(device, queue, pixels);
+        }
         let painted = self.painted.filter(|_| !painter.paints_on_processor());
         match painted.filter(|painted| (painted.width(), painted.height()) == (w, h)) {
             Some(painted) => painter.cache_copy(device, queue, painted),
@@ -4379,6 +4384,9 @@ struct Output {
     /// for it to go on from where the planes had it.
     #[cfg(target_os = "linux")]
     build_painted: Option<(planes::BuildAt, Duration)>,
+    /// What a screen shows of a move cut short, for the fade that may follow in the same drawing.
+    #[cfg(target_os = "linux")]
+    left_move: Option<planes::LeftMove>,
     /// While one of such a fade's two pictures is laid out: at which moment, and which.
     #[cfg(target_os = "linux")]
     build_side: Option<(sp_model::BuildClock, bool)>,
@@ -6024,6 +6032,8 @@ impl Output {
             build_fade: None,
             #[cfg(target_os = "linux")]
             build_painted: None,
+            #[cfg(target_os = "linux")]
+            left_move: None,
             #[cfg(target_os = "linux")]
             build_side: None,
             drawing_picture_changes: false,
@@ -9932,7 +9942,7 @@ impl Output {
         match before {
             Some(from) if fades => {
                 let kept = kept.or_else(|| self.take_steady_before(looking, w, h));
-                let before = Before { scene: &from, painted: None };
+                let before = Before { scene: &from, painted: None, pixels: None };
                 let over = self.sides_over_video(For::Preview, looking, frame, kept, before, (w, h));
                 let scene = self.faded_to(scene, over.as_ref(), (looking, w, h), frame);
                 let cache = if over.is_some() {
@@ -10333,6 +10343,8 @@ impl Output {
                 .then(|| target.texture.clone());
             // (A fade over a video cut short by a new picture hands on the slide it was going to,
             // in its texture, as the side the next fade starts from.)
+            #[cfg(target_os = "linux")]
+            let left = self.left_move.take().filter(|left| left.is_of(id, (w, h)) && target.fade.is_none());
             let (before, kept) = match target.fade.take() {
                 Some(fade) => {
                     let kept = fade.over.filter(|_| new_picture).map(|over| over.to);
@@ -10355,7 +10367,12 @@ impl Output {
                     };
                     #[cfg(not(target_os = "linux"))]
                     let leaves = None;
-                    let before = Before { scene: &from, painted: painted.as_ref() };
+                    // (An object was on its way there, on a plane of its own.)
+                    #[cfg(target_os = "linux")]
+                    let left = left.and_then(planes::LeftMove::pixels);
+                    #[cfg(not(target_os = "linux"))]
+                    let left: Option<sp_render::Pixels> = None;
+                    let before = Before { scene: &from, painted: painted.as_ref(), pixels: left.as_ref() };
                     let over = match leaves {
                         Some(_) => None,
                         None if follows => None,
@@ -11428,7 +11445,7 @@ impl Output {
             let Some(at) = self.ndi_shown.iter().position(|(have, _)| *have == of) else { continue };
             let (_, from) = self.ndi_shown.swap_remove(at);
             let in_a_window = (0..self.targets.len()).any(|index| self.window_is_ndi_picture(index, of));
-            let before = Before { scene: &from, painted: None };
+            let before = Before { scene: &from, painted: None, pixels: None };
             // Two slides kept over a playing video fade as a window's do (`sides_over_video`).
             // (A window's own slide of this size and screen is left for the window's fade.)
             let over = if in_a_window {
@@ -11838,7 +11855,7 @@ impl Output {
                     let fade = self.targets[index].fade.as_ref().filter(|_| late);
                     let over = match fade.map(|fade| fade.from.clone()) {
                         Some(from) => {
-                            let before = Before { scene: &from, painted: None };
+                            let before = Before { scene: &from, painted: None, pixels: None };
                             self.sides_over_input(For::Window(id), id, &frame, None, before, (w, h))
                         }
                         None => over,
@@ -16237,7 +16254,7 @@ mod tests {
         let (of, frame, empty) = (output.targets[0].id, output.frame.clone(), vello::Scene::new());
         let (w, h) = output.ndi_size(of);
         input_gives(source, 20);
-        let before = Before { scene: &empty, painted: None };
+        let before = Before { scene: &empty, painted: None, pixels: None };
         let over = output.sides_over_video(For::Ndi(of), of, &frame, None, before, (w, h)).expect("over the input");
         let to = over.to.side.scene().clone();
         let fade = Fade { from: empty, to, cache: None, over: Some(over), leaves: None, waits_for_video: false };
