@@ -4571,8 +4571,11 @@ fn draw_ui(
     // Where the graphics draw in software none is asked for before they have finished the last
     // one: this drawing is owed (`window_turn`). Not while the window takes on a new size: that
     // waits for the graphics itself, and Windows' own loop then brings no later drawing.
+    // (Nor is a drawing for a capture's own picture handed over before then: nothing else holds
+    // those back, and they come one after the other.)
+    let room = (ask || captured) && (resizing || turn.may_draw(Instant::now(), || window_turn::look(&gpu.device)));
     let next = ask.then(|| {
-        if !resizing && !turn.may_draw(Instant::now(), || window_turn::look(&gpu.device)) {
+        if !room {
             return None;
         }
         slow_drawing_testing_aid(true);
@@ -4616,7 +4619,7 @@ fn draw_ui(
     // WARP) faster than it got through them, 1.6 GB more in 15 seconds of a window drawn all
     // the time, in front of the screens' own work on the same GPU; and quitting, which lets
     // the window's surface go only once the GPU is done, took more than three minutes.
-    let hand_over = (ask && !still_to_come) || captured;
+    let hand_over = room && (captured || !still_to_come);
     let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
     let extra = if hand_over {
         renderer.update_buffers(&gpu.device, &gpu.queue, &mut encoder, jobs, screen)
@@ -4691,6 +4694,9 @@ fn draw_ui(
         // they stay in memory until something is submitted, so submit them anyway. Skipping
         // this leaked memory on every frame drawn while the window could not be seen.
         gpu.queue.submit(extra.into_iter().chain(std::iter::once(encoder.finish())));
+        if hand_over {
+            turn.handed(&gpu.queue);
+        }
     }
     for id in &textures.free {
         renderer.free_texture(id);
@@ -19502,7 +19508,10 @@ impl App {
                     _ => eprintln!("SOFTPRESENTER_RENAME: nothing called \"{what}\" to rename"),
                 }
             }
-            if running.frames >= CAPTURE_AT && waited && !self.capture_done {
+            // (A drawing left out for now had nothing handed over to take the picture from. The
+            // next comes once there is room for it: `window_turn`.)
+            let handed_over = !home_turn.owes();
+            if running.frames >= CAPTURE_AT && waited && handed_over && !self.capture_done {
                 match capture(gpu, egui_renderer, &jobs, &screen, home_set_up.config().format, path) {
                     Ok(()) => println!("saved {}", path.display()),
                     Err(e) => {
@@ -19512,7 +19521,9 @@ impl App {
                 }
                 self.capture_done = true;
             }
-            home_window.request_redraw();
+            if handed_over {
+                home_window.request_redraw();
+            }
         }
         commands
     }
