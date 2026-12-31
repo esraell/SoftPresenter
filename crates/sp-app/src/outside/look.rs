@@ -17,7 +17,8 @@
 //! - A song file whose name changed only in upper and lower case is gone under its old name, though
 //!   most disks of Macs and Windows still answer to that name: the folder's list has the new one.
 //! - A look that takes long (a library of thousands of songs, a slow network disk) makes the next
-//!   one wait longer ([`next_in`]): up to ten seconds for a look of up to 50 ms.
+//!   one wait longer ([`next_in`]): up to ten seconds for a look of up to 50 ms. One slow look
+//!   among quick ones doesn't ([`Pace`]).
 //!   Nothing ever waits for this thread, at quit neither.
 //!
 //! What becomes of a change is decided on the window's thread (`outside_changes.rs`).
@@ -64,6 +65,29 @@ const READING: Duration = Duration::from_millis(50);
 fn next_in(every: Duration, took: Duration) -> Duration {
     let light = if every >= EVERY { took.saturating_mul(LIGHT_SHARE).min(UNHURRIED) } else { Duration::ZERO };
     every.max(took.saturating_mul(SHARE)).max(light)
+}
+
+/// When the next look comes ([`next_in`]), but that one slow look alone doesn't count. A disk that
+/// wakes up, or a computer busy for a moment, makes one look slow, and by it the next would be 200
+/// times as long off: minutes, in which nothing changed outside is found. A slow look does count when
+/// there was another not long before it, also with quick ones between them, as with a folder on the
+/// network, which the system answers for from memory for some seconds after a slow look.
+#[derive(Default)]
+struct Pace {
+    /// When the last slow look ended.
+    slow: Option<Instant>,
+}
+
+impl Pace {
+    fn next_in(&mut self, every: Duration, took: Duration, now: Instant) -> Duration {
+        let next = next_in(every, took);
+        if next <= every.max(UNHURRIED) {
+            return next;
+        }
+        // (Twice as long: a disk that is always slow has its last slow look just `next` behind it.)
+        let last = self.slow.replace(now);
+        if last.is_none_or(|last| now.duration_since(last) > next * 2) { every } else { next }
+    }
 }
 
 /// A file found different from how the app last saw it.
@@ -385,6 +409,7 @@ pub fn start(
         let mut look_at = Instant::now() + every;
         let mut settle_at: Option<Instant> = None;
         let mut said = false;
+        let mut pace = Pace::default();
         loop {
             let due = settle_at.map_or(look_at, |at| at.min(look_at));
             match told.recv_timeout(due.saturating_duration_since(Instant::now())) {
@@ -399,7 +424,8 @@ pub fn start(
             if began >= look_at {
                 let files = look.look(began);
                 let took = began.elapsed();
-                look_at = Instant::now() + next_in(every, took);
+                let now = Instant::now();
+                look_at = now + pace.next_in(every, took, now);
                 if !std::mem::replace(&mut said, true) {
                     crate::applog::event(
                         "library",
@@ -678,6 +704,31 @@ mod tests {
     fn a_slow_disk_is_looked_at_less_often() {
         assert_eq!(next_in(EVERY, Duration::from_millis(4)), EVERY);
         assert_eq!(next_in(EVERY, Duration::from_secs(1)), Duration::from_secs(200));
+    }
+
+    /// One look of a second (a disk waking up) put the next one off by more than three minutes, and
+    /// one of a tenth of a second by twenty seconds.
+    #[test]
+    fn one_slow_look_does_not_put_the_next_one_off() {
+        let (ms, start) = (Duration::from_millis, Instant::now());
+        // Looks one after another, each with how long it took: how long after each the next one comes.
+        let paced = |looks: &[u64]| {
+            let (mut pace, mut now) = (Pace::default(), start);
+            let next = |took: &u64| {
+                now += ms(*took);
+                let next = pace.next_in(EVERY, ms(*took), now);
+                now += next;
+                next.as_secs()
+            };
+            looks.iter().map(next).collect::<Vec<_>>()
+        };
+        assert_eq!(paced(&[1, 1000, 1, 1]), [2, 2, 2, 2], "one slow look among quick ones");
+        assert_eq!(paced(&[100, 1, 1]), [2, 2, 2], "the first, of a disk not read yet");
+        assert_eq!(paced(&[1000, 1000, 1000, 1000]), [2, 200, 200, 200], "a disk that is always slow");
+        assert_eq!(paced(&[1000, 1, 1, 1, 1, 1000, 1, 1, 1000]), [2, 2, 2, 2, 2, 200, 2, 2, 200], "a network folder");
+        // Minutes later it is one slow moment again.
+        let quick = [1; 210];
+        assert_eq!(paced(&[&[1000], &quick[..], &[1000, 1]].concat()).last_chunk::<2>(), Some(&[2, 2]));
     }
 
     /// A library of thousands of songs, whose look takes 10 to 20 ms, was looked at every 2 to 4
