@@ -449,7 +449,7 @@ impl Run {
         command
             .stdout(std::fs::File::create(&out).expect("the copy's output file"))
             .stderr(std::fs::File::create(&err).expect("the copy's error file"));
-        let child = command.spawn().unwrap_or_else(|e| panic!("could not start {}: {e}", *APP));
+        let child = start_alone(&mut command).unwrap_or_else(|e| panic!("could not start {}: {e}", *APP));
         (child, err)
     }
 
@@ -848,6 +848,16 @@ struct Reply {
     took: Duration,
 }
 
+/// Starts a program while no other thread of this one starts another. A Mac makes a pipe first and
+/// keeps it from other programs after: one started between the two holds the pipe as well, and who
+/// reads this program's words then waits for the other's end too (a test's question was answered
+/// when the import it asked about was over).
+fn start_alone(command: &mut Command) -> std::io::Result<Child> {
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    command.spawn()
+}
+
 /// Runs a command to its end, with a line on its standard input if given; gives up (and kills
 /// it) after `within`. The exit status (`None` when it took too long), what it wrote, and how
 /// long it took.
@@ -861,7 +871,7 @@ fn run_to_end(
     if input.is_some() {
         command.stdin(Stdio::piped());
     }
-    let mut child = command.spawn().unwrap_or_else(|e| panic!("could not run {}: {e}", *APP));
+    let mut child = start_alone(&mut command).unwrap_or_else(|e| panic!("could not run {}: {e}", *APP));
     if let (Some(line), Some(mut stdin)) = (input, child.stdin.take()) {
         let _ = writeln!(stdin, "{line}");
     }
@@ -18368,7 +18378,7 @@ fn remove_songbook_while(run: &Run, id: &str, until: &Path, meanwhile: impl FnOn
     let from = run.log().len();
     let mut command = run.program();
     command.args(["songbook", "remove", id, "--yes"]).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let removing = command.spawn().expect("the remove asked for");
+    let removing = start_alone(&mut command).expect("the remove asked for");
     wait_for_log(run, from, "looked through them; waiting for", Duration::from_secs(60));
     meanwhile();
     std::fs::write(until, "").expect("the look's end");
@@ -18517,7 +18527,7 @@ fn a_songbook_isnt_removed_once_the_app_is_quitting() {
     let from = run.log().len();
     let mut command = run.program();
     command.args(["songbook", "remove", "laudate", "--yes"]).stdout(Stdio::null()).stderr(Stdio::null());
-    let mut removing = command.spawn().expect("the remove asked for");
+    let mut removing = start_alone(&mut command).expect("the remove asked for");
     wait_for_log(&run, from, "looked through them; waiting for", Duration::from_secs(60));
     for title in ["Amber", "Birch", "Cedar"] {
         copy.ok(&["song", "new", title, "--words", "New words"]);
@@ -33113,7 +33123,7 @@ fn import_own_song(run: &Run, copy: &Copy<'_>) {
 fn pair_with_the_church(run: &Run, copy: &Copy<'_>) {
     let mut pairing = run.program();
     pairing.args(["timelychurch", "connect"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
-    let mut pairing = pairing.spawn().expect("sp timelychurch connect");
+    let mut pairing = start_alone(&mut pairing).expect("sp timelychurch connect");
     pairing.stdin.take().expect("its input").write_all(b"DEMO-2026\n").expect("the code");
     assert!(pairing.wait().expect("its end").success());
     wait_for(run, "the church's songs never came", &|| {
