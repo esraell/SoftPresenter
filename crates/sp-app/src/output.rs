@@ -10689,13 +10689,7 @@ impl Output {
             .paint(&self.device, &self.queue, &scene, &view, w, h)
             .map_err(|e| e.to_string())
             .and_then(|()| read_pixels(&self.device, &self.queue, &target).map_err(|e| e.to_string()))
-            .and_then(|pixels| {
-                let file = std::fs::File::create(&path).map_err(|e| e.to_string())?;
-                let mut png = png::Encoder::new(std::io::BufWriter::new(file), w, h);
-                png.set_color(png::ColorType::Rgba);
-                png.set_depth(png::BitDepth::Eight);
-                png.write_header().and_then(|mut writer| writer.write_image_data(&pixels)).map_err(|e| e.to_string())
-            });
+            .and_then(|pixels| save_whole(std::path::Path::new(&path), &pixels, w, h));
         self.held.since(Part::Capture, For::Nothing, capturing);
         match saved {
             Ok(()) => eprintln!("saved the output to {}", std::path::Path::new(&path).display()),
@@ -12994,6 +12988,17 @@ fn end_mark_left_out_words(why: sp_render::MarkLeftOut) -> &'static str {
 /// came with (the main theme, or a song's own).
 fn screen_theme(themes: &[(Uuid, Arc<Theme>)], screen: Uuid, slide_theme: &Arc<Theme>) -> Arc<Theme> {
     themes.iter().find(|(have, _)| *have == screen).map_or_else(|| slide_theme.clone(), |(_, own)| own.clone())
+}
+
+/// Saves the picture SOFTPRESENTER_CAPTURE_OUTPUT asks for. Its file is there only once it is whole: a test
+/// waits for it and reads it, and a slow computer was still writing it then.
+fn save_whole(path: &std::path::Path, pixels: &[u8], w: u32, h: u32) -> Result<(), String> {
+    let mut bytes = Vec::new();
+    let mut png = png::Encoder::new(&mut bytes, w, h);
+    png.set_color(png::ColorType::Rgba);
+    png.set_depth(png::BitDepth::Eight);
+    png.write_header().and_then(|mut writer| writer.write_image_data(pixels)).map_err(|e| e.to_string())?;
+    crate::whole_file::replace_note(path, &bytes).map_err(|e| e.to_string())
 }
 
 /// Testing aid: whether the picture of the output SOFTPRESENTER_CAPTURE_OUTPUT asks for is
@@ -15611,6 +15616,31 @@ mod tests {
         output.step_fade();
         assert!(output.fading.is_none(), "the dissolve has ended");
         assert!(output.preview_fade.is_none() && previews_drawn(&output) > before, "and the preview's with it");
+    }
+
+    /// The picture of a screen that a test asks for is whole from the moment its file is there.
+    #[test]
+    fn a_screens_picture_is_whole_once_its_file_is_there() {
+        let name = format!("a-screens-picture-{}.png", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        let _ = std::fs::remove_file(&path);
+        let (w, h) = NDI_SIZE;
+        // (Uneven, so that writing it takes a while.)
+        let pixels: Vec<u8> = (0..w * h * 4).map(|at| (at.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+        let read = {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                let began = Instant::now();
+                while !path.exists() {
+                    assert!(began.elapsed() < Duration::from_secs(60), "no picture came");
+                    std::thread::yield_now();
+                }
+                image::open(&path).map(|picture| (picture.width(), picture.height())).map_err(|e| e.to_string())
+            })
+        };
+        save_whole(&path, &pixels, w, h).expect("saved");
+        assert_eq!(read.join().expect("read"), Ok((w, h)));
+        std::fs::remove_file(path).expect("taken away");
     }
 
     /// A playing video is looked at as its next picture is due, never more than 8 ms later than
