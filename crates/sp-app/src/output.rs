@@ -15649,9 +15649,7 @@ mod tests {
     /// The picture of a screen that a test asks for is whole from the moment its file is there.
     #[test]
     fn a_screens_picture_is_whole_once_its_file_is_there() {
-        let name = format!("a-screens-picture-{}.png", std::process::id());
-        let path = std::env::temp_dir().join(name);
-        let _ = std::fs::remove_file(&path);
+        let path = crate::test_folder::folder().join("a-screens-picture.png");
         let (w, h) = NDI_SIZE;
         // (Uneven, so that writing it takes a while.)
         let pixels: Vec<u8> = (0..w * h * 4).map(|at| (at.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
@@ -15668,7 +15666,6 @@ mod tests {
         };
         save_whole(&path, &pixels, w, h).expect("saved");
         assert_eq!(read.join().expect("read"), Ok((w, h)));
-        std::fs::remove_file(path).expect("taken away");
     }
 
     /// A playing video is looked at as its next picture is due, never more than 8 ms later than
