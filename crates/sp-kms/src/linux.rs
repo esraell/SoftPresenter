@@ -2007,7 +2007,7 @@ impl Screen {
         });
         drop(taken);
         let Side { crtc, bottom, top, middle, middle_slide, .. } = fill;
-        let measured = plan::slides_apart(is_pi4(), display.clock);
+        let measured = plan::slides_apart(display.clock);
         let middle_slide = middle_slide && measured;
         let (has_top, has_middle, bottom_alpha) = (top.is_some(), middle.is_some(), bottom.alpha.is_some());
         let (encodings, ranges) = (bottom.encoding.map(|(_, values)| values), bottom.range.map(|(_, values)| values));

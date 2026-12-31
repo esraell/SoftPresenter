@@ -223,10 +223,10 @@ pub fn pair_planes(pi4: bool, clock_khz: u32) -> usize {
 /// Whether a slide may be shown on two planes over a video's ([`crate::Screen::shows_apart`]), or an object
 /// that moves on one of its own ([`shows_moved`]): up to three planes of the display's whole size, two of
 /// them see-through. Measured on a Raspberry Pi 4 at 1080p60 (29 Dec 2026, a pixel clock of 148.5 MHz) and
-/// not above, where the steps are mixed or painted, as before: planes it takes and can't deliver show only
-/// as missed refreshes ([`pair_planes`]), never as a refusal.
-pub fn slides_apart(pi4: bool, clock_khz: u32) -> bool {
-    !pi4 || clock_khz <= 148_500
+/// not above, on a Raspberry Pi 5 neither, where the steps are mixed or painted, as before: planes a display
+/// takes and can't deliver show only as missed refreshes ([`pair_planes`]), never as a refusal.
+pub fn slides_apart(clock_khz: u32) -> bool {
+    clock_khz <= 148_500
 }
 
 /// Whether an object that moves can be shown on a plane of its own ([`crate::Screen::shows_moved`]), with a
@@ -2573,8 +2573,7 @@ mod tests {
     fn a_raspberry_pi_4_shows_a_slide_apart_up_to_1080p60() {
         // 1080p60 and 59.94, 1080p30, 4K at 30 and at 60.
         let clocks = [148_500, 148_352, 74_250, 297_000, 594_000];
-        assert_eq!(clocks.map(|clock| slides_apart(true, clock)), [true, true, true, false, false]);
-        assert!(clocks.into_iter().all(|clock| slides_apart(false, clock)));
+        assert_eq!(clocks.map(slides_apart), [true, true, true, false, false]);
     }
 
     /// An object that moves has a plane of its own as far as that was measured, a plain one too.
@@ -2582,9 +2581,8 @@ mod tests {
     fn an_object_moves_on_planes_only_as_far_as_measured() {
         let ways = [(false, false), (true, false), (false, true), (true, true)];
         let shown = |measured, between| ways.map(|(above, video)| shows_moved(above, video, measured, between));
-        assert_eq!(shown(slides_apart(true, 148_500), true), [true, true, true, false]);
-        assert_eq!(shown(slides_apart(true, 297_000), true), [false; 4]);
-        assert_eq!(shown(slides_apart(false, 594_000), true), [true, true, true, false]);
+        assert_eq!(shown(slides_apart(148_500), true), [true, true, true, false]);
+        assert_eq!(shown(slides_apart(297_000), true), [false; 4]);
         // Without a plane between two others, only a plain one.
         assert_eq!(shown(true, false), [true, false, false, false]);
     }
