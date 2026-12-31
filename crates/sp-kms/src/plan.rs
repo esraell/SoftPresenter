@@ -1957,7 +1957,6 @@ mod tests {
         assert_eq!(under, over);
     }
 
-    /// Two slides that differ by more than something laid over the first are not taken apart.
     /// A whole display's rows are laid in bands, each on a core: every pixel as in one of a single row.
     #[test]
     fn what_moves_is_laid_over_a_whole_display_as_over_one_row() {
@@ -1983,6 +1982,7 @@ mod tests {
         }
     }
 
+    /// Two slides that differ by more than something laid over the first are not taken apart.
     #[test]
     fn a_slide_that_something_laid_over_another_cant_make_is_not_shown_on_two_planes() {
         let fits = |without: [u8; 4], with: [u8; 4]| laid_over(&without, &with, &mut [0; 4]);
