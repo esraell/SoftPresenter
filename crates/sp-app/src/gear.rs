@@ -833,26 +833,29 @@ mod tests {
     }
 
     /// The engineer opens a mic, and a camera that shuts it is cut to just then: the mic stays open,
-    /// also when the desk no longer wins.
+    /// also when the desk no longer wins. (Opened once nothing is being asked for any more: a hand on a
+    /// value just being asked for is known for one only by the answer that comes after it.)
     #[test]
     fn a_mic_the_engineer_opened_is_never_shut_afterwards() {
         let desk = idle_desk();
         let atem = switcher::Fake::start(switcher::studio(3));
         let mut gear = gear(Duration::from_millis(300));
-        gear.mixer.settings.desk_wins_seconds = 2;
+        // Until this test says otherwise, however slow the computer is.
+        gear.mixer.settings.desk_wins_seconds = 600;
         three_cameras(&mut gear);
         gear.mixer_command_here(&words("mixer allow mutes on")).expect("allow");
         gear.mixer_command_here(&words("mixer automation on")).expect("on");
         gear.mixer_command_here(&words(&format!("mixer connect {}", desk.typed()))).expect("the desk");
         gear.atem_command(&words(&format!("atem connect {}", atem.address))).expect("the switcher");
-        assert!(until(&mut gear, |gear| gear.mixer.holds() && gear.program() == Some(3)));
+        assert!(until(&mut gear, |gear| gear.mixer.read_through() && gear.program() == Some(3)));
         let muted = |gear: &Gear| gear.mixer.muted(mixer::Strip::Input(1));
         assert_eq!(muted(&gear), Some(true), "the desk answers for it");
         desk.change(0x00, 0x00, 0x00, 0x00);
         assert!(until(&mut gear, |gear| muted(gear) == Some(false)), "opened by hand");
         atem.push(&[switcher::program(0, 2)]);
         assert!(until(&mut gear, |_| desk.changes().len() == 2), "{:?}", desk.changes());
-        past_two_seconds(&mut gear);
+        gear.mixer.settings.desk_wins_seconds = 0;
+        a_while(&mut gear);
         assert_eq!(desk.changes(), vec![mute(2, false), mute(3, true)], "nothing shuts mic 1");
         assert_eq!(muted(&gear), Some(false));
         // The next cut that names it does.
