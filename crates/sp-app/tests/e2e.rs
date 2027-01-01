@@ -3821,15 +3821,15 @@ fn an_idle_window_is_left_alone_after_a_themes_version_has_gone() {
     std::thread::sleep(Duration::from_secs(3));
     let last = copy.ok(&["theme", "template", "delete", "Built-in", "1", "in", "Offering"]);
     assert!(last.text.contains("the version is gone"), "{}", last.text);
-    // The reports of what came after: the first has what the change itself drew.
+    // The reports of what came after: the first two have what the change itself drew, as one may end just after it.
     let reports = || -> Vec<String> {
         let log = run.log();
         let said = log.lines().filter_map(|line| line.split_once("[repaints] ").map(|(_, words)| words));
         said.filter(|words| words.contains(" drawings of the operator's window in ")).map(str::to_owned).collect()
     };
     let before = reports().len();
-    wait_until(&run, "two reports more", Duration::from_secs(60), || reports().len() >= before + 3);
-    let idle = reports()[before + 1..before + 3].to_vec();
+    wait_until(&run, "two reports more", Duration::from_secs(60), || reports().len() >= before + 4);
+    let idle = reports()[before + 2..before + 4].to_vec();
     say(&format!("idle: {idle:?}"));
     for report in idle {
         assert!(!report.contains("thumbnails of the size before"), "{report}{}", run.context());
