@@ -903,6 +903,33 @@ mod tests {
         }
     }
 
+    /// The same hand where the desk is set never to win: the cut shuts the mic with the rest of its row.
+    #[test]
+    fn a_mic_opened_by_hand_is_shut_at_once_where_the_desk_never_wins() {
+        let desk = idle_desk();
+        // The read on connecting is answered (30 mutes and 34 levels); what is asked again isn't.
+        desk.desk().answers = Some(64);
+        let atem = switcher::Fake::start(switcher::studio(3));
+        // Longer than this test looks, so that a mute that waits isn't sent.
+        let mut gear = gear(Duration::from_secs(60));
+        gear.mixer.settings.desk_wins_seconds = 0;
+        three_cameras(&mut gear);
+        gear.mixer_command_here(&words("mixer allow mutes on")).expect("allow");
+        gear.mixer_command_here(&words("mixer automation on")).expect("on");
+        gear.mixer_command_here(&words(&format!("mixer connect {}", desk.typed()))).expect("the desk");
+        gear.atem_command(&words(&format!("atem connect {}", atem.address))).expect("the switcher");
+        assert!(until(&mut gear, |gear| gear.mixer.holds() && gear.program() == Some(3)));
+        let get = desk::Heard::Get { msb: 0x00, lsb: 0x00 };
+        let gets = || desk.desk().heard.iter().filter(|heard| **heard == get).count();
+        assert!(until(&mut gear, |_| gets() >= 2), "asked for again");
+        desk.change(0x00, 0x00, 0x00, 0x00);
+        let mic = mixer::Strip::Input(1);
+        assert!(until(&mut gear, |gear| gear.mixer.muted(mic) == Some(false)), "opened by hand");
+        atem.push(&[switcher::program(0, 2)]);
+        assert!(until(&mut gear, |_| desk.changes().contains(&mute(1, true))), "{:?}", desk.changes());
+        assert!(gear.mixer.still_to_shut().is_empty(), "nothing waits");
+    }
+
     /// A scene opens a mic, which is found as the desk is asked again, and a camera that shuts the mic is
     /// cut to just then. No hand was on it: it is shut all the same, a moment later.
     #[test]

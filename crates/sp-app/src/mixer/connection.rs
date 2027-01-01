@@ -555,14 +555,17 @@ impl Connection {
     /// The wait of a rule's mute for a mic the desk has just said is open, in an answer: after a scene
     /// that is the scene's doing, but somebody who opens it just as it is asked for looks the same until
     /// the answer itself comes. That is given as long as an answer gets on connecting
-    /// ([`Timing::answer`]). None: the mute needn't wait.
+    /// ([`Timing::answer`]). None: the mute needn't wait, as where the desk is set never to win.
     fn may_be_a_hands(&self, action: &Action, now: Instant) -> Option<PutOff> {
+        let wins = Duration::from_secs(self.settings.desk_wins_seconds);
+        if wins.is_zero() {
+            return None;
+        }
         let Action::Mute { strip, on: true } = self.to_pair(*action) else { return None };
         let param = Param::Mute(strip);
         let due = self.state.perhaps_a_hand(param)? + self.timing.answer;
         let changed = self.state.changed(param);
         // (The guards refuse it already, or it is shut: nothing to wait for.)
-        let wins = Duration::from_secs(self.settings.desk_wins_seconds);
         let refused = changed.is_some_and(|at| now.saturating_duration_since(at) < wins);
         (now < due && !refused && self.state.sure().muted(strip) != Ok(true)).then_some(PutOff {
             strip,
