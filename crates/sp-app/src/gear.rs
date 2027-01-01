@@ -958,6 +958,77 @@ mod tests {
         assert_eq!(gear.mixer.muted(mic), Some(true));
     }
 
+    /// The engineer shuts a mic just as its mute is asked for again, so that it looks like the answer, and a
+    /// camera that opens it is cut to before the answer itself is there: the rest of the row goes at once, and
+    /// the mic stays shut. Nor is it opened later when another camera is cut to or the line goes meanwhile.
+    #[test]
+    fn a_mic_shut_by_hand_just_as_it_is_asked_for_is_not_opened_by_a_cut() {
+        for meanwhile in ["the answer comes", "another camera", "the line goes"] {
+            let desk = idle_desk();
+            // Mic 2 is open. The read on connecting is answered (30 mutes and 34 levels); what is asked again isn't yet.
+            desk.set(0x00, 0x01, 0x00, 0x00);
+            desk.desk().answers = Some(64);
+            let atem = switcher::Fake::start(switcher::studio(3));
+            // An answer may take as long as it likes, so that only what happens ends the wait.
+            let mut gear = gear(Duration::from_secs(60));
+            three_cameras(&mut gear);
+            gear.mixer_command_here(&words("mixer allow mutes on")).expect("allow");
+            gear.mixer_command_here(&words("mixer automation on")).expect("on");
+            gear.mixer_command_here(&words(&format!("mixer connect {}", desk.typed()))).expect("the desk");
+            gear.atem_command(&words(&format!("atem connect {}", atem.address))).expect("the switcher");
+            assert!(until(&mut gear, |gear| gear.mixer.holds() && gear.program() == Some(3)));
+            let get = desk::Heard::Get { msb: 0x00, lsb: 0x01 };
+            let gets = || desk.desk().heard.iter().filter(|heard| **heard == get).count();
+            assert!(until(&mut gear, |_| gets() >= 2), "{meanwhile}: asked for again");
+            let mic = mixer::Strip::Input(2);
+            assert_eq!(gear.mixer.muted(mic), Some(false), "{meanwhile}: open before");
+            desk.change(0x00, 0x01, 0x00, 0x01);
+            assert!(until(&mut gear, |gear| gear.mixer.muted(mic) == Some(true)), "{meanwhile}: shut by hand");
+            atem.push(&[switcher::program(0, 2)]);
+            assert!(until(&mut gear, |_| desk.changes().len() >= 2), "{meanwhile}: {:?}", desk.changes());
+            a_while(&mut gear);
+            assert_eq!(desk.changes(), vec![mute(1, true), mute(3, true)], "{meanwhile}: the others at once");
+            assert_eq!(gear.mixer.still_to_open(), [mic], "{meanwhile}");
+            match meanwhile {
+                "the answer comes" => desk.desk().answers = None,
+                "another camera" => atem.push(&[switcher::program(0, 7)]),
+                _ => desk.desk().kick = true,
+            }
+            assert!(until(&mut gear, |gear| gear.mixer.still_to_open().is_empty()), "{meanwhile}: known by now");
+            a_while(&mut gear);
+            assert_eq!(desk.changes().len(), 2, "{meanwhile}: nothing opens mic 2: {:?}", desk.changes());
+        }
+    }
+
+    /// A scene shuts a mic, which is found as the desk is asked again, and a camera that opens the mic is
+    /// cut to just then. No hand was on it: it is opened all the same, a moment later.
+    #[test]
+    fn a_mic_a_scene_shut_is_opened_by_the_cut_that_follows() {
+        let desk = idle_desk();
+        desk.set(0x00, 0x01, 0x00, 0x00);
+        desk.desk().scenes.insert(2, vec![((0x00, 0x01), (0x00, 0x01))]);
+        let atem = switcher::Fake::start(switcher::studio(3));
+        let mut gear = gear(Duration::from_millis(300));
+        three_cameras(&mut gear);
+        gear.mixer.settings.allow.scenes = true;
+        gear.mixer_command_here(&words("mixer allow mutes on")).expect("allow");
+        gear.mixer_command_here(&words("mixer automation on")).expect("on");
+        gear.mixer_command_here(&words(&format!("mixer connect {}", desk.typed()))).expect("the desk");
+        gear.atem_command(&words(&format!("atem connect {}", atem.address))).expect("the switcher");
+        assert!(until(&mut gear, |gear| gear.mixer.read_through() && gear.program() == Some(3)));
+        gear.mixer.act(mixer::Action::Scene(3), mixer::Origin::Person).expect("the scene");
+        let mic = mixer::Strip::Input(2);
+        assert!(until(&mut gear, |gear| gear.mixer.muted(mic) == Some(true)), "shut by the scene");
+        atem.push(&[switcher::program(0, 2)]);
+        assert!(until(&mut gear, |_| desk.changes().contains(&mute(2, false))), "{:?}", desk.changes());
+        a_while(&mut gear);
+        let mutes: Vec<_> =
+            desk.changes().into_iter().filter(|heard| !matches!(heard, desk::Heard::Scene { .. })).collect();
+        assert_eq!(mutes.len(), 3, "each once: {mutes:?}");
+        assert!(mutes.contains(&mute(1, true)) && mutes.contains(&mute(3, true)), "{mutes:?}");
+        assert_eq!(gear.mixer.muted(mic), Some(false));
+    }
+
     /// The desk never answered for mic 2's mute, and says very late that it is open, which looks like
     /// a hand on it. A camera cut to just then shuts mic 2: not yet, but once the desk no longer
     /// wins. Not if anybody moves the mic meanwhile, at the desk or here, or cuts to another camera,

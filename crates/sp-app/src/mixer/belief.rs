@@ -23,7 +23,7 @@
 //! it alone as long as it would have: when it was changed is kept, and a value found to be neither
 //! what the desk last said nor what was last sent to it was changed there meanwhile. A hand on a value
 //! just being asked for looks like the answer, and is known for a hand by the answer that comes after
-//! it ([`Beliefs::perhaps_a_hand`]: a rule waits a moment before it shuts such a mic). When the line goes
+//! it ([`Beliefs::perhaps_a_hand`]: a rule waits a moment before it moves such a mic). When the line goes
 //! before that, nothing tells it from a scene's, and the engineer is to win.
 
 use std::collections::BTreeMap;
