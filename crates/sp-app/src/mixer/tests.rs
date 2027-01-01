@@ -1219,6 +1219,8 @@ fn a_mic_opened_again_while_its_mute_is_read_back_stays_open() {
 fn a_connection_opened_just_after_a_scene_is_read_again_before_a_step_counts() {
     const APART: &[Duration] = &[Duration::from_secs(1), Duration::from_secs(2)];
     let (high, low) = (super::cq::level_value(-3.0), super::cq::level_value(-20.0));
+    // What connecting reads: 30 mutes and 34 levels.
+    const READ: usize = 64;
     let open = |fake: &Fake| {
         let mut mixer = Connection::with(None, Timing { scene: APART, ..quick() });
         mixer.settings.allow = super::Allow { mutes: true, levels: true, scenes: true, ..Default::default() };
@@ -1229,6 +1231,9 @@ fn a_connection_opened_just_after_a_scene_is_read_again_before_a_step_counts() {
         let fake = Fake::start(Mode::Answer);
         fake.set(0x40, 0x00, (high >> 7) as u8, (high & 0x7F) as u8);
         fake.desk().slow_scenes = true;
+        // What is asked for again isn't answered until the steps were tried, however long that takes: the
+        // second time the desk has the scene's level.
+        fake.desk().answers = Some(READ);
         fake.desk().scenes.insert(2, vec![((0x40, 0x00), ((low >> 7) as u8, (low & 0x7F) as u8))]);
         let mut mixer = open(&fake);
         let mut seen = Vec::new();
@@ -1238,7 +1243,8 @@ fn a_connection_opened_just_after_a_scene_is_read_again_before_a_step_counts() {
         match way {
             "the line dropped" => {
                 fake.desk().kick = true;
-                assert!(until(&mut mixer, &mut seen, |mixer| !mixer.holds()));
+                // (The next look finds the line lost, however quickly there is another.)
+                assert!(soon(|| fake.desk().connections == 2));
             }
             "by hand" => {
                 mixer.disconnect();
@@ -1256,6 +1262,7 @@ fn a_connection_opened_just_after_a_scene_is_read_again_before_a_step_counts() {
         for action in [step(super::LevelTo::Up), step(super::LevelTo::Down), Action::ToggleMute(ch(1))] {
             assert_eq!(mixer.act(action, Origin::Person), Err(Refused::AfterScene), "{way}: {action:?}");
         }
+        fake.desk().answers = None;
         assert!(until(&mut mixer, &mut seen, |mixer| mixer.settled(fader)), "{way}");
         assert_eq!(mixer.act(step(super::LevelTo::Down), Origin::Person), Ok(step(super::LevelTo::Db(-21.0))), "{way}");
         assert!(mixer.act(Action::ToggleMute(ch(1)), Origin::Person).is_ok(), "{way}");

@@ -8,7 +8,7 @@
 //! and a set sent over MIDI is never said back to the connection that sent it ([`Desk::echo`] is
 //! off). Changes made on the desk itself are said ([`Fake::change`]).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -95,6 +95,10 @@ pub struct Desk {
     /// at the get of that number (1: the next) for it, the change is said, unasked, and the
     /// connection ends before the get is answered.
     pub hand_as_asked: Option<(u32, Brings)>,
+    /// How many gets it answers on each connection, or all: the rest wait until this lets them, and are
+    /// answered in turn then, with what it has by then. So a test, not the computer's speed, says when
+    /// a value read on connecting is read again.
+    pub answers: Option<usize>,
     /// Values it never answers a get for, as a real desk doesn't for the second channel of a
     /// stereo-linked pair (ch8, ch10 and out2 on the studio's desk, 18 Dec).
     pub never_answers: Vec<(u8, u8)>,
@@ -138,6 +142,15 @@ impl Desk {
         }
     }
 
+    /// What it answers a get with. Slow to take a scene, it has what that brings from the next on.
+    fn answer(&mut self, asked: (u8, u8)) -> (u8, u8) {
+        let value = self.values.get(&asked).copied().unwrap_or((0, 0));
+        if let Some(coming) = self.coming.remove(&asked) {
+            self.values.insert(asked, coming);
+        }
+        value
+    }
+
     fn bring(&mut self, values: Vec<Brings>) {
         match self.slow_scenes {
             true => self.coming.extend(values),
@@ -170,6 +183,7 @@ impl Fake {
             push: Vec::new(),
             kick: false,
             hand_as_asked: None,
+            answers: None,
             never_answers: Vec::new(),
             takes: Duration::from_millis(40),
             scenes: HashMap::new(),
@@ -281,6 +295,9 @@ fn talk(mut stream: TcpStream, mode: Mode, desk: &Mutex<Desk>, stop: &AtomicBool
     // Answers waiting for their time, and what the stream last carried (for the compact form).
     let mut outbox: Vec<(Instant, Vec<u8>)> = Vec::new();
     let mut said = Said::default();
+    // How many gets were answered, and those that wait ([`Desk::answers`]).
+    let mut answered = 0;
+    let mut held: VecDeque<(u8, u8)> = VecDeque::new();
     let started = Instant::now();
     while !stop.load(Ordering::SeqCst) && started.elapsed() < Duration::from_secs(60) {
         let now = Instant::now();
@@ -308,6 +325,22 @@ fn talk(mut stream: TcpStream, mode: Mode, desk: &Mutex<Desk>, stop: &AtomicBool
         if !due.is_empty() {
             said.full(&due);
             if !send(&mut stream, &due, stop) {
+                return;
+            }
+        }
+        let mut freed = Vec::new();
+        {
+            let mut desk = lock();
+            while desk.answers.is_none_or(|most| answered < most) {
+                let Some((msb, lsb)) = held.pop_front() else { break };
+                let (coarse, fine) = desk.answer((msb, lsb));
+                freed.extend(nrpn(msb, lsb, coarse, fine));
+                answered += 1;
+            }
+        }
+        if !freed.is_empty() {
+            said.full(&freed);
+            if !send(&mut stream, &freed, stop) {
                 return;
             }
         }
@@ -356,16 +389,19 @@ fn talk(mut stream: TcpStream, mode: Mode, desk: &Mutex<Desk>, stop: &AtomicBool
                     lost = true;
                 }
                 Heard::Get { msb, lsb } if mode == Mode::Answer && !desk.never_answers.contains(&(msb, lsb)) => {
-                    let (coarse, fine) = desk.values.get(&(msb, lsb)).copied().unwrap_or((0, 0));
+                    if desk.answers.is_some_and(|most| answered >= most) {
+                        held.push_back((msb, lsb));
+                        desk.heard.push(heard);
+                        continue;
+                    }
+                    answered += 1;
+                    let (coarse, fine) = desk.answer((msb, lsb));
                     // A late answer goes in the full form: other messages go out before it.
                     match desk.late.iter().find(|(at, _)| *at == (msb, lsb)) {
                         Some((_, after)) => {
                             outbox.push((Instant::now() + *after, nrpn(msb, lsb, coarse, fine).to_vec()))
                         }
                         None => reply.extend(said.nrpn(msb, lsb, coarse, fine, compact)),
-                    }
-                    if let Some(value) = desk.coming.remove(&(msb, lsb)) {
-                        desk.values.insert((msb, lsb), value);
                     }
                 }
                 Heard::Scene { program } => {
