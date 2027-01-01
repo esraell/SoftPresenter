@@ -270,10 +270,15 @@ pub(crate) mod tests {
         scenes.get((key, key), SIZE, true, Vec::new, asked)
     }
 
-    /// Frames until the scene is there, and whether it is out of date; `None` when half a second
-    /// has gone without it.
+    /// Frames until the scene is there, and whether it is out of date. Given long: on a computer
+    /// with much else to do its thread may not get half a second of work in a second.
     fn comes(scenes: &mut Scenes, key: Uuid) -> Option<bool> {
-        let until = Instant::now() + Duration::from_millis(500);
+        comes_within(Duration::from_secs(20), scenes, key)
+    }
+
+    /// The same, `None` when `within` has gone without it.
+    fn comes_within(within: Duration, scenes: &mut Scenes, key: Uuid) -> Option<bool> {
+        let until = Instant::now() + within;
         while Instant::now() < until {
             scenes.begin_frame();
             if let Answer::Ready(made) = ask(scenes, key) {
@@ -288,7 +293,7 @@ pub(crate) mod tests {
     fn a_scene_that_waits_for_the_disk_is_later_and_comes_once() {
         let (mut scenes, go) = slow(&[]);
         let key = Uuid::new_v4();
-        assert_eq!(comes(&mut scenes, key), None, "the frames go on without it");
+        assert_eq!(comes_within(Duration::from_millis(500), &mut scenes, key), None, "the frames go on without it");
         go.send(()).expect("its thread");
         assert_eq!(comes(&mut scenes, key), Some(false));
         assert!(matches!(ask(&mut scenes, key), Answer::Later), "taken once: asked for anew");
