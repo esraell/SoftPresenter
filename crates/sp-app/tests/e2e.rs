@@ -30102,8 +30102,6 @@ fn a_prop_follows_live_values_over_the_slides_and_its_key() {
     assert!(linked.text.contains("Raised follows"), "{}", linked.text);
     copy.ok(&["prop", "link", "Fundraiser", "Bar", "fill", "fundraiser.raised", "/", "fundraiser.goal"]);
     copy.refused(&["prop", "link", "Fundraiser", "Nothing", "fields"], "Nothing");
-    copy.ok(&["go", "Alpha", "1"]);
-    copy.ok(&["prop", "show", "Fundraiser"]);
     const WITHIN: Duration = Duration::from_secs(30);
     let prop_shows = |what: &str| {
         let began = Instant::now();
@@ -30143,6 +30141,13 @@ fn a_prop_follows_live_values_over_the_slides_and_its_key() {
         }
     };
     let (lit, dark) = (|mean: f64| mean > 180.0, |mean: f64| mean < 60.0);
+    // Cuts, except where the dissolve is looked at. In software drawing, where the app itself only cuts, a
+    // dissolve takes ten seconds and more of drawing (Windows' own), and the total's picture came after it.
+    copy.ok(&["settings", "set", "transition=cut"]);
+    let from = run.log().len();
+    copy.ok(&["go", "Alpha", "1"]);
+    sent_until(from, "the slide", &|means| lit(means[4]));
+    copy.ok(&["prop", "show", "Fundraiser"]);
     // Half way: the bar's first half only, and a short total.
     let from = run.log().len();
     copy.ok(&["value", "set-many", r#"{"fundraiser": {"raised": 25000, "goal": 50000}}"#]);
@@ -30159,6 +30164,7 @@ fn a_prop_follows_live_values_over_the_slides_and_its_key() {
     // The slide underneath changes, with a dissolve: the prop stays on with its value in every
     // picture sent through it and after it.
     let from = run.log().len();
+    copy.ok(&["settings", "set", "transition=dissolve:0.4"]);
     copy.ok(&["go", "Alpha", "2"]);
     copy.assert_live("Alpha", 2);
     let began = Instant::now();
@@ -30177,6 +30183,7 @@ fn a_prop_follows_live_values_over_the_slides_and_its_key() {
             "a picture as the slide changed lost the prop or its value: {means:?}, against {most:?}: {through:?}"
         );
     }
+    copy.ok(&["settings", "set", "transition=cut"]);
     // The theme's bar, linked in every template, follows the total too: under a tenth leaves
     // its middle dark, where it was drawn whole before.
     for template in &templates {
