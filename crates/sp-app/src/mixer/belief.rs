@@ -23,7 +23,8 @@
 //! it alone as long as it would have: when it was changed is kept, and a value found to be neither
 //! what the desk last said nor what was last sent to it was changed there meanwhile. A hand on a value
 //! just being asked for looks like the answer, and is known for a hand by the answer that comes after
-//! it. When the line goes before that, nothing tells it from a scene's, and the engineer is to win.
+//! it ([`Beliefs::perhaps_a_hand`]: a rule waits a moment before it shuts such a mic). When the line goes
+//! before that, nothing tells it from a scene's, and the engineer is to win.
 
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -193,6 +194,7 @@ impl Beliefs {
         if by_hand {
             belief.changed = Some(now);
             belief.perhaps = by == By::LateOrDesk && !belief.answered;
+            belief.new_in_answer = None;
         } else if !since {
             return false;
         }
@@ -276,6 +278,12 @@ impl Beliefs {
     /// Whether that may have been the desk's first answer for it, and no hand.
     pub(super) fn perhaps_no_hand(&self, param: Param) -> bool {
         self.held.get(&param).is_some_and(|belief| belief.perhaps)
+    }
+
+    /// When an answer last said something new of a value, nothing having told since whose it is: a
+    /// scene's, or a hand's just as the value was asked for, which the answer itself then tells.
+    pub(super) fn perhaps_a_hand(&self, param: Param) -> Option<Instant> {
+        self.held.get(&param)?.new_in_answer
     }
 
     /// Whether every value shown is sure (for the tests).

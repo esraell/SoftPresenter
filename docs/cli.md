@@ -2365,6 +2365,9 @@ The follow rule, for two cameras and three mics:
   never answered for that channel, what it says may be a very late answer and no hand. A camera that
   mutes it then does so when the ten seconds are over, unless the channel was moved since or another
   camera is on program. A channel is never unmuted late. The log says each time why.
+- A channel the desk has just said is open when asked again (after connecting, or after a scene) is
+  muted up to half a second later than the rest of the row, in case somebody opened it on the desk
+  at that very moment: then it stays open.
 - An input with no row (full-screen graphics, a wide shot) changes nothing.
 - A cut made while the desk's connection is being made, read or found again is made up for
   once it can be sent, with the camera on program then, if that is within 8 seconds of the cut.
