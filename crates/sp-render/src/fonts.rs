@@ -1604,8 +1604,9 @@ mod tests {
         }
     }
 
-    /// A collection that says it has four thousand million faces, each with a long list of tables, costs no
-    /// more than its size allows, and the faces it does have are found.
+    /// A collection that lists a million faces more than it has, each with a long list of tables, costs no more
+    /// than its size allows, and the faces it does have are found. One that says it has more than its list
+    /// has room for is no collection to the reader of fonts, and is as soon done.
     #[test]
     fn a_collection_with_a_made_up_number_of_faces_is_soon_done() {
         let folder = crate::test_folder::folder();
@@ -1626,19 +1627,21 @@ mod tests {
         }
         let end = (file.len() + MORE * 4) as u32;
         file.splice(20..20, std::iter::repeat_n(end.to_be_bytes(), MORE).flatten());
-        file[8..12].copy_from_slice(&u32::MAX.to_be_bytes());
         file.extend([0, 1, 0, 0, 0xff, 0xff, 0, 0, 0, 0, 0, 0]);
         file.resize(file.len() + 0xffff * 16, 0);
-        std::fs::write(folder.join("all.ttc"), &file).expect("written");
-        let (tell, told) = channel();
-        std::thread::spawn(move || {
-            let mut collection = bundled_only();
-            let learnt = collection.learn_face_names_in(&[folder], None, Limit::NONE);
-            let known = ["Heavy Face Light", "Heavy Face Black"].map(|name| collection.has_face_named(name));
-            let _ = tell.send(((learnt.all, learnt.opened), known));
-        });
-        let came = told.recv_timeout(std::time::Duration::from_secs(60));
-        assert_eq!(came, Ok(((true, 1), [true, true])));
+        for (said, found) in [(MORE as u32 + 2, true), (u32::MAX, false)] {
+            file[8..12].copy_from_slice(&said.to_be_bytes());
+            std::fs::write(folder.join("all.ttc"), &file).expect("written");
+            let (folder, (tell, told)) = (folder.clone(), channel());
+            std::thread::spawn(move || {
+                let mut collection = bundled_only();
+                let learnt = collection.learn_face_names_in(&[folder], None, Limit::NONE);
+                let known = ["Heavy Face Light", "Heavy Face Black"].map(|name| collection.has_face_named(name));
+                let _ = tell.send(((learnt.all, learnt.opened), known));
+            });
+            let came = told.recv_timeout(std::time::Duration::from_secs(60));
+            assert_eq!(came, Ok(((true, 1), [found; 2])), "{said} faces");
+        }
     }
 
     /// A start killed as it wrote the kept names left its half-written file behind. A later start clears it
