@@ -368,9 +368,10 @@ fn the_read_on_connecting_puts_each_answer_on_its_own_channel() {
     mixer.connect(Some(&fake.typed())).expect("connect");
     let mut seen = Vec::new();
     assert!(until(&mut mixer, &mut seen, Connection::holds));
-    // The late answers come after the read has moved on; give them their time.
-    std::thread::sleep(Duration::from_millis(300));
-    seen.extend(mixer.tick());
+    // The late answers come after the read has moved on.
+    assert!(until(&mut mixer, &mut seen, |mixer| {
+        mixer.state.muted(ch(4)).is_some() && mixer.state.level_raw(Fader::of(ch(6))).is_some()
+    }));
     for n in 1..=16u8 {
         let muted = mixer.state.muted(ch(n));
         match n {
