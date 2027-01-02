@@ -30876,15 +30876,20 @@ fn two_items_with_the_same_video_both_stay_and_wait_while_a_video_is_on() {
     copy.quit().assert_clean(&run);
 }
 
-/// Adds the picture, and takes its stick out as the copy into the library begins. `media add` answers only
-/// once the picture is read too, when a slowed copy may have read the file whole.
-fn add_and_take_the_stick_out(run: &Run, red: &Path, stick: &Path, away: &Path) {
-    std::thread::scope(|scope| {
-        let added = scope.spawn(|| run.sp(&["media", "add", &red.to_string_lossy()]));
-        wait_for_log(run, 0, "Red.png into the library", Duration::from_secs(60));
-        std::fs::rename(stick, away).expect("the stick taken out");
-        let _ = added.join().expect("its reply");
-    });
+/// Adds the picture, and takes its stick out once its picture is in the bin and the copy into the library has
+/// begun, before that has read any of it: a live input on the screens holds the copy until the stick is out,
+/// however slow the computer is. (One whose small picture isn't read yet as the stick goes is refused.)
+fn add_and_take_the_stick_out(run: &Run, copy: &Copy<'_>, red: &Path, stick: &Path, away: &Path) {
+    copy.ok(&["media", "input", "add", "Lectern"]);
+    copy.ok(&["media", "show", "Lectern"]);
+    // (It answers once the small picture is read.)
+    copy.ok(&["media", "add", &red.to_string_lossy()]);
+    wait_for_log(run, 0, "Red.png into the library", Duration::from_secs(60));
+    let item = bin_item(copy, 1);
+    assert!(item["in_library"] == false && item["being_copied"] == true, "the copy waits: {item}{}", run.context());
+    std::fs::rename(stick, away).expect("the stick taken out");
+    copy.ok(&["clear", "media"]);
+    copy.ok(&["media", "delete", "Lectern", "--yes"]);
 }
 
 /// A stick taken out before its picture is copied: that is said, nothing part written is left, and after a
@@ -30897,9 +30902,9 @@ fn a_stick_taken_out_part_way_is_copied_from_once_it_is_back() {
     std::fs::create_dir_all(&stick).expect("the stick");
     write_png(&stick.join("Red.png"), [220, 20, 20]);
     let (red, drive) = (stick.join("Red.png").to_string_lossy().into_owned(), stick.to_string_lossy().into_owned());
-    // Testing aid: SOFTPRESENTER_SLOW_FILES holds the copy up as it begins, long enough to take the stick out.
-    let copy = run.start(&[("SOFTPRESENTER_OTHER_DRIVE", &drive), ("SOFTPRESENTER_SLOW_FILES", "3000")]);
-    add_and_take_the_stick_out(&run, Path::new(&red), &stick, &away);
+    // Testing aid: SOFTPRESENTER_NDI_FOUND is an input to put on the screens.
+    let copy = run.start(&[("SOFTPRESENTER_OTHER_DRIVE", &drive), ("SOFTPRESENTER_NDI_FOUND", "PC (Lectern)")]);
+    add_and_take_the_stick_out(&run, &copy, Path::new(&red), &stick, &away);
     wait_for(&run, "that its drive is gone is said", &|| {
         notices_said(&copy).iter().any(|text| text.starts_with("Red.png isn't in the library yet"))
     });
@@ -30927,9 +30932,9 @@ fn a_file_saved_again_while_the_app_was_closed_is_copied_when_asked_for() {
     let red = stick.join("Red.png");
     write_png(&red, [220, 20, 20]);
     let drive = stick.to_string_lossy().into_owned();
-    // Testing aid: SOFTPRESENTER_SLOW_FILES holds the copy up as it begins, long enough to take the stick out.
-    let copy = run.start(&[("SOFTPRESENTER_OTHER_DRIVE", &drive), ("SOFTPRESENTER_SLOW_FILES", "3000")]);
-    add_and_take_the_stick_out(&run, &red, &stick, &away);
+    // Testing aid: SOFTPRESENTER_NDI_FOUND is an input to put on the screens.
+    let copy = run.start(&[("SOFTPRESENTER_OTHER_DRIVE", &drive), ("SOFTPRESENTER_NDI_FOUND", "PC (Lectern)")]);
+    add_and_take_the_stick_out(&run, &copy, &red, &stick, &away);
     wait_for(&run, "that its drive is gone is said", &|| {
         notices_said(&copy).iter().any(|text| text.starts_with("Red.png isn't in the library yet"))
     });
