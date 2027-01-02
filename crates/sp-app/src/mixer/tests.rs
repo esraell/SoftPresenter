@@ -138,7 +138,13 @@ fn nothing_is_sent_while_the_desk_is_being_read() {
 #[test]
 fn mutes_and_unmutes_reach_the_desk_and_are_read_back() {
     let fake = Fake::start(Mode::Answer);
-    let (mut mixer, mut seen) = connected(&fake);
+    // Taken as it is heard, and its answer waited for however long it takes: else it is asked for again.
+    fake.desk().takes = Duration::ZERO;
+    let mut mixer = Connection::with(None, Timing { answer: COMES_WITHIN, check: COMES_WITHIN, ..quick() });
+    mixer.settings.allow.mutes = true;
+    mixer.connect(Some(&fake.typed())).expect("connect");
+    let mut seen = Vec::new();
+    assert!(until(&mut mixer, &mut seen, Connection::read_through), "connected: {:?}", mixer.status);
     let gets = || fake.desk().heard.iter().filter(|heard| matches!(heard, fake::Heard::Get { .. })).count();
     let read = gets();
     assert_eq!(
@@ -153,8 +159,8 @@ fn mutes_and_unmutes_reach_the_desk_and_are_read_back() {
     assert_eq!(fake.changes(), vec![set(0x00, 0x00, true), set(0x00, 0x02, false)]);
     // Each step is asked for again, and the answer kept.
     assert!(until(&mut mixer, &mut seen, |mixer| mixer.state.muted(ch(1)) == Some(true)));
-    std::thread::sleep(Duration::from_millis(450));
-    seen.extend(mixer.tick());
+    assert!(soon(|| gets() >= read + 2), "each read back");
+    assert!(always(&mut mixer, &mut seen, Duration::from_millis(450), |_| true));
     assert!(
         !mixer.said.iter().any(|said| matches!(said, Said::NotTaken(_) | Said::NoAnswer(_))),
         "the desk took both: {:?}",
