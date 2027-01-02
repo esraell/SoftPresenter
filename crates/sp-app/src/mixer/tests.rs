@@ -206,24 +206,37 @@ fn the_desks_own_changes_are_known_and_never_written_back() {
 
 #[test]
 fn a_desk_that_says_a_step_back_is_known_as_us() {
+    // A step said back is known as ours for a second, and is to come before the step is read back: that is asked
+    // for after as long, and not again however long its answer takes.
+    const APART: &[Duration] = &[Duration::from_secs(1), Duration::from_millis(200), Duration::from_millis(400)];
     let fake = Fake::start(Mode::Answer);
     fake.desk().echo = true;
-    let (mut mixer, mut seen) = connected(&fake);
+    let mut mixer =
+        Connection::with(None, Timing { confirm: APART, answer: COMES_WITHIN, check: COMES_WITHIN, ..quick() });
+    mixer.settings.allow.mutes = true;
+    mixer.connect(Some(&fake.typed())).expect("connect");
+    let mut seen = Vec::new();
+    assert!(until(&mut mixer, &mut seen, Connection::read_through), "connected: {:?}", mixer.status);
     seen.clear();
     mixer.arm(true);
     assert!(mixer.act(Action::Mute { strip: ch(2), on: true }, Origin::Person).is_ok());
-    assert!(until(&mut mixer, &mut seen, |mixer| mixer.state.muted(ch(2)) == Some(true)));
-    std::thread::sleep(Duration::from_millis(250));
-    seen.extend(mixer.tick());
-    let ch2: Vec<By> = seen
-        .iter()
-        .filter_map(|heard| match heard {
-            Heard::Value { param: Param::Mute(Strip::Input(2)), by, .. } => Some(*by),
-            _ => None,
-        })
-        .collect();
+    let ch2 = |seen: &[Heard]| -> Vec<By> {
+        seen.iter()
+            .filter_map(|heard| match heard {
+                Heard::Value { param: Param::Mute(Strip::Input(2)), by, .. } => Some(*by),
+                _ => None,
+            })
+            .collect()
+    };
+    let end = Instant::now() + COMES_WITHIN;
+    while !ch2(&seen).contains(&By::Answer) && Instant::now() < end {
+        seen.extend(mixer.tick());
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    // Nothing comes after it.
+    assert!(always(&mut mixer, &mut seen, Duration::from_millis(250), |_| true));
     // What was sent, the echo, and the read-back's answer.
-    assert_eq!(ch2, vec![By::Us, By::Us, By::Answer]);
+    assert_eq!(ch2(&seen), vec![By::Us, By::Us, By::Answer]);
     // So a rule isn't held off as though the engineer had changed it.
     assert!(mixer.act(Action::Mute { strip: ch(2), on: false }, Origin::Automation { because: None }).is_ok());
 }
