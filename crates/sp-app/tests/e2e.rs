@@ -34636,7 +34636,10 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
     boxed.ok(&["deck", "set", "1", "2", "Delete", "--do", "song", "delete", "Sample song"]);
     let press = |key: &str, refused: &str| {
         let before = room_run.log().matches(refused).count();
-        std::fs::write(std::path::Path::new(&deck).join("press"), key).expect("pressed");
+        // (Whole from the first moment: the deck reads the file every 20 ms and takes an empty one away too.)
+        let folder = std::path::Path::new(&deck);
+        std::fs::write(folder.join("press.new"), key).expect("the key written");
+        std::fs::rename(folder.join("press.new"), folder.join("press")).expect("pressed");
         wait_until(&run, "the key refused", Duration::from_secs(10), || {
             room_run.log().matches(refused).count() > before
         });
