@@ -9,8 +9,9 @@
 
 use std::path::PathBuf;
 
-use objc2::ClassType;
+use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject};
+use objc2::{ClassType, msg_send};
 use objc2_app_kit::{NSPasteboard, NSPasteboardNameDrag, NSPasteboardURLReadingFileURLsOnlyKey};
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString, NSURL};
 
@@ -24,14 +25,18 @@ pub struct DragOffer {
     pub files: Option<Vec<PathBuf>>,
 }
 
-/// Reads the drag pasteboard: the kinds it offers, and its files as file URLs.
+/// Reads the drag pasteboard: the kinds it offers, and its files as file URLs. Nothing where there is none.
 pub fn drag_offer() -> DragOffer {
     // SAFETY: `NSPasteboardNameDrag` is a constant of AppKit's, an NSString set when AppKit is
     // loaded (it is: this program links it) that lives as long as the program; it is only read.
     let name = unsafe { NSPasteboardNameDrag };
-    let board = NSPasteboard::pasteboardWithName(name);
+    // SAFETY: `pasteboardWithName:` is a class method of NSPasteboard's that takes an NSString and returns a
+    // pasteboard it doesn't hand over, which is how it is asked here. The binding's own method says that it is
+    // never nil and stops the app when it is, as where nobody is signed in at the screen: here nil is `None`.
+    let board: Option<Retained<NSPasteboard>> = unsafe { msg_send![NSPasteboard::class(), pasteboardWithName: name] };
+    let Some(board) = board else { return DragOffer::default() };
     let types = board.types().map(|types| types.iter().map(|kind| kind.to_string()).collect()).unwrap_or_default();
-    let classes: objc2::rc::Retained<NSArray<AnyClass>> = NSArray::from_slice(&[NSURL::class()]);
+    let classes: Retained<NSArray<AnyClass>> = NSArray::from_slice(&[NSURL::class()]);
     // SAFETY: a constant of AppKit's, as the pasteboard's name above.
     let files_only: &NSString = unsafe { NSPasteboardURLReadingFileURLsOnlyKey };
     let yes = NSNumber::numberWithBool(true);
@@ -63,6 +68,28 @@ mod tests {
         // Whatever the last drag on this computer left there: only that asking is answered.
         let offer = drag_offer();
         assert!(offer.types.len() < 10_000);
-        assert!(offer.files.is_none_or(|files| files.len() < 100_000));
+        assert!(offer.files.as_ref().is_none_or(|files| files.len() < 100_000));
+        if std::env::var_os(NO_CLIPBOARD).is_some() {
+            assert_eq!(offer, DragOffer::default());
+        }
+    }
+
+    /// Set for the test above when it is run where there is no clipboard.
+    const NO_CLIPBOARD: &str = "SOFTPRESENTER_TEST_NO_CLIPBOARD";
+
+    /// An account nobody has signed in to at the screen has no clipboard: the system gives no pasteboard. Made
+    /// so here by running the test above where the system's clipboard can't be asked.
+    #[test]
+    fn where_there_is_no_clipboard_a_drag_offers_nothing() {
+        let run = std::process::Command::new("/usr/bin/sandbox-exec")
+            .args(["-p", r#"(version 1)(allow default)(deny mach-lookup (global-name "com.apple.pasteboard.1"))"#])
+            .arg(std::env::current_exe().expect("this test's program"))
+            .args(["--exact", "mac::drag::tests::the_drag_pasteboard_is_read_without_a_drag_in_hand"])
+            .env(NO_CLIPBOARD, "1")
+            .output()
+            .expect("the test run again");
+        let said = String::from_utf8_lossy(&run.stdout);
+        assert!(run.status.success(), "{said}{}", String::from_utf8_lossy(&run.stderr));
+        assert!(said.contains("1 passed"), "it ran: {said}");
     }
 }
