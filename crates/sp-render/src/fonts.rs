@@ -1530,6 +1530,204 @@ mod tests {
         assert_eq!(later, ((true, 1), [true, true]));
     }
 
+    /// A collection (.ttc) of these fonts, one face each.
+    fn collection_of(fonts: &[Vec<u8>]) -> Vec<u8> {
+        let mut file = [&b"ttcf"[..], &[0, 1, 0, 0], &(fonts.len() as u32).to_be_bytes()].concat();
+        let list = file.len();
+        file.resize(list + fonts.len() * 4, 0);
+        for (at, font) in fonts.iter().enumerate() {
+            file.resize(file.len().next_multiple_of(4), 0);
+            let start = file.len() as u32;
+            file[list + at * 4..][..4].copy_from_slice(&start.to_be_bytes());
+            let mut font = font.clone();
+            // Where each table is, is said from the start of the whole file.
+            for table in 0..usize::from(u16::from_be_bytes([font[4], font[5]])) {
+                let place = &mut font[12 + table * 16 + 8..][..4];
+                let moved = start + u32::from_be_bytes((&*place).try_into().expect("four"));
+                place.copy_from_slice(&moved.to_be_bytes());
+            }
+            file.extend(font);
+        }
+        file
+    }
+
+    /// Damaged faces in a collection take nothing from the whole ones after them: those are found by
+    /// their names and drawn with. So they are where an earlier version kept fewer of them.
+    #[test]
+    fn a_damaged_face_in_a_collection_hides_none_of_the_others() {
+        let base = crate::test_folder::folder();
+        let faces = [("Lost Face", 400), ("Heavy Face Light", 300), ("Lost Face Too", 400), ("Heavy Face Black", 900)]
+            .map(|(name, weight)| renamed(CARLITO[0], &face_names(name, name, "Heavy Face"), weight));
+        let far = u32::MAX - 64;
+        for damage in ["its place", "its list of tables", "its names"] {
+            let mut file = collection_of(&faces);
+            for lost in [0, 2] {
+                let in_list = 12 + lost * 4;
+                let face = u32::from_be_bytes(file[in_list..][..4].try_into().expect("four")) as usize;
+                match damage {
+                    "its place" => file[in_list..][..4].copy_from_slice(&far.to_be_bytes()),
+                    "its list of tables" => file[face..][..12].fill(0),
+                    _ => {
+                        let tables = usize::from(u16::from_be_bytes([file[face + 4], file[face + 5]]));
+                        let mut records = (0..tables).map(|table| face + 12 + table * 16);
+                        let names = records.find(|at| &file[*at..][..4] == b"name").expect("the table");
+                        file[names + 8..][..4].copy_from_slice(&far.to_be_bytes());
+                    }
+                }
+            }
+            let (folders, keep) = ([base.join(damage)], base.join(damage).with_extension("cache"));
+            std::fs::create_dir_all(&folders[0]).expect("a folder");
+            std::fs::write(folders[0].join("all.ttc"), &file).expect("written");
+            let learn = || {
+                let mut collection = bundled_only();
+                let learnt = collection.learn_face_names_in(&folders, Some(&keep), &|| true);
+                let names = ["Lost Face", "Heavy Face Light", "Lost Face Too", "Heavy Face Black"];
+                let known = names.map(|name| collection.has_face_named(name));
+                (((learnt.all, learnt.opened), known), collection)
+            };
+            let found = [false, true, false, true];
+            let (first, collection) = learn();
+            assert_eq!(first, ((true, 1), found), "{damage}");
+            assert_eq!(learn().0, ((true, 0), found), "{damage}: kept");
+            let mut fonts = Fonts::with(collection, true);
+            for (name, index) in [("Heavy Face Light", 1), ("Heavy Face Black", 3)] {
+                let layout = lay_out(&mut fonts, WORDS, &[], &in_family(name, 400, false), 60.0, 900.0);
+                let run = layout.lines().flat_map(|line| line.runs().collect::<Vec<_>>()).next().expect("a run");
+                let font = run.font();
+                assert!(font.data.as_ref() == file && font.index == index, "{damage}: {name} is not drawn with");
+            }
+            // What the version before kept is not taken for all there is.
+            let now = std::fs::read_to_string(&keep).expect("kept");
+            let (_, rest) = now.split_once('\n').expect("a first line");
+            std::fs::write(&keep, format!("SoftPresenter font names 1\n{rest}")).expect("written");
+            assert_eq!(learn().0, ((true, 1), found), "{damage}: read again");
+        }
+    }
+
+    /// A collection that says it has four thousand million faces, each with a long list of tables, costs no
+    /// more than its size allows, and the faces it does have are found.
+    #[test]
+    fn a_collection_with_a_made_up_number_of_faces_is_soon_done() {
+        let folder = crate::test_folder::folder();
+        let faces = [("Heavy Face Light", 300), ("Heavy Face Black", 900)]
+            .map(|(name, weight)| renamed(CARLITO[0], &face_names(name, name, "Heavy Face"), weight));
+        // The list goes on for a million faces more, all of them at the end of the file.
+        const MORE: usize = 1_000_000;
+        let mut file = collection_of(&faces);
+        let moved = (MORE * 4) as u32;
+        for face in 0..2 {
+            let place = u32::from_be_bytes(file[12 + face * 4..][..4].try_into().expect("four")) as usize;
+            for table in 0..usize::from(u16::from_be_bytes([file[place + 4], file[place + 5]])) {
+                let at = place + 12 + table * 16 + 8;
+                let there = u32::from_be_bytes(file[at..][..4].try_into().expect("four")) + moved;
+                file[at..][..4].copy_from_slice(&there.to_be_bytes());
+            }
+            file[12 + face * 4..][..4].copy_from_slice(&(place as u32 + moved).to_be_bytes());
+        }
+        let end = (file.len() + MORE * 4) as u32;
+        file.splice(20..20, std::iter::repeat_n(end.to_be_bytes(), MORE).flatten());
+        file[8..12].copy_from_slice(&u32::MAX.to_be_bytes());
+        file.extend([0, 1, 0, 0, 0xff, 0xff, 0, 0, 0, 0, 0, 0]);
+        file.resize(file.len() + 0xffff * 16, 0);
+        std::fs::write(folder.join("all.ttc"), &file).expect("written");
+        let (tell, told) = channel();
+        std::thread::spawn(move || {
+            let mut collection = bundled_only();
+            let learnt = collection.learn_face_names_in(&[folder], None, &|| true);
+            let known = ["Heavy Face Light", "Heavy Face Black"].map(|name| collection.has_face_named(name));
+            let _ = tell.send(((learnt.all, learnt.opened), known));
+        });
+        let came = told.recv_timeout(std::time::Duration::from_secs(60));
+        assert_eq!(came, Ok(((true, 1), [true, true])));
+    }
+
+    /// A start killed as it wrote the kept names left its half-written file behind. A later start clears it
+    /// away, but not one another copy of the app may be writing now, and nothing else.
+    #[test]
+    fn a_half_written_file_of_an_earlier_start_is_cleared_away_and_nothing_else() {
+        let base = crate::test_folder::folder();
+        let (folders, own) = ([base.join("fonts")], base.join("own"));
+        let keep = own.join("font-names.cache");
+        for folder in [&folders[0], &own, &own.join("font-names.77.new")] {
+            std::fs::create_dir_all(folder).expect("a folder");
+        }
+        let font = renamed(CARLITO[0], &face_names("Heavy Face Light", "Heavy Face Light", "Heavy Face"), 300);
+        std::fs::write(folders[0].join("a.ttf"), font).expect("written");
+        let now = std::time::SystemTime::now();
+        let hours = |hours: u64| std::time::Duration::from_secs(hours * 3600);
+        let write = |name: &str, changed| {
+            let file = std::fs::File::create(own.join(name)).expect("made");
+            file.set_modified(changed).expect("set");
+        };
+        let old = now - hours(48);
+        let left = ["font-names.4294967295.new", "font-names.12.new"];
+        let others = [
+            "font-names.new",
+            "font-names..new",
+            "font-names.12x.new",
+            "font-names.+12.new",
+            "font-names.12.new.txt",
+            "font-names.12.part",
+            "my font-names.12.new",
+            "songs-at-start.12.new",
+            "songs-at-start.cache",
+        ];
+        for name in left.iter().chain(&others) {
+            write(name, old);
+        }
+        // Just written, and by a clock that was ahead.
+        write("font-names.13.new", now);
+        write("font-names.14.new", now + hours(48));
+        let learnt = bundled_only().learn_face_names_in(&folders, Some(&keep), &|| true);
+        assert!(learnt.all);
+        let mut there: Vec<String> = std::fs::read_dir(&own)
+            .expect("the folder")
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        there.sort();
+        let kept = ["font-names.cache", "font-names.13.new", "font-names.14.new", "font-names.77.new"];
+        let mut expected: Vec<&str> = others.into_iter().chain(kept).collect();
+        expected.sort_unstable();
+        assert_eq!(there, expected);
+    }
+
+    /// A font file whose opening never comes back, such as a link to a computer that is switched off, holds a
+    /// start no longer than the start waits for names. The faces of all other files are known, those after
+    /// it too. (A pipe nobody writes to stands for it.)
+    #[test]
+    #[cfg(unix)]
+    fn a_font_file_that_never_answers_does_not_hold_the_start() {
+        use std::time::{Duration, Instant};
+        let base = crate::test_folder::folder();
+        let (folder, keep) = (base.join("fonts"), base.join("font-names.cache"));
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let names: Vec<String> = (0..24).map(|at| format!("Heavy Face no. {at}")).collect();
+        for (at, name) in names.iter().enumerate() {
+            let font = renamed(CARLITO[0], &face_names(name, name, "Heavy Face"), 300);
+            std::fs::write(folder.join(format!("{at}.ttf")), font).expect("written");
+        }
+        let pipe = folder.join("far.ttf");
+        assert!(std::process::Command::new("mkfifo").arg(&pipe).status().expect("mkfifo").success());
+        let (tell, told) = channel();
+        std::thread::spawn(move || {
+            // The first start, and one with all other files kept.
+            for _ in 0..2 {
+                let mut collection = bundled_only();
+                let until = Instant::now() + Duration::from_secs(3);
+                let learnt = collection
+                    .learn_face_names_in(std::slice::from_ref(&folder), Some(&keep), &|| Instant::now() < until);
+                let found = names.iter().filter(|name| collection.has_face_named(name)).count();
+                let _ = tell.send((learnt.opened, found, collection.face_names_known()));
+            }
+        });
+        let came = [(); 2].map(|()| told.recv_timeout(Duration::from_secs(20)));
+        // Now it answers, so that no thread is left waiting.
+        drop(std::fs::OpenOptions::new().read(true).write(true).open(&pipe).expect("open"));
+        // (That all are known can't be said: the one that doesn't answer may have any.)
+        assert_eq!(came, [Ok((25, 24, false)), Ok((1, 24, false))]);
+    }
+
     /// The same with a face every such computer has, as the system files it.
     #[test]
     #[cfg(any(windows, target_os = "macos"))]
