@@ -64,6 +64,21 @@ pub fn info_data(file: &mut (impl std::io::Read + std::io::Seek), index: u32) ->
     Some(data)
 }
 
+/// SoftPresenter: added. How many faces to look for in a font file of `len` bytes that starts with `head`: one,
+/// or for a collection as many as it says. A damaged one may say any number, so no more than its list has
+/// room for, and no more than any real one has.
+#[cfg(feature = "std")]
+#[doc(hidden)]
+pub fn face_count(head: &[u8], len: u64) -> u32 {
+    const MOST: u32 = 4096;
+    if !head.starts_with(b"ttcf") {
+        return 1;
+    }
+    let said = head.get(8..12).and_then(|said| said.try_into().ok()).map_or(0, u32::from_be_bytes);
+    let room = u32::try_from(len.saturating_sub(12) / 4).unwrap_or(MOST);
+    said.min(room).min(MOST)
+}
+
 /// SoftPresenter: added. One table of face `index` of the font file `file`, and nothing else of it but
 /// the lists that say where it is.
 #[cfg(feature = "std")]

@@ -86,14 +86,14 @@ pub use collection::{Collection, CollectionOptions, Query, QueryFamily, QueryFon
 // SoftPresenter: added.
 #[cfg(windows)]
 pub use collection::font_folders;
-pub use collection::{Learnt, keep_face_names};
+pub use collection::{Learnt, Limit, keep_face_names};
 pub use fallback::FallbackKey;
 pub use family::{FamilyId, FamilyInfo};
 pub use font::{AxisInfo, FontInfo, FontInfoOverride};
-// SoftPresenter: added, for its tests.
+// SoftPresenter: added; `info_data` for its tests.
 #[cfg(feature = "std")]
 #[doc(hidden)]
-pub use font::info_data;
+pub use font::{face_count, info_data};
 pub use impl_fontconfig::FromFontconfig;
 pub use parlance::{FontStyle, FontWeight, FontWidth, GenericFamily, Language, Script, Synthesis};
 pub use source::{SourceId, SourceInfo, SourceKind};

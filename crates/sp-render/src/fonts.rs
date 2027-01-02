@@ -46,8 +46,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use parley::fontique::{
-    Blob, COPY_SUFFIX, Collection, CollectionOptions, FontInfo, FontInfoOverride, SourceCache, SourceId, SourceInfo,
-    SourceKind, SourceLoader, map_unchanging,
+    Blob, COPY_SUFFIX, Collection, CollectionOptions, FontInfo, FontInfoOverride, Limit, SourceCache, SourceId,
+    SourceInfo, SourceKind, SourceLoader, face_count, map_unchanging,
 };
 use parley::{FontContext, LayoutContext};
 use sp_model::DEFAULT_FONT_FAMILY;
@@ -369,12 +369,12 @@ fn found() -> &'static Collection {
         match NAMES_KEPT.get() {
             Some((file, quitting)) => {
                 let until = Instant::now() + NAMES_WAITED_FOR;
-                collection.learn_face_names(Some(file), &|| Instant::now() < until);
+                collection.learn_face_names(Some(file), Limit { until: Some(until), ..Limit::NONE });
                 if !collection.face_names_known() {
                     read_font_names_later(file, *quitting);
                 }
             }
-            None => _ = collection.learn_face_names(None, &|| true),
+            None => _ = collection.learn_face_names(None, Limit::NONE),
         }
         stand_in_for_calibri(&mut collection);
         READ_SO_FAR.fetch_add(1, Ordering::AcqRel);
@@ -394,9 +394,11 @@ fn read_font_file(path: &Path) -> Option<Blob<u8>> {
         Some((blob, _)) => blob,
         None => Blob::new(Arc::new(std::fs::read(path).ok()?)),
     };
-    // What is checked is what is handed out: the map, or the bytes read.
-    FontInfo::from_source(SourceInfo::new(SourceId::new(), SourceKind::Memory(blob.clone())), 0)?;
-    Some(blob)
+    // What is checked is what is handed out: the map, or the bytes read. (One whole face of a collection is
+    // enough: a damaged one has no name, so none leads to it.)
+    let source = SourceInfo::new(SourceId::new(), SourceKind::Memory(blob.clone()));
+    let mut faces = 0..face_count(blob.as_ref(), blob.as_ref().len() as u64);
+    faces.any(|face| FontInfo::from_source(source.clone(), face).is_some()).then_some(blob)
 }
 
 /// Font files at least this big that aren't on a Mac's system volume are mapped from a private
@@ -858,7 +860,7 @@ impl Fonts {
     pub(crate) fn only_from(paths: &[&Path]) -> Fonts {
         let mut collection = Collection::new(CollectionOptions { shared: false, system_fonts: false });
         collection.load_fonts_from_paths(paths);
-        collection.learn_face_names(None, &|| true);
+        collection.learn_face_names(None, Limit::NONE);
         Fonts::with(collection, true)
     }
 }
@@ -1264,7 +1266,7 @@ mod tests {
             let named = FontInfoOverride { family_name: Some("Calibri"), ..FontInfoOverride::default() };
             collection.register_fonts(data, Some(named));
         }
-        collection.learn_face_names(None, &|| true);
+        collection.learn_face_names(None, Limit::NONE);
         stand_in_for_calibri(&mut collection);
         let mut fonts = Fonts::with(collection, true);
         let mut file =
@@ -1356,10 +1358,8 @@ mod tests {
         std::fs::write(folder.join("desktop.ini"), "[no font]").expect("written");
         // Reading so slow that the start's time is over after this many files.
         let learn = |files: usize| {
-            let left = std::sync::atomic::AtomicUsize::new(files);
-            let go_on = || left.try_update(Ordering::AcqRel, Ordering::Acquire, |left| left.checked_sub(1)).is_ok();
             let mut collection = bundled_only();
-            let learnt = collection.learn_face_names_in(&folders, Some(&keep), &go_on);
+            let learnt = collection.learn_face_names_in(&folders, Some(&keep), Limit { files, ..Limit::NONE });
             assert_eq!(collection.face_names_known(), learnt.all);
             // While some names aren't known, it can't be said that one is missing.
             let (used, listed) = (["Heavy Face Light", "No Such Face"].map(str::to_owned), ["Heavy Face".to_owned()]);
@@ -1452,7 +1452,7 @@ mod tests {
             .collect();
         for opened in [files.len(), 0] {
             let mut collection = bundled_only();
-            let learnt = collection.learn_face_names_in(&folders, Some(&keep), &|| true);
+            let learnt = collection.learn_face_names_in(&folders, Some(&keep), Limit::NONE);
             assert_eq!((learnt.all, learnt.opened), (true, opened));
             let mut fonts = Fonts::with(collection, true);
             // The file that regular, bold, italic and bold italic words are drawn with.
@@ -1514,7 +1514,7 @@ mod tests {
             });
         let learn = || {
             let mut collection = bundled_only();
-            let learnt = collection.learn_face_names_in(&folders, Some(&keep), &|| true);
+            let learnt = collection.learn_face_names_in(&folders, Some(&keep), Limit::NONE);
             let known = ["Heavy Face Light", "Heavy Face Black"].map(|name| collection.has_face_named(name));
             ((learnt.all, learnt.opened), known)
         };
@@ -1580,7 +1580,7 @@ mod tests {
             std::fs::write(folders[0].join("all.ttc"), &file).expect("written");
             let learn = || {
                 let mut collection = bundled_only();
-                let learnt = collection.learn_face_names_in(&folders, Some(&keep), &|| true);
+                let learnt = collection.learn_face_names_in(&folders, Some(&keep), Limit::NONE);
                 let names = ["Lost Face", "Heavy Face Light", "Lost Face Too", "Heavy Face Black"];
                 let known = names.map(|name| collection.has_face_named(name));
                 (((learnt.all, learnt.opened), known), collection)
@@ -1633,7 +1633,7 @@ mod tests {
         let (tell, told) = channel();
         std::thread::spawn(move || {
             let mut collection = bundled_only();
-            let learnt = collection.learn_face_names_in(&[folder], None, &|| true);
+            let learnt = collection.learn_face_names_in(&[folder], None, Limit::NONE);
             let known = ["Heavy Face Light", "Heavy Face Black"].map(|name| collection.has_face_named(name));
             let _ = tell.send(((learnt.all, learnt.opened), known));
         });
@@ -1678,7 +1678,7 @@ mod tests {
         // Just written, and by a clock that was ahead.
         write("font-names.13.new", now);
         write("font-names.14.new", now + hours(48));
-        let learnt = bundled_only().learn_face_names_in(&folders, Some(&keep), &|| true);
+        let learnt = bundled_only().learn_face_names_in(&folders, Some(&keep), Limit::NONE);
         assert!(learnt.all);
         let mut there: Vec<String> = std::fs::read_dir(&own)
             .expect("the folder")
@@ -1715,8 +1715,8 @@ mod tests {
             for _ in 0..2 {
                 let mut collection = bundled_only();
                 let until = Instant::now() + Duration::from_secs(3);
-                let learnt = collection
-                    .learn_face_names_in(std::slice::from_ref(&folder), Some(&keep), &|| Instant::now() < until);
+                let limit = Limit { until: Some(until), ..Limit::NONE };
+                let learnt = collection.learn_face_names_in(std::slice::from_ref(&folder), Some(&keep), limit);
                 let found = names.iter().filter(|name| collection.has_face_named(name)).count();
                 let _ = tell.send((learnt.opened, found, collection.face_names_known()));
             }
@@ -1754,7 +1754,7 @@ mod tests {
             let started = std::time::Instant::now();
             let mut collection = Collection::new(CollectionOptions { shared: false, system_fonts: true });
             let found = started.elapsed();
-            let learnt = collection.learn_face_names(kept.then_some(&*keep), &|| true);
+            let learnt = collection.learn_face_names(kept.then_some(&*keep), Limit::NONE);
             let all = started.elapsed();
             let ids: Vec<_> = collection.family_ids().collect();
             let faces: usize =

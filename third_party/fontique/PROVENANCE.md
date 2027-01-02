@@ -119,9 +119,14 @@ Everything is marked `SoftPresenter:` in the source. Removed from the published 
   file was mapped, 45 to 70 ms this way, all with the files at hand, and 11 ms once they are kept, no
   file being opened. A hard disk just switched on would need many seconds for all of them, which is why
   they are kept, why SoftPresenter's first start reads for 0.15 s at most, and why `keep_face_names`
-  reads what is left later, one by one.
-- **`src/lib.rs`:** exports `SourceLoader`, `map_unchanging`, `MappedFrom` and `COPY_SUFFIX`,
-  and `info_data` for SoftPresenter's tests.
+  reads what is left later, one by one. The folders are listed and the files opened on threads the caller
+  leaves behind when its time is over (`Limit`): a file may be a link to a computer that is switched off,
+  and the system may take long to say so. The names in such a file are then unknown, those in the others
+  aren't. A damaged face in a collection is passed over and the ones after it are read; how many faces a
+  file says it has (`face_count` in `src/font.rs`) and how much is read of it are bounded. A file left
+  half written by a program that was ended is cleared away by a later start once it is an hour old.
+- **`src/lib.rs`:** exports `SourceLoader`, `map_unchanging`, `MappedFrom`, `COPY_SUFFIX`, `face_count`
+  and what belongs to `learn_face_names`, and `info_data` for SoftPresenter's tests.
 
 Changing this copy removes two of upstream's `unsafe` blocks (the two maps above) and adds one:
 the map in `src/mapped.rs`, of files nothing else can change, which says why it is sound. The

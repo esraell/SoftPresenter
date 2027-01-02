@@ -5,21 +5,27 @@
 //! Reading them takes some hundreds of files opened and a few reads in each: some 50 ms where they are
 //! at hand, but many seconds on a hard disk just switched on. So what was read is kept, and used again
 //! for each file whose size and time of change are still the same: Windows says those with the folder's
-//! list, without opening the file. What isn't kept yet is read for as long as the caller goes on. If that
-//! isn't to the end, no names are learnt this time (all or none, and never later, so that no words change
+//! list, without opening the file. What isn't kept yet is read for as long as the caller waits. If not every
+//! file is at least begun by then, no names are learnt this time (and never later, so that no words change
 //! their looks while they are shown), and [`keep_face_names`] reads the rest in peace for the next start.
+//!
+//! All of it is done on threads of its own, which the caller doesn't wait for past its time: a file may be
+//! a link to a computer that is switched off, and opening it then takes as long as the system likes.
 
 use super::faces::{Face, names};
 use super::{FontInfo, NameId, SourceKind, String, Vec};
 use crate::charmap::CharmapIndex;
-use crate::font::{info_data, table_data};
+use crate::font::{face_count, info_data, table_data};
 use crate::{FontStyle, FontWeight, FontWidth, SourceId, SourceInfo};
+use core::sync::atomic::{AtomicUsize, Ordering};
 use hashbrown::{HashMap, HashSet};
 use read_fonts::{FontData, FontRead as _, FontRef, tables::name::Name};
 use std::fs;
 use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 /// A font file as the folder lists it: read again when either changes.
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -38,8 +44,33 @@ type Known = HashMap<Listed, Vec<Face>>;
 pub struct Learnt {
     /// Whether every file was looked at, so that the names are known.
     pub all: bool,
-    /// How many files were opened for it.
+    /// How many files were opened for it, or begun to be.
     pub opened: usize,
+}
+
+/// How far a caller goes for the names of font files not kept yet.
+#[derive(Clone, Copy, Debug)]
+pub struct Limit {
+    /// It waits until then; for ever if there is none.
+    pub until: Option<Instant>,
+    /// At most this many files are opened.
+    pub files: usize,
+}
+
+impl Limit {
+    /// Every file, however long it takes.
+    pub const NONE: Self = Self { until: None, files: usize::MAX };
+
+    /// The next thing told, unless the time is over or nobody is left to tell.
+    fn wait<T>(self, told: &Receiver<T>) -> Option<T> {
+        let Some(until) = self.until else { return told.recv().ok() };
+        told.recv_timeout(until.checked_duration_since(Instant::now())?).ok()
+    }
+}
+
+/// Does some work on a thread nobody waits for. (If it can't be started, what it was to tell never comes.)
+fn aside(work: impl FnOnce() + Send + 'static) {
+    let _ = std::thread::Builder::new().name("font names".into()).spawn(work);
 }
 
 /// What is kept in the file of these folders' font files, and the files that aren't in it.
@@ -52,29 +83,43 @@ fn kept_of(folders: &[PathBuf], keep: Option<&Path>) -> (Known, Vec<Listed>) {
 }
 
 /// The faces of all font files in these folders. Those not in the file `keep` yet are read, by some
-/// threads, each asking `go_on` before each file; none come of it unless all are looked at. One that
-/// can't be read now is passed over this time and not kept, so the next start tries it again.
-pub(super) fn faces_in(
-    folders: &[PathBuf],
-    keep: Option<&Path>,
-    go_on: &(dyn Fn() -> bool + Sync),
-) -> (Vec<Face>, Learnt) {
-    let (mut known, new) = kept_of(folders, keep);
-    let threads = std::thread::available_parallelism().map_or(1, usize::from).min(8);
-    let read: Vec<(Listed, Option<Vec<Face>>)> = std::thread::scope(|scope| {
-        let new = &new;
-        let part = |at| {
-            move || {
-                let files = new.iter().skip(at).step_by(threads).take_while(|_| go_on());
-                files.map(|file| (file.clone(), in_file(&file.path))).collect::<Vec<_>>()
-            }
-        };
-        let parts: Vec<_> = (0..threads.min(new.len()))
-            .filter_map(|at| std::thread::Builder::new().name("font names".into()).spawn_scoped(scope, part(at)).ok())
-            .collect();
-        parts.into_iter().filter_map(|part| part.join().ok()).flatten().collect()
+/// threads, within `limit`; none come of it unless all are at least begun. One that can't be read now, or
+/// hasn't come back when the time is over, is passed over this time and not kept, so the next start tries
+/// it again.
+pub(super) fn faces_in(folders: &[PathBuf], keep: Option<&Path>, limit: Limit) -> (Vec<Face>, Learnt) {
+    let nothing = (Vec::new(), Learnt { all: folders.is_empty(), opened: 0 });
+    if folders.is_empty() {
+        return nothing;
+    }
+    let (tell, told) = channel();
+    let (of, kept_in) = (folders.to_vec(), keep.map(Path::to_path_buf));
+    aside(move || {
+        if let Some(keep) = &kept_in {
+            clear_half_written(keep);
+        }
+        let _ = tell.send(kept_of(&of, kept_in.as_deref()));
     });
-    let opened = read.len();
+    let Some((mut known, new)) = limit.wait(&told) else { return nothing };
+    let new: Arc<[Listed]> = new.into();
+    let most = new.len().min(limit.files);
+    // Each thread takes the next file nobody has, so one that is stuck holds no other file.
+    let next = Arc::new(AtomicUsize::new(0));
+    let threads = std::thread::available_parallelism().map_or(1, usize::from).clamp(2, 8);
+    let (tell, told) = channel();
+    for _ in 0..threads.min(most) {
+        let (new, next, tell) = (new.clone(), next.clone(), tell.clone());
+        aside(move || {
+            while let Some(file) = new[..most].get(next.fetch_add(1, Ordering::Relaxed)) {
+                let _ = tell.send((file.clone(), in_file(&file.path)));
+            }
+        });
+    }
+    drop(tell);
+    let mut read: Vec<(Listed, Option<Vec<Face>>)> = core::iter::from_fn(|| limit.wait(&told)).collect();
+    // From here on none is begun.
+    let opened = next.swap(most, Ordering::Relaxed).min(most);
+    read.extend(told.try_iter());
+    let all_back = read.len() == opened;
     let before = known.len();
     known.extend(read.into_iter().filter_map(|(file, faces)| Some((file, faces?))));
     if let Some(keep) = keep
@@ -82,16 +127,16 @@ pub(super) fn faces_in(
     {
         save(keep, &known);
     }
-    let all = opened == new.len();
+    let all_begun = opened == new.len();
     let mut faces: Vec<(PathBuf, Face)> = Vec::new();
-    if all {
+    if all_begun {
         // In the same order each time the program starts: by family, then file.
         for (file, its) in known {
             faces.extend(its.into_iter().map(|face| (file.path.clone(), face)));
         }
         faces.sort_by(|(a, x), (b, y)| (&x.family, a, x.font.index()).cmp(&(&y.family, b, y.font.index())));
     }
-    (faces.into_iter().map(|(_, face)| face).collect(), Learnt { all, opened })
+    (faces.into_iter().map(|(_, face)| face).collect(), Learnt { all: all_begun && all_back, opened })
 }
 
 /// Reads the font files in these folders that aren't in the file `keep` yet, one after another, for the
@@ -132,10 +177,12 @@ fn list(folders: &[PathBuf]) -> HashSet<Listed> {
         .collect()
 }
 
-/// A font file, and whether reading it has failed.
+/// A font file, whether reading it has failed, and how many bytes more are read of it: then it is as if it
+/// ended. (A damaged file may have any number of faces share one large table.)
 struct Reading {
     file: fs::File,
     failed: bool,
+    left: u64,
 }
 
 impl Reading {
@@ -147,7 +194,9 @@ impl Reading {
 
 impl io::Read for Reading {
     fn read(&mut self, part: &mut [u8]) -> io::Result<usize> {
-        let came = self.file.read(part);
+        let most = usize::try_from(self.left).map_or(part.len(), |left| left.min(part.len()));
+        let came = self.file.read(&mut part[..most]);
+        self.left -= came.as_ref().map_or(0, |read| *read as u64);
         self.note(came)
     }
 }
@@ -164,18 +213,20 @@ impl io::Seek for Reading {
 /// Only the few tables needed are read. (Mapping each file as `scan.rs` does took ten times as long on
 /// a PC, and so did having DirectWrite make every face.)
 fn in_file(path: &Path) -> Option<Vec<Face>> {
-    let mut file = Reading { file: fs::File::open(path).ok()?, failed: false };
-    let faces = faces_of(&mut file, path);
+    /// Read of any file, besides twice its size.
+    const ALWAYS: u64 = 64 * 1024 * 1024;
+    let file = fs::File::open(path).ok()?;
+    let size = file.metadata().ok()?.len();
+    let mut file = Reading { file, failed: false, left: size.saturating_mul(2).saturating_add(ALWAYS) };
+    let faces = faces_of(&mut file, size, path);
     (!file.failed).then_some(faces)
 }
 
-fn faces_of(file: &mut Reading, path: &Path) -> Vec<Face> {
+fn faces_of(file: &mut Reading, size: u64, path: &Path) -> Vec<Face> {
     let mut head = [0; 12];
     if file.read_exact(&mut head).is_err() {
         return Vec::new();
     }
-    // One face, or a collection of them.
-    let count = if head.starts_with(b"ttcf") { u32::from_be_bytes([head[8], head[9], head[10], head[11]]) } else { 1 };
     let source = SourceInfo::new(SourceId::new(), SourceKind::Path(path.into()));
     let face = |index| {
         let table = table_data(file, index, b"name")?;
@@ -186,22 +237,46 @@ fn faces_of(file: &mut Reading, path: &Path) -> Vec<Face> {
         let font = FontInfo::from_font_ref(&FontRef::from_index(&data, index).ok()?, source.clone(), index)?;
         Some(Face { family, old_families, full_names, font })
     };
-    // (A damaged file may say any number: the first face that isn't there ends it.)
-    (0..count).map_while(face).filter(|face| face.font.axes().is_empty()).collect()
+    // (A damaged face is passed over: the ones after it may be whole.)
+    (0..face_count(&head, size)).filter_map(face).filter(|face| face.font.axes().is_empty()).collect()
 }
 
-/// The first line of the file: another one, and all is read again.
-const KIND: &str = "SoftPresenter font names 1";
+/// The first line of the file: another one, and all is read again. (1 kept no face after a damaged one.)
+const KIND: &str = "SoftPresenter font names 2";
 /// Between the names of one kind.
 const AND: char = '\u{1f}';
+
+/// The end of a file half written, after the number of the program writing it.
+const HALF: &str = ".new";
 
 /// Writes what is known, whole or not at all: beside its place first, in a file of this program's own (two
 /// may be running), then moved there.
 fn save(keep: &Path, known: &Known) {
-    let new = keep.with_extension(alloc::format!("{}.new", std::process::id()));
+    let new = keep.with_extension(alloc::format!("{}{HALF}", std::process::id()));
     let made = keep.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| fs::write(&new, written(known)));
     if made.and_then(|()| fs::rename(&new, keep)).is_err() {
         let _ = fs::remove_file(&new);
+    }
+}
+
+/// Clears away what programs ended while they wrote in [`save`] left beside `keep`. Writing takes a moment,
+/// so a file changed in the last hour may be another running program's and stays; nor would that program
+/// lose more than this once of keeping.
+fn clear_half_written(keep: &Path) {
+    const OLD: Duration = Duration::from_secs(60 * 60);
+    let Some((folder, stem)) = keep.parent().zip(keep.file_stem().and_then(|stem| stem.to_str())) else { return };
+    let Ok(entries) = fs::read_dir(folder) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let number = name.to_str().and_then(|name| name.strip_prefix(stem)?.strip_prefix('.')?.strip_suffix(HALF));
+        let ours = number.is_some_and(|number| !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()));
+        // (Said of the entry itself: a link is no file.)
+        let old = |about: fs::Metadata| {
+            about.is_file() && about.modified().is_ok_and(|changed| changed.elapsed().is_ok_and(|since| since > OLD))
+        };
+        if ours && entry.metadata().is_ok_and(old) {
+            let _ = fs::remove_file(entry.path());
+        }
     }
 }
 

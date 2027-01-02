@@ -9,7 +9,7 @@ mod query;
 
 #[cfg(windows)]
 pub use installed::font_folders;
-pub use installed::{Learnt, keep_face_names};
+pub use installed::{Learnt, Limit, keep_face_names};
 pub use query::{Query, QueryFamily, QueryFont, QueryStatus};
 
 use crate::font::FontInfoOverride;
@@ -137,15 +137,16 @@ impl Collection {
     /// afterwards, in this collection or a copy of it, opens no file.
     ///
     /// On Windows this reads the installed font files, and keeps what it read in the file `keep`: then
-    /// only new files are opened the next time. Each of its threads asks `go_on` before each file; if it
-    /// says no before all are read, the system's faces stay unknown ([`Self::face_names_known`]), and
-    /// [`keep_face_names`] can read the rest for the next time.
-    pub fn learn_face_names(&mut self, keep: Option<&Path>, go_on: &(dyn Fn() -> bool + Sync)) -> Learnt {
+    /// only new files are opened the next time. It takes no longer than `limit` says: if not every file
+    /// was begun by then, the system's faces stay unknown, and the faces of one begun that hasn't come
+    /// back (a link to a computer that is switched off) are missing. Either way
+    /// [`Self::face_names_known`] says no, and [`keep_face_names`] can read the rest for the next time.
+    pub fn learn_face_names(&mut self, keep: Option<&Path>, limit: Limit) -> Learnt {
         #[cfg(windows)]
         let folders = if self.inner.system.is_some() { font_folders() } else { Vec::new() };
         #[cfg(not(windows))]
         let folders = Vec::new();
-        self.learn_face_names_in(&folders, keep, go_on)
+        self.learn_face_names_in(&folders, keep, limit)
     }
 
     /// SoftPresenter: added. The same, with the font files in these folders.
@@ -154,9 +155,9 @@ impl Collection {
         &mut self,
         folders: &[std::path::PathBuf],
         keep: Option<&Path>,
-        go_on: &(dyn Fn() -> bool + Sync),
+        limit: Limit,
     ) -> Learnt {
-        self.inner.learn_face_names(folders, keep, go_on)
+        self.inner.learn_face_names(folders, keep, limit)
     }
 
     /// SoftPresenter: added. Whether the last [`Self::learn_face_names`] came to its end.
@@ -370,7 +371,7 @@ impl Inner {
         &mut self,
         folders: &[std::path::PathBuf],
         keep: Option<&Path>,
-        go_on: &(dyn Fn() -> bool + Sync),
+        limit: Limit,
     ) -> Learnt {
         self.sync_shared();
         #[allow(unused_mut)]
@@ -382,7 +383,7 @@ impl Inner {
         // The same family has a name two of them have, each time the program starts.
         families.sort_by(|a, b| a.name().cmp(b.name()));
         let mut faces: Vec<faces::Face> = families.iter().flat_map(faces::of_family).collect();
-        let (installed, learnt) = installed::faces_in(folders, keep, go_on);
+        let (installed, learnt) = installed::faces_in(folders, keep, limit);
         faces.extend(installed);
         let listed = |name: &str| {
             let system = self.system.as_ref().and_then(|sys| sys.family_names.get(name));
