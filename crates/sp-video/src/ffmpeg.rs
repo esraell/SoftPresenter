@@ -8201,7 +8201,15 @@ pub(crate) mod tests {
             .expect("FFmpeg runs");
         assert!(!strict.status.success(), "its damaged pictures are errors to FFmpeg");
         let began = Instant::now();
-        let (pictures, mut player) = watched(&path, false, Duration::from_secs(15), usize::MAX);
+        let mut player = Player::open_with(&path, false, Arc::default(), Begin::default(), HARDWARE, Duration::ZERO)
+            .expect("it opens");
+        player.play();
+        // Where in the film each picture is that was caught: how many are follows how busy the computer is.
+        let mut caught = Vec::new();
+        while began.elapsed() < Duration::from_secs(15) && !player.ended() && player.problem().is_none() {
+            std::thread::sleep(player.tick().min(Duration::from_millis(5)));
+            caught.extend(player.slot.lock().unwrap().frame.take().map(|frame| frame.at));
+        }
         let (problem, ended, took, asked) = (player.problem(), player.ended(), began.elapsed(), player.asked());
         let said: Vec<_> = std::iter::from_fn(|| player.take_note()).collect();
         drop(player);
@@ -8209,7 +8217,13 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert!(problem.is_none() && ended, "{problem:?} {said:?}");
         assert!(took >= Duration::from_millis(2800), "it played its 3 seconds, not {took:?}: {said:?}");
-        assert!(pictures > 50, "{pictures} pictures: {said:?}");
+        // Some from before the damage, and some after each damaged picture and before the next: the 23rd to the
+        // 40th, the 42nd to the 65th, and the 67th to the last.
+        for (from, to) in [(0.0, 0.66), (0.72, 1.32), (1.35, 2.15), (2.18, 3.0)] {
+            let some = caught.iter().any(|at| (from..to).contains(at));
+            assert!(some, "none from {from} s to {to} s: {caught:?} {said:?}");
+        }
+        assert!(caught.is_sorted(), "each in its place: {caught:?}");
         #[cfg(target_os = "macos")]
         assert!(!asked.starts_with("decoding on the processor;"), "it left the chip's decoder: {asked} {said:?}");
         #[cfg(not(target_os = "macos"))]
